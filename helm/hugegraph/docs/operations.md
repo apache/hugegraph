@@ -516,6 +516,38 @@ and `q=1.` are equivalent to `q=0` and `q=1`. Explicit gzip exclusion overrides
 Older images can still force gzip; use a Server image built from current source.
 Updating chart values alone does not change an existing image's behavior.
 
+## Gremlin job timeouts
+
+In policy mode, `task.gremlin_timeout` controls asynchronous jobs in seconds
+(default 300, range 1–86400). Select the setting by the source of the graph
+configuration, even on HStore. This example sets the file-backed default
+graph to 600 seconds and the Server fallback for PD-managed graphs to 900.
+
+```yaml
+server:
+  extraEnv:
+    - name: hugegraph.task.gremlin_timeout
+      value: "600"
+    - name: HG_SERVER_TASK_GREMLIN_TIMEOUT
+      value: "900"
+```
+
+- `hugegraph.task.gremlin_timeout` updates only `conf/graphs/hugegraph.properties`
+  during storage initialization. If the image's initialization marker already
+  exists, that step is skipped. Update the active graph file in that case and
+  for any other file-backed graph.
+- `HG_SERVER_TASK_GREMLIN_TIMEOUT` sets `task.gremlin_timeout` in
+  `conf/rest-server.properties` on startup. Only PD-managed graphs missing
+  the key inherit this fallback. An explicit PD value, even 300, wins. Without
+  either setting a PD-managed graph uses 300. The fallback leaves PD metadata
+  unchanged. The graph update API cannot edit an explicit timeout in place.
+
+Keep existing entries when setting `server.extraEnv` because Helm replaces
+the list. Use a Server image that supports these settings and roll out the
+same configuration to every Server replica. See the
+[script policy guide](../../../docs/security/groovy-script-policies.md#check-timeouts)
+for synchronous limits and job deadline semantics.
+
 ## Business query assertions
 
 The default `helm test` checks the `server.testGraphAlias` binding (`DEFAULT-hugegraph` by default)
@@ -535,15 +567,20 @@ it does not cover the limits listed under
 An index created before this behavior on a cluster with several Server Pods may
 miss entries; rebuild it after the upgrade.
 
+Upgrade every Server Pod before running this chart's hook. The hook calls
+`graph.schema().checkAttachedIndexesReady()` on each Pod. Both the default
+check and `server.testGremlin` bind `graph` to the selected alias and `g` to
+its traversal source (`__g_<alias>`). Use `g.V()` in existing assertions in
+place of `graph.traversal().V()` when migrating to policy mode.
+
 For a graph with existing test data, provide a read-only Gremlin script that
 asserts the expected result. For example, with 40 existing `person` vertices
 (ages 0–39), save this as `assertions.groovy`, adapting names/results to your data:
 
 ```groovy
-def n = graph.traversal().V().hasLabel('person')
-             .has('age', org.apache.tinkerpop.gremlin.process.traversal.P.gte(20))
-             .count().next()
-assert n == 20 : "Expected 20 adults, got ${n}"
+def n = g.V().hasLabel('person').has('age', gte(20)).count().next()
+assert n == 20L
+true
 ```
 
 ```bash

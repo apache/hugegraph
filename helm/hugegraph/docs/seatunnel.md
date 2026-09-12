@@ -285,7 +285,7 @@ kubectl -n hugegraph logs -l app.kubernetes.io/instance=hugegraph,app.kubernetes
   --all-containers --prefix --tail=200
 
 curl -fsS -u "$HG_USERNAME:$HG_PASSWORD" -H 'Content-Type: application/json' \
-  "$HG_URL/gremlin" -d '{"gremlin":"graph.traversal().V().hasLabel(\"seatunnel_demo_person\").count()","aliases":{"graph":"DEFAULT-graph_a"}}'
+  "$HG_URL/gremlin" -d '{"gremlin":"g.V().hasLabel(\"seatunnel_demo_person\").count()","aliases":{"graph":"DEFAULT-graph_a","g":"__g_DEFAULT-graph_a"}}'
 ```
 
 The count query should return `result.data: [10]`. A cluster job can execute on
