@@ -163,13 +163,18 @@ import org.apache.hugegraph.unit.util.collection.Int2IntsMapTest;
 import org.apache.hugegraph.unit.util.collection.IntMapTest;
 import org.apache.hugegraph.unit.util.collection.IntSetTest;
 import org.apache.hugegraph.unit.util.collection.ObjectIntMappingTest;
+import org.apache.hugegraph.auth.PolicySessionLifecycleTest;
 import org.apache.hugegraph.unit.core.GremlinQueryFastPathTest;
 import org.apache.hugegraph.unit.core.PolicyScriptEngineTest;
 import org.apache.hugegraph.unit.core.PolicyCompatibilityTest;
+import org.apache.hugegraph.unit.core.PolicySessionEngineTest;
+import org.apache.hugegraph.unit.core.PolicyServerModeTest;
 import org.apache.hugegraph.unit.core.ScriptPolicyCompilationTest;
 import org.apache.hugegraph.unit.core.ScriptResultPreparationTest;
 import org.apache.hugegraph.unit.core.StorePropertySnapshotTest;
 import org.apache.hugegraph.unit.core.ScriptCompatibilityRegressionTest;
+import org.apache.hugegraph.unit.core.ScriptRequestGuardTest;
+import org.apache.hugegraph.unit.core.StackSnapshotReuseTest;
 import org.junit.runner.RunWith;
 import org.junit.runners.Suite;
 
@@ -260,6 +265,11 @@ import org.junit.runners.Suite;
         ScriptResultPreparationTest.class,
         StorePropertySnapshotTest.class,
         ScriptCompatibilityRegressionTest.class,
+        PolicySessionEngineTest.class,
+        PolicySessionLifecycleTest.class,
+        ScriptRequestGuardTest.class,
+        PolicyServerModeTest.class,
+        StackSnapshotReuseTest.class,
         HugeFeaturesTest.class,
         StandardHugeGraphClearBackendTest.class,
         ConditionQueryFlattenTest.class,

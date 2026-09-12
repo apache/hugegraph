@@ -31,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import org.apache.commons.lang3.StringUtils;
@@ -799,6 +800,14 @@ public class StandardHugeGraph implements HugeGraph {
     @Override
     public Vertex addVertex(Object... keyValues) {
         return this.graphTransaction().addVertex(keyValues);
+    }
+
+    @Override
+    public Vertex addVertexWithCheck(Consumer<Vertex> check, Object... keyValues) {
+        GraphTransaction tx = this.graphTransaction();
+        HugeVertex vertex = tx.constructVertex(true, keyValues);
+        check.accept(vertex);
+        return tx.addVertex(vertex);
     }
 
     @Override

@@ -341,6 +341,19 @@ public interface HugeAuthenticator extends Authenticator {
             return rolePerm.matchResource(required, resourceObject);
         }
 
+        /** Submission requires an explicit execution grant, not the legacy action fallback. */
+        public static boolean canExecute(User user, ResourceObject<?> resource) {
+            if (user == null || USER_ANONY.equals(user.username()) || ROLE_NONE.equals(user.role())) {
+                return false;
+            }
+            if (RolePermission.isAdmin(user.role())) {
+                return true;
+            }
+            RolePerm permissions = RolePerm.fromJson(user.role());
+            return permissions.matchSpace(resource.graphSpace(), "space") ||
+                   permissions.matchResource(HugePermission.EXECUTE, resource, true);
+        }
+
         public static boolean match(Object role, RolePermission grant,
                                     ResourceObject<?> resourceObject) {
             if (role == null || ROLE_NONE.equals(role)) {
@@ -421,6 +434,12 @@ public interface HugeAuthenticator extends Authenticator {
 
         private boolean matchResource(HugePermission requiredAction,
                                       ResourceObject<?> requiredResource) {
+            return this.matchResource(requiredAction, requiredResource, false);
+        }
+
+        private boolean matchResource(HugePermission requiredAction,
+                                      ResourceObject<?> requiredResource,
+                                      boolean explicitAction) {
             E.checkNotNull(requiredResource, "resource object");
 
             /*
@@ -452,7 +471,8 @@ public interface HugeAuthenticator extends Authenticator {
                     }
                 }
 
-                Object permission = matchedAction(requiredAction, permissions);
+                Object permission = explicitAction ? permissions.get(requiredAction) :
+                                    matchedAction(requiredAction, permissions);
                 if (permission == null) {
                     continue;
                 }

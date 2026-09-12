@@ -108,6 +108,7 @@ import org.apache.hugegraph.rpc.RpcClientProvider;
 import org.apache.hugegraph.rpc.RpcConsumerConfig;
 import org.apache.hugegraph.rpc.RpcProviderConfig;
 import org.apache.hugegraph.rpc.RpcServer;
+import org.apache.hugegraph.security.script.ScriptExecutionProfile;
 import org.apache.hugegraph.serializer.JsonSerializer;
 import org.apache.hugegraph.serializer.Serializer;
 import org.apache.hugegraph.schema.SchemaManager;
@@ -463,15 +464,14 @@ public final class GraphManager {
         Map<String, Object> bindings = ImmutableMap.of(
                 "graph", graph,
                 "schema", graph.schema());
-        HugeScriptTraversal<?, ?> traversal = new HugeScriptTraversal<>(
-                graph.traversal(),
-                "gremlin-groovy", gremlin,
-                bindings, ImmutableMap.of());
-        while (traversal.hasNext()) {
-            traversal.next();
-        }
-        try {
-            traversal.close();
+        try (HugeScriptTraversal<?, ?> traversal = new HugeScriptTraversal<>(
+                graph.traversal(), "gremlin-groovy", gremlin, bindings,
+                ImmutableMap.of(), ScriptExecutionProfile.SCHEMA)) {
+            while (traversal.hasNext()) {
+                traversal.next();
+            }
+        } catch (RuntimeException e) {
+            throw e;
         } catch (Exception e) {
             throw new HugeException("Failed to init schema", e);
         }
