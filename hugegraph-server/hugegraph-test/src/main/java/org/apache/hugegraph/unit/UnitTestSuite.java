@@ -163,6 +163,13 @@ import org.apache.hugegraph.unit.util.collection.Int2IntsMapTest;
 import org.apache.hugegraph.unit.util.collection.IntMapTest;
 import org.apache.hugegraph.unit.util.collection.IntSetTest;
 import org.apache.hugegraph.unit.util.collection.ObjectIntMappingTest;
+import org.apache.hugegraph.unit.core.GremlinQueryFastPathTest;
+import org.apache.hugegraph.unit.core.PolicyScriptEngineTest;
+import org.apache.hugegraph.unit.core.PolicyCompatibilityTest;
+import org.apache.hugegraph.unit.core.ScriptPolicyCompilationTest;
+import org.apache.hugegraph.unit.core.ScriptResultPreparationTest;
+import org.apache.hugegraph.unit.core.StorePropertySnapshotTest;
+import org.apache.hugegraph.unit.core.ScriptCompatibilityRegressionTest;
 import org.junit.runner.RunWith;
 import org.junit.runners.Suite;
 
@@ -246,6 +253,13 @@ import org.junit.runners.Suite;
         BackendProviderFactoryTest.class,
         ConditionTest.class,
         GroovyScriptEngineCompatibilityTest.class,
+        ScriptPolicyCompilationTest.class,
+        PolicyScriptEngineTest.class,
+        GremlinQueryFastPathTest.class,
+        PolicyCompatibilityTest.class,
+        ScriptResultPreparationTest.class,
+        StorePropertySnapshotTest.class,
+        ScriptCompatibilityRegressionTest.class,
         HugeFeaturesTest.class,
         StandardHugeGraphClearBackendTest.class,
         ConditionQueryFlattenTest.class,
