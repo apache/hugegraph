@@ -47,8 +47,11 @@ an embedded execution failure: a query may already have committed even when the 
 receives an error.
 
 Local execution supports the standard HugeGraph `WsAndHttpChannelizer` configuration,
-adapted internally to `HugeGraphWsAndHttpChannelizer`. Custom channelizers and custom
-Gremlin authorizers retain HTTP forwarding, so their listener-side behavior remains in use.
+adapted internally to `PolicyWsAndHttpChannelizer` by default and
+`HugeGraphWsAndHttpChannelizer` in legacy mode. In the default mode, the embedded
+adapter and the HTTP listener share [script policy](security/groovy-script-policies.md)
+checks on decoded requests. Custom channelizers and custom Gremlin authorizers retain
+HTTP forwarding, so their listener-side behavior remains in use.
 
 Embedded execution requires matching REST and Gremlin authentication: either both are anonymous, or
 both use `StandardAuthenticator`, with `WsAndHttpBasicAuthHandler` on Gremlin and
@@ -121,11 +124,14 @@ listener-wide protection policy.
 
 ## Verification
 
-Use Java 17 from the repository root:
+Use Java 17 from the repository root. The unit test JVM keeps the legacy REST
+fixtures for custom serializers, thread controls and arbitrary Java bindings.
+`PolicyServerModeTest` starts independent JVMs for the default policy, explicit
+policy, legacy mode and startup failures. It checks both HTTP execution paths.
 
 ```bash
 mvn test -pl hugegraph-server/hugegraph-test -am -P unit-test \
-  -Dtest=EmbeddedGremlinRestExecutorTest,HttpGremlinRequestHandlerTest,ContextGremlinServerHttpTest,ContextTaskTest,WsAndHttpBasicAuthHandlerTest,GremlinQueryAPITest \
+  -Dtest=PolicyServerModeTest,EmbeddedGremlinRestExecutorTest,HttpGremlinRequestHandlerTest,ContextGremlinServerHttpTest,ContextTaskTest,WsAndHttpBasicAuthHandlerTest,GremlinQueryAPITest \
   -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
