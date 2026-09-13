@@ -164,6 +164,7 @@ import org.apache.hugegraph.unit.util.collection.IntMapTest;
 import org.apache.hugegraph.unit.util.collection.IntSetTest;
 import org.apache.hugegraph.unit.util.collection.ObjectIntMappingTest;
 import org.apache.hugegraph.auth.PolicySessionLifecycleTest;
+import org.apache.hugegraph.unit.core.PolicyGraphModeTest;
 import org.apache.hugegraph.unit.core.GremlinQueryFastPathTest;
 import org.apache.hugegraph.unit.core.PolicyScriptEngineTest;
 import org.apache.hugegraph.unit.core.PolicyCompatibilityTest;
@@ -269,6 +270,7 @@ import org.junit.runners.Suite;
         PolicySessionLifecycleTest.class,
         ScriptRequestGuardTest.class,
         PolicyServerModeTest.class,
+        PolicyGraphModeTest.class,
         StackSnapshotReuseTest.class,
         HugeFeaturesTest.class,
         StandardHugeGraphClearBackendTest.class,

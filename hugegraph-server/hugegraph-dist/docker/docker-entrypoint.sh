@@ -233,6 +233,8 @@ esac
     set_prop "usePD" "${HG_SERVER_USE_PD}" "${REST_SERVER_CONF}"
 [[ -n "${HG_SERVER_PD_PEERS:-}" ]] && \
     set_prop "pd.peers" "${HG_SERVER_PD_PEERS}" "${REST_SERVER_CONF}"
+[[ -n "${HG_SERVER_TASK_GREMLIN_TIMEOUT:-}" ]] && \
+    set_prop "task.gremlin_timeout" "${HG_SERVER_TASK_GREMLIN_TIMEOUT}" "${REST_SERVER_CONF}"
 [[ -n "${HG_SERVER_CLUSTER:-}" ]] && \
     set_prop "cluster" "${HG_SERVER_CLUSTER}" "${REST_SERVER_CONF}"
 if [[ -n "${HG_SERVER_SERVICE_ID:-}" ]]; then

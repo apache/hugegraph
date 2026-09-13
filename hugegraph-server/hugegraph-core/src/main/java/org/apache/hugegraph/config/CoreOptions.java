@@ -292,6 +292,14 @@ public class CoreOptions extends OptionHolder {
                     rangeInt(0L, Long.MAX_VALUE),
                     10L
             );
+    public static final ConfigOption<Long> TASK_GREMLIN_TIMEOUT =
+            new ConfigOption<>(
+                    "task.gremlin_timeout",
+                    "Execution budget in seconds for asynchronous Gremlin " +
+                    "jobs in policy mode.",
+                    rangeInt(1L, 86400L),
+                    300L
+            );
     public static final ConfigOption<Long> TASK_INPUT_SIZE_LIMIT =
             new ConfigOption<>(
                     "task.input_size_limit",
