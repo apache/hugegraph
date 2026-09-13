@@ -142,6 +142,7 @@ public class StandardHugeGraph implements HugeGraph {
 
     public static final Set<TypedOption<?, ?>> ALLOWED_CONFIGS = ImmutableSet.of(
             CoreOptions.TASK_WAIT_TIMEOUT,
+            CoreOptions.TASK_GREMLIN_TIMEOUT,
             CoreOptions.TASK_SYNC_DELETION,
             CoreOptions.TASK_TTL_DELETE_BATCH,
             CoreOptions.TASK_INPUT_SIZE_LIMIT,
