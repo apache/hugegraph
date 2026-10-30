@@ -251,6 +251,8 @@ public class EdgeLabel extends SchemaLabel {
 
         Builder asBase();
 
+        Builder asGeneral();
+
         Builder withBase(String fatherLabel);
 
         Builder link(String sourceLabel, String targetLabel);
