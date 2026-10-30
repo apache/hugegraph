@@ -224,17 +224,23 @@ public class EdgeLabelBuilder extends AbstractBuilder
 
     /**
      * Check whether this has same properties with existedEdgeLabel.
-     * Only sourceId, targetId, frequency, enableLabelIndex, properties, sortKeys,
-     * nullableKeys are checked.
+     * Only the label type, links, base label, frequency, enableLabelIndex, properties,
+     * sortKeys and nullableKeys are checked.
      * The id, ttl, ttlStartTime, userdata are not checked.
      *
      * @param existedEdgeLabel to be compared with
-     * @return true if this has same properties with existedVertexLabel
+     * @return true if this has same properties with existedEdgeLabel
      */
     private boolean hasSameProperties(EdgeLabel existedEdgeLabel) {
         HugeGraph graph = this.graph();
-        boolean parent = this.edgeLabelType.parent() &&
-                         existedEdgeLabel.edgeLabelType().parent();
+        if (this.edgeLabelType != existedEdgeLabel.edgeLabelType()) {
+            return false;
+        }
+        if (this.edgeLabelType.sub() &&
+            !graph.edgeLabel(this.fatherLabel).id().equals(existedEdgeLabel.fatherId())) {
+            return false;
+        }
+        boolean parent = this.edgeLabelType.parent();
         if (parent) {
             // Parent links are derived from sub-labels and are not supplied
             // while recreating the parent itself.
@@ -242,6 +248,9 @@ public class EdgeLabelBuilder extends AbstractBuilder
                 return false;
             }
         } else {
+            if (this.links.size() != existedEdgeLabel.links().size()) {
+                return false;
+            }
             for (Pair<Id, Id> link : existedEdgeLabel.links()) {
                 String sourceName = graph.vertexLabel(link.getLeft()).name();
                 String targetName = graph.vertexLabel(link.getRight()).name();
@@ -377,6 +386,12 @@ public class EdgeLabelBuilder extends AbstractBuilder
     @Override
     public EdgeLabel.Builder asBase() {
         this.edgeLabelType = EdgeLabelType.PARENT;
+        return this;
+    }
+
+    @Override
+    public EdgeLabel.Builder asGeneral() {
+        this.edgeLabelType = EdgeLabelType.GENERAL;
         return this;
     }
 
