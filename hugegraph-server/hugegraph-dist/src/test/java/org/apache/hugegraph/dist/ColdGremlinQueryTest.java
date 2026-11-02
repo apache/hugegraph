@@ -47,6 +47,9 @@ import org.apache.hugegraph.security.script.ScriptPolicyRuntime;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.util.Log;
 import org.apache.hugegraph.util.StringEncoding;
+import org.apache.tinkerpop.gremlin.driver.Client;
+import org.apache.tinkerpop.gremlin.driver.Cluster;
+import org.apache.tinkerpop.gremlin.driver.RequestOptions;
 import org.apache.tinkerpop.gremlin.groovy.jsr223.GremlinGroovyScriptEngine;
 import org.apache.tinkerpop.gremlin.structure.T;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
@@ -174,9 +177,19 @@ public class ColdGremlinQueryTest {
             if (authenticated) {
                 assertAuthenticatedQuery(client, gremlinUrl);
                 assertAuthenticatedQuery(client, restUrl + "/gremlin");
-                String jobs = restUrl + "/graphspaces/DEFAULT/graphs/hugegraph/jobs/gremlin";
-                Response job = postGremlin(client, jobs, "{\"gremlin\":\"1+1\"}", "unprivileged");
-                Assert.assertEquals(job.body(), 403, job.status());
+                assertAuthenticatedJobs(client, restUrl + "/graphspaces/DEFAULT/graphs/hugegraph");
+                String add = "g.addV('cold_start').property(T.id, 'bob').property('name', 'bob').iterate()";
+                if (startup == Startup.AUTHENTICATED) {
+                    commitInSession(gremlinPort, add);
+                } else {
+                    Response write = gremlin(client, restUrl + "/gremlin", add, "admin");
+                    Assert.assertEquals(write.body(), 200, write.status());
+                }
+                // A separate request must see the committed vertex.
+                Response read = gremlin(client, restUrl + "/gremlin", "g.V('bob').values('name')", "admin");
+                Assert.assertEquals(read.body(), 200, read.status());
+                Assert.assertEquals(read.body(), "bob", mapper.readTree(read.body())
+                        .path("result").path("data").path(0).asText());
                 return;
             }
             Response response = gremlin(client, gremlinUrl, "g.V().hasLabel('cold_start').count()");
@@ -344,6 +357,52 @@ public class ColdGremlinQueryTest {
         Assert.assertEquals(edge.body(), "self", edges.path(0).path("name").path("value").asText());
     }
 
+    private static void commitInSession(int port, String script) throws Exception {
+        Cluster cluster = Cluster.build("127.0.0.1").port(port).credentials("admin", "cold-query-fixture").create();
+        try {
+            Client session = cluster.connect("cold-start");
+            try {
+                RequestOptions aliases = RequestOptions.build().addAlias("g", "__g_DEFAULT-hugegraph").create();
+                session.submit(script, aliases).all().get(10, TimeUnit.SECONDS);
+                session.submit("g.tx().commit()", aliases).all().get(10, TimeUnit.SECONDS);
+            } finally {
+                session.close();
+            }
+        } finally {
+            cluster.close();
+        }
+    }
+
+    private static void assertAuthenticatedJobs(HttpClient client, String graph) throws Exception {
+        String jobs = graph + "/jobs/gremlin";
+        Response denied = postGremlin(client, jobs, "{\"gremlin\":\"1+1\"}", "unprivileged");
+        Assert.assertEquals(denied.body(), 403, denied.status());
+
+        ObjectMapper mapper = new ObjectMapper();
+        // The graph in the REST path supplies the job's traversal source.
+        String body = mapper.createObjectNode().put("gremlin", "g.V().hasLabel('cold_start').count()").toString();
+        Response job = postGremlin(client, jobs, body, "admin");
+        Assert.assertEquals(job.body(), 201, job.status());
+        String id = mapper.readTree(job.body()).required("task_id").asText();
+        HttpRequest poll = request(graph + "/tasks/" + id, "admin").timeout(Duration.ofSeconds(5)).GET().build();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (true) {
+            Response response = send(client, poll);
+            Assert.assertEquals(response.body(), 200, response.status());
+            JsonNode task = mapper.readTree(response.body());
+            String status = task.required("task_status").asText();
+            if ("success".equals(status)) {
+                Assert.assertEquals(response.body(), mapper.readTree("[1]"),
+                                    mapper.readTree(task.required("task_result").asText()));
+                return;
+            }
+            if ("failed".equals(status) || "cancelled".equals(status) || System.nanoTime() >= deadline) {
+                Assert.fail("Expected Gremlin job success, last task: " + response.body());
+            }
+            Thread.sleep(100);
+        }
+    }
+
     private static void assertAuthenticatedQuery(HttpClient client, String url) throws Exception {
         String query = "g.V().hasLabel('cold_start').count()";
         Response result = gremlin(client, url, query, "admin");
@@ -375,14 +434,18 @@ public class ColdGremlinQueryTest {
 
     private static Response postGremlin(HttpClient client, String url, String body, String user)
             throws Exception {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(30));
+        return send(client, request(url, user).timeout(Duration.ofSeconds(30))
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build());
+    }
+
+    private static HttpRequest.Builder request(String url, String user) {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url));
         if (user != null) {
             String credentials = user + ":cold-query-fixture";
             request.header("Authorization", "Basic " + Base64.getEncoder()
                     .encodeToString(credentials.getBytes(StandardCharsets.UTF_8)));
         }
-        return send(client, request
-                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build());
+        return request;
     }
 
     private static Response send(HttpClient client, HttpRequest request) throws Exception {
