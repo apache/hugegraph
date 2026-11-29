@@ -62,14 +62,10 @@ for candidate in "${PROPS_AWK:-}" "${BIN}/props.awk" "${TOP}/props.awk"; do
 done
 [[ -n "${PROPS_AWK:-}" ]] || fail "props.awk not found beside this script"
 
-# The Gremlin half of the decision below has to be made by the same reader the
-# entrypoint uses.  yamlscan.awk is not in bin/: the Dockerfile places it in the
-# install home, one above this script, which is where the image layout is
-# mirrored in the test tree; PROPS_AWK and YAMLSCAN_AWK cover a caller that
-# keeps it elsewhere.  The release tarball carries no copy at all, so the
-# fallback below has to answer on its own.
+# Use the same Gremlin configuration reader as the entrypoint. Current
+# distributions ship it in bin/; older images placed it in the install home.
 YAMLSCAN=""
-for candidate in "${YAMLSCAN_AWK:-}" "${TOP}/yamlscan.awk" "${BIN}/yamlscan.awk"; do
+for candidate in "${YAMLSCAN_AWK:-}" "${BIN}/yamlscan.awk" "${TOP}/yamlscan.awk"; do
     if [[ -n "${candidate}" && -f "${candidate}" ]]; then
         YAMLSCAN="${candidate}"
         break
@@ -189,7 +185,8 @@ ensure_rest_prop() {
         if [[ "${5:-}" == "1" && "$(props_conflict "$1" "$3")" == "1" ]]; then
             fail "$3 defines $1 more than once with different values; the" \
                 "properties reader keeps the first and gremlin-server.yaml keeps" \
-                "the last, so keep a single definition"
+                "the last. Keep the intended definition and remove any" \
+                "extra authentication mapping appended to ${GREMLIN_SERVER_CONF}"
         fi
         props_keep_first "$1" "$3"
     fi
@@ -265,11 +262,12 @@ check_class_name "${AUTHENTICATOR_CLASS}"
 # were not enough: whether a mapping exists says nothing about whether it
 # names a class, and only the second one decides what is safe to write.
 #   none          no mapping, so the default block below is ours to append;
-#   named         the operator's mapping names a class;
+#   named         the operator's mapping names a different class;
+#   matching      its class matches the class this script configures for REST;
 #   nameless      a mapping that names none, or a document the reader refuses
 #                 rather than guess about -- yamlscan.awk reports both as
 #                 nameless and check_auth_sides stops the boot on them.
-#   unverifiable  only the tarball fallback can produce this: grep saw the key
+#   unverifiable  only the fallback for older installations can produce this: grep saw the key
 #                 but has no reader to tell the three cases apart.
 GREMLIN_AUTH=""
 gremlin_auth_state() {
@@ -277,10 +275,11 @@ gremlin_auth_state() {
     GREMLIN_AUTH="none"
     [[ -f "${file}" ]] || return 0
     if [[ -n "${YAMLSCAN}" ]]; then
-        GREMLIN_AUTH=$(awk -f "${YAMLSCAN}" "${file}") || fail "cannot read ${file}"
+        GREMLIN_AUTH=$(awk -v expected_class="${AUTHENTICATOR_CLASS}" \
+            -f "${YAMLSCAN}" "${file}") || fail "cannot read ${file}"
         return 0
     fi
-    # No parser in this layout (the plain release tarball).  Match what grep can
+    # No parser in this older layout.  Match what grep can
     # honestly answer here: a column-0 key in either quote style or none.  The
     # nested-mapping and comment cases are the ones that need the real reader,
     # and the image, where the entrypoint runs this script, always has it.
@@ -309,8 +308,8 @@ fi
 # from ensure_rest_prop instead discovered an unreadable file one statement after
 # the yaml block had been appended, leaving the yaml naming StandardAuthenticator
 # beside a REST config with no `auth.authenticator` -- the one-sided tree this
-# script exists to prevent, which in the tarball layout then refuses to repair
-# itself: the appended block reads as a mapping, so a rerun after the operator
+# script exists to prevent. Older installations without a reader then refused to
+# repair themselves: the appended block reads as a mapping, so a rerun after the operator
 # fixes the include line stops on the unverifiable branch below.
 # graphs/hugegraph.properties was read last of all, so an unreadable graph config
 # let the run write both auth sides and leave the factory unwrapped.
@@ -357,6 +356,15 @@ fi
 if [[ "${GRAPH_FACTORY}" == "org.apache.hugegraph.HugeFactory" ]] &&
     ! [[ -w "${CONF}/graphs/${GRAPH_CONF}" ]]; then
     fail "graphs/${GRAPH_CONF} is not writable and gremlin.graph is the plain HugeFactory, so this run owes it a write it cannot make; nothing was written"
+fi
+
+if [[ "${GREMLIN_AUTH}" == "named" ]] && [[ -z "${REST_AUTHENTICATOR}" ]]; then
+    scanner_match=$(printf '%s\n' "authentication: {authenticator: ${AUTHENTICATOR_CLASS}}" | \
+        awk -v expected_class="${AUTHENTICATOR_CLASS}" -f "${YAMLSCAN}") || scanner_match=""
+    if [[ "${scanner_match}" != "matching" ]]; then
+        fail "The installed yamlscan.awk cannot verify the Gremlin class. Use bin/yamlscan.awk from the current distribution or configure the matching auth.authenticator in ${REST_SERVER_CONF}."
+    fi
+    fail "${GREMLIN_SERVER_CONF} names an authenticator while ${REST_SERVER_CONF} names none. Configure both files consistently before restarting."
 fi
 
 if [[ "${GREMLIN_AUTH}" == "unverifiable" ]] && [[ -z "${REST_AUTHENTICATOR}" ]]; then

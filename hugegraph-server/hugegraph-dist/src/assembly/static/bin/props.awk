@@ -466,7 +466,10 @@ function props_conflict(file, key,    b, n, seen, v) {
     split("", seen)
     for (b = 1; b <= NBLOCK; b++) {
         if (BTYPE[b] != "entry" || BKEY[b] != key) continue
-        v = unescape(BVAL[b])
+        # Commons Configuration right-trims physical property lines before decoding.
+        v = BVAL[b]
+        sub(/[ \t\f]+$/, "", v)
+        v = unescape(v)
         if (v == "" || (v in seen)) continue
         seen[v] = 1
         n++

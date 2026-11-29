@@ -37,24 +37,17 @@ for fn in encode_prop_value set_prop_encoded set_prop get_prop_encoded \
 done
 log() { echo "[hugegraph-server-entrypoint] $*"; }
 static_bin="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../src/assembly/static/bin" && pwd)"
-docker_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROPS_AWK="${static_bin}/props.awk"
-YAMLSCAN="${docker_dir}/yamlscan.awk"
+YAMLSCAN="${static_bin}/yamlscan.awk"
 export PROPS_AWK YAMLSCAN
 
-# enable-auth.sh reads and writes .properties through props.awk, which the
-# release assembly packages in the same bin/ directory.  A test tree that runs
-# the script therefore has to carry both, or it is not the layout it ships in.
-# yamlscan.awk goes one level up, in the install home, exactly where the
-# Dockerfile puts it: the guard in enable-auth.sh has to answer the Gremlin
-# question with the same reader check_auth_sides uses, so a tree without it
-# would be testing the tarball fallback rather than the image.
+# Stage both readers in the bin/ directory used by the release and the image.
 install_enable_auth() {
     local dir="$1"
     mkdir -p "${dir}/bin"
     cp "${static_bin}/enable-auth.sh" "${dir}/bin/enable-auth.sh"
     cp "${static_bin}/props.awk" "${dir}/bin/props.awk"
-    cp "${docker_dir}/yamlscan.awk" "${dir}/yamlscan.awk"
+    cp "${static_bin}/yamlscan.awk" "${dir}/bin/yamlscan.awk"
     chmod +x "${dir}/bin/enable-auth.sh"
 }
 
@@ -419,8 +412,7 @@ mkdir -p "${sides_dir}/conf"
 )
 
 # The entrypoint refuses this tree before enable-auth.sh is ever reached, but
-# the script also runs on its own: the release tarball ships it with no
-# yamlscan.awk at all, so there is no check_auth_sides in front of it.  Left to
+# the script also runs on its own, without check_auth_sides in front of it. Left to
 # itself it used to answer a mapping that names no authenticator by writing the
 # REST side alone -- StandardAuthenticator on REST beside TinkerPop's
 # AllowAllAuthenticator on Gremlin -- which is the one-sided boot this whole
@@ -432,7 +424,7 @@ nameless_tree() {
     mkdir -p "${dir}/conf/graphs"
     install_enable_auth "${dir}"
     if [[ "${2:-}" == "no-yamlscan" ]]; then
-        rm -f "${dir}/yamlscan.awk"
+        rm -f "${dir}/bin/yamlscan.awk"
     fi
     printf '%s\n' 'gremlin.graph=org.apache.hugegraph.HugeFactory' \
         > "${dir}/conf/graphs/hugegraph.properties"
@@ -484,7 +476,82 @@ refuse_nameless "${onesided_dir}" "image layout (yamlscan.awk present)"
 
 nameless_dir="${test_dir}/yaml-onesided-tarball"
 nameless_tree "${nameless_dir}" no-yamlscan
-refuse_nameless "${nameless_dir}" "release tarball (no yamlscan.awk)"
+refuse_nameless "${nameless_dir}" "older installation (no yamlscan.awk)"
+
+# A scanner in either packaged location must preserve an operator's explicit
+# Gremlin class until the missing REST class is configured by the operator.
+for layout in bin home; do
+    named_dir="${test_dir}/yaml-named-${layout}"
+    nameless_tree "${named_dir}"
+    if [[ "${layout}" == "home" ]]; then
+        mv "${named_dir}/bin/yamlscan.awk" "${named_dir}/yamlscan.awk"
+    else
+        printf '%s\n' 'BEGIN {print "none"; exit}' > "${named_dir}/yamlscan.awk"
+    fi
+    printf '%s\n' 'authentication:' '  authenticator: com.example.OperatorAuth' \
+        > "${named_dir}/conf/gremlin-server.yaml"
+    cp "${named_dir}/conf/gremlin-server.yaml" "${named_dir}/gremlin-before.yaml"
+    (
+        cd "${named_dir}"
+        if ./bin/enable-auth.sh 2> enable-auth.err; then
+            echo "enable-auth.sh must refuse a missing REST authenticator (${layout})" >&2
+            exit 1
+        fi
+        grep -q 'names an authenticator while' enable-auth.err
+        [[ ! -s conf/rest-server.properties ]]
+        cmp conf/gremlin-server.yaml gremlin-before.yaml
+    )
+done
+
+
+# A valid double-quoted class can reach the same Java class through an escape.
+default_class='org.apache.hugegraph.auth.StandardAuthenticator'
+quoted_dir="${test_dir}/yaml-quoted-class"
+nameless_tree "${quoted_dir}"
+printf '%s\n' 'authentication:' \
+    '  authenticator: "org.apache.hugegraph.auth.Standard\u0041uthenticator"' \
+    > "${quoted_dir}/conf/gremlin-server.yaml"
+( cd "${quoted_dir}" && ./bin/enable-auth.sh )
+grep -Fx "auth.authenticator=${default_class}" "${quoted_dir}/conf/rest-server.properties"
+
+# Block scalars do not prove a byte-for-byte class match. A legacy scanner
+# has the same limitation because it only reports the named state.
+for formatting in literal folded plain-flow plain-block legacy; do
+    conservative_dir="${test_dir}/yaml-conservative-${formatting}"
+    nameless_tree "${conservative_dir}"
+    case "${formatting}" in
+        literal) scalar='|' ;;
+        folded) scalar='>' ;;
+        plain-flow|plain-block|legacy) scalar="${default_class}" ;;
+    esac
+    printf '%s\n' 'authentication:' "  authenticator: ${scalar}" \
+        > "${conservative_dir}/conf/gremlin-server.yaml"
+    if [[ "${formatting}" == "legacy" ]]; then
+        printf '%s\n' 'BEGIN {print "named"; exit}' > "${conservative_dir}/yamlscan.awk"
+        rm "${conservative_dir}/bin/yamlscan.awk"
+        message='Use bin/yamlscan.awk from the current distribution'
+    else
+        case "${formatting}" in
+            literal|folded)
+                printf '    %s\n' "${default_class}" >> "${conservative_dir}/conf/gremlin-server.yaml" ;;
+            plain-flow)
+                printf '%s\n' 'authentication: {authenticator: org.apache.hugegraph.auth.Standard Authenticator}' \
+                    > "${conservative_dir}/conf/gremlin-server.yaml" ;;
+            plain-block)
+                printf '%s\n' '    extra' >> "${conservative_dir}/conf/gremlin-server.yaml" ;;
+        esac
+        message='names an authenticator while'
+    fi
+    (
+        cd "${conservative_dir}"
+        if ./bin/enable-auth.sh 2> enable-auth.err; then
+            echo "enable-auth.sh must require an exact class match (${formatting})" >&2
+            exit 1
+        fi
+        grep -Fq "${message}" enable-auth.err
+        [[ ! -s conf/rest-server.properties ]]
+    )
+done
 
 # CRLF (Windows-saved) configs parse the way java.util.Properties reads
 # them: one trailing CR is a line terminator, not part of the value, and
@@ -799,7 +866,7 @@ class_dir="${test_dir}/authenticator-class"
         mkdir -p "${dir}/conf/graphs"
         install_enable_auth "${dir}"
         if [[ "${with_scan}" == "no-yamlscan" ]]; then
-            rm -f "${dir}/yamlscan.awk"
+            rm -f "${dir}/bin/yamlscan.awk"
         fi
         printf '%s\n' 'gremlin.graph=org.apache.hugegraph.HugeFactory' \
             > "${dir}/conf/graphs/hugegraph.properties"
@@ -812,7 +879,7 @@ class_dir="${test_dir}/authenticator-class"
     refused_tree "${class_dir}/refused-image" yes
     refused_class "${class_dir}/refused-image" "image layout (yamlscan.awk present)"
     refused_tree "${class_dir}/refused-tarball" no-yamlscan
-    refused_class "${class_dir}/refused-tarball" "release tarball (no yamlscan.awk)"
+    refused_class "${class_dir}/refused-tarball" "older installation (no yamlscan.awk)"
 )
 
 # An empty mounted config still gets its definitions.  GNU sed's `$`
@@ -872,6 +939,7 @@ install_enable_auth "${dup_upgrade_dir}"
         'auth.authenticator=org.apache.hugegraph.auth.StandardAuthenticator' \
         'init_store.enabled=true' \
         'auth.authenticator=' \
+        'auth.authenticator=org.apache.hugegraph.auth.StandardAuthenticator ' \
         'auth.graph_store=hugegraph' \
         'auth.graph_store=stale-name' \
         > conf/rest-server.properties
@@ -928,6 +996,7 @@ install_enable_auth "${dup_conflict_dir}"
         cat "${test_dir}/conflict-err" >&2
         exit 1
     }
+    grep -q 'extra authentication mapping appended to gremlin-server.yaml' "${test_dir}/conflict-err"
     # A refused run must not pick a side: both definitions are still there.
     assert_line_count 2 '^auth\.authenticator=' conf/rest-server.properties
     grep -q '^restserver\.url=http://127\.0\.0\.1:8080$' conf/rest-server.properties
@@ -1370,7 +1439,7 @@ refused_read_tree() {
     mkdir -p "${dir}/conf/graphs"
     install_enable_auth "${dir}"
     if [[ "${with_scan}" == "no-yamlscan" ]]; then
-        rm -f "${dir}/yamlscan.awk"
+        rm -f "${dir}/bin/yamlscan.awk"
     fi
     printf '%s\n' 'server.name=hugegraph' > "${dir}/conf/rest-server.properties"
     printf '%s\n' 'gremlin.graph=org.apache.hugegraph.HugeFactory' \
@@ -1438,7 +1507,7 @@ refused_read() {
 for scan in yes no-yamlscan; do
     case "${scan}" in
         yes) scan_desc="image layout (yamlscan.awk present)" ;;
-        *) scan_desc="release tarball (no yamlscan.awk)" ;;
+        *) scan_desc="older installation (no yamlscan.awk)" ;;
     esac
     for unreadable in rest-server.properties graphs/hugegraph.properties; do
         dir="${test_dir}/refused-read-${scan}-${unreadable##*/}"
@@ -1469,7 +1538,7 @@ refused_write_tree() {
     mkdir -p "${dir}/conf/graphs"
     install_enable_auth "${dir}"
     if [[ "${with_scan}" == "no-yamlscan" ]]; then
-        rm -f "${dir}/yamlscan.awk"
+        rm -f "${dir}/bin/yamlscan.awk"
     fi
     printf '%s\n' 'server.name=hugegraph' > "${dir}/conf/rest-server.properties"
     printf '%s\n' 'gremlin.graph=org.apache.hugegraph.HugeFactory' \
@@ -1540,7 +1609,7 @@ if (( host_denies_write )); then
     for scan in yes no-yamlscan; do
         case "${scan}" in
             yes) scan_desc="image layout (yamlscan.awk present)" ;;
-            *) scan_desc="release tarball (no yamlscan.awk)" ;;
+            *) scan_desc="older installation (no yamlscan.awk)" ;;
         esac
         for unwritable in rest-server.properties graphs/hugegraph.properties; do
             dir="${test_dir}/refused-write-${scan}-${unwritable##*/}"
@@ -1947,7 +2016,7 @@ top_level_auth_keys() {
 quoted_key_tree() {  # <dir> <with yamlscan.awk: yes|no>
     local dir="$1" with_scan="$2"
     bootstrap_tree "${dir}"
-    [[ "${with_scan}" == "yes" ]] || rm -f "${dir}/yamlscan.awk"
+    [[ "${with_scan}" == "yes" ]] || rm -f "${dir}/bin/yamlscan.awk"
     printf '%s\n' 'host: 0.0.0.0' '"authentication":' \
         '  authenticator: com.example.OperatorAuth' > "${dir}/conf/gremlin-server.yaml"
     printf '%s\n' 'restserver.url=http://127.0.0.1:8080' \
@@ -1977,11 +2046,9 @@ quoted_key_tree() {  # <dir> <with yamlscan.awk: yes|no>
     fi
 }
 
-# The image layout, where yamlscan.awk sits in the install home, so the guard
-# asks the same reader the entrypoint does.
+# Both current layouts use the release reader in bin/.
 quoted_key_tree "${parity_dir}/quoted-key" yes
-# The plain release tarball carries no yamlscan.awk; the fallback has to keep
-# the same answer for the question it can honestly settle on its own.
+# Older installations without a reader continue to handle the supported key spelling.
 quoted_key_tree "${parity_dir}/quoted-key-tarball" no
 
 # ── A value compared to a literal is the decoded value, not the bytes ───

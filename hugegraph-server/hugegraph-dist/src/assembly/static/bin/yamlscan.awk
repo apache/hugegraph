@@ -291,6 +291,7 @@ function names_authenticator(k) { return unquote(k) == "authenticator" }
 #     value is null, and calling it named is the exact mistake this guards.
 #   - an unterminated quote is not a scalar at all.
 function names_class(v,    first, last, body, rest) {
+    AUTH_CLASS = ""
     v = trim(v)
     if (v == "") return 0
     first = substr(v, 1, 1)
@@ -305,11 +306,13 @@ function names_class(v,    first, last, body, rest) {
         if (length(v) < 2) return 0
         last = substr(v, length(v), 1)
         if (last != first) return 0
-        body = trim(substr(v, 2, length(v) - 2))
-        return body != ""
+        body = substr(v, 2, length(v) - 2)
+        AUTH_CLASS = (first == dquo() ? unescape(body) : body)
+        return trim(body) != ""
     }
     if (v == "~") return 0
     if (tolower(v) == "null") return 0
+    AUTH_CLASS = v
     return 1
 }
 
@@ -354,6 +357,7 @@ function scan_flow(s,    i, n, c, q, esc) {
     n = length(s)
     q = ""
     esc = 0
+    if (FST == "val" && CUR_VAL != "") CUR_GAP = 1
     for (i = 1; i <= n; i++) {
         c = substr(s, i, 1)
         if (q != "") {
@@ -375,7 +379,10 @@ function scan_flow(s,    i, n, c, q, esc) {
         if (is_quote(c)) {
             q = c
             if (FST == "key") CUR = CUR c
-            else if (FST == "val") CUR_VAL = CUR_VAL c
+            else if (FST == "val") {
+                if (CUR_GAP) CUR_SPLIT = 1
+                CUR_VAL = CUR_VAL c
+            }
             continue
         }
         if (c == "{" || c == "[") {
@@ -400,6 +407,7 @@ function scan_flow(s,    i, n, c, q, esc) {
             if (FST == "key") {
                 CUR_KEY = CUR
                 CUR_VAL = ""
+                CUR_GAP = CUR_SPLIT = 0
                 FST = "val"
             }
             CUR = ""
@@ -412,11 +420,15 @@ function scan_flow(s,    i, n, c, q, esc) {
             continue
         }
         if (c == " " || c == "\t") {
-            # A space ends an unquoted key but never carries a value byte.
+            # Track separators so joining words cannot prove class equality.
+            if (FST == "val" && CUR_VAL != "") CUR_GAP = 1
             continue
         }
         if (FST == "key") CUR = CUR c
-        else if (FST == "val") CUR_VAL = CUR_VAL c
+        else if (FST == "val") {
+            if (CUR_GAP) CUR_SPLIT = 1
+            CUR_VAL = CUR_VAL c
+        }
     }
     return 0
 }
@@ -427,6 +439,7 @@ function commit_val(    k) {
     if (names_authenticator(k)) {
         AUTH_SEEN++
         AUTH_NAMED = names_class(CUR_VAL)
+        if (CUR_SPLIT) AUTH_CLASS = ""
     }
 }
 
@@ -522,6 +535,7 @@ BEGIN {
     CUR_VAL = ""
     AUTH_SEEN = 0
     AUTH_NAMED = 0
+    AUTH_CLASS_IND = -1
     ROOT_IND = -1
     AUTH_BLOCKS = 0
     in_auth = 0
@@ -547,6 +561,9 @@ BEGIN {
 function finish_block() {
     BLOCK = 0
     AUTH_NAMED = names_class(BLOCK_TXT)
+    # This scan ignores block scalar chomping and trailing line breaks. It
+    # can report a named class but cannot prove equality with the REST class.
+    AUTH_CLASS = ""
     BLOCK_TXT = ""
 }
 
@@ -575,6 +592,10 @@ function handle_line(raw,    line, ind, v, t, f) {
     if (trim(line) == "") return
 
     ind = indent_of(line)
+    if (AUTH_CLASS_IND >= 0) {
+        if (ind > AUTH_CLASS_IND) AUTH_CLASS = ""
+        AUTH_CLASS_IND = -1
+    }
 
     # A child value that opened a flow collection or a quoted scalar has not
     # ended: flow and quoted content ignore indentation, so every line until it
@@ -601,8 +622,10 @@ function handle_line(raw,    line, ind, v, t, f) {
             # dies on the shape or finds no authenticator, so refuse it.
             if (split_pair(t) || f == "{" || f == "[" || f == "-" || f == "?")
                 NESTED_VAL = 1
-            else
+            else {
                 AUTH_NAMED = names_class(t)
+                AUTH_CLASS_IND = PENDING_IND
+            }
             return
         }
     }
@@ -753,6 +776,7 @@ function handle_line(raw,    line, ind, v, t, f) {
             return
         }
         AUTH_NAMED = names_class(V_TXT)
+        AUTH_CLASS_IND = ind
     }
 }
 
@@ -790,5 +814,7 @@ END {
     # The last top-level mapping is the node Settings.read() loads, whether or
     # not there were others above it, so one answer covers both files.
     else RESULT = auth_state()
+    if (RESULT == "named" && expected_class != "" && AUTH_CLASS == expected_class)
+        RESULT = "matching"
     print RESULT
 }

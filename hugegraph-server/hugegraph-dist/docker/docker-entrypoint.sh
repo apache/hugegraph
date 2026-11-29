@@ -65,14 +65,14 @@ if [[ -z "${PROPS_AWK}" ]]; then
 fi
 
 YAMLSCAN=""
-for candidate in "${yaml_from_env}" "${HERE}/yamlscan.awk"; do
+for candidate in "${yaml_from_env}" "${HERE}/bin/yamlscan.awk" "${HERE}/yamlscan.awk"; do
     if [[ -n "${candidate}" && -f "${candidate}" ]]; then
         YAMLSCAN="${candidate}"
         break
     fi
 done
 if [[ -z "${YAMLSCAN}" ]]; then
-    log "ERROR: yamlscan.awk not found beside the entrypoint"
+    log "ERROR: yamlscan.awk not found in bin/ or beside the entrypoint"
     exit 1
 fi
 

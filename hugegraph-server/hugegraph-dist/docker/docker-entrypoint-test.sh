@@ -38,7 +38,7 @@ cp "${SCRIPT_DIR}/docker-entrypoint.sh" "${TEST_HOME}/docker-entrypoint.sh"
 # props.awk is packaged in the release bin/; the image gets it from there, and
 # the entrypoint accepts it beside itself so this harness can stage either.
 cp "${SCRIPT_DIR}/../src/assembly/static/bin/props.awk" "${TEST_HOME}/props.awk"
-cp "${SCRIPT_DIR}/yamlscan.awk" "${TEST_HOME}/yamlscan.awk"
+cp "${SCRIPT_DIR}/../src/assembly/static/bin/yamlscan.awk" "${TEST_HOME}/bin/yamlscan.awk"
 touch "${TEST_HOME}/docker/init_complete"
 
 cat > "${TEST_HOME}/conf/rest-server.properties" <<'EOF'
