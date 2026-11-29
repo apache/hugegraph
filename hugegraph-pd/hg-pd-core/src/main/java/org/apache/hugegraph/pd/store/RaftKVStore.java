@@ -152,7 +152,7 @@ public class RaftKVStore implements HgKVStore, RaftTaskHandler, TxnPeerGate.Reco
     }
 
     @Override
-    public List<KV> scanPrefix(byte[] prefix) {
+    public List<KV> scanPrefix(byte[] prefix) throws PDException {
         return store.scanPrefix(prefix);
     }
 

@@ -18,6 +18,7 @@
 package org.apache.hugegraph.pd.core.store;
 
 import java.io.File;
+import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -56,7 +57,12 @@ import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.AdditionalAnswers;
 import org.mockito.Mockito;
+import org.rocksdb.ReadOptions;
+import org.rocksdb.RocksDB;
+import org.rocksdb.RocksDBException;
+import org.rocksdb.RocksIterator;
 
 import com.alipay.sofa.jraft.Status;
 import com.alipay.sofa.jraft.entity.Task;
@@ -103,6 +109,37 @@ public class KvTxnApplierTest {
         Assert.assertEquals("3", value("b"));
         Assert.assertEquals(6, KvTxnApplier.lastIndex(this.store));
         Assert.assertTrue(this.applied.isEmpty());
+    }
+
+    @Test
+    public void testPrefixIterationErrorKeepsRowsAndReplayIndex() throws Exception {
+        apply(5, txn(put("prefix/a", "1"), put("prefix/b", "2")).build());
+
+        RocksIterator iterator = Mockito.mock(RocksIterator.class);
+        Mockito.when(iterator.isValid()).thenReturn(true, false);
+        Mockito.when(iterator.key()).thenReturn(KvService.getKeyBytes("prefix/a"));
+        Mockito.when(iterator.value()).thenReturn(wrap("1"));
+        Mockito.doThrow(new RocksDBException("iterator read failed")).when(iterator).status();
+        Field dbField = HgKVStoreImpl.class.getDeclaredField("db");
+        dbField.setAccessible(true);
+        RocksDB realDb = (RocksDB) dbField.get(this.store);
+        RocksDB failingDb = Mockito.mock(RocksDB.class, AdditionalAnswers.delegatesTo(realDb));
+        Mockito.doReturn(iterator).when(failingDb).newIterator(Mockito.any(ReadOptions.class));
+
+        dbField.set(this.store, failingDb);
+        try {
+            PDException error = Assert.assertThrows(PDException.class, () ->
+                    apply(6, txn(put("outside", "3"), op(TxnOp.Type.DELETE_PREFIX,
+                                                        "prefix/", "")).build()));
+            Assert.assertEquals(Pdpb.ErrorType.ROCKSDB_READ_ERROR_VALUE, error.getErrorCode());
+        } finally {
+            dbField.set(this.store, realDb);
+        }
+        Assert.assertEquals("1", value("prefix/a"));
+        Assert.assertEquals("2", value("prefix/b"));
+        Assert.assertNull(value("outside"));
+        Assert.assertEquals(5, KvTxnApplier.lastIndex(this.store));
+        Mockito.verify(iterator).close();
     }
 
     @Test
@@ -951,7 +988,7 @@ public class KvTxnApplierTest {
     /**
      * Every key in the store that starts with the prefix, raw keys included, with its value
      */
-    private Map<String, String> rawKeys(String prefix) {
+    private Map<String, String> rawKeys(String prefix) throws PDException {
         Map<String, String> kvs = new TreeMap<>();
         for (KV kv : this.store.scanPrefix(prefix.getBytes(StandardCharsets.UTF_8))) {
             kvs.put(new String(kv.getKey(), StandardCharsets.ISO_8859_1),

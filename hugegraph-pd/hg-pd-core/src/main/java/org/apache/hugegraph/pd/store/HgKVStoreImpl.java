@@ -131,7 +131,7 @@ public class HgKVStoreImpl implements HgKVStore {
     }
 
     @Override
-    public List<KV> scanPrefix(byte[] prefix) {
+    public List<KV> scanPrefix(byte[] prefix) throws PDException {
         final Lock readLock = this.readWriteLock.readLock();
         readLock.lock();
         try (Slice bound = new Slice(prefix);
@@ -143,7 +143,10 @@ public class HgKVStoreImpl implements HgKVStore {
                 kvs.add(new KV(iterator.key(), iterator.value()));
                 iterator.next();
             }
+            iterator.status();
             return kvs;
+        } catch (RocksDBException e) {
+            throw new PDException(Pdpb.ErrorType.ROCKSDB_READ_ERROR_VALUE, e);
         } finally {
             readLock.unlock();
         }

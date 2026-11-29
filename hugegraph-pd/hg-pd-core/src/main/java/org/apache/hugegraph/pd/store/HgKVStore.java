@@ -33,7 +33,7 @@ public interface HgKVStore {
 
     byte[] get(byte[] key) throws PDException;
 
-    List<KV> scanPrefix(byte[] prefix);
+    List<KV> scanPrefix(byte[] prefix) throws PDException;
 
     long remove(byte[] bytes) throws PDException;
 
