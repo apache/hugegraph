@@ -403,18 +403,35 @@ if [ -f "$SM" ] && [ -f "$STOPM" ]; then
 exit 0
 EOF
     chmod +x "$RTOP/bin/monitor-hugegraph.sh"
-    LEGACY_REAL="*/1 * * * * export JAVA_HOME=/usr && $RTOP/bin/monitor-hugegraph.sh # pidfile:default"
-    printf '%s\n' "$LEGACY_REAL" > "$CRON_FILE"
-
+    LEGACY_REAL="*/1 * * * * export JAVA_HOME=/usr && $RTOP/bin/monitor-hugegraph.sh"
+    UNRELATED="*/1 * * * * export JAVA_HOME=/usr && /bin/true # && $RTOP/bin/monitor-hugegraph.sh"
+    printf '%s\n' "$UNRELATED" > "$CRON_FILE"
     JAVA_HOME=/usr bash "$RTOP/bin/start-monitor.sh" >/dev/null 2>&1
-    [ "$(wc -l < "$CRON_FILE")" -eq 1 ] \
-        && ok "start-monitor.sh does not duplicate an existing legacy-format job" \
-        || bad "start-monitor.sh duplicated the job: $(cat "$CRON_FILE")"
-
+    [ "$(wc -l < "$CRON_FILE")" -eq 2 ] \
+        && ok "an inline comment does not prevent installing the monitor" \
+        || bad "inline comment was mistaken for an installed monitor"
     bash "$RTOP/bin/stop-monitor.sh" >/dev/null 2>&1
-    grep -qF -- "$RTOP/bin/monitor-hugegraph.sh" "$CRON_FILE" \
-        && bad "stop-monitor.sh left the legacy-format job in the crontab" \
-        || ok "stop-monitor.sh removes a legacy-format job on upgrade"
+    [ "$(cat "$CRON_FILE")" = "$UNRELATED" ] \
+        && ok "stopping the monitor preserves an unrelated command with an inline comment" \
+        || bad "stopping the monitor altered an unrelated command"
+    LEGACY_HOURLY="@hourly export JAVA_HOME=/usr && $RTOP/bin/monitor-hugegraph.sh"
+    LEGACY_HASH="*/1 * * * * export JAVA_HOME=/opt/jdk#17 && $RTOP/bin/monitor-hugegraph.sh"
+    SPACED_JOB="*/1 * * * * export JAVA_HOME='/usr'  "$'\t'"&&  $(shell_quote "$RTOP/bin/monitor-hugegraph.sh") # pidfile:default"
+    for legacy_job in "$LEGACY_REAL" "$LEGACY_REAL # pidfile:default" "$LEGACY_HOURLY" \
+                      "$LEGACY_HASH" "$SPACED_JOB"; do
+        printf '%s\n' "$legacy_job" > "$CRON_FILE"
+        JAVA_HOME=/usr PID_FILE_OVERRIDE="$RTOP/other.pid" bash "$RTOP/bin/start-monitor.sh"
+        cp "$CRON_FILE" "$TMP/legacy-with-other"
+        JAVA_HOME=/usr bash "$RTOP/bin/start-monitor.sh" >/dev/null 2>&1
+        cmp -s "$TMP/legacy-with-other" "$CRON_FILE" \
+            && ok "start-monitor.sh does not duplicate an existing legacy-format job" \
+            || bad "start-monitor.sh duplicated the job: $(cat "$CRON_FILE")"
+
+        bash "$RTOP/bin/stop-monitor.sh" >/dev/null 2>&1
+        [ "$(wc -l < "$CRON_FILE")" -eq 1 ] && grep -qF -- "$RTOP/other.pid" "$CRON_FILE" \
+            && ok "stop-monitor.sh removes the legacy-format job and keeps the other instance" \
+            || bad "stop-monitor.sh left the wrong jobs: $(cat "$CRON_FILE")"
+    done
 
     # Regression: a shorter install's path must not be treated as "already
     # installed"/"found" just because it is a literal SUBSTRING of a longer,

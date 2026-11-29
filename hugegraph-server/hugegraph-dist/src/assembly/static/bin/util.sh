@@ -571,7 +571,20 @@ function crontab_list() {
     return 2
 }
 
-# crontab_append <line> [key ...]   keys default to <line>
+# Match only the command layout emitted by start-monitor.sh. Paths in
+# an unrelated cron job's inline comment are not monitor commands.
+function crontab_monitor_pattern() {
+    local escaped word overrides schedule
+    case "$1" in *[$'\n\r']*) return 1 ;; esac
+    escaped="$(printf '%s' "${1#&& }" | sed 's/[][\\.^$*+?(){}|]/\\&/g')" || return 1
+    word="('[^']*'([\\\\]''[^']*')*|[^[:blank:]';&|<>]+)"
+    overrides="([[:blank:]]*&&[[:blank:]]*export[[:blank:]]+(CONF|LOGS|PID_FILE|PLUGINS)_OVERRIDE=$word)*"
+    schedule='(([^#[:blank:]]+[[:blank:]]+){5}|@(reboot|annually|yearly|monthly|weekly|daily|midnight|hourly)[[:blank:]]+)'
+    printf '^[[:blank:]]*%sexport[[:blank:]]+JAVA_HOME=%s%s[[:blank:]]*&&[[:blank:]]*%s[[:blank:]]*$\n' \
+        "$schedule" "$word" "$overrides" "$escaped"
+}
+
+# crontab_append <line> [--monitor] [key ...]   keys default to <line>
 # 0 = installed.  1 = a key already present (nothing written).
 # 2 = crontab could not be read, locked or written.
 #
@@ -583,8 +596,17 @@ function crontab_append() {
     local job="${1:-}"; shift || true
     local keys=()
     if [ $# -gt 0 ]; then keys=("$@"); else keys=("$job"); fi
-    local args=() k
-    for k in "${keys[@]}"; do args+=(-e "$k"); done
+    local grep_mode=-F args=() k
+    if [ "${keys[0]:-}" = "--monitor" ]; then
+        grep_mode=-E
+        keys=("${keys[@]:1}")
+    fi
+    for k in "${keys[@]}"; do
+        if [ "$grep_mode" = -E ]; then
+            k="$(crontab_monitor_pattern "$k")" || return 2
+        fi
+        args+=(-e "$k")
+    done
 
     local table lock_held=0 prev_exit_trap
     table="$(mktemp -- "${TMPDIR:-/tmp}/cron-cur.XXXXXX")" || return 2
@@ -609,7 +631,7 @@ function crontab_append() {
     if [ "$rc" -eq 2 ]; then return 2; fi
     [ "$rc" -eq 1 ] && : >"$table"   # no crontab yet: start from an empty file
 
-    if [ -s "$table" ] && grep -F "${args[@]}" -- "$table" >/dev/null 2>&1; then
+    if [ -s "$table" ] && grep "$grep_mode" "${args[@]}" -- "$table" >/dev/null 2>&1; then
         return 1
     fi
 
@@ -622,9 +644,9 @@ function crontab_append() {
     return 0
 }
 
-# crontab_remove <key> [key ...]
-# Deletes every crontab line containing any key (matched literally, via
-# grep -F). Steps: lock -> read the table into a file -> if no key is present,
+# crontab_remove [--monitor] <key> [key ...]
+# Keys are literal substrings by default. --monitor matches a generated
+# monitor command with one of the literal suffixes. Steps: lock -> read the table into a file -> if no key is present,
 # return early without writing -> filter out matching lines into a second
 # file -> install it with 'crontab' (or 'crontab -r' if nothing is left) ->
 # re-read the table and confirm no key remains.
@@ -637,10 +659,18 @@ function crontab_append() {
 # Same file-based read/filter/verify flow and the same interrupt-safe
 # trap/lock pattern as crontab_append.
 function crontab_remove() {
+    local grep_mode=-F args=() k
+    if [ "${1:-}" = "--monitor" ]; then
+        grep_mode=-E
+        shift
+    fi
     [ $# -eq 0 ] && return 0
-
-    local args=() k
-    for k in "$@"; do args+=(-e "$k"); done
+    for k in "$@"; do
+        if [ "$grep_mode" = -E ]; then
+            k="$(crontab_monitor_pattern "$k")" || return 1
+        fi
+        args+=(-e "$k")
+    done
 
     local table kept lock_held=0 prev_exit_trap
     table="$(mktemp -- "${TMPDIR:-/tmp}/cron-cur.XXXXXX")" || return 1
@@ -662,11 +692,11 @@ function crontab_remove() {
     [ "$rc" -eq 1 ] && return 0   # no crontab at all -> nothing to remove
     [ "$rc" -ne 0 ] && return 1   # real read failure -> never write
 
-    if [ ! -s "$table" ] || ! grep -F "${args[@]}" -- "$table" >/dev/null 2>&1; then
+    if [ ! -s "$table" ] || ! grep "$grep_mode" "${args[@]}" -- "$table" >/dev/null 2>&1; then
         return 0   # key not present -> nothing to remove
     fi
 
-    grep -Fv "${args[@]}" -- "$table" >"$kept"
+    grep "$grep_mode" -v "${args[@]}" -- "$table" >"$kept"
     local grep_rc=$?
     # 0 = some lines kept, 1 = all lines matched (an empty result is correct
     # here), anything else is a grep failure and must not reach crontab. No
@@ -698,7 +728,7 @@ function crontab_remove() {
         echo "ERROR: could not verify the crontab after removal" >&2
         return 2
     fi
-    if [ -s "$table" ] && grep -F "${args[@]}" -- "$table" >/dev/null 2>&1; then
+    if [ -s "$table" ] && grep "$grep_mode" "${args[@]}" -- "$table" >/dev/null 2>&1; then
         echo "ERROR: key still present in the crontab after removal" >&2
         return 2
     fi
