@@ -491,6 +491,7 @@ public final class GraphManager {
 
             sysGraphConfig.put("gremlin.graph", "org.apache.hugegraph.HugeFactory");
             sysGraphConfig.put("backend", "hstore");
+            sysGraphConfig.put(CoreOptions.SERIALIZER.name(), "binary");
             sysGraphConfig.put("store", SYS_GRAPH);
             sysGraphConfig.putIfAbsent("nickname", SYS_GRAPH);
             sysGraphConfig.putIfAbsent("creator", "admin");
@@ -1455,7 +1456,19 @@ public final class GraphManager {
         return this.createGraphLocal(config, name);
     }
 
+    private static boolean keepBinarySerializer(HugeConfig config) {
+        String backend = config.get(CoreOptions.BACKEND);
+        if (("hstore".equalsIgnoreCase(backend) || "rocksdb".equalsIgnoreCase(backend)) &&
+            StringUtils.isEmpty(config.get(CoreOptions.SERIALIZER))) {
+            // Older servers reading the new configuration default to text.
+            config.setProperty(CoreOptions.SERIALIZER.name(), "binary");
+            return true;
+        }
+        return false;
+    }
+
     private HugeGraph createGraphLocal(HugeConfig config, String name) {
+        keepBinarySerializer(config);
         HugeGraph graph = null;
         try {
             // Create graph instance
@@ -1642,6 +1655,9 @@ public final class GraphManager {
 
         if (init) {
             this.creatingGraphs.add(graphName);
+            if (keepBinarySerializer(config)) {
+                configs.put(CoreOptions.SERIALIZER.name(), config.get(CoreOptions.SERIALIZER));
+            }
             this.metaManager.addGraphConfig(graphSpace, name, configs);
             this.metaManager.notifyGraphAdd(graphSpace, name);
         }

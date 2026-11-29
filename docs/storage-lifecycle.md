@@ -330,6 +330,14 @@ restore.
 
 ## Runtime compatibility and upgrades
 
+### Graph serializer settings during upgrades
+
+HStore and RocksDB require the binary serializer. Shipped templates and
+new graph configurations retain an explicit `serializer=binary` so older Server processes can read them
+during an upgrade or rollback. Preserve the explicit binary setting in
+existing graph configurations. Backends supplied by plugins can continue to
+declare their own serializer or use the previous text default.
+
 The standard runtime uses RocksDB JNI 8.10.2. Validate existing data before upgrading
 the storage runtime. Keep a restorable backup made by the old runtime; do not
 assume that data opened or modified by 8.10.2 can be reopened by an older runtime.

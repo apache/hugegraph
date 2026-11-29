@@ -67,8 +67,9 @@ case "$BACKEND" in
         ;;
 esac
 
-# Set the backend; the serializer is the backend's own (apache/hugegraph#3225)
+# Set backend and serializer
 write_property "$CONF" "backend" "$BACKEND"
+write_property "$CONF" "serializer" "$SERIALIZER"
 
 # Set timeout for hbase
 if [ "$BACKEND" == "hbase" ]; then

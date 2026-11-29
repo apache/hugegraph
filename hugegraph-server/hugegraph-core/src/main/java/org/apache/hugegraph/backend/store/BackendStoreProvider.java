@@ -40,11 +40,11 @@ public interface BackendStoreProvider {
 
     /**
      * The name of the serializer this backend reads and writes (see
-     * SerializerFactory): "binary" for the binary-only backends. A graph
-     * takes it unless its config names a serializer explicitly.
+     * SerializerFactory). The default preserves legacy providers. Backends
+     * with a fixed key format declare their own serializer.
      */
     default String serializerName() {
-        return "binary";
+        return "text";
     }
 
     /**
@@ -54,7 +54,7 @@ public interface BackendStoreProvider {
      * another serializer are stored but fail to read.
      */
     default boolean acceptsOtherSerializer() {
-        return false;
+        return true;
     }
 
     // Graph name (that's database name)

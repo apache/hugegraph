@@ -40,6 +40,7 @@ import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.unit.BaseUnitTest;
 import org.apache.hugegraph.unit.FakeObjects;
 import org.junit.Test;
+import org.mockito.Mockito;
 
 public class SerializerFactoryTest extends BaseUnitTest {
 
@@ -84,6 +85,18 @@ public class SerializerFactoryTest extends BaseUnitTest {
         BackendStoreProvider lenient = provider("custom", "binary", true);
         memory.setProperty(CoreOptions.SERIALIZER.name(), "text");
         Assert.assertEquals("text", StandardHugeGraph.serializerName(memory, lenient, "g"));
+    }
+
+    @Test
+    public void testProviderWithoutSerializerOverridesKeepsLegacySelection() {
+        BackendStoreProvider plugin = Mockito.mock(BackendStoreProvider.class,
+                                                  Mockito.CALLS_REAL_METHODS);
+        HugeConfig config = FakeObjects.newConfig();
+        Assert.assertEquals("text", StandardHugeGraph.serializerName(config, plugin, "g"));
+
+        config.setProperty(CoreOptions.SERIALIZER.name(), "plugin_serializer");
+        Assert.assertEquals("plugin_serializer",
+                            StandardHugeGraph.serializerName(config, plugin, "g"));
     }
 
     private static BackendStoreProvider provider(String type, String serializer, boolean lenient) {
