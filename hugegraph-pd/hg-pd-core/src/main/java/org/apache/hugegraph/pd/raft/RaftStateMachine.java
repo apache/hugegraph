@@ -83,6 +83,7 @@ public class RaftStateMachine extends StateMachineAdapter {
     private final Object callbackMonitor = new Object();
     private int callbacks;
     private boolean stoppingCallbacks;
+    private volatile StartupReplay startupReplay;
 
     public RaftStateMachine() {
         this.taskHandlers = new CopyOnWriteArrayList<>();
@@ -123,7 +124,12 @@ public class RaftStateMachine extends StateMachineAdapter {
 
     // Called only before starting a new node, after the previous node has joined.
     void resetForNewNode() {
+        this.resetForNewNode(null);
+    }
+
+    void resetForNewNode(StartupReplay startup) {
         synchronized (this.callbackMonitor) {
+            this.startupReplay = startup;
             this.leaderTerm.set(-1);
             this.probeView = new ProbeView(State.STATE_UNINITIALIZED, false);
             this.stoppingCallbacks = false;
@@ -385,6 +391,10 @@ public class RaftStateMachine extends StateMachineAdapter {
                 log.error("Failed to delete snapshot directory {} and file {}", snapshotDir,
                           snapshotArchive);
                 return false;
+            }
+            StartupReplay startup = this.startupReplay;
+            if (startup != null) {
+                startup.snapshotLoaded(reader);
             }
             return true;
         } catch (Exception e) {

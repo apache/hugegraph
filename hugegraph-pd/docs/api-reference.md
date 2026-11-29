@@ -886,12 +886,14 @@ before every `txn` covers them, so a kept member that is down or not upgraded ye
 a membership change. Upgrade every PD node before
 the first `txn`; a PD downgrade after it is unsupported.
 
-On a restart without a snapshot, PD applies the Raft log after the last snapshot again over
-the store that holds it. Every TXN records its Raft index in the store, and a restarted node
+On restart, PD applies log entries after the last snapshot again. Every TXN records its
+Raft index in the store, and a restarted node
 skips every store write at or below that index, plain puts included: a plain put from before
-the first TXN, applied again over what a later TXN wrote, would undo the TXN. Only a replay is
-skipped: an entry that was in the node's log when it started. An entry above that index is new
-in this run, and a store that claims to hold it is ahead of its log (a store restored from a
+the first TXN, applied again over what a later TXN wrote, would undo the TXN. PD skips only
+entries retained in the local log before the node can accept new entries. The cutoff accounts
+for the initial snapshot, which can advance the log or discard a conflicting suffix. Apply
+checks wait for that cutoff and the log manager to be available. An entry above the cutoff is
+new in this run, and a store that claims to hold it is ahead of its log (a store restored from a
 backup without the log): the other nodes apply the entry, and this node fails the apply instead
 of skipping it, so that it does not fall behind them in silence. jraft then stops this node's
 state machine, a leader steps down, the readiness probe reports the error, and the node logs

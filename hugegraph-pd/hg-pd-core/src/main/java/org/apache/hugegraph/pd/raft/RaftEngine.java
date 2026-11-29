@@ -45,6 +45,7 @@ import com.alipay.remoting.ExtendedNettyChannelHandler;
 import com.alipay.remoting.config.BoltServerOption;
 import com.alipay.sofa.jraft.JRaftUtils;
 import com.alipay.sofa.jraft.Node;
+import com.alipay.sofa.jraft.NodeManager;
 import com.alipay.sofa.jraft.RaftGroupService;
 import com.alipay.sofa.jraft.Status;
 import com.alipay.sofa.jraft.closure.ReadIndexClosure;
@@ -104,6 +105,7 @@ public class RaftEngine {
     private RpcServer rpcServer;
     private volatile Node raftNode;
     private RaftRpcClient raftRpcClient;
+    private volatile StartupReplay startupReplay;
     // The last index of this node's log when it started, Long.MAX_VALUE until a node runs
     private volatile long lastLogIndexAtStart = Long.MAX_VALUE;
     // The log manager of this node, to read the term of an entry; null without a node
@@ -168,25 +170,34 @@ public class RaftEngine {
 
         final PeerId serverId = JRaftUtils.getPeerId(config.getAddress());
 
-        rpcServer = createRaftRpcServer(config.getAddress(), initConf.getPeers(),
-                                        config.isIpWhitelistEnabled());
-        // construct raft group and start raft
-        this.raftGroupService =
-                new RaftGroupService(groupId, serverId, nodeOptions, rpcServer, true);
-        this.stateMachine.resetForNewNode();
-        this.raftNode = raftGroupService.start(false);
-        // Read before the node appends anything new: the entries up to here are the replay
-        this.logManager = RaftReflectionUtil.getLogManager(this.raftNode);
-        this.lastLogIndexAtStart = this.logManager == null ? Long.MAX_VALUE :
-                                   this.logManager.getLastLogIndex();
-        log.info("Raft log ends at index {} at start", this.lastLogIndexAtStart);
-        String self = serverId.getEndpoint().toString();
-        this.txnPeerGate = new TxnPeerGate(() -> otherPeerEndpoints(serverId),
-                                           raftRpcClient::getGrpcAddress,
-                                           TXN_PEER_PROBE_INTERVAL_MS, config.getRpcTimeout(),
-                                           System::currentTimeMillis,
-                                           () -> withSelf(this.txnPeerRecord, self));
-        startAlivePeersRefresher();
+        StartupReplay startup = new StartupReplay(
+                () -> NodeManager.getInstance().get(this.groupId, serverId) == null);
+        startup.install(nodeOptions);
+        this.startupReplay = startup;
+        this.stateMachine.resetForNewNode(startup);
+        try {
+            rpcServer = createRaftRpcServer(config.getAddress(), initConf.getPeers(),
+                                            config.isIpWhitelistEnabled());
+            this.raftGroupService =
+                    new RaftGroupService(groupId, serverId, nodeOptions, rpcServer, true);
+            Node node = Objects.requireNonNull(this.raftGroupService.start(false),
+                                               "Raft did not start its node");
+            this.logManager = RaftReflectionUtil.getLogManager(node);
+            this.lastLogIndexAtStart = startup.initialLogEnd();
+            log.info("Raft log ends at index {} at start", this.lastLogIndexAtStart);
+            String self = serverId.getEndpoint().toString();
+            this.txnPeerGate = new TxnPeerGate(() -> otherPeerEndpoints(serverId),
+                                               raftRpcClient::getGrpcAddress,
+                                               TXN_PEER_PROBE_INTERVAL_MS, config.getRpcTimeout(),
+                                               System::currentTimeMillis,
+                                               () -> withSelf(this.txnPeerRecord, self));
+            this.raftNode = node;
+            startAlivePeersRefresher();
+            startup.published();
+        } catch (RuntimeException | Error failure) {
+            startup.failed(failure);
+            throw failure;
+        }
         log.info("RaftEngine start successfully: id = {}, peers list = {}", groupId,
                  nodeOptions.getInitialConf().getPeers());
         return this.raftNode != null;
@@ -287,10 +298,8 @@ public class RaftEngine {
                 this.alivePeersRefresher = null;
             }
             this.alivePeerCount = -1;
-            // Without a node there is no configuration to gate and no log to tell a replay by
+            // Stop new TXN proposals, but keep the log context until the FSM has joined.
             this.txnPeerGate = null;
-            this.lastLogIndexAtStart = Long.MAX_VALUE;
-            this.logManager = null;
             if (this.raftGroupService != null) {
                 this.raftGroupService.shutdown();
                 boolean joined = false;
@@ -317,6 +326,9 @@ public class RaftEngine {
                 }
                 this.raftNode = null;
             }
+            this.lastLogIndexAtStart = Long.MAX_VALUE;
+            this.logManager = null;
+            this.startupReplay = null;
             if (this.rpcServer != null) {
                 this.rpcServer.shutdown();
                 this.rpcServer = null;
@@ -712,10 +724,15 @@ public class RaftEngine {
     /**
      * The last index of this node's raft log when the node started. After a restart jraft
      * applies the log after the last snapshot again, and every entry at or below this index
-     * is such a replay; an entry above it is new in this run. Long.MAX_VALUE while no node
-     * runs or the index could not be read, so every entry counts as a replay then.
+     * is such a replay; an entry above it is new in this run. A follower may enter apply
+     * before start() returns. Wait for the complete context rather than guessing a cutoff.
+     * Snapshot callbacks do not consult this cutoff.
      */
     public long getLastLogIndexAtStart() {
+        StartupReplay startup = this.startupReplay;
+        if (startup != null) {
+            startup.awaitPublication();
+        }
         return this.lastLogIndexAtStart;
     }
 
