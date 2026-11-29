@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -29,10 +30,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.commons.configuration2.PropertiesConfiguration;
+import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.api.filter.AuthenticationFilter;
 import org.apache.hugegraph.api.filter.PathFilter;
 import org.apache.hugegraph.api.profile.StorageReadiness;
+import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.testutil.Assert;
+import org.apache.hugegraph.testutil.Whitebox;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -249,6 +254,28 @@ public class StorageReadinessTest {
             c.setProperty((String) kv[i], kv[i + 1]);
         }
         return c;
+    }
+
+    @Test
+    public void testSameHBaseGraphNameInDifferentSpacesHasTwoProbes() {
+        GraphManager manager = Mockito.mock(GraphManager.class);
+        HugeGraph first = Mockito.mock(HugeGraph.class);
+        HugeGraph second = Mockito.mock(HugeGraph.class);
+        HugeConfig config = Mockito.mock(HugeConfig.class);
+        Mockito.when(manager.graphs()).thenReturn(Set.of("space1-g", "space2-g"));
+        Mockito.when(manager.graph("space1-g")).thenReturn(first);
+        Mockito.when(manager.graph("space2-g")).thenReturn(second);
+        for (HugeGraph graph : List.of(first, second)) {
+            Mockito.when(graph.name()).thenReturn("g");
+            Mockito.when(graph.backend()).thenReturn("hbase");
+            Mockito.when(graph.configuration()).thenReturn(config);
+        }
+        Mockito.when(first.spaceGraphName()).thenReturn("space1-g");
+        Mockito.when(second.spaceGraphName()).thenReturn("space2-g");
+
+        List<StorageReadiness.RemoteGraph> remotes =
+                Whitebox.invokeStatic(StorageReadiness.class, "remoteGraphs", manager);
+        Assert.assertEquals(2, remotes.size());
     }
 
     /** hbase graphs never share a probe (the namespace is per graph); hstore graphs share the PD cluster. */

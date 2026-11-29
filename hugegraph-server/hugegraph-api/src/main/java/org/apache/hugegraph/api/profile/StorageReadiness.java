@@ -52,7 +52,7 @@ import com.google.common.collect.ImmutableSet;
  * graph, system) is enabled and available. Graphs that share a backend
  * configuration (hstore: the same PD peers) share one probe; every hbase
  * graph is its own scope, since its table namespace is derived from the
- * graph name. Independent configurations are probed side by side within one
+ * graph-space-qualified name. Independent configurations are probed side by side within one
  * budget, and the result is reused for a short TTL to keep repeated probes
  * cheap. The body never carries raw exception text, addresses or graph
  * names, since the endpoint is unauthenticated.
@@ -176,9 +176,8 @@ public final class StorageReadiness {
      * Readiness covers every remote backend configuration this server
      * uses: hstore graphs with the same PD peers share one probe, every
      * hbase graph is probed on its own (its namespace is derived from the
-     * graph name, see {@link #configKey}); independent configurations are
-     * probed side by side within the common budget, and ready means all of
-     * them are ready.
+     * graph-space-qualified name, see {@link #configKey}). Independent configurations
+     * are probed side by side within the common budget, and ready means all of them are ready.
      */
     static List<RemoteGraph> remoteGraphs(GraphManager manager) {
         List<RemoteGraph> out = new ArrayList<>();
@@ -189,7 +188,7 @@ public final class StorageReadiness {
                 if (graph == null || !REMOTE_BACKENDS.contains(graph.backend())) {
                     continue;
                 }
-                String key = configKey(graph.backend(), graph.configuration(), graph.name());
+                String key = configKey(graph.backend(), graph.configuration(), graph.spaceGraphName());
                 if (!seen.add(key)) {
                     continue;
                 }
@@ -223,19 +222,19 @@ public final class StorageReadiness {
      * What makes two graphs share one probe. hstore: the PD cluster, since
      * the probe pings the Stores PD lists. hbase: nothing, every graph is its
      * own scope, because the HBase provider derives the table namespace from
-     * the graph name; the key still carries the full connection settings
+     * the graph-space-qualified name; the key still carries the full connection settings
      * (hosts, port, znode parent) so the body's grouping is honest.
      */
     public static String configKey(String backend, org.apache.commons.configuration2.Configuration conf,
-                                   String graphName) {
+                                   String spaceGraphName) {
         try {
             if (BACKEND_HSTORE.equals(backend)) {
                 return backend + "|" + conf.getString("pd.peers");
             }
             return backend + "|" + conf.getString("hbase.hosts") + ":" + conf.getString("hbase.port") +
-                   conf.getString("hbase.znode_parent") + "|" + graphName;
+                   conf.getString("hbase.znode_parent") + "|" + spaceGraphName;
         } catch (Throwable e) {
-            return backend + "|" + graphName;
+            return backend + "|" + spaceGraphName;
         }
     }
 
