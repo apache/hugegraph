@@ -31,6 +31,13 @@ For a standalone legacy graph with no GraphSpace, use `<graph>` and
 configured GraphSpace and graph. Verify the configured names before treating a
 `Could not rebind` response as a graph-registration failure.
 
+## Count vertices reached by a traversal
+
+`POST /graphspaces/{graphspace}/graphs/{graph}/traversers/count` requires a
+source vertex ID and a nonempty `steps` array. An omitted, null, or empty
+`steps` value returns HTTP 400. The optional `dedup_size` accepts a
+nonnegative number or `-1` to disable the limit.
+
 ## Run long queries as tasks
 
 Synchronous execution has a configured timeout (`evaluationTimeout` in

@@ -57,4 +57,26 @@ public class CountApiTest extends BaseApiTest {
         Integer count = assertJsonContains(content, "count");
         Assert.assertEquals(3, count);
     }
+
+    @Test
+    public void testCountRejectsMissingOrEmptySteps() {
+        String source = listAllVertexName2Ids().get("marko");
+        for (String steps : new String[]{"", ", \"steps\": null",
+                                         ", \"steps\": []"}) {
+            String request = String.format("{\"source\": \"%s\"%s}", source, steps);
+            String error = assertResponseStatus(400, client().post(path, request));
+            Assert.assertEquals("The steps of request can't be null or empty",
+                                assertJsonContains(error, "message"));
+        }
+    }
+
+    @Test
+    public void testCountRejectsInvalidDedupSize() {
+        String source = listAllVertexName2Ids().get("marko");
+        String request = String.format("{\"source\": \"%s\", \"steps\": [{}], " +
+                                       "\"dedup_size\": -2}", source);
+        String error = assertResponseStatus(400, client().post(path, request));
+        Assert.assertEquals("The dedup size of request must >= 0 or == -1, but got: '-2'",
+                            assertJsonContains(error, "message"));
+    }
 }

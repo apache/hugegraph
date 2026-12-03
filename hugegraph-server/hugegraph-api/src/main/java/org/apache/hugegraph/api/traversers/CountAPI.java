@@ -74,14 +74,12 @@ public class CountAPI extends API {
         E.checkArgumentNotNull(request.source,
                                "The source of request can't be null");
         Id sourceId = HugeVertex.getIdValue(request.source);
-        E.checkArgumentNotNull(request.steps != null &&
-                               !request.steps.isEmpty(),
-                               "The steps of request can't be null or empty");
-        E.checkArgumentNotNull(request.dedupSize == NO_LIMIT ||
-                               request.dedupSize >= 0L,
-                               "The dedup size of request " +
-                               "must >= 0 or == -1, but got: '%s'",
-                               request.dedupSize);
+        E.checkArgument(request.steps != null && !request.steps.isEmpty(),
+                        "The steps of request can't be null or empty");
+        E.checkArgument(request.dedupSize == NO_LIMIT || request.dedupSize >= 0L,
+                        "The dedup size of request " +
+                        "must >= 0 or == -1, but got: '%s'",
+                        request.dedupSize);
 
         HugeGraph g = graph(manager, graphSpace, graph);
         List<EdgeStep> steps = steps(g, request);
@@ -107,13 +105,13 @@ public class CountAPI extends API {
         @Schema(description = "The source vertex ID", required = true)
         public Object source;
         @JsonProperty("steps")
-        @Schema(description = "The steps to traverse", required = true)
+        @Schema(description = "At least one traversal step", required = true)
         public List<Step> steps;
         @JsonProperty("contains_traversed")
         @Schema(description = "Whether to include traversed vertices")
         public boolean containsTraversed = false;
         @JsonProperty("dedup_size")
-        @Schema(description = "The deduplication size limit")
+        @Schema(description = "The deduplication size limit, or -1 for no limit")
         public long dedupSize = 1000000L;
 
         @Override
