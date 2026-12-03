@@ -17,12 +17,15 @@
 
 package org.apache.hugegraph.tinkerpop;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Function;
 
 import org.apache.hugegraph.HugeGraph;
@@ -38,7 +41,16 @@ import org.junit.Test;
 import org.junit.internal.builders.AllDefaultPossibilitiesBuilder;
 import org.junit.runners.model.Statement;
 import org.mockito.InOrder;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
+
+import io.cucumber.core.eventbus.EventBus;
+import io.cucumber.core.runtime.TimeServiceEventBus;
+import io.cucumber.plugin.event.Result;
+import io.cucumber.plugin.event.Status;
+import io.cucumber.plugin.event.TestCase;
+import io.cucumber.plugin.event.TestCaseStarted;
+import io.cucumber.plugin.event.TestRunFinished;
 
 public class HugeGraphTestInfrastructureTest {
 
@@ -152,6 +164,44 @@ public class HugeGraphTestInfrastructureTest {
         }, e -> {
             Assert.assertContains("expected exactly 361", e.getMessage());
         });
+    }
+
+    @Test
+    public void testFinishedScenarioRunSuppressesCleanupFailureAfterCountMismatch() {
+        IllegalStateException cleanupFailure = new IllegalStateException("cleanup failed");
+        try (MockedStatic<HugeGraphWorld> world = Mockito.mockStatic(HugeGraphWorld.class)) {
+            world.when(HugeGraphWorld::clearProvider).thenThrow(cleanupFailure);
+
+            AssertionError failure = Assert.assertThrows(AssertionError.class,
+                                                         () -> finishScenarioRun(360));
+            Assert.assertContains("360 TinkerPop Gherkin scenarios", failure.getMessage());
+            Assert.assertContains("expected exactly 361", failure.getMessage());
+            Assert.assertArrayEquals(new Throwable[]{cleanupFailure}, failure.getSuppressed());
+            world.verify(HugeGraphWorld::clearProvider);
+        }
+    }
+
+    @Test
+    public void testFinishedScenarioRunPropagatesCleanupFailureAfterExpectedCount() {
+        IllegalStateException cleanupFailure = new IllegalStateException("cleanup failed");
+        try (MockedStatic<HugeGraphWorld> world = Mockito.mockStatic(HugeGraphWorld.class)) {
+            world.when(HugeGraphWorld::clearProvider).thenThrow(cleanupFailure);
+
+            IllegalStateException failure = Assert.assertThrows(IllegalStateException.class,
+                                                                 () -> finishScenarioRun(361));
+            Assert.assertSame(cleanupFailure, failure);
+            world.verify(HugeGraphWorld::clearProvider);
+        }
+    }
+
+    private static void finishScenarioRun(int count) {
+        EventBus events = new TimeServiceEventBus(Clock.systemUTC(), UUID::randomUUID);
+        new HugeGraphScenarioCountPlugin().setEventPublisher(events);
+        TestCaseStarted scenario = new TestCaseStarted(events.getInstant(), Mockito.mock(TestCase.class));
+        for (int i = 0; i < count; i++) {
+            events.send(scenario);
+        }
+        events.send(new TestRunFinished(events.getInstant(), new Result(Status.PASSED, Duration.ZERO, null)));
     }
 
     @Test
