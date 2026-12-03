@@ -21,6 +21,7 @@ import static org.apache.hugegraph.store.business.BusinessHandlerImpl.getGraphSu
 import static org.apache.hugegraph.store.constant.HugeServerTables.OLAP_TABLE;
 import static org.apache.hugegraph.store.constant.HugeServerTables.TASK_TABLE;
 import static org.apache.hugegraph.store.constant.HugeServerTables.VERTEX_TABLE;
+import static org.apache.hugegraph.store.constant.HugeServerTables.isEdgeTable;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -93,18 +94,21 @@ public class QueryUtil {
             plan.addStage(sampleStage);
         }
 
-        // only count agg. fast-forward
-        if (isOnlyCountAggregationFunction(request)) {
+        boolean countOnly = isOnlyCountAggregationFunction(request);
+        boolean rawIndexCount = countOnly && request.getScanType() == ScanType.NO_SCAN &&
+                                !request.getLoadPropertyFromIndex();
+        if (request.getCheckTtl() && (!countOnly || rawIndexCount || countReadsElementRows(request))) {
+            var ttl = countOnly ? QueryStages.ofCountTtlCheckStage(rawIndexCount) :
+                                  QueryStages.ofTtlCheckStage();
+            ttl.init(isVertex(request.getTable()), getGraphSupplier(request.getGraph()));
+            plan.addStage(ttl);
+        }
+
+        if (countOnly) {
             var simple = QueryStages.ofSimpleCountStage();
             simple.init(request.getFunctionsList().size());
             plan.addStage(simple);
         } else {
-            if (request.getCheckTtl()) {
-                var ttl = QueryStages.ofTtlCheckStage();
-                ttl.init(isVertex(request.getTable()), getGraphSupplier(request.getGraph()));
-                plan.addStage(ttl);
-            }
-
             // when to de-serialization ?
             if (QueryResultFormat.requiresElementDeserialization(request)) {
                 var deserializeStage = QueryStages.ofDeserializationStage();
@@ -190,6 +194,14 @@ public class QueryUtil {
                       .allMatch(f -> f.getFuncType() == AggregationType.COUNT) &&
                isEmpty(request.getGroupByList()) && request.getCondition().isEmpty()
                && !request.getGroupBySchemaLabel();
+    }
+
+    private static boolean countReadsElementRows(QueryRequest request) {
+        return switch (request.getScanType()) {
+            case TABLE_SCAN, PRIMARY_SCAN, INDEX_SCAN ->
+                    VERTEX_TABLE.equals(request.getTable()) || isEdgeTable(request.getTable());
+            default -> false;
+        };
     }
 
     private static boolean canOptimiseToTop(QueryRequest request) {

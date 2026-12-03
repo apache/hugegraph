@@ -19,6 +19,7 @@ package org.apache.hugegraph.store.service;
 
 import org.apache.hugegraph.rocksdb.access.RocksDBScanIteratorCloseTest;
 import org.apache.hugegraph.store.business.OrderedMultiPartitionIteratorTest;
+import org.apache.hugegraph.store.node.grpc.query.AggregativeCountTtlTest;
 import org.apache.hugegraph.store.node.grpc.query.AggregativeQueryLifecycleTest;
 import org.apache.hugegraph.store.node.grpc.query.AggregativeQueryShutdownTest;
 import org.apache.hugegraph.store.node.grpc.query.FilterIteratorContractTest;
@@ -42,6 +43,7 @@ import lombok.extern.slf4j.Slf4j;
         TTLCleanerCleanupTest.class,
         GrpcShutdownBarrierTest.class,
         PartitionEngineShutdownTest.class,
+        AggregativeCountTtlTest.class,
         AggregativeQueryLifecycleTest.class,
         AggregativeQueryShutdownTest.class,
         FilterIteratorContractTest.class,

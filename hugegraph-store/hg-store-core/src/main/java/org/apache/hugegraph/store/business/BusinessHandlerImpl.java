@@ -138,6 +138,7 @@ public class BusinessHandlerImpl implements BusinessHandler {
     private static final int batchSize = 10000;
     private static Long indexDataSize = 50 * 1024L;
     private static final RocksDBFactory factory = RocksDBFactory.getInstance();
+    private static final DirectBinarySerializer INDEX_TTL_SERIALIZER = new DirectBinarySerializer();
     private static final HashMap<ScanType, String> tableMapping = new HashMap<>() {{
         put(ScanType.SCAN_VERTEX, VERTEX_TABLE);
         put(ScanType.SCAN_EDGE, OUT_EDGE_TABLE);
@@ -163,7 +164,6 @@ public class BusinessHandlerImpl implements BusinessHandler {
                                         compactionMaxThreadCount, compactionQueueSize);
     private static final int timeoutMillis = 6 * 3600 * 1000;
     private final BinaryElementSerializer serializer = BinaryElementSerializer.getInstance();
-    private final DirectBinarySerializer directBinarySerializer = new DirectBinarySerializer();
     private final PartitionManager partitionManager;
     private final PdProvider provider;
     private final InnerKeyCreator keyCreator;
@@ -900,7 +900,7 @@ public class BusinessHandlerImpl implements BusinessHandler {
                      param.getBoundary()) :
                 scanPrefix(graph, param.getCode(), INDEX_TABLE, param.getStart(),
                            param.getBoundary()), column -> {
-            if (filterTTL && isIndexExpire(graph, column, now)) {
+            if (filterTTL && isIndexExpire(getGraphSupplier(graph), column, now)) {
                 return null;
             }
 
@@ -938,7 +938,7 @@ public class BusinessHandlerImpl implements BusinessHandler {
                      param.getBoundary()) :
                 scanPrefix(graph, param.getCode(), INDEX_TABLE, param.getStart(),
                            param.getBoundary()), column -> {
-            if (filterTTL && isIndexExpire(graph, column, now)) {
+            if (filterTTL && isIndexExpire(getGraphSupplier(graph), column, now)) {
                 return null;
             }
 
@@ -956,9 +956,10 @@ public class BusinessHandlerImpl implements BusinessHandler {
         }, "trans-index-to-base-element");
     }
 
-    private boolean isIndexExpire(String graph, RocksDBSession.BackendColumn column, long now) {
-        var e = directBinarySerializer.parseSchemaIndex(getGraphSupplier(graph), column.name, column.value);
-        return e.expiredTime() > 0 && e.expiredTime() < now;
+    public static boolean isIndexExpire(HugeGraphSupplier graph, RocksDBSession.BackendColumn column,
+                                        long now) {
+        var index = INDEX_TTL_SERIALIZER.parseSchemaIndex(graph, column.name, column.value);
+        return index.expiredTime() > 0 && index.expiredTime() < now;
     }
 
     @Override
