@@ -19,12 +19,21 @@ package org.apache.hugegraph.backend.store.hbase;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
-import org.apache.hadoop.hbase.KeyValue;
+import org.apache.hadoop.hbase.TableName;
+import org.apache.hadoop.hbase.client.Connection;
+import org.apache.hadoop.hbase.client.Get;
+import org.apache.hadoop.hbase.client.Put;
 import org.apache.hadoop.hbase.client.Result;
+import org.apache.hadoop.hbase.client.Row;
+import org.apache.hadoop.hbase.client.Table;
 import org.apache.hadoop.hbase.util.Bytes;
+import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.exception.BackendException;
 import org.apache.hugegraph.testutil.Assert;
+import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.HugeKeys;
 import org.apache.hugegraph.util.StringEncoding;
@@ -40,22 +49,37 @@ public class HbaseVersionWriteTest {
     private static final String VERSION = "1.2";
 
     @Test
-    public void testWriteVersionCommitsAndCanBeReadInAnotherSession() {
+    public void testWriteVersionCommitsAndCanBeReadInAnotherSession() throws Exception {
         HbaseTables.Meta meta = new HbaseTables.Meta();
-        HbaseSessions.Session writer = Mockito.mock(HbaseSessions.Session.class);
-        Mockito.when(writer.commit()).thenReturn(1);
+        HbaseSessions sessions = new HbaseSessions(new HugeConfig(Map.of()), "fixture", TABLE);
+        Connection connection = Mockito.mock(Connection.class);
+        Table table = Mockito.mock(Table.class);
+        Mockito.when(connection.getTable(TableName.valueOf("fixture", TABLE))).thenReturn(table);
+        Whitebox.setInternalState(sessions, "hbase", connection);
+
+        AtomicReference<Put> committed = new AtomicReference<>();
+        Mockito.doAnswer(invocation -> {
+            List<Row> rows = invocation.getArgument(0);
+            Assert.assertEquals(1, rows.size());
+            committed.set((Put) rows.get(0));
+            invocation.getArgument(1, Object[].class)[0] = Result.EMPTY_RESULT;
+            return null;
+        }).when(table).batch(Mockito.anyList(), Mockito.any(Object[].class));
+        Mockito.when(table.get(Mockito.any(Get.class))).thenAnswer(invocation -> {
+            Get get = invocation.getArgument(0);
+            Put put = committed.get();
+            if (put == null || !Bytes.equals(get.getRow(), put.getRow())) {
+                return Result.EMPTY_RESULT;
+            }
+            return Result.create(put.getFamilyCellMap().get(HbaseTable.CF));
+        });
+
+        HbaseSessions.Session writer = sessions.new Session();
+        HbaseSessions.Session reader = sessions.new Session();
+        Assert.assertNull(meta.readVersion(reader));
 
         meta.writeVersion(writer, VERSION);
 
-        verifyCommit(writer);
-        Mockito.verifyNoMoreInteractions(writer);
-
-        HbaseSessions.Session reader = Mockito.mock(HbaseSessions.Session.class);
-        HbaseSessions.RowIterator rows = Mockito.mock(HbaseSessions.RowIterator.class);
-        Mockito.when(reader.get(TABLE, HbaseTable.CF, KEY)).thenReturn(rows);
-        Mockito.when(rows.hasNext()).thenReturn(true);
-        Mockito.when(rows.next()).thenReturn(Result.create(List.of(
-                new KeyValue(KEY, HbaseTable.CF, COLUMN, StringEncoding.encode(VERSION)))));
         Assert.assertEquals(VERSION, meta.readVersion(reader));
     }
 

@@ -36,6 +36,14 @@ When HBase initialization cannot commit the backend version, it reports the comm
 If clearing the pending client batch also fails, the original error retains that failure as
 a suppressed exception.
 
+When `hbase.enable_partition` is enabled, `hbase.vertex_partitions` and
+`hbase.edge_partitions` each accept 1 through 32,767. These counts set the
+regions for new graph tables and the range of partition prefixes for row keys.
+With `hbase.enable_partition=false`, row keys have no partition prefix. Positive
+counts still determine the split keys for new tables, and a zero count creates
+that table without split keys. Invalid counts are reported before the store
+connects, and existing tables keep their current layout.
+
 ### Gremlin and HStore transport reconnection
 
 The Gremlin security manager permits reads of the gRPC shaded Netty boolean property

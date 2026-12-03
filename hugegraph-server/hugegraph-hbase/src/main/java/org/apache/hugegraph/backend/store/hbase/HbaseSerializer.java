@@ -34,8 +34,8 @@ public class HbaseSerializer extends BinarySerializer {
 
     public HbaseSerializer(HugeConfig config) {
         super(false, true, config.get(HbaseOptions.HBASE_ENABLE_PARTITION));
-        this.vertexLogicPartitions = config.get(HbaseOptions.HBASE_VERTEX_PARTITION).shortValue();
-        this.edgeLogicPartitions = config.get(HbaseOptions.HBASE_EDGE_PARTITION).shortValue();
+        this.vertexLogicPartitions = HbaseOptions.partitionCount(config, HbaseOptions.HBASE_VERTEX_PARTITION);
+        this.edgeLogicPartitions = HbaseOptions.partitionCount(config, HbaseOptions.HBASE_EDGE_PARTITION);
         LOG.debug("vertexLogicPartitions: " + vertexLogicPartitions);
     }
 
