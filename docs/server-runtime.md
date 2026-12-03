@@ -697,8 +697,10 @@ close attempt per shutdown call. A close failure remains visible and keeps the d
 executor available for a later explicit retry; it does not start background recovery.
 A terminated cron executor already satisfies the scheduler's dispatch barrier. Every
 executor wait, including an explicit retry after a timeout, checks actual termination;
-shutdown requested alone is insufficient. Store-close notifications finish before the
-shared event executor is stopped.
+shutdown requested alone is insufficient. The shared event executor drains accepted
+store-close notifications during shutdown. If a concurrent graph close submits this
+notification after event shutdown has begun, the provider skips the rejected notification
+and completes its close. Other asynchronous EventHub calls still report rejection.
 
 Once these logical checks pass, graph close releases shared cache listeners, invokes
 `provider.close()` and destroys graph locks even if an earlier cleanup step reported an error. The error
