@@ -30,6 +30,12 @@ component files. CI checks positive-test and startup logs for Java module-access
 errors and unsupported JVM options, including errors printed without failing the
 operation.
 
+### HBase backend initialization
+
+When HBase initialization cannot commit the backend version, it reports the commit failure.
+If clearing the pending client batch also fails, the original error retains that failure as
+a suppressed exception.
+
 ### Gremlin and HStore transport reconnection
 
 The Gremlin security manager permits reads of the gRPC shaded Netty boolean property
