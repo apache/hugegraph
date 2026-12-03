@@ -298,6 +298,7 @@
                             <!-- Maven -->
                             <exclude>.repository/**</exclude>
                             <exclude>**/.flattened-pom.xml</exclude>
+                            <!-- Legacy packaging script left by older failed builds. -->
                             <exclude>**/install-dist/dist.sh</exclude>
                             <!-- Test generated data -->
                             <exclude>**/rocksdb-*/**</exclude>

@@ -139,14 +139,14 @@ class ReleasePackagingTest(unittest.TestCase):
             self.assertEqual(list(archive.parent.iterdir()), [archive])
             self.assertFalse(list((module / "target").glob("package-dist-*.sh")))
 
-    def test_missing_binary_preserves_previous_stage(self):
+    def test_invalid_release_inputs_preserve_previous_stage(self):
         with tempfile.TemporaryDirectory(prefix="hugegraph release ") as directory:
             root = Path(directory)
             scripts = root / "install-dist/scripts"
             scripts.mkdir(parents=True)
             release = scripts / "apache-release.sh"
             shutil.copyfile(ROOT / "install-dist/scripts/apache-release.sh", release)
-            sentinel = scripts / "dist/previous-stage"
+            sentinel = scripts / "dist/apache-hugegraph" / f"{NAME}-src.tar.gz.asc"
             write(sentinel, "previous release fixture")
             shims = root / "shims"
             marker = root / "unexpected-command"
@@ -154,12 +154,27 @@ class ReleasePackagingTest(unittest.TestCase):
                 shim(shims, name, 'printf "unexpected call\n" > "$UNEXPECTED_COMMAND"; exit 99')
             env = dict(os.environ, PATH=f"{shims}{os.pathsep}{os.environ['PATH']}",
                        UNEXPECTED_COMMAND=str(marker), GPG_OPT="")
-            result = subprocess.run(["bash", str(release), VERSION], cwd=root, env=env,
-                                    text=True, capture_output=True)
+            command = ["bash", str(release), VERSION]
+            result = subprocess.run(command, cwd=root, env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn(f"Required HugeGraph binary archive is missing or unreadable: "
                           f"../../target/{NAME}.tar.gz", result.stderr)
             self.assertEqual(sentinel.read_text(), "previous release fixture")
+            self.assertFalse(marker.exists())
+
+            binary = root / "target" / f"{NAME}.tar.gz"
+            write(binary, "existing binary fixture")
+            shim(shims, "git",
+                 f'''if [[ "$*" == "rev-parse --verify --quiet release-{VERSION}^{{commit}}" ]]; then
+    exit 1
+fi
+printf "unexpected call\n" > "$UNEXPECTED_COMMAND"
+exit 99''')
+            result = subprocess.run(command, cwd=root, env=env, text=True, capture_output=True)
+            self.assertEqual(sentinel.read_text(), "previous release fixture")
+            self.assertEqual(binary.read_text(), "existing binary fixture")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn(f"Unable to resolve local release branch 'release-{VERSION}'", result.stderr)
             self.assertFalse(marker.exists())
 
 

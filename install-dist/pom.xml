@@ -110,7 +110,7 @@
                         <fileset>
                             <directory>${project.basedir}/../${final.name}</directory>
                         </fileset>
-                        <!-- Clean up dist.sh if it exists -->
+                        <!-- Remove the legacy script left by older failed builds. -->
                         <fileset>
                             <directory>${project.basedir}</directory>
                             <includes>

@@ -44,6 +44,10 @@ if [[ ! -f "${BINARY_ARCHIVE}" || ! -r "${BINARY_ARCHIVE}" ]]; then
   printf 'Build the matching binary distribution before running this release script.\n' >&2
   exit 1
 fi
+if ! RELEASE_COMMIT=$(git rev-parse --verify --quiet "${GIT_BRANCH}^{commit}"); then
+  printf "Unable to resolve local release branch '%s'.\n" "${GIT_BRANCH}" >&2
+  exit 1
+fi
 
 # clean old dir then build a new one
 rm -rf dist && mkdir -p dist/apache-${REPO}
@@ -52,7 +56,7 @@ rm -rf dist && mkdir -p dist/apache-${REPO}
 cd ../../ && echo "Package source in: $(pwd)"
 git archive --format=tar.gz \
   --output="install-dist/scripts/dist/apache-${REPO}/apache-${REPO}-${RELEASE_VERSION}-src.tar.gz" \
-  --prefix=apache-${REPO}-"${RELEASE_VERSION}"-src/ "${GIT_BRANCH}" || exit
+  --prefix=apache-${REPO}-"${RELEASE_VERSION}"-src/ "${RELEASE_COMMIT}" || exit
 cd - || exit
 
 # step2: copy the matching convenience binary for this release workflow

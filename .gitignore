@@ -68,6 +68,7 @@ tree.txt
 *.versionsBackup
 .flattened-pom.xml
 **/dependency-reduced-pom.xml
+# Legacy packaging script left by older failed builds.
 install-dist/dist.sh
 
 
