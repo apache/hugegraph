@@ -536,6 +536,8 @@ bash test-compose.sh render
 ```
 
 The HA render is mandatory even when local resources are insufficient to start its ten containers.
+The render mode also checks loopback binding for the tracing example and verifies that a failed
+config generation preserves Hubble's local property files. Fault cases use temporary placeholders.
 
 Run auth-on smoke checks for standalone and minimal HStore:
 

@@ -314,11 +314,19 @@ assert_dev_override() {
 }
 
 cleanup() {
+    local restore_status=0
     if [[ -n "${ACTIVE_PROJECT}" ]]; then
         compose_active down -v --remove-orphans >/dev/null 2>&1 || true
     fi
-    restore_hubble_configs
+    restore_hubble_configs || restore_status=$?
     [[ -z "${RENDER_DIR}" ]] || rm -rf "${RENDER_DIR}"
+    return "${restore_status}"
+}
+
+install_cleanup_traps() {
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 }
 
 # The HStore topologies mount conf/hubble/<name>.local.properties, which is
@@ -327,28 +335,104 @@ cleanup() {
 # Compose refuse to start. A developer's own local files are put back
 # afterwards.
 HUBBLE_BACKUP_DIR=""
+check_hubble_config_path() {
+    local file="$1"
+    if [[ -L "${file}" || ( -e "${file}" && ! -f "${file}" ) ]]; then
+        echo "Expected a regular local config file or an absent path: ${file}" >&2
+        return 1
+    fi
+}
+
 prepare_hubble_configs() {
-    local name
-    HUBBLE_BACKUP_DIR="$(mktemp -d)"
+    # The all mode reuses the configs prepared by render for smoke.
+    [[ -z "${HUBBLE_BACKUP_DIR}" ]] || return 0
+    local name file
+    HUBBLE_BACKUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hugegraph-compose-hubble.XXXXXX")"
     for name in hstore hstore-ha; do
-        local f="${DOCKER_DIR}/conf/hubble/${name}.local.properties"
-        [[ ! -f "${f}" ]] || cp -p "${f}" "${HUBBLE_BACKUP_DIR}/${name}.local.properties"
+        file="${DOCKER_DIR}/conf/hubble/${name}.local.properties"
+        check_hubble_config_path "${file}"
+        [[ ! -f "${file}" ]] || cp -p "${file}" "${HUBBLE_BACKUP_DIR}/${name}.local.properties"
+        # Record the original state before the helper can replace the file.
+        : > "${HUBBLE_BACKUP_DIR}/${name}.prepared"
         "${DOCKER_DIR}/set-hubble-pd-password.sh" "${name}" "${PD_SECRET}" >/dev/null
     done
 }
+
 restore_hubble_configs() {
     [[ -n "${HUBBLE_BACKUP_DIR}" ]] || return 0
-    local name
+    local name file backup status=0
     for name in hstore hstore-ha; do
-        local f="${DOCKER_DIR}/conf/hubble/${name}.local.properties"
-        if [[ -f "${HUBBLE_BACKUP_DIR}/${name}.local.properties" ]]; then
-            cp -p "${HUBBLE_BACKUP_DIR}/${name}.local.properties" "${f}"
+        [[ -f "${HUBBLE_BACKUP_DIR}/${name}.prepared" ]] || continue
+        file="${DOCKER_DIR}/conf/hubble/${name}.local.properties"
+        backup="${HUBBLE_BACKUP_DIR}/${name}.local.properties"
+        if ! check_hubble_config_path "${file}"; then
+            status=1
+        elif [[ -f "${backup}" ]]; then
+            cp -p "${backup}" "${file}" || status=1
         else
-            rm -f "${f}"
+            rm -f "${file}" || status=1
         fi
     done
+    if (( status != 0 )); then
+        echo "Could not restore local Hubble configs. Backups remain at ${HUBBLE_BACKUP_DIR}" >&2
+        return "${status}"
+    fi
     rm -rf "${HUBBLE_BACKUP_DIR}"
     HUBBLE_BACKUP_DIR=""
+}
+
+assert_hubble_configs_restored_on_failure() {
+    local fixture="${RENDER_DIR}/hubble-prepare-failure" first second status
+    mkdir -p "${fixture}/conf/hubble"
+    cp "${DOCKER_DIR}/test-compose.sh" "${fixture}"
+    cat > "${fixture}/set-hubble-pd-password.sh" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+printf 'replacement fixture\n' > "$(dirname "$0")/conf/hubble/$1.local.properties"
+exit 42
+EOF
+    chmod +x "${fixture}/set-hubble-pd-password.sh"
+    first="${fixture}/conf/hubble/hstore.local.properties"
+    second="${fixture}/conf/hubble/hstore-ha.local.properties"
+    printf 'first original fixture\n' > "${fixture}/original-first"
+    printf 'second original fixture\n' > "${fixture}/original-second"
+    cp "${fixture}/original-first" "${first}"
+    cp "${fixture}/original-second" "${second}"
+
+    status=0
+    bash "${fixture}/test-compose.sh" render > "${fixture}/existing.log" 2>&1 || status=$?
+    [[ "${status}" == "42" ]]
+    cmp -s "${first}" "${fixture}/original-first"
+    cmp -s "${second}" "${fixture}/original-second"
+
+    rm "${first}"
+    status=0
+    bash "${fixture}/test-compose.sh" render > "${fixture}/absent.log" 2>&1 || status=$?
+    [[ "${status}" == "42" ]]
+    [[ ! -e "${first}" ]]
+    cmp -s "${second}" "${fixture}/original-second"
+}
+
+assert_trace_ports() {
+    local trace="${DOCKER_DIR}/../hugegraph-server/hugegraph-dist/docker/example/docker-compose-trace.yaml"
+    local rendered="${RENDER_DIR}/trace.json" host_ip expected
+    for host_ip in unset '' '::1' '192.0.2.10'; do
+        local -a trace_env=(-u HG_TRACE_HOST_IP)
+        if [[ "${host_ip}" != unset ]]; then
+            trace_env=(HG_TRACE_HOST_IP="${host_ip}")
+        fi
+        expected="${host_ip:-127.0.0.1}"
+        [[ "${host_ip}" != unset ]] || expected="127.0.0.1"
+        env "${trace_env[@]}" docker compose --env-file /dev/null -f "${trace}" \
+            config --format json > "${rendered}"
+        jq -e --arg host "${expected}" '
+            (.services.tempo.ports | map(.target) | sort) == [3200, 4317, 4318, 9095] and
+            (.services.prometheus.ports | map(.target)) == [9090] and
+            (.services.grafana.ports | map(.target)) == [3000] and
+            all(.services[].ports[];
+                .host_ip == $host and .published == (.target | tostring) and .protocol == "tcp")
+        ' "${rendered}" >/dev/null
+    done
 }
 
 # set-hubble-pd-password.sh must survive the characters a sed replacement
@@ -386,9 +470,11 @@ hubble_password_helper_check() {
 }
 
 run_render() {
-    RENDER_DIR="$(mktemp -d)"
-    trap cleanup EXIT INT TERM
+    RENDER_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hugegraph-compose-render.XXXXXX")"
+    install_cleanup_traps
     prepare_hubble_configs
+    assert_hubble_configs_restored_on_failure
+    assert_trace_ports
     render "${RENDER_DIR}/standalone.json" \
            -f "${DOCKER_DIR}/docker-compose.yml"
     render "${RENDER_DIR}/hstore.json" \
@@ -553,7 +639,7 @@ smoke() {
 }
 
 run_smoke() {
-    trap cleanup EXIT INT TERM
+    install_cleanup_traps
     prepare_hubble_configs
     smoke standalone false true "${DOCKER_DIR}/docker-compose.yml"
     smoke hstore true true "${DOCKER_DIR}/docker-compose-hstore.yml"
@@ -561,7 +647,7 @@ run_smoke() {
 
 run_smoke_auth_off() {
     PASSWORD=""
-    trap cleanup EXIT INT TERM
+    install_cleanup_traps
     prepare_hubble_configs
     smoke standalone-anon false false "${DOCKER_DIR}/docker-compose.yml"
     smoke hstore-anon true false "${DOCKER_DIR}/docker-compose-hstore.yml"
