@@ -19,9 +19,9 @@ package org.apache.hugegraph.unit.perf.testclass;
 
 import org.apache.hugegraph.perf.PerfUtil.Watched;
 
-public class TestPerfClass {
+public class LightProfileOverheadFixture {
 
-    private Foo foo = new Foo();
+    private final Foo foo = new Foo();
 
     @Watched
     public void test(int times) {

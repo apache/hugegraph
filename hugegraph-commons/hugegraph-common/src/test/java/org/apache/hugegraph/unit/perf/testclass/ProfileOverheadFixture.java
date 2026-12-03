@@ -19,32 +19,54 @@ package org.apache.hugegraph.unit.perf.testclass;
 
 import org.apache.hugegraph.perf.PerfUtil.Watched;
 
-public class TestLightClass {
+public class ProfileOverheadFixture {
+
+    private Foo foo = new Foo();
 
     @Watched
-    public void test() {
-        new Foo().bar();
+    public void test(int times) {
+        for (int i = 0; i < times; i++) {
+            this.testNew();
+            this.testNewAndCall();
+            this.testCall();
+            this.testCallFooThenSum();
+        }
+    }
+
+    @Watched
+    public void testNew() {
+        new Foo();
+    }
+
+    @Watched
+    public void testNewAndCall() {
+        new Foo().sum(1, 2);
+    }
+
+    @Watched
+    public void testCall() {
+        this.foo.sum(1, 2);
+    }
+
+    @Watched
+    public void testCallFooThenSum() {
+        this.foo.foo();
     }
 
     public static class Foo {
 
-        @Watched(prefix="foo")
+        @Watched
         public void foo() {
-            this.bar();
+            this.sum(1, 2);
         }
 
-        @Watched(prefix="foo")
-        public void bar() {}
-    }
-
-    public static class Bar {
-
-        @Watched(prefix="bar")
-        public void foo() {
-            this.bar();
+        @Watched
+        public int sum(int a, int b) {
+            int sum = a;
+            for (int i = 0; i < 100; i++) {
+                sum += i;
+            }
+            return sum + b;
         }
-
-        @Watched(prefix="bar")
-        public void bar() {}
     }
 }
