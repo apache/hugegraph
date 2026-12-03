@@ -40,11 +40,18 @@ def check_archive(jar):
 
 def check_help(java, jar, args):
     label = ' '.join(args) or 'no arguments'
+    notices = set()
+    for name in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS'):
+        value = os.environ.get(name)
+        if value:
+            notices.add(f'Picked up {name}: {value}\n')
     with tempfile.TemporaryDirectory(prefix='hugegraph-store-cli-') as work_dir:
         result = subprocess.run([java, f'-Djava.io.tmpdir={work_dir}', '-jar', str(jar), *args],
                                 cwd=work_dir, capture_output=True, text=True, timeout=20)
-        if result.returncode or result.stderr:
-            raise ValueError(f'{label} exited with {result.returncode}, stderr: {result.stderr!r}')
+        stderr = ''.join(line for line in result.stderr.splitlines(keepends=True)
+                         if line not in notices)
+        if result.returncode or stderr:
+            raise ValueError(f'{label} exited with {result.returncode}, stderr: {stderr!r}')
         usage = 'Usage: java -jar <jar-file> <pd-address> <command> <parameters> [separator]'
         example = "'<graph>|<table>' '|'"
         if not result.stdout.startswith(usage + '\n') or example not in result.stdout:
@@ -52,7 +59,7 @@ def check_help(java, jar, args):
         side_effects = sorted(path.name for path in Path(work_dir).iterdir())
         if side_effects:
             raise ValueError(f'{label} created files or directories: {", ".join(side_effects)}')
-    print(f'{label}: usage printed with exit 0, empty stderr and no files')
+    print(f'{label}: usage printed with exit 0, no unexpected stderr and no files')
 
 
 def main():
