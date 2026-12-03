@@ -374,6 +374,17 @@ Segment files may be sparse: compare allocated filesystem blocks with apparent
 file sizes when investigating disk consumption, and allow space for RocksDB WAL,
 snapshots, compaction and container images as well.
 
+The `job.uninterruptibleThreadPool` settings in the Store configuration size the
+pool used for jobs such as Raft snapshot saves.
+
+| Property | Default | Effect of `0` |
+| --- | --- | --- |
+| `job.uninterruptibleThreadPool.core` | `0` | Use the number of processors available to the JVM |
+| `job.uninterruptibleThreadPool.max` | `0` | Use four times the number of processors available to the JVM |
+| `job.uninterruptibleThreadPool.queue` | `2147483647` | Hand off tasks directly to workers without a queue |
+
+Set the effective `max` at least as high as the effective `core` size.
+
 File: `hugegraph-store/conf/application-pd.yml` (RocksDB tuning)
 
 ```yaml

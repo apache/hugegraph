@@ -272,7 +272,7 @@ public class AppConfig {
         @Value("${job.uninterruptibleThreadPool.core:0}")
         private int uninterruptibleCore;
 
-        @Value("${job.uninterruptibleThreadPool.max:256}")
+        @Value("${job.uninterruptibleThreadPool.max:0}")
         private int uninterruptibleMax;
 
         @Value("${job.uninterruptibleThreadPool.queue:" + Integer.MAX_VALUE + "}")
@@ -336,9 +336,9 @@ public class AppConfig {
         jobOptions.setMax(jobConfig.getMax() == 0 ? cpus * 4 : jobConfig.getMax());
         jobOptions.setQueueSize(jobConfig.getQueueSize());
         jobOptions.setBatchSize(jobConfig.getBatchSize());
-        int uninterruptibleCore = jobOptions.getUninterruptibleCore();
+        int uninterruptibleCore = jobConfig.getUninterruptibleCore();
         jobOptions.setUninterruptibleCore(uninterruptibleCore == 0 ? cpus : uninterruptibleCore);
-        int uninterruptibleMax = jobOptions.getUninterruptibleMax();
+        int uninterruptibleMax = jobConfig.getUninterruptibleMax();
         jobOptions.setUninterruptibleMax(uninterruptibleMax == 0 ? cpus * 4 : uninterruptibleMax);
         jobOptions.setUninterruptibleQueueSize(jobConfig.getUninterruptibleQueueSize());
         return jobOptions;
