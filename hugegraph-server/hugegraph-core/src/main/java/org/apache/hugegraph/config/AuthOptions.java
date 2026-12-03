@@ -84,7 +84,7 @@ public class AuthOptions extends OptionHolder {
                     "Zero disables audit output. While the user's limiter remains cached, " +
                     "a positive rate below one spaces records at the configured interval " +
                     "(for example, one every two seconds for 0.5). " +
-                    "The default is 1000 records per second.",
+                    "The default rate is 1000.",
                     rangeDouble(0.0, Double.MAX_VALUE),
                     1000.0
             );

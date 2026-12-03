@@ -13,8 +13,8 @@ including the configuration changes below.
 
 ### Audit log rate
 
-`auth.audit_log_rate` limits authentication-proxy audit records per user. The default is
-1000 records per second. At `0`, the proxy emits no audit records. Authentication and
+`auth.audit_log_rate` limits authentication-proxy audit records per user. The default rate
+is `1000.0`. At `0`, the proxy emits no audit records. Authentication and
 authorization continue to run.
 
 For a positive rate below `1`, the first record can be logged immediately. At `0.5`,
@@ -22,9 +22,10 @@ subsequent records are at least two seconds apart while the user's limiter remai
 the cache. The limiter state is held in memory and resets when the cache entry is
 removed or the Server restarts.
 
-Values of `1` or above use the existing fixed window of one second. The limit uses the
-integer part of the configured rate, capped at `Integer.MAX_VALUE` records per second.
-For example, `1.9` is treated as one record per second.
+For values of `1` or above, the record limit is the integer part of the rate, capped at
+`Integer.MAX_VALUE`. For example, `1.9` sets a limit of one record. The existing timer
+runs once per second and clears the count only when it has reached the limit.
+A partial count carries forward.
 
 ### Required JVM module options
 
