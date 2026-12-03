@@ -59,6 +59,14 @@ public class CountApiTest extends BaseApiTest {
     }
 
     @Test
+    public void testCountExplicitDedupSizes() {
+        // Marko and Peter both created Ripple. The middle step can revisit Marko.
+        this.assertCount(1, "");
+        this.assertCount(2, ", \"dedup_size\": 0");
+        this.assertCount(1, ", \"dedup_size\": -1");
+    }
+
+    @Test
     public void testCountRejectsMissingOrEmptySteps() {
         String source = listAllVertexName2Ids().get("marko");
         for (String steps : new String[]{"", ", \"steps\": null",
@@ -78,5 +86,28 @@ public class CountApiTest extends BaseApiTest {
         String error = assertResponseStatus(400, client().post(path, request));
         Assert.assertEquals("The dedup size of request must >= 0 or == -1, but got: '-2'",
                             assertJsonContains(error, "message"));
+    }
+
+    @Test
+    public void testCountRejectsNullDedupSize() {
+        Response response = client().post(path, this.countRequest(", \"dedup_size\": null"));
+        String error = assertResponseStatus(400, response);
+        Assert.assertEquals("The dedup size of request can't be null",
+                            assertJsonContains(error, "message"));
+    }
+
+    private void assertCount(int expected, String dedupSizeField) {
+        Response response = client().post(path, this.countRequest(dedupSizeField));
+        String content = assertResponseStatus(200, response);
+        Integer count = assertJsonContains(content, "count");
+        Assert.assertEquals(expected, count);
+    }
+
+    private String countRequest(String dedupSizeField) {
+        String source = listAllVertexName2Ids().get("marko");
+        String out = "{\"direction\": \"OUT\", \"labels\": [\"created\"]}";
+        String in = "{\"direction\": \"IN\", \"labels\": [\"created\"]}";
+        return String.format("{\"source\": \"%s\", \"steps\": [%s, %s, %s]%s}",
+                             source, out, in, out, dedupSizeField);
     }
 }

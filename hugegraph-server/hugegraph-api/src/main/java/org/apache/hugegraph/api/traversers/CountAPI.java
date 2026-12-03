@@ -76,16 +76,19 @@ public class CountAPI extends API {
         Id sourceId = HugeVertex.getIdValue(request.source);
         E.checkArgument(request.steps != null && !request.steps.isEmpty(),
                         "The steps of request can't be null or empty");
-        E.checkArgument(request.dedupSize == NO_LIMIT || request.dedupSize >= 0L,
+        E.checkArgumentNotNull(request.dedupSize,
+                               "The dedup size of request can't be null");
+        long dedupSize = request.dedupSize;
+        E.checkArgument(dedupSize == NO_LIMIT || dedupSize >= 0L,
                         "The dedup size of request " +
                         "must >= 0 or == -1, but got: '%s'",
-                        request.dedupSize);
+                        dedupSize);
 
         HugeGraph g = graph(manager, graphSpace, graph);
         List<EdgeStep> steps = steps(g, request);
         CountTraverser traverser = new CountTraverser(g);
         long count = traverser.count(sourceId, steps, request.containsTraversed,
-                                     request.dedupSize);
+                                     dedupSize);
 
         return manager.serializer().writeMap(ImmutableMap.of("count", count));
     }
@@ -112,7 +115,7 @@ public class CountAPI extends API {
         public boolean containsTraversed = false;
         @JsonProperty("dedup_size")
         @Schema(description = "The deduplication size limit, or -1 for no limit")
-        public long dedupSize = 1000000L;
+        public Long dedupSize = 1000000L;
 
         @Override
         public String toString() {
