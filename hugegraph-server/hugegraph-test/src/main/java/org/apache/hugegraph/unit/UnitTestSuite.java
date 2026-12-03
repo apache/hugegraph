@@ -118,6 +118,7 @@ import org.apache.hugegraph.unit.core.ServerInfoManagerTest;
 import org.apache.hugegraph.unit.core.StandardHugeGraphClearBackendTest;
 import org.apache.hugegraph.unit.core.SystemSchemaStoreTest;
 import org.apache.hugegraph.unit.core.TaskSchedulerServerInfoTest;
+import org.apache.hugegraph.unit.core.TraversalSourcePredicateTest;
 import org.apache.hugegraph.unit.core.TraversalUtilTest;
 import org.apache.hugegraph.unit.id.EdgeIdTest;
 import org.apache.hugegraph.unit.id.IdTest;
@@ -259,6 +260,7 @@ import org.junit.runners.Suite;
         HstoreSessionsTest.class,
         HstoreTableRoutingTest.class,
         BackendStoreInfoTest.class,
+        TraversalSourcePredicateTest.class,
         TraversalUtilTest.class,
         TraversalUtilOptimizeTest.class,
         IdHolderTest.class,

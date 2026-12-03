@@ -50,6 +50,14 @@ a terminal status, then inspect `task_result`. A running task has not completed
 its count. The job binds `graph` and `g` for the graph selected in its path.
 Use the same authentication as for the other Server APIs.
 
+## Filter traversal sources by property
+
+For traversal requests that accept `sources.properties`, such as
+`POST /graphspaces/DEFAULT/graphs/hugegraph/traversers/customizedpaths`, use
+`"sources": {"label": "person", "properties": {"age": "P.outside(18, 21)"}}`
+to select people whose age is below 18 or above 21. Both bounds are excluded.
+This example assumes a range index on the `age` property of `person` vertices.
+
 ## Create another graph
 
 In PD mode, list graph spaces with `GET /graphspaces`. This listing is not
