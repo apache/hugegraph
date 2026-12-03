@@ -20,6 +20,24 @@ upgraded runtime, client configuration and compatibility checks.
 
 To build without executing tests: `mvn clean package -Dmaven.test.skip=true`
 
+## Swagger UI in the Server distribution
+
+Server distribution assembly requires the pinned Swagger UI assets. For offline
+assembly, place the [v4.15.5 source archive](https://github.com/swagger-api/swagger-ui/archive/refs/tags/v4.15.5.tar.gz)
+at `hugegraph-server/hugegraph-dist/v4.15.5.tar.gz`. Replace a damaged or incomplete
+archive before retrying. Packaging fails if the build cannot prepare or install
+these assets. Installation copies the new assets in full before replacing an
+existing Swagger UI. If replacement and restoration both fail, the error
+reports where the previous assets are retained.
+
+For a JAR-only build, pass `-Dskip-assembly-hugegraph -Dskip-tar-package` to skip
+Server distribution assembly and the Swagger UI steps. To check download and installation
+without network access, run the local fixtures from the repository root.
+
+```bash
+bash hugegraph-server/hugegraph-dist/src/assembly/travis/test-download-swagger-ui.sh
+```
+
 ## Optional word analyzer
 
 The standard distribution does not include `org.apdplat:word:1.3`. It is a
