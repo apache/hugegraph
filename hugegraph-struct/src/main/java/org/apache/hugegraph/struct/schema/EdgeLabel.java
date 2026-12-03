@@ -23,6 +23,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -340,7 +341,7 @@ public class EdgeLabel extends SchemaLabel {
                     break;
                 case P.STATUS:
                     edgeLabel.status(
-                        SchemaStatus.valueOf(((String) entry.getValue()).toUpperCase()));
+                        SchemaStatus.valueOf(((String) entry.getValue()).toUpperCase(Locale.ROOT)));
                     break;
                 case P.USERDATA:
                     edgeLabel.userdata(new Userdata((Map<String, Object>) entry.getValue()));
@@ -386,12 +387,12 @@ public class EdgeLabel extends SchemaLabel {
                 case P.EDGELABEL_TYPE:
                     EdgeLabelType edgeLabelType =
                             EdgeLabelType.valueOf(
-                                    ((String) entry.getValue()).toUpperCase());
+                                    ((String) entry.getValue()).toUpperCase(Locale.ROOT));
                     edgeLabel.edgeLabelType(edgeLabelType);
                     break;
                 case P.FREQUENCY:
                     Frequency frequency =
-                            Frequency.valueOf(((String) entry.getValue()).toUpperCase());
+                            Frequency.valueOf(((String) entry.getValue()).toUpperCase(Locale.ROOT));
                     edgeLabel.frequency(frequency);
                     break;
                 case P.SORT_KEYS:
