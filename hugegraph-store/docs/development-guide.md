@@ -148,10 +148,11 @@ hg-store-grpc/
 │   ├── store_stream_meta.proto
 │   ├── healthy.proto
 │   └── store_common.proto
-└── target/generated-sources/  # Generated Java code (git-ignored)
+├── src/main/java/           # Generated messages and gRPC stubs (git-ignored)
+└── src/main/dev/            # Checked-in Java sources
 ```
 
-**Generated Code**: Excluded from source control and Apache RAT checks
+Maven compiles both Java directories. Update the protocol definitions in `src/main/proto/` and keep generated files out of commits.
 
 #### hg-store-core
 
@@ -247,13 +248,16 @@ mvn clean package -DskipTests
 # Output: hugegraph-store/apache-hugegraph-store-<version>.tar.gz
 ```
 
-**Regenerate gRPC stubs** (after modifying `.proto` files):
-```bash
-cd hugegraph-store/hg-store-grpc
-mvn clean compile
+**Regenerate gRPC stubs** after changing a `.proto` file. Run this from the repository root.
 
-# Generated files: target/generated-sources/protobuf/
+```bash
+mvn -pl hugegraph-store/hg-store-grpc -am clean compile
 ```
+
+The [module POM](../hg-store-grpc/pom.xml) writes generated messages and stubs to
+`hugegraph-store/hg-store-grpc/src/main/java/`. Maven removes that directory during
+`clean` and again during `initialize` before generating sources. The build also
+compiles the checked-in `src/main/dev/` directory.
 
 ### Testing
 
@@ -452,15 +456,8 @@ message MyResponse {
 
 #### Step 2: Generate Java Stubs
 
-```bash
-cd hg-store-grpc
-mvn clean compile
-
-# Generated classes:
-# - MyServiceGrpc.java (service stub)
-# - MyRequest.java
-# - MyResponse.java
-```
+Use the [regeneration command](#build-commands) from the repository root. Find the
+service stub and message classes under `hugegraph-store/hg-store-grpc/src/main/java/`.
 
 #### Step 3: Implement Service
 

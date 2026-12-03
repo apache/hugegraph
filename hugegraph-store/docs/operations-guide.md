@@ -263,18 +263,15 @@ curl http://192.168.1.10:8620/pd/v1/partitions | jq '.[] | select(.leader == nul
 - Uneven disk usage across Store nodes
 - Some nodes overloaded, others idle
 
-**Diagnosis**:
-```bash
-# Check partition distribution
-curl  http://localhost:8620/v1/partitionsAndStats 
+**Diagnosis**
 
-# Example output (imbalanced):
-# {
-#   {
-#   "partitions": {}, 
-#   "partitionStats: {}"
-#   }
-# }
+Use the PD leader's REST address for `PD_REST`. Check that `/v1/ready` reports `isLeader: true`,
+then compare partition replicas and leaders across Stores.
+
+```bash
+PD_REST=http://192.168.1.10:8620
+curl --fail-with-body "${PD_REST}/v1/ready"
+curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitionsAndStats"
 ```
 
 **Root Causes**:
@@ -282,24 +279,28 @@ curl  http://localhost:8620/v1/partitionsAndStats
 2. **PD Patrol Disabled**: Auto-rebalancing not running
 3. **Rebalancing Too Slow**: `patrol-interval` too high
 
-**Solutions**:
-1. **Trigger Manual Rebalance** (via PD API):
-   ```bash
-   curl http://192.168.1.10:8620/v1/balanceLeaders
-   ```
+**Request a rebalance**
 
-2. **Reduce Patrol Interval** (in PD `application.yml`):
-   ```yaml
-   pd:
-     patrol-interval: 600  # Rebalance every 10 minutes (instead of 30)
-   ```
+Wait for current maintenance and replica moves to finish. Choose the request that matches the
+imbalance. Both routes use HTTP GET and can change cluster state.
 
-3. **Check PD Logs**:
-   ```bash
-   tail -f logs/hugegraph-pd.log | grep "balance"
-   ```
+- To redistribute partition replicas, request a shard balance.
 
-4. **Wait**: Rebalancing is gradual (may take hours for large datasets)
+  ```bash
+  curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/task/balancePartitions"
+  ```
+
+- To redistribute leadership across existing replicas, request a leader balance.
+
+  ```bash
+  curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/task/balanceLeaders"
+  ```
+
+An empty response can mean PD skipped the task. For leader balance, an empty map can also come
+from a follower or a cluster that needs no transfers. A leader-balance response with
+`status: 1001` means another maintenance task is active. Check the PD leader and current tasks
+before retrying. A returned move or transfer plan describes work PD requested. Poll
+`/v1/partitions` and `/v1/stores` to verify the resulting placement, leadership and Store health.
 
 ---
 
@@ -608,8 +609,10 @@ du -sh storage/
 
 **Partition Count**:
 ```bash
+# Point PD_REST at the PD leader.
+PD_REST=http://192.168.1.10:8620
 # Current partition count
-curl http://192.168.1.10:8620/v1/partitionsAndStatus
+curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitionsAndStats"
 
 # Recommendation: 3-5x Store node count
 # Example: 6 Store nodes → 18-30 partitions
@@ -641,18 +644,13 @@ curl http://192.168.1.10:8620/v1/partitionsAndStatus
    # New Store should appear
    ```
 
-3. **Trigger Rebalancing** (optional):
-   ```bash
-   curl -u hg:"${PD_SECRET}" -X POST http://192.168.1.10:8620/v1/balanceLeaders
-   ```
+3. **Rebalance if needed.** On the PD leader, use the
+   [partition imbalance procedure](#issue-2-partition-imbalance) to request replica moves.
+   If only leadership is uneven, request a leader balance after any replica moves finish.
 
-4. **Monitor Rebalancing**:
-   ```bash
-   # Watch partition distribution
-   watch -n 10 'curl -u hg:"${PD_SECRET}" http://192.168.1.10:8620/v1/partitionsAndStatus'
-   ```
-
-5. **Verify**: Wait for even distribution (may take hours)
+4. **Verify placement.** Query `/v1/partitions` and `/v1/stores` on the PD leader. Check that
+   every shard group has the expected voting members and a leader, and that Store heartbeats
+   are fresh.
 
 Replica migration can leave learners in a Raft group while they receive a snapshot or catch up.
 If the same membership change is retried after a catch-up timeout, Store resumes those learners
