@@ -17,11 +17,11 @@
 
 package org.apache.hugegraph.benchmark.map;
 
+import java.util.SplittableRandom;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.hugegraph.benchmark.BenchmarkConstants;
-import org.apache.hugegraph.benchmark.SimpleRandom;
 import org.apache.hugegraph.util.collection.IntMap;
 import org.apache.hugegraph.util.collection.IntMapByDynamicHash;
 import org.openjdk.jmh.annotations.Benchmark;
@@ -37,6 +37,7 @@ import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.annotations.Warmup;
+import org.openjdk.jmh.infra.ThreadParams;
 import org.openjdk.jmh.results.format.ResultFormatType;
 import org.openjdk.jmh.runner.Runner;
 import org.openjdk.jmh.runner.RunnerException;
@@ -72,7 +73,8 @@ public class MapRandomGetPutThroughputTest {
     public void prepareMap() {
         this.concurrentHashMapWithoutCap = new ConcurrentHashMap<>();
         this.concurrentHashMapWithCap = new ConcurrentHashMap<>(MAP_CAPACITY);
-        this.intMapBySegmentsWithCap = new IntMap.IntMapBySegments(MAP_CAPACITY);
+        this.intMapBySegmentsWithCap = new IntMap.IntMapBySegments(
+                MAP_CAPACITY, Math.min(MAP_CAPACITY, THREAD_COUNT));
         this.intMapByDynamicHashWithoutCap = new IntMapByDynamicHash();
         this.intMapByDynamicHashWithCap = new IntMapByDynamicHash(MAP_CAPACITY);
     }
@@ -83,61 +85,69 @@ public class MapRandomGetPutThroughputTest {
     @State(Scope.Thread)
     public static class ThreadState {
 
-        private final SimpleRandom random = new SimpleRandom();
+        private SplittableRandom random;
 
-        int next() {
-            return random.next();
+        @Setup(Level.Trial)
+        public void setup(ThreadParams params) {
+            // Every variant sees the same operation sequence for a given worker.
+            this.random = new SplittableRandom(params.getThreadIndex());
+        }
+
+        int nextKey(int capacity) {
+            return this.random.nextInt(capacity);
+        }
+
+        boolean nextIsWrite() {
+            return this.random.nextInt(10) == 0;
         }
     }
 
     @Benchmark
     @Threads(THREAD_COUNT)
-    public void randomGetPutOfConcurrentHashMapWithNoneInitCap(ThreadState state) {
-        int key = state.next();
-        if (!this.concurrentHashMapWithoutCap.containsKey(key)) {
-            this.concurrentHashMapWithoutCap.put(key, state.next());
-        }
-        this.concurrentHashMapWithoutCap.get(key);
+    public Integer randomGetPutOfConcurrentHashMapWithNoneInitCap(ThreadState state) {
+        return this.randomGetPut(this.concurrentHashMapWithoutCap, state);
     }
 
     @Benchmark
     @Threads(THREAD_COUNT)
-    public void randomGetPutOfConcurrentHashMapWithInitCap(ThreadState state) {
-        int key = state.next() & (MAP_CAPACITY - 1);
-        if (!this.concurrentHashMapWithCap.containsKey(key)) {
-            this.concurrentHashMapWithCap.put(key, state.next());
-        }
-        this.concurrentHashMapWithCap.get(key);
+    public Integer randomGetPutOfConcurrentHashMapWithInitCap(ThreadState state) {
+        return this.randomGetPut(this.concurrentHashMapWithCap, state);
     }
 
     @Benchmark
     @Threads(THREAD_COUNT)
-    public void randomGetPutOfIntMapBySegmentsWithInitCap(ThreadState state) {
-        int key = state.next() & (MAP_CAPACITY - 1);
-        if (!this.intMapBySegmentsWithCap.containsKey(key)) {
-            this.intMapBySegmentsWithCap.put(key, state.next());
-        }
-        this.intMapBySegmentsWithCap.get(key);
+    public int randomGetPutOfIntMapBySegmentsWithInitCap(ThreadState state) {
+        return this.randomGetPut(this.intMapBySegmentsWithCap, state);
     }
 
     @Benchmark
     @Threads(THREAD_COUNT)
-    public void randomGetPutOfIntMapByDynamicHashWithNoneCap(ThreadState state) {
-        int key = state.next();
-        if (!this.intMapByDynamicHashWithoutCap.containsKey(key)) {
-            this.intMapByDynamicHashWithoutCap.put(key, state.next());
-        }
-        this.intMapByDynamicHashWithoutCap.get(key);
+    public int randomGetPutOfIntMapByDynamicHashWithNoneCap(ThreadState state) {
+        return this.randomGetPut(this.intMapByDynamicHashWithoutCap, state);
     }
 
     @Benchmark
     @Threads(THREAD_COUNT)
-    public void randomGetPutOfIntMapByDynamicHashWithInitCap(ThreadState state) {
-        int key = state.next() & (MAP_CAPACITY - 1);
-        if (!this.intMapByDynamicHashWithCap.containsKey(key)) {
-            this.intMapByDynamicHashWithCap.put(key, state.next());
+    public int randomGetPutOfIntMapByDynamicHashWithInitCap(ThreadState state) {
+        return this.randomGetPut(this.intMapByDynamicHashWithCap, state);
+    }
+
+    private Integer randomGetPut(ConcurrentHashMap<Integer, Integer> map, ThreadState state) {
+        int key = state.nextKey(MAP_CAPACITY);
+        if (state.nextIsWrite()) {
+            map.put(key, key);
+            return key;
         }
-        this.intMapByDynamicHashWithCap.get(key);
+        return map.get(key);
+    }
+
+    private int randomGetPut(IntMap map, ThreadState state) {
+        int key = state.nextKey(MAP_CAPACITY);
+        if (state.nextIsWrite()) {
+            map.put(key, key);
+            return key;
+        }
+        return map.get(key);
     }
 
     public static void main(String[] args) throws RunnerException {

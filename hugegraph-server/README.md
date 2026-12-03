@@ -62,6 +62,37 @@ HUGEGRAPH_VERSION=1.7.0 docker compose -f docker-compose-3pd-3store-3server.yml 
 
 See [docker/README.md](../docker/README.md) for the full setup guide.
 
+## Map Microbenchmarks
+
+Build the local JMH artifact with Java 17 from the repository root. The build skips running tests
+and still compiles the benchmark sources.
+
+```bash
+mvn -pl hugegraph-server/hugegraph-test -am -P microbenchmarks,memory \
+  -DskipTests -Dskip-assembly-hugegraph -Dskip-tar-package package
+java -jar hugegraph-server/hugegraph-test/target/microbenchmarks.jar -l
+```
+
+Run a short smoke with a bounded heap:
+
+```bash
+java -jar hugegraph-server/hugegraph-test/target/microbenchmarks.jar \
+  MapRandomGetPutThroughputTest -p MAP_CAPACITY=1000 -wi 0 -i 1 -r 200ms -f 1 -t 2 \
+  -jvmArgs '-Xms128m -Xmx256m' -foe true
+```
+
+Every map variant draws keys from `0` through `MAP_CAPACITY - 1` and uses the same seeded
+workload per worker, with 90% reads and 10% writes on average. Use the same capacity and thread
+count when comparing the preallocated and default-capacity variants. The short run checks
+execution and artifact contents.
+
+To verify the workload without running JMH, run the focused unit test:
+
+```bash
+mvn -pl hugegraph-server/hugegraph-test -am -P 'memory,!core-test' \
+  -Dtest=MapRandomGetPutWorkloadTest test
+```
+
 ## RISC-V Development and Testing
 
 The [RISC-V Server CI](../.github/workflows/riscv64-ci.yml) validates a RocksDB-only Server build and runtime smoke test on 64-bit Linux RISC-V through QEMU. It is a correctness check,
