@@ -80,6 +80,7 @@ jobs:
           "$TRAVIS_DIR/test-start-server.sh"
           "$TRAVIS_DIR/test-riscv64-java-runtime.sh"
           bash "$TRAVIS_DIR/test-tinkerpop-reports.sh"
+          bash "$TRAVIS_DIR/test-download-swagger-ui.sh"
 
       - name: Validate Docker integration
         if: ${{ env.BACKEND == 'rocksdb' }}

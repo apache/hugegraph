@@ -373,7 +373,8 @@ class PolicyTest(unittest.TestCase):
                  ("test-riscv64-java-runtime.sh", {"server", "riscv64"}),
                  ("test-store-docker-entrypoint.sh", {"store"}),
                  ("test-start-hugegraph-store.sh", {"store"}),
-                 ("test-start-server.sh", {"server"})]
+                 ("test-start-server.sh", {"server"}),
+                 ("test-download-swagger-ui.sh", {"server"})]
         for name, suites in cases:
             script = policy.TRAVIS + name
             with self.subTest(script=script):

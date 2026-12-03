@@ -111,6 +111,7 @@ CONTRACT_SUITES = {
     TRAVIS + "test-store-docker-entrypoint.sh": {"store"},
     TRAVIS + "test-start-hugegraph-store.sh": {"store"},
     TRAVIS + "test-start-server.sh": {"server"},
+    TRAVIS + "test-download-swagger-ui.sh": {"server"},
 }
 
 
