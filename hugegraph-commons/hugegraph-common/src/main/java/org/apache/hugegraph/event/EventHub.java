@@ -25,6 +25,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import javax.annotation.Nullable;
@@ -68,9 +70,12 @@ public class EventHub {
     public static final String ANY_EVENT = "*";
 
     private static final List<EventListener> EMPTY = ImmutableList.of();
+    private static final ThreadLocal<ExecutorService> INLINE_EXECUTOR = new ThreadLocal<>();
 
     // Event executor
-    private static ExecutorService executor = null;
+    private static volatile ExecutorService executor = null;
+    // Guarded by EventHub.class. Only one generation may have pending callbacks.
+    private static int inlineTasks;
 
     private String name;
     private Map<String, List<EventListener>> listeners;
@@ -98,7 +103,7 @@ public class EventHub {
     }
 
     public static synchronized void init(int poolSize) {
-        if (executor != null) {
+        if (executorActive()) {
             return;
         }
         LOG.debug("Init pool(size {}) for EventHub", poolSize);
@@ -107,19 +112,76 @@ public class EventHub {
 
     public static synchronized void init(int corePoolSize, int maximumPoolSize) {
         LOG.debug("Init corePoolSize {}, maximumPoolSize {} for EventHub", corePoolSize, maximumPoolSize);
-        if (executor != null) {
+        if (executorActive()) {
             LOG.debug("EventHub executor already initialized");
             return;
         }
-        executor = ExecutorUtil.newDynamicThreadExecutor(EVENT_WORKER, corePoolSize, maximumPoolSize);
+        ThreadPoolExecutor pool = ExecutorUtil.newDynamicThreadExecutor(
+                EVENT_WORKER, corePoolSize, maximumPoolSize);
+        pool.setRejectedExecutionHandler(EventHub::runInline);
+        executor = pool;
     }
 
-    public static synchronized boolean destroy(long timeout)
-                                               throws InterruptedException {
-        E.checkState(executor != null, "EventHub has not been initialized");
-        LOG.debug("Destroy pool for EventHub");
-        executor.shutdown();
-        return executor.awaitTermination(timeout, TimeUnit.SECONDS);
+    private static boolean executorActive() {
+        return executor != null && (!executor.isTerminated() || inlineTasks > 0);
+    }
+
+    private static void runInline(Runnable task, ThreadPoolExecutor pool) {
+        synchronized (EventHub.class) {
+            if (pool.isShutdown()) {
+                throw new RejectedExecutionException("EventHub executor is shut down");
+            }
+            inlineTasks++;
+        }
+
+        ExecutorService enclosing = INLINE_EXECUTOR.get();
+        INLINE_EXECUTOR.set(pool);
+        try {
+            task.run();
+        } finally {
+            if (enclosing == null) {
+                INLINE_EXECUTOR.remove();
+            } else {
+                INLINE_EXECUTOR.set(enclosing);
+            }
+            synchronized (EventHub.class) {
+                if (--inlineTasks == 0) {
+                    EventHub.class.notifyAll();
+                }
+            }
+        }
+    }
+
+    public static boolean destroy(long timeout) throws InterruptedException {
+        ExecutorService pool;
+        synchronized (EventHub.class) {
+            pool = executor;
+            E.checkState(pool != null, "EventHub has not been initialized");
+            LOG.debug("Destroy pool for EventHub");
+            pool.shutdown();
+        }
+        if (INLINE_EXECUTOR.get() == pool) {
+            // This caller must return before its own callback can finish draining.
+            return false;
+        }
+
+        // A draining listener may need to enter init(), including through a constructor.
+        long timeoutNanos = Math.max(0L, TimeUnit.SECONDS.toNanos(timeout));
+        long start = System.nanoTime();
+        if (!pool.awaitTermination(timeoutNanos, TimeUnit.NANOSECONDS)) {
+            return false;
+        }
+
+        synchronized (EventHub.class) {
+            while (pool == executor && inlineTasks > 0) {
+                long remaining = timeoutNanos - (System.nanoTime() - start);
+                if (remaining <= 0L) {
+                    return false;
+                }
+                TimeUnit.NANOSECONDS.timedWait(EventHub.class, remaining);
+            }
+        }
+        return true;
     }
 
     private static ExecutorService executor() {

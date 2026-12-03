@@ -25,6 +25,23 @@ DNS name or IP address. Certificates with a different identity or no matching
 Subject Alternative Name are rejected, including certificates explicitly trusted
 by the configured store. This uses OkHttp's default hostname verifier.
 
+## EventHub executor lifecycle
+
+EventHub instances share one executor for asynchronous notifications. The first
+`init(...)` call or EventHub construction after the previous pool terminates and
+its callbacks finish selects the new pool. Further calls reuse the current pool
+while it is running or draining.
+
+`destroy(timeout)` stops accepting asynchronous notifications with listeners and
+waits for submitted work, including callbacks running in the caller thread. The
+pool keeps draining if the wait times out or is interrupted. When the executor
+falls back to running a notification in the submitting thread, a call to
+`destroy` from that callback requests shutdown and returns `false` immediately.
+
+A notification with listeners submitted while the pool is stopping or stopped
+throws `RejectedExecutionException`. Notifications without listeners still
+complete with `0`, and `notifySync` runs in the caller thread.
+
 ## Components
 
 - Lock: atomic lock, key lock, lock group and lock manager
