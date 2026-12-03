@@ -20,14 +20,24 @@ package org.apache.hugegraph.tinkerpop;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.schema.SchemaManager;
 import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.testutil.Assert;
+import org.apache.hugegraph.testutil.Whitebox;
+import org.apache.tinkerpop.gremlin.GraphManager;
+import org.apache.tinkerpop.gremlin.GraphProvider;
+import org.apache.tinkerpop.gremlin.process.traversal.TraversalEngine;
 import org.junit.Test;
+import org.junit.internal.builders.AllDefaultPossibilitiesBuilder;
+import org.junit.runners.model.Statement;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 public class HugeGraphTestInfrastructureTest {
@@ -45,6 +55,86 @@ public class HugeGraphTestInfrastructureTest {
             Assert.assertNotSame(provider, context.provider());
         } finally {
             context.clear();
+        }
+    }
+
+    @Test
+    public void testProcessSuiteCleansAfterTestFailure() throws Exception {
+        assertSuiteCleanup(true, new AssertionError("test failed"), null);
+    }
+
+    @Test
+    public void testStructureSuiteRestoresProviderAfterCleanupFailure() throws Exception {
+        assertSuiteCleanup(false, null, new IllegalStateException("cleanup failed"));
+    }
+
+    @Test
+    public void testProcessSuiteSuppressesCleanupFailureAfterTestFailure() throws Exception {
+        assertSuiteCleanup(true, new AssertionError("test failed"),
+                           new IllegalStateException("cleanup failed"));
+    }
+
+    @Test
+    public void testProviderAttemptsAllGraphCleanup() throws Exception {
+        TestGraphProvider provider = new ProcessTestGraphProvider();
+        TestGraph first = Mockito.mock(TestGraph.class);
+        TestGraph second = Mockito.mock(TestGraph.class);
+        Map<String, TestGraph> graphs = new LinkedHashMap<>();
+        graphs.put("first", first);
+        graphs.put("second", second);
+        Whitebox.setInternalState(provider, "graphs", graphs);
+        IllegalStateException clearFailure = new IllegalStateException("clear backend failed");
+        Exception closeFailure = new Exception("close failed");
+        Mockito.doThrow(clearFailure).when(first).clearBackend();
+        Mockito.doThrow(closeFailure).when(first).close();
+
+        Throwable failure = org.junit.Assert.assertThrows(IllegalStateException.class,
+                                                         provider::clear);
+        InOrder calls = Mockito.inOrder(first, second);
+        calls.verify(first).clearBackend();
+        calls.verify(second).clearBackend();
+        calls.verify(first).close();
+        calls.verify(second).close();
+        Assert.assertTrue(graphs.isEmpty());
+        Assert.assertSame(clearFailure, failure.getCause());
+        Assert.assertArrayEquals(new Throwable[]{closeFailure}, failure.getSuppressed());
+    }
+
+    private static void assertSuiteCleanup(boolean process, AssertionError testFailure,
+                                           RuntimeException cleanupFailure) throws Exception {
+        GraphProvider previous = GraphManager.setGraphProvider(null);
+        TraversalEngine.Type previousEngine = GraphManager.getTraversalEngineType();
+        TestGraphProvider provider = Mockito.mock(TestGraphProvider.class);
+        try {
+            var builder = new AllDefaultPossibilitiesBuilder();
+            Function<Statement, Statement> withCleanup =
+                    process ? new ProcessBasicSuite(ProcessStandardTest.class, builder)::withAfterClasses :
+                    new StructureBasicSuite(StructureStandardTest.class, builder)::withAfterClasses;
+            GraphManager.setGraphProvider(provider);
+            if (cleanupFailure != null) {
+                Mockito.doThrow(cleanupFailure).when(provider).clear();
+            }
+            Statement body = new Statement() {
+                @Override
+                public void evaluate() {
+                    if (testFailure != null) {
+                        throw testFailure;
+                    }
+                }
+            };
+
+            Throwable expected = testFailure == null ? cleanupFailure : testFailure;
+            Throwable failure = Assert.assertThrows(expected.getClass(),
+                                                    withCleanup.apply(body)::evaluate);
+            Assert.assertSame(expected, failure);
+            Mockito.verify(provider).clear();
+            Assert.assertSame(provider, GraphManager.setGraphProvider(null));
+            if (testFailure != null && cleanupFailure != null) {
+                Assert.assertArrayEquals(new Throwable[]{cleanupFailure}, failure.getSuppressed());
+            }
+        } finally {
+            GraphManager.setGraphProvider(previous);
+            GraphManager.setTraversalEngineType(previousEngine);
         }
     }
 

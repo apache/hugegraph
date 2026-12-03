@@ -23,8 +23,10 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.net.URL;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -46,6 +48,8 @@ import org.apache.hugegraph.util.Log;
 import org.apache.tinkerpop.gremlin.AbstractGraphProvider;
 import org.apache.tinkerpop.gremlin.FeatureRequirement;
 import org.apache.tinkerpop.gremlin.FeatureRequirements;
+import org.apache.tinkerpop.gremlin.GraphManager;
+import org.apache.tinkerpop.gremlin.GraphProvider;
 import org.apache.tinkerpop.gremlin.LoadGraphWith;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversalSource;
 import org.apache.tinkerpop.gremlin.process.traversal.step.map.MergeEdgeTest;
@@ -57,6 +61,7 @@ import org.apache.tinkerpop.gremlin.structure.Transaction;
 import org.apache.tinkerpop.gremlin.structure.TransactionMultiThreadedTest;
 import org.junit.Assert;
 import org.junit.Assume;
+import org.junit.runners.model.Statement;
 import org.slf4j.Logger;
 
 import com.google.common.collect.ImmutableSet;
@@ -506,18 +511,51 @@ public class TestGraphProvider extends AbstractGraphProvider {
         LOG.debug("Clear graph '{}'", graphName);
     }
 
+    static Statement withSuiteCleanup(Statement statement) {
+        return new Statement() {
+            @Override
+            public void evaluate() throws Throwable {
+                try (AutoCloseable cleanup = TestGraphProvider::clearSuiteProvider) {
+                    statement.evaluate();
+                }
+            }
+        };
+    }
+
+    private static void clearSuiteProvider() {
+        GraphProvider provider = GraphManager.setGraphProvider(null);
+        try {
+            if (provider != null) {
+                ((TestGraphProvider) provider).clear();
+            }
+        } finally {
+            GraphManager.setGraphProvider(provider);
+        }
+    }
+
     public void clear() {
+        List<Throwable> failures = new ArrayList<>();
         for (TestGraph graph : this.graphs.values()) {
-            graph.clearBackend();
+            try {
+                graph.clearBackend();
+            } catch (Throwable e) {
+                failures.add(e);
+            }
         }
         for (TestGraph graph : this.graphs.values()) {
             try {
                 graph.close();
-            } catch (Exception e) {
-                LOG.error("Error while closing graph '{}'", graph, e);
+            } catch (Throwable e) {
+                failures.add(e);
             }
         }
         this.graphs.clear();
+        if (!failures.isEmpty()) {
+            IllegalStateException failure =
+                    new IllegalStateException("Failed to clear test graphs", failures.get(0));
+            failures.stream().skip(1).forEach(failure::addSuppressed);
+            throw failure;
+        }
     }
 
     @Watched
