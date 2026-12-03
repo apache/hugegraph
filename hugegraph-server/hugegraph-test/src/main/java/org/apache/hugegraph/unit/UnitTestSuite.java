@@ -132,6 +132,7 @@ import org.apache.hugegraph.unit.rocksdb.RocksDBTableQueryByIdsTest;
 import org.apache.hugegraph.unit.serializer.BinaryBackendEntryTest;
 import org.apache.hugegraph.unit.serializer.BinaryScatterSerializerTest;
 import org.apache.hugegraph.unit.serializer.BinarySerializerTest;
+import org.apache.hugegraph.unit.serializer.JsonSerializerTest;
 import org.apache.hugegraph.unit.serializer.BytesBufferTest;
 import org.apache.hugegraph.unit.serializer.HugeGraphSONModuleTest;
 import org.apache.hugegraph.unit.serializer.SerializerFactoryTest;
@@ -287,6 +288,7 @@ import org.junit.runners.Suite;
         TableBackendEntryTest.class,
         BinaryBackendEntryTest.class,
         BinarySerializerTest.class,
+        JsonSerializerTest.class,
         BinaryScatterSerializerTest.class,
         HugeGraphSONModuleTest.class,
         StoreSerializerTest.class,
