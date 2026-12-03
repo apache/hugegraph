@@ -66,6 +66,7 @@ public class MapRandomGetPutThroughputTest {
     private IntMap intMapByDynamicHashWithCap;
 
     private static final int THREAD_COUNT = 8;
+    private static final int SEGMENT_LIMIT = 8;
 
     private static final String OUTPUT_FILE_NAME = "map_random_get_put_result.json";
 
@@ -74,7 +75,7 @@ public class MapRandomGetPutThroughputTest {
         this.concurrentHashMapWithoutCap = new ConcurrentHashMap<>();
         this.concurrentHashMapWithCap = new ConcurrentHashMap<>(MAP_CAPACITY);
         this.intMapBySegmentsWithCap = new IntMap.IntMapBySegments(
-                MAP_CAPACITY, Math.min(MAP_CAPACITY, THREAD_COUNT));
+                MAP_CAPACITY, Math.min(MAP_CAPACITY, SEGMENT_LIMIT));
         this.intMapByDynamicHashWithoutCap = new IntMapByDynamicHash();
         this.intMapByDynamicHashWithCap = new IntMapByDynamicHash(MAP_CAPACITY);
     }
@@ -86,11 +87,13 @@ public class MapRandomGetPutThroughputTest {
     public static class ThreadState {
 
         private SplittableRandom random;
+        private int nextIteration;
 
-        @Setup(Level.Trial)
+        @Setup(Level.Iteration)
         public void setup(ThreadParams params) {
-            // Every variant sees the same operation sequence for a given worker.
-            this.random = new SplittableRandom(params.getThreadIndex());
+            // Start from the same seed for this worker and iteration in every variant.
+            long seed = ((long) params.getThreadIndex() << Integer.SIZE) + this.nextIteration++;
+            this.random = new SplittableRandom(seed);
         }
 
         int nextKey(int capacity) {
@@ -99,6 +102,10 @@ public class MapRandomGetPutThroughputTest {
 
         boolean nextIsWrite() {
             return this.random.nextInt(10) == 0;
+        }
+
+        int nextValue() {
+            return this.random.nextInt(Integer.MAX_VALUE);
         }
     }
 
@@ -135,8 +142,9 @@ public class MapRandomGetPutThroughputTest {
     private Integer randomGetPut(ConcurrentHashMap<Integer, Integer> map, ThreadState state) {
         int key = state.nextKey(MAP_CAPACITY);
         if (state.nextIsWrite()) {
-            map.put(key, key);
-            return key;
+            Integer value = state.nextValue();
+            map.put(key, value);
+            return value;
         }
         return map.get(key);
     }
@@ -144,8 +152,9 @@ public class MapRandomGetPutThroughputTest {
     private int randomGetPut(IntMap map, ThreadState state) {
         int key = state.nextKey(MAP_CAPACITY);
         if (state.nextIsWrite()) {
-            map.put(key, key);
-            return key;
+            int value = state.nextValue();
+            map.put(key, value);
+            return value;
         }
         return map.get(key);
     }

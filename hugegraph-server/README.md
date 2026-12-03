@@ -81,10 +81,19 @@ java -jar hugegraph-server/hugegraph-test/target/microbenchmarks.jar \
   -jvmArgs '-Xms128m -Xmx256m' -foe true
 ```
 
-Every map variant draws keys from `0` through `MAP_CAPACITY - 1` and uses the same seeded
-workload per worker, with 90% reads and 10% writes on average. Use the same capacity and thread
-count when comparing the preallocated and default-capacity variants. The short run checks
-execution and artifact contents.
+At the start of each JMH iteration, the worker index and iteration number determine the
+seed. All variants draw keys from `0` through `MAP_CAPACITY - 1` and average 90% reads
+and 10% writes. Each write draws a new nonnegative value from that worker's sequence.
+
+Map creation happens once per trial, outside measured operations. The maps retain their
+contents through warmup and measurement and can keep growing during measurement. JMH can
+run operations before the timed portion of each iteration, so timed samples can begin at
+different offsets. Compare mixed-operation throughput with the same capacity, thread count
+and warmup settings.
+
+In the results, `randomGetPutOfIntMapBySegmentsWithInitCap` uses
+`min(MAP_CAPACITY, 8)` segments independently of the worker count. The default segmented
+map selected by `CollectionFactory.newIntMap()` uses a CPU-dependent segment count.
 
 To verify the workload without running JMH, run the focused unit test:
 

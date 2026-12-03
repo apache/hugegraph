@@ -26,11 +26,47 @@ import org.apache.hugegraph.benchmark.map.MapRandomGetPutThroughputTest.ThreadSt
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.util.collection.IntMap;
 import org.junit.Test;
+import org.openjdk.jmh.annotations.Level;
+import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.infra.ThreadParams;
 
 public class MapRandomGetPutWorkloadTest {
 
     private static final int[] CAPACITIES = {1000, 10000};
+
+    @Test
+    public void testIterationResetsWorkerWorkload() throws NoSuchMethodException {
+        Assert.assertEquals(Level.Iteration, ThreadState.class.getMethod("setup", ThreadParams.class)
+                                                            .getAnnotation(Setup.class).value());
+        ThreadState first = worker(1);
+        ThreadState second = worker(1);
+        advance(first, 91);
+        advance(second, 276);
+        first.setup(threadParams(1));
+        second.setup(threadParams(1));
+        ThreadState fresh = worker(1);
+        ThreadState previous = worker(1);
+        fresh.setup(threadParams(1));
+        boolean differsFromPreviousIteration = false;
+        for (int operation = 0; operation < 100; operation++) {
+            int key = fresh.nextKey(1000);
+            boolean write = fresh.nextIsWrite();
+            int value = write ? fresh.nextValue() : IntMap.NULL_VALUE;
+            int previousKey = previous.nextKey(1000);
+            boolean previousWrite = previous.nextIsWrite();
+            int previousValue = previousWrite ? previous.nextValue() : IntMap.NULL_VALUE;
+            differsFromPreviousIteration |= key != previousKey || value != previousValue;
+            Assert.assertEquals(key, first.nextKey(1000));
+            Assert.assertEquals(key, second.nextKey(1000));
+            Assert.assertEquals(write, first.nextIsWrite());
+            Assert.assertEquals(write, second.nextIsWrite());
+            if (write) {
+                Assert.assertEquals(value, first.nextValue());
+                Assert.assertEquals(value, second.nextValue());
+            }
+        }
+        Assert.assertTrue(differsFromPreviousIteration);
+    }
 
     @Test
     public void testSeededWorkloadReachesEveryKey() {
@@ -53,7 +89,13 @@ public class MapRandomGetPutWorkloadTest {
                 workersDiffer |= key != otherKey || write != otherWrite;
                 keys.set(key);
                 if (write) {
+                    int value = first.nextValue();
+                    Assert.assertTrue(value >= 0);
+                    Assert.assertEquals(value, same.nextValue());
                     writes++;
+                }
+                if (otherWrite) {
+                    other.nextValue();
                 }
             }
             Assert.assertEquals(capacity, keys.cardinality());
@@ -77,14 +119,20 @@ public class MapRandomGetPutWorkloadTest {
             ThreadState segments = worker(0);
             ThreadState dynamicDefault = worker(0);
             ThreadState dynamicSized = worker(0);
+            BitSet updatedKeys = new BitSet(capacity);
+            boolean readUpdatedKey = false;
             for (int operation = 0; operation < 25_000; operation++) {
                 int key = workload.nextKey(capacity);
                 Integer expected;
                 if (workload.nextIsWrite()) {
-                    reference.put(key, key);
-                    expected = key;
+                    expected = workload.nextValue();
+                    Integer previous = reference.put(key, expected);
+                    if (previous != null && !previous.equals(expected)) {
+                        updatedKeys.set(key);
+                    }
                 } else {
                     expected = reference.get(key);
+                    readUpdatedKey |= updatedKeys.get(key);
                 }
                 int expectedInt = expected == null ? IntMap.NULL_VALUE : expected;
                 Assert.assertEquals(expected,
@@ -98,12 +146,26 @@ public class MapRandomGetPutWorkloadTest {
                 Assert.assertEquals(expectedInt,
                                     benchmark.randomGetPutOfIntMapByDynamicHashWithInitCap(dynamicSized));
             }
+            Assert.assertTrue("Expected a read after a changed value was written", readUpdatedKey);
+        }
+    }
+
+    private static void advance(ThreadState state, int operations) {
+        for (int operation = 0; operation < operations; operation++) {
+            state.nextKey(1000);
+            if (state.nextIsWrite()) {
+                state.nextValue();
+            }
         }
     }
 
     private static ThreadState worker(int index) {
         ThreadState state = new ThreadState();
-        state.setup(new ThreadParams(index, 2, 0, 1, 0, 1, index, 2, index, 2));
+        state.setup(threadParams(index));
         return state;
+    }
+
+    private static ThreadParams threadParams(int index) {
+        return new ThreadParams(index, 2, 0, 1, 0, 1, index, 2, index, 2);
     }
 }
