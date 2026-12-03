@@ -50,6 +50,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 
@@ -99,6 +100,8 @@ import org.mockito.Mockito;
 
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.channel.Channel;
+import io.netty.handler.ssl.ClientAuth;
+import io.netty.handler.ssl.SslContext;
 import jakarta.ws.rs.ProcessingException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -453,6 +456,35 @@ public class EmbeddedGremlinRestExecutorTest {
 
     @Test
     public void testEmbeddedExecutionWithRunningTlsListener() throws Exception {
+        checkTlsExecution(ClientAuth.NONE);
+    }
+
+    @Test
+    public void testRequiredClientCertificateUsesTlsForwarding() throws Exception {
+        checkTlsExecution(ClientAuth.REQUIRE);
+    }
+
+    @Test
+    public void testFactoryForwardsOptionalClientAuthAndCustomSslContext() throws Exception {
+        Settings.SslSettings previous = settings.ssl;
+        try {
+            settings.ssl = new Settings.SslSettings();
+            settings.ssl.enabled = true;
+            settings.ssl.needClientAuth = ClientAuth.OPTIONAL;
+            try (GremlinRestExecutor route = GremlinRestExecutorFactory.create(config, server, "")) {
+                Assert.assertTrue(route instanceof ForwardGremlinRestExecutor);
+            }
+            settings.ssl.needClientAuth = ClientAuth.NONE;
+            settings.ssl.overrideSslContext(Mockito.mock(SslContext.class));
+            try (GremlinRestExecutor route = GremlinRestExecutorFactory.create(config, server, "")) {
+                Assert.assertTrue(route instanceof ForwardGremlinRestExecutor);
+            }
+        } finally {
+            settings.ssl = previous;
+        }
+    }
+
+    private static void checkTlsExecution(ClientAuth clientAuth) throws Exception {
         Path directory = Files.createTempDirectory("embedded-tls");
         Path store = directory.resolve("server.p12");
         Process keytool = new ProcessBuilder(
@@ -479,6 +511,10 @@ public class EmbeddedGremlinRestExecutorTest {
             tls.ssl.keyStore = store.toString();
             tls.ssl.keyStoreType = "PKCS12";
             tls.ssl.keyStorePassword = "changeit";
+            tls.ssl.needClientAuth = clientAuth;
+            tls.ssl.trustStore = store.toString();
+            tls.ssl.trustStoreType = "PKCS12";
+            tls.ssl.trustStorePassword = "changeit";
             secured = new ContextGremlinServer(tls, new EventHub("embedded-tls-test", 1));
             secured.start().get(30, TimeUnit.SECONDS);
             Channel socket = Whitebox.getInternalState(secured, "serverSocketChannel");
@@ -486,9 +522,13 @@ public class EmbeddedGremlinRestExecutorTest {
             String url = "https://127.0.0.1:" + tls.port;
             HugeConfig local = new HugeConfig(Map.of("gremlinserver.url", url));
             TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            trust.init(KeyStore.getInstance(store.toFile(), "changeit".toCharArray()));
+            KeyStore keys = KeyStore.getInstance(store.toFile(), "changeit".toCharArray());
+            trust.init(keys);
+            KeyManagerFactory identity = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            identity.init(keys, "changeit".toCharArray());
             SSLContext ssl = SSLContext.getInstance("TLS");
-            ssl.init(null, trust.getTrustManagers(), null);
+            ssl.init(clientAuth == ClientAuth.REQUIRE ? identity.getKeyManagers() : null,
+                     trust.getTrustManagers(), null);
             HttpClient client = HttpClient.newBuilder().sslContext(ssl)
                                           .connectTimeout(Duration.ofSeconds(5)).build();
             HttpResponse<String> forwarded = client.send(HttpRequest.newBuilder(URI.create(url))
@@ -497,6 +537,16 @@ public class EmbeddedGremlinRestExecutorTest {
                     HttpResponse.BodyHandlers.ofString());
             Assert.assertEquals(200, forwarded.statusCode());
             try (GremlinRestExecutor executor = GremlinRestExecutorFactory.create(local, secured, "")) {
+                if (clientAuth == ClientAuth.REQUIRE) {
+                    Assert.assertTrue(executor instanceof ForwardGremlinRestExecutor);
+                    // Trust the server, but present no client identity.
+                    SSLContext anonymous = SSLContext.getInstance("TLS");
+                    anonymous.init(null, trust.getTrustManagers(), null);
+                    HttpClient noCertificate = HttpClient.newBuilder().sslContext(anonymous).build();
+                    Assert.assertThrows(java.io.IOException.class, () -> noCertificate.send(
+                            forwarded.request(), HttpResponse.BodyHandlers.ofString()));
+                    return;
+                }
                 Assert.assertTrue(executor instanceof EmbeddedGremlinRestExecutor);
                 GremlinRestExecutorFactory.initialize(executor, secured);
                 try (Response response = executor.post(null, body("1+2"), "test")) {

@@ -37,6 +37,8 @@ import org.apache.tinkerpop.gremlin.server.auth.AllowAllAuthenticator;
 import org.apache.tinkerpop.gremlin.util.ser.MessageTextSerializer;
 import org.slf4j.Logger;
 
+import io.netty.handler.ssl.ClientAuth;
+
 public final class GremlinRestExecutorFactory {
 
     private static final Logger LOG = Log.logger(GremlinRestExecutorFactory.class);
@@ -65,6 +67,16 @@ public final class GremlinRestExecutorFactory {
 
     private static String unsupportedConfiguration(HugeConfig config, Settings settings,
                                                     String restConfigFile) {
+        if (settings.ssl != null && settings.ssl.enabled) {
+            if (settings.ssl.getSslContext().isPresent()) {
+                return "the custom TLS context must enforce its policy on the Gremlin listener";
+            }
+            // TinkerPop 3.8.1 promotes OPTIONAL to REQUIRE during listener startup.
+            ClientAuth clientAuth = settings.ssl.needClientAuth;
+            if (clientAuth == ClientAuth.REQUIRE || clientAuth == ClientAuth.OPTIONAL) {
+                return "the Gremlin listener requires a client certificate";
+            }
+        }
         if (!HugeGraphWsAndHttpChannelizer.class.getName().equals(settings.channelizer)) {
             return "the Gremlin Channelizer does not support embedded execution";
         }

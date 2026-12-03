@@ -36,11 +36,11 @@ interpreted as 80/443. Unresolved hostnames, mixed or mismatched target addresse
 other hosts or ports remain on the forwarding path.
 A standalone `RestServer` without a co-started Gremlin Server always forwards.
 
-TLS does not affect the choice: local HTTP and HTTPS targets both use in-process
-execution, including when the Gremlin listener enables TLS. This does not change the
-TLS settings of either listener. TLS handshakes and client certificates on the Gremlin
-listener apply to direct network clients; embedded requests use the REST entry point's
-transport and authentication, without an internal TLS connection.
+Local HTTPS listeners using server authentication alone are eligible for embedded execution.
+When TLS is enabled and `ssl.needClientAuth` is `REQUIRE`, REST forwards to the configured
+listener so its TLS handshake enforces client-certificate authentication. TinkerPop 3.8.1
+also treats `OPTIONAL` as `REQUIRE`. A programmatic TLS context override likewise uses
+forwarding so the listener applies the override's certificate policy.
 
 Restart after changing the target URL. There is no automatic forwarding retry after
 an embedded execution failure: a query may already have committed even when the caller
