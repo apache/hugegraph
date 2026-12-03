@@ -560,6 +560,9 @@ resource method use `_unmatched`.
 Their `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS` methods
 retain their names. Other methods share `_other`.
 
+Slow-query log entries use the same matched route for the `path` field. If
+no resource method matches, the log keeps the request path for diagnosis.
+
 ## Cypher HTTP contracts
 
 ### Request forms

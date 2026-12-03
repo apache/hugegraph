@@ -75,6 +75,7 @@ import org.mockito.Mockito;
 import jakarta.inject.Provider;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HttpMethod;
+import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerResponseContext;
@@ -126,7 +127,6 @@ public class AccessLogFilterTest extends BaseUnitTest {
         Mockito.when(this.requestContext.getUriInfo()).thenReturn(this.uriInfo);
         this.mockResourceMethod("plainResource");
         Whitebox.setInternalState(this.filter, "resourceInfo", this.resourceInfo);
-        Mockito.when(this.uriInfo.getPathParameters()).thenReturn(new MultivaluedHashMap<>());
         Mockito.when(this.responseContext.getStatus()).thenReturn(200);
         Mockito.when(this.request.getRemoteAddr()).thenReturn(CLIENT_IP);
 
@@ -443,6 +443,22 @@ public class AccessLogFilterTest extends BaseUnitTest {
         Assert.assertTrue(message, message.endsWith("body=a\\r\\nforged body"));
     }
 
+    @Test
+    public void testSlowQueryLogUsesMatchedRouteAndKeepsUnmatchedPath() throws Exception {
+        ApplicationHandler app = metricApplication();
+        this.recordRequest(app, "graphspaces/graphspaces/graphs/demo/jobs/gremlin",
+                           HttpMethod.POST, 204, false, 5000L);
+        this.recordRequest(app, "graphspaces/default/graphs/demo/missing/gremlin",
+                           HttpMethod.POST, 404, false, 5000L);
+
+        List<String> messages = this.slowQueryMessages();
+        Assert.assertEquals(2, messages.size());
+        Assert.assertTrue(messages.get(0), messages.get(0).contains(
+                "path=graphspaces/graphspace/graphs/graph/jobs/gremlin,"));
+        Assert.assertTrue(messages.get(1), messages.get(1).contains(
+                "path=graphspaces/default/graphs/demo/missing/gremlin,"));
+    }
+
     /**
      * Test the client IP falls back to a placeholder without a peer request
      */
@@ -539,11 +555,16 @@ public class AccessLogFilterTest extends BaseUnitTest {
 
     private void recordMetric(ApplicationHandler app, String path, String method, int status,
                               boolean rewrite) throws Exception {
+        this.recordRequest(app, path, method, status, rewrite, 0L);
+    }
+
+    private void recordRequest(ApplicationHandler app, String path, String method, int status,
+                               boolean rewrite, long elapsed) throws Exception {
         URI base = URI.create("http://localhost:8080/hg/");
         ContainerRequest request = new ContainerRequest(base, base.resolve(path), method,
                                                         Mockito.mock(SecurityContext.class),
                                                         new MapPropertiesDelegate(), app.getConfiguration());
-        request.setProperty(PathFilter.REQUEST_TIME, System.currentTimeMillis());
+        request.setProperty(PathFilter.REQUEST_TIME, System.currentTimeMillis() - elapsed);
         if (rewrite) {
             PathFilter filter = new PathFilter();
             Configuration conf = new PropertiesConfiguration();
@@ -560,7 +581,8 @@ public class AccessLogFilterTest extends BaseUnitTest {
     private static ApplicationHandler metricApplication() {
         return new ApplicationHandler(new ResourceConfig(VertexMetricResource.class,
                                                          RepeatedMetricResource.class,
-                                                         RootMetricResource.class));
+                                                         RootMetricResource.class,
+                                                         JobGremlinLogResource.class));
     }
 
     private static long counterValue(String key) {
@@ -721,6 +743,15 @@ public class AccessLogFilterTest extends BaseUnitTest {
         @GET
         @Path("same/{id}")
         public Response entry() {
+            return Response.noContent().build();
+        }
+    }
+
+    @Path("graphspaces/{graphspace}/graphs/{graph}/jobs/gremlin")
+    public static class JobGremlinLogResource {
+
+        @POST
+        public Response submit() {
             return Response.noContent().build();
         }
     }

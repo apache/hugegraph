@@ -63,7 +63,6 @@ import jakarta.ws.rs.container.ContainerResponseFilter;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
-import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
 import jakarta.ws.rs.ext.Provider;
 
@@ -120,27 +119,7 @@ public class AccessLogFilter implements ContainerRequestFilter, ContainerRespons
         return String.join(DELIMITER, path1, path2);
     }
 
-    private static String normalizePath(ContainerRequestContext requestContext) {
-        // Replace variable parts of the path with placeholders
-        String requestPath = requestContext.getUriInfo().getPath();
-        // get uri params
-        MultivaluedMap<String, String> pathParameters = requestContext.getUriInfo().getPathParameters();
-
-        String newPath = requestPath;
-        for (Map.Entry<String, List<String>> entry : pathParameters.entrySet()) {
-            String key = entry.getKey();
-            String value = entry.getValue().get(0);
-            if ("graph".equals(key)) {
-                newPath = newPath.replace(key, value);
-            }
-            newPath = newPath.replace(value, key);
-        }
-
-        LOG.trace("normalize path, original path: '{}', new path: '{}'", requestPath, newPath);
-        return newPath;
-    }
-
-    private static String metricRoute(UriInfo uriInfo) {
+    private static String matchedRoute(UriInfo uriInfo) {
         if (!(uriInfo instanceof ExtendedUriInfo routing) ||
             routing.getMatchedResourceMethod() == null) {
             return null;
@@ -157,7 +136,7 @@ public class AccessLogFilter implements ContainerRequestFilter, ContainerRespons
         StringJoiner route = new StringJoiner(DELIMITER);
         while (iterator.hasPrevious()) {
             UriTemplate template = iterator.previous();
-            // Keep the existing unbraced parameter names in metric keys.
+            // Keep parameter names without braces in metric keys and log paths.
             for (String name : template.getTemplateVariables()) {
                 placeholders.put(name, name);
             }
@@ -169,8 +148,7 @@ public class AccessLogFilter implements ContainerRequestFilter, ContainerRespons
         return route.toString();
     }
 
-    private String metricName(UriInfo uriInfo, String method) {
-        String route = metricRoute(uriInfo);
+    private String metricName(String route, String method) {
         if (route != null) {
             return join(route, method);
         }
@@ -227,7 +205,8 @@ public class AccessLogFilter implements ContainerRequestFilter, ContainerRespons
         UriInfo uriInfo = requestContext.getUriInfo();
         URI uri = uriInfo.getRequestUri();
         String method = requestContext.getMethod();
-        String metricsName = this.metricName(uriInfo, method);
+        String route = matchedRoute(uriInfo);
+        String metricsName = this.metricName(route, method);
 
         int status = responseContext.getStatus();
         if (isStatusXx(status)) {
@@ -262,7 +241,7 @@ public class AccessLogFilter implements ContainerRequestFilter, ContainerRespons
             if (timeThreshold > 0 && executeTime > timeThreshold && needRecordLog(requestContext)) {
                 String clientIp = this.clientIp();
                 Object body = requestContext.getProperty(REQUEST_BODY);
-                String path = normalizePath(requestContext);
+                String path = route == null ? uriInfo.getPath() : route;
                 LOG.info("[Slow Query] ip={}, execTime={}ms, method={}, path={}, query={}, " +
                          "body={}", clientIp, executeTime, method, singleLine(path),
                          singleLine(uri.getQuery()), singleLine(body));
