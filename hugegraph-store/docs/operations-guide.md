@@ -2,13 +2,18 @@
 
 This guide covers monitoring, troubleshooting, backup & recovery, and operational procedures for HugeGraph Store in production.
 
-> **PD REST credential.** Calls to a PD REST endpoint on port 8620, other than `/v1/health`, `/v1/ready`, `/actuator/**` and `/v1/prom/targets/*`, need HTTP Basic auth: one of the internal service names (`hg`, `store`, `hubble`, `vermeer`) and PD's `auth.secret-key` value as the password. A call without it gets HTTP 401, which for a mutating step such as `balanceLeaders` means the step did nothing. Export the secret before following a procedure that uses `${PD_SECRET}`:
+> **PD REST credentials.** Protected PD endpoints on port 8620 require HTTP Basic authentication.
+> Use an internal service name (`hg`, `store`, `hubble` or `vermeer`) and the configured PD
+> `auth.secret-key`. Set `PD_REST` to the leader's REST address and enter the secret before
+> running the PD examples:
 >
 > ```bash
-> read -rs PD_SECRET && export PD_SECRET
+> PD_REST=http://192.168.1.10:8620
+> read -rs PD_SECRET
 > ```
 >
-> Store endpoints on port 8520 are unaffected. Some PD examples in this guide still omit the credential; add `-u hg:"${PD_SECRET}"` when a call returns 401.
+> PD health, readiness, Actuator and Prometheus target endpoints are exempt from this check.
+> If a protected request returns HTTP 401, verify the credential before continuing.
 
 ## Table of Contents
 
@@ -96,16 +101,8 @@ curl http://<pd-host>:8620/actuator/metrics
 
 **Queries**:
 ```bash
-# Check partition distribution
-curl  http://localhost:8620/v1/partitionsAndStats 
-
-# Example output (imbalanced):
-# {
-#   {
-#   "partitions": {}, 
-#   "partitionStats: {}"
-#   }
-# }
+# Check partitions and partitionStats by graph
+curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitionsAndStats"
 ```
 
 #### 4. gRPC Metrics
@@ -235,8 +232,8 @@ tail -f logs/hugegraph-store.log | grep "Raft election"
 ping 192.168.1.21
 ping 192.168.1.22
 
-# Check Raft status (via PD)
-curl http://192.168.1.10:8620/pd/v1/partitions | jq '.[] | select(.leader == null)'
+# Inspect the shard roles in each entry under data.partitions
+curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitions"
 ```
 
 **Root Causes**:
@@ -342,8 +339,8 @@ iostat -x 1
 
 4. **Monitor Progress**:
    ```bash
-   # Check partition state transitions
-   curl http://192.168.1.10:8620/v1/partitions | grep -i migrating
+   # Inspect partition states and shard progress under data.partitions
+   curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitions"
    ```
 
 ---
@@ -501,7 +498,7 @@ scp backup-store1-*.tar.gz backup-server:/backups/
 1. **No immediate action needed**: Remaining replicas continue serving
 2. **Monitor**: Check if Raft leaders re-elected
    ```bash
-   curl http://192.168.1.10:8620/v1/partitions | grep leader
+   curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitions"
    ```
 
 3. **Replace Failed Node**:
@@ -514,20 +511,30 @@ scp backup-store1-*.tar.gz backup-server:/backups/
      leader so the replicas move to the new node:
      ```bash
      # Two entries share the address: the new ID and the old one
-     curl http://192.168.1.10:8620/v1/stores
-     curl -X POST -H 'Content-Type: application/json' -d '{"storeState":"Tombstone"}' \
-          http://192.168.1.10:8620/v1/store/<oldStoreId>
-     curl http://192.168.1.10:8620/v1/task/patrolPartitions
+     curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/stores"
+     ```
+     Set `OLD_STORE_ID` to the old numeric store ID from that response, then run:
+     ```bash
+     curl --fail-with-body --user "hg:${PD_SECRET}" \
+          -H 'Content-Type: application/json' -d '{"storeState":"Tombstone"}' \
+          "${PD_REST}/v1/store/${OLD_STORE_ID}"
+     ```
+     Verify that the response reports the store as `Tombstone` before requesting a patrol:
+     ```bash
+     curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/task/patrolPartitions"
      ```
      Every shard group in `/v1/shardGroups` should then list the new ID, and the new node's
-     `http://<store>:8520/v1/partition/<partitionId>` should answer for each group. Then remove
-     the old record with `curl -X DELETE http://192.168.1.10:8620/v1/store/<oldStoreId>`. Store
-     versions without the fix for apache/hugegraph#3227 never finish this: the groups keep the
-     old ID and the new node stays empty.
+     `http://<store>:8520/v1/partition/<partitionId>` should answer for each group. After
+     confirming those conditions, delete the old record:
+     ```bash
+     curl --fail-with-body --user "hg:${PD_SECRET}" -X DELETE "${PD_REST}/v1/store/${OLD_STORE_ID}"
+     ```
+     Store versions that lack the fix for apache/hugegraph#3227 retain the old ID in the shard
+     groups and leave the new node empty.
 
 4. **Verify**: Check partition distribution
    ```bash
-    curl  http://localhost:8620/v1/partitionsAndStats
+   curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitionsAndStats"
    ```
 
 #### Scenario 2: Complete Store Cluster Failure
@@ -640,7 +647,7 @@ curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitionsAndStats
 
 2. **Verify Registration**:
    ```bash
-   curl -u hg:"${PD_SECRET}" http://192.168.1.10:8620/v1/stores
+   curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/stores"
    # New Store should appear
    ```
 

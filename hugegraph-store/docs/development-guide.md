@@ -149,10 +149,11 @@ hg-store-grpc/
 │   ├── healthy.proto
 │   └── store_common.proto
 ├── src/main/java/           # Generated messages and gRPC stubs (git-ignored)
-└── src/main/dev/            # Checked-in Java sources
+└── src/main/dev/            # Checked-in stream protocol and Java bindings
 ```
 
-Maven compiles both Java directories. Update the protocol definitions in `src/main/proto/` and keep generated files out of commits.
+Maven compiles both Java directories. Keep generated files under `src/main/java/` out of commits.
+See [Build Commands](#build-commands) for the checked-in stream bindings.
 
 #### hg-store-core
 
@@ -248,7 +249,8 @@ mvn clean package -DskipTests
 # Output: hugegraph-store/apache-hugegraph-store-<version>.tar.gz
 ```
 
-**Regenerate gRPC stubs** after changing a `.proto` file. Run this from the repository root.
+**Regenerate gRPC stubs** after changing a definition under `src/main/proto/`.
+Run this from the repository root.
 
 ```bash
 mvn -pl hugegraph-store/hg-store-grpc -am clean compile
@@ -258,6 +260,11 @@ The [module POM](../hg-store-grpc/pom.xml) writes generated messages and stubs t
 `hugegraph-store/hg-store-grpc/src/main/java/`. Maven removes that directory during
 `clean` and again during `initialize` before generating sources. The build also
 compiles the checked-in `src/main/dev/` directory.
+
+`HgStoreStream` uses a separate [protocol definition](../hg-store-grpc/src/main/dev/org/apache/hugegraph/store/grpc/stream/store_stream.proto)
+and checked-in bindings under `src/main/dev/`. The Maven command above generates stubs only
+from `src/main/proto/`. When changing the stream protocol, update its checked-in bindings
+together and preserve the customized `KvStream.writeTo` implementation.
 
 ### Testing
 
