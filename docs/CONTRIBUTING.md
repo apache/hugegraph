@@ -72,6 +72,22 @@ inspection alone cannot establish the full shipped inventory. Review all additio
 removals and their license/NOTICE coverage. The dependency check compares the exact inventory;
 repeat it for release platform/profile variants as needed.
 
+## Prepare release archives
+
+ASF release policy requires source packages and permits optional convenience binaries.
+See the [ASF Release Policy](https://apache.org/legal/release-policy.html#compiled-packages).
+
+HugeGraph's release helper prepares a matched pair from the `release-<version>` branch
+and `target/apache-hugegraph-<version>.tar.gz`. Build the binary distribution for the
+same version before using the helper to sign and stage the archives in dev SVN.
+See [`apache-release.sh`](../install-dist/scripts/apache-release.sh).
+
+Maven creates the binary archive from a fresh staging directory each time. The runnable copy
+under `apache-hugegraph-<version>/` in the checkout is for local use.
+
+Run the packaging regression with `python3 install-dist/scripts/test_release_packaging.py`
+after Maven has cached its plugins. The test uses temporary artifacts and local command stubs.
+
 ## Submit and review
 
 Use `type(scope): description` for commits; omit the scope when it is unclear.

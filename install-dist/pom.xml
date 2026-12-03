@@ -45,27 +45,52 @@
                         <configuration>
                             <tasks>
                                 <!-- TODO: change to assembly plugin in future  -->
-                                <echo file="${project.basedir}/dist.sh">
-                                    root_path=$(cd $(dirname $0)/..; pwd)
-                                    cd $root_path || exit
+                                <mkdir dir="${project.build.directory}"/>
+                                <tempfile property="dist.script" destdir="${project.build.directory}"
+                                          prefix="package-dist-" suffix=".sh" createfile="true" deleteonexit="true"/>
+                                <echo file="${dist.script}"><![CDATA[
+                                    set -e
 
-                                    mkdir -p ${final.name}
-                                    cp -r -v $root_path/hugegraph-pd/apache-hugegraph-pd-${project.version} ${final.name}/ || exit
-                                    cp -r -v $root_path/hugegraph-store/apache-hugegraph-store-${project.version} ${final.name}/ || exit
-                                    cp -r -v $root_path/hugegraph-server/apache-hugegraph-server-${project.version} ${final.name}/ || exit
-                                    cp -r -v $root_path/install-dist/release-docs/* ${final.name}/ || exit
+                                    cd ..
+                                    root_path="$PWD"
+                                    output_dir="$root_path/target"
+                                    mkdir -p "$output_dir"
+                                    archive="$output_dir/${final.name}.tar.gz"
+                                    if [[ -d "$archive" ]]; then
+                                        printf 'Archive path names a directory: %s\n' "$archive" >&2
+                                        exit 1
+                                    fi
+                                    stage_root=$(mktemp -d "$output_dir/.${final.name}.XXXXXX")
+                                    trap 'rm -rf "$stage_root"' EXIT
+                                    trap 'exit 130' INT
+                                    trap 'exit 143' TERM
+                                    release_dir="$stage_root/${final.name}"
+                                    mkdir "$release_dir"
+                                    cp -r -v "$root_path/hugegraph-pd/apache-hugegraph-pd-${project.version}" "$release_dir/"
+                                    cp -r -v "$root_path/hugegraph-store/apache-hugegraph-store-${project.version}" "$release_dir/"
+                                    cp -r -v "$root_path/hugegraph-server/apache-hugegraph-server-${project.version}" "$release_dir/"
+                                    cp -r -v "$root_path/install-dist/release-docs/"* "$release_dir/"
 
-                                    tar zcvf $root_path/target/${final.name}.tar.gz ./${final.name} || exit 1
+                                    staged_archive="$stage_root/${final.name}.tar.gz"
+                                    # Omit macOS metadata sidecars outside the release directory.
+                                    COPYFILE_DISABLE=1 tar zcvf "$staged_archive" -C "$stage_root" "./${final.name}"
 
-                                    md5sum $root_path/target/${final.name}.tar.gz
-                                    echo -n "hugegraph tar.gz available at: "
-                                    echo "$root_path/target/${final.name}.tar.gz"
-                                </echo>
+                                    # Keep the checkout's runnable copy, including local runtime files.
+                                    checkout_dist="$root_path/${final.name}"
+                                    if [[ -e "$checkout_dist" || -L "$checkout_dist" ]]; then
+                                        cp -r "$release_dir/." "$checkout_dist/"
+                                    else
+                                        mv "$release_dir" "$root_path/"
+                                    fi
+
+                                    mv -f "$staged_archive" "$archive"
+                                    md5sum "$archive" || true
+                                    echo "hugegraph tar.gz available at: $archive"
+                                ]]></echo>
                                 <exec executable="${shell-executable}" dir="${project.basedir}" failonerror="true">
-                                    <arg line="./dist.sh"/>
+                                    <arg value="${dist.script}"/>
                                 </exec>
-                                <!-- Ensure dist.sh is always deleted after execution -->
-                                <delete file="${project.basedir}/dist.sh" quiet="true"/>
+                                <delete file="${dist.script}" quiet="true"/>
                             </tasks>
                         </configuration>
                     </execution>
