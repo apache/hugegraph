@@ -240,6 +240,8 @@ import org.junit.runners.Suite;
         HugeFeaturesTest.class,
         StandardHugeGraphClearBackendTest.class,
         ConditionQueryFlattenTest.class,
+        // Run the real graph fixture before SecurityManagerTest shuts down the shared executors.
+        TraversalSourcePredicateTest.class,
         GraphIndexTransactionTest.class,
         GraphTransactionTest.class,
         QueryTest.class,
@@ -260,7 +262,6 @@ import org.junit.runners.Suite;
         HstoreSessionsTest.class,
         HstoreTableRoutingTest.class,
         BackendStoreInfoTest.class,
-        TraversalSourcePredicateTest.class,
         TraversalUtilTest.class,
         TraversalUtilOptimizeTest.class,
         IdHolderTest.class,
