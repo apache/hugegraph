@@ -41,10 +41,12 @@ def check_archive(jar):
 def check_help(java, jar, args):
     label = ' '.join(args) or 'no arguments'
     notices = set()
-    for name in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS'):
+    for name, prefix in (('JAVA_TOOL_OPTIONS', 'Picked up'),
+                         ('_JAVA_OPTIONS', 'Picked up'),
+                         ('JDK_JAVA_OPTIONS', 'NOTE: Picked up')):
         value = os.environ.get(name)
         if value:
-            notices.add(f'Picked up {name}: {value}\n')
+            notices.add(f'{prefix} {name}: {value}\n')
     with tempfile.TemporaryDirectory(prefix='hugegraph-store-cli-') as work_dir:
         result = subprocess.run([java, f'-Djava.io.tmpdir={work_dir}', '-jar', str(jar), *args],
                                 cwd=work_dir, capture_output=True, text=True, timeout=20)
