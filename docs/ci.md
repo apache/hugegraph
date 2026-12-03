@@ -149,6 +149,11 @@ PD and Store reserve 45 and 70 minutes including their merged checks, rather tha
 sharing the previous 30/45-minute limits. The dependency job retains the existing inventory
 budget; baseline-only builds keep a 60-minute limit. Commons has 20 minutes. Cluster has 120 minutes
 for its two 45-minute test windows and build/diagnostics. Other budgets are in the workflows.
+Both cluster suites wait for each Store to return HTTP 200 with `status` equal to `0`
+and `text` equal to `STARTED` from `/-/lifecycle` before starting Server nodes.
+Each HTTP probe has a one-second timeout within the fixture's 120-second startup window.
+The signal covers Spring startup and the gRPC listener. The suites exercise graph access
+separately.
 TinkerPop suites keep their dedicated branch policy: the source, target or push/manual branch
 must start with `release-`, `test-` or `tinkerpop-`. Executed suites require non-empty reports
 with actual tests.

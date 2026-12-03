@@ -68,8 +68,9 @@ public abstract class AbstractEnv implements BaseEnv {
         }
 
         for (int i = 0; i < storeCnt; i++) {
-            StoreNodeWrapper storeNodeWrapper = new StoreNodeWrapper(cluster_id, i);
             StoreConfig storeConfig = clusterConfig.getStoreConfig(i);
+            StoreNodeWrapper storeNodeWrapper = new StoreNodeWrapper(cluster_id, i,
+                                                                      storeConfig.getRestPort());
             storeNodeWrappers.add(storeNodeWrapper);
             storeConfig.writeConfig(storeNodeWrapper.getNodePath() + CONF_DIR);
         }
