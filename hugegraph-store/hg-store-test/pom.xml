@@ -245,6 +245,7 @@
                                 <include>**/CoreSuiteTest.java</include>
                                 <include>**/IpUtilTest.java</include>
                                 <include>**/PartitionStateMachineTest.java</include>
+                                <include>**/PartitionMetaStoreWrapperIsolationTest.java</include>
                                 <include>**/PartitionEngineErrorTest.java</include>
                                 <include>**/PartitionLogStorageTest.java</include>
                                 <include>**/PartitionEngineMembershipTest.java</include>
