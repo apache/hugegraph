@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements. See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License. You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Check the packaged Store CLI and its local help paths."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+
+START_CLASS = 'org.apache.hugegraph.store.cli.CliApplication'
+
+
+def check_archive(jar):
+    with zipfile.ZipFile(jar) as archive:
+        manifest = archive.read('META-INF/MANIFEST.MF').decode('utf-8')
+        start_class = next((line.partition(': ')[2] for line in manifest.splitlines()
+                            if line.startswith('Start-Class: ')), None)
+        if start_class != START_CLASS:
+            raise ValueError(f'Expected Start-Class {START_CLASS}, found {start_class or "none"}')
+        archive.getinfo(f'BOOT-INF/classes/{START_CLASS.replace(".", "/")}.class')
+
+
+def check_help(java, jar, args):
+    label = ' '.join(args) or 'no arguments'
+    with tempfile.TemporaryDirectory(prefix='hugegraph-store-cli-') as work_dir:
+        result = subprocess.run([java, f'-Djava.io.tmpdir={work_dir}', '-jar', str(jar), *args],
+                                cwd=work_dir, capture_output=True, text=True, timeout=20)
+        if result.returncode or result.stderr:
+            raise ValueError(f'{label} exited with {result.returncode}, stderr: {result.stderr!r}')
+        usage = 'Usage: java -jar <jar-file> <pd-address> <command> <parameters> [separator]'
+        example = "'<graph>|<table>' '|'"
+        if not result.stdout.startswith(usage + '\n') or example not in result.stdout:
+            raise ValueError(f'{label} printed unexpected usage: {result.stdout!r}')
+        side_effects = sorted(path.name for path in Path(work_dir).iterdir())
+        if side_effects:
+            raise ValueError(f'{label} created files or directories: {", ".join(side_effects)}')
+    print(f'{label}: usage printed with exit 0, empty stderr and no files')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('jar', type=Path, help='path to the packaged Store CLI JAR')
+    args = parser.parse_args()
+    jar = args.jar.resolve()
+    java_home = os.environ.get('JAVA_HOME')
+    java = str((Path(java_home) / 'bin' / 'java').resolve()) if java_home else 'java'
+    try:
+        check_archive(jar)
+        print(f'Start-Class: {START_CLASS}')
+        for help_args in ((), ('-h',), ('--help',)):
+            check_help(java, jar, help_args)
+    except (OSError, KeyError, ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile) as error:
+        print(f'Store CLI check failed: {error}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

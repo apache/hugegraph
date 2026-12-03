@@ -126,6 +126,29 @@ unchanged. To run the Store server tests through the package phase:
 mvn clean package -pl hugegraph-store/hg-store-test -am -Pstore-server-test
 ```
 
+### Store CLI
+
+Build and inspect the Store CLI from the repository root with Java 17.
+
+```bash
+mvn package -pl hugegraph-store/hg-store-cli -am -DskipTests -Dassembly.skipAssembly=true
+java -jar hugegraph-store/hg-store-cli/target/hg-store-cli-1.8.0.jar --help
+```
+
+Use the JAR for your checkout's Maven version. Running with no arguments, `-h`,
+or `--help` prints usage without connecting to a cluster. For an operation, pass
+the PD address first, then the command and its parameters. Quote multiple
+parameters as a single shell argument and pass the separator separately, as in
+`scan '<graph>|<table>' '|'`.
+
+To check the packaged entry point and verify that the help commands exit without
+errors or creating files, run the smoke test with Python 3.
+
+```bash
+python3 hugegraph-store/hg-store-cli/src/test/scripts/check_cli_jar.py \
+    hugegraph-store/hg-store-cli/target/hg-store-cli-1.8.0.jar
+```
+
 ### Configuration
 
 Extract the distribution package and edit `conf/application.yml`:

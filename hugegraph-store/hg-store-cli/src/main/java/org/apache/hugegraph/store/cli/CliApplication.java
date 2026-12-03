@@ -26,18 +26,29 @@ import org.apache.hugegraph.store.cli.cmd.MultiQuery;
 import org.apache.hugegraph.store.cli.cmd.ScanShard;
 import org.apache.hugegraph.store.cli.cmd.ScanSingleShard;
 import org.apache.hugegraph.store.cli.cmd.ScanTable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-
-import lombok.extern.slf4j.Slf4j;
 
 /**
  * 2022/2/14
  */
 @SpringBootApplication
-@Slf4j
 public class CliApplication {
 
     public static void main(String[] args) {
+        if (args.length == 0 ||
+            (args.length == 1 && ("-h".equals(args[0]) || "--help".equals(args[0])))) {
+            System.out.println("Usage: java -jar <jar-file> <pd-address> <command> " +
+                               "<parameters> [separator]");
+            System.out.println("Pass multiple parameters as one quoted argument, followed by " +
+                               "the separator, as in '<graph>|<table>' '|'.");
+            System.out.println("Commands: load, change_raft, check_peers, query, scan, shard, " +
+                               "shard-single");
+            return;
+        }
+
+        Logger log = LoggerFactory.getLogger(CliApplication.class);
         Parameter parameter;
         try {
             parameter = Command.toParameter(args);
