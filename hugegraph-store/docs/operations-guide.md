@@ -41,6 +41,11 @@ curl http://<store-host>:8520/actuator/metrics/jvm.memory.used
 curl http://<pd-host>:8620/actuator/metrics
 ```
 
+For a single Raft group, request `GET /v1/partition/{id}` on the Store node (default REST
+port 8520). If that group is absent from the node, the endpoint returns HTTP 404.
+The response includes group and partition details even on a follower or if leadership is
+lost while reading membership. Treat null or omitted `peers` and `learners` as unavailable.
+
 ### Key Metrics to Monitor
 
 #### 1. Raft Metrics
