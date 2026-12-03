@@ -411,6 +411,34 @@ EOF
     [[ "${status}" == "42" ]]
     [[ ! -e "${first}" ]]
     cmp -s "${second}" "${fixture}/original-second"
+
+    mkdir -p "${fixture}/bin"
+    cat > "${fixture}/bin/cp" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+if [[ $# == 3 && "$1" == -p && "$3" == "${FIXTURE_RESTORE_TARGET}" ]]; then
+    echo "fixture refused to restore the first file" >&2
+    exit 1
+fi
+exec "${FIXTURE_REAL_CP}" "$@"
+EOF
+    chmod +x "${fixture}/bin/cp"
+    cp "${fixture}/original-first" "${first}"
+
+    status=0
+    PATH="${fixture}/bin:${PATH}" TMPDIR="${fixture}" \
+        FIXTURE_REAL_CP="$(command -v cp)" FIXTURE_RESTORE_TARGET="${first}" \
+        bash "${fixture}/test-compose.sh" render > "${fixture}/restore.log" 2>&1 || status=$?
+    # The generator exits 42. The failed restore must surface its own failure.
+    [[ "${status}" == "1" ]]
+    grep -Fqx "fixture refused to restore the first file" "${fixture}/restore.log"
+    local backups=("${fixture}"/hugegraph-compose-hubble.*)
+    [[ "${#backups[@]}" == "1" && -d "${backups[0]}" ]]
+    grep -Fqx "Could not restore local Hubble configs. Backups remain at ${backups[0]}" \
+              "${fixture}/restore.log"
+    grep -Fqx "replacement fixture" "${first}"
+    cmp -s "${backups[0]}/hstore.local.properties" "${fixture}/original-first"
+    cmp -s "${second}" "${fixture}/original-second"
 }
 
 assert_trace_ports() {
