@@ -19,8 +19,13 @@ package org.apache.hugegraph.unit.auth;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 import org.apache.hugegraph.exception.HugeException;
@@ -59,6 +64,8 @@ import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversalSo
 import org.junit.After;
 import org.junit.Test;
 import org.mockito.Mockito;
+
+import com.google.common.base.Ticker;
 
 public class HugeGraphAuthProxyTest extends BaseUnitTest {
 
@@ -652,6 +659,109 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
     }
 
     @Test
+    public void testFractionalAuditRateLogsFirstEvent() {
+        this.assertAuditEvents(0.5, 1, 1L, (proxy, request) -> request.run());
+    }
+
+    @Test
+    public void testZeroAuditRateDisablesLogging() {
+        this.assertAuditEvents(0.0, 1, 0L, (proxy, request) -> request.run());
+    }
+
+    @Test
+    public void testConcurrentFractionalAuditRequestsShareFirstPermit() {
+        this.assertAuditEvents(0.5, 2, 1L, (proxy, request) -> {
+            Id userKey = IdGenerator.of("audit-user");
+            Cache<Id, RateLimiter> cache = Whitebox.getInternalState(proxy, "auditLimiters");
+            Cache<Id, RateLimiter> synchronizedMisses = Mockito.spy(cache);
+            CyclicBarrier bothMissed = new CyclicBarrier(2);
+            Mockito.doAnswer(call -> {
+                RateLimiter limiter = cache.get(userKey);
+                Assert.assertNull(limiter);
+                bothMissed.await(10, TimeUnit.SECONDS);
+                return null;
+            }).when(synchronizedMisses).get(userKey);
+
+            Ticker fixedTime = new Ticker() {
+                @Override
+                public long read() {
+                    return 0L;
+                }
+            };
+            Mockito.doAnswer(call -> {
+                Function<Id, RateLimiter> factory = call.getArgument(1);
+                return cache.getOrFetch(userKey, key -> {
+                    RateLimiter limiter = factory.apply(key);
+                    Whitebox.setInternalState(limiter, "ticker", fixedTime);
+                    return limiter;
+                });
+            }).when(synchronizedMisses).getOrFetch(Mockito.eq(userKey), Mockito.any());
+            Whitebox.setInternalState(proxy, "auditLimiters", synchronizedMisses);
+
+            runWithThreads(2, request);
+            Mockito.verify(synchronizedMisses, Mockito.times(2)).get(userKey);
+        });
+    }
+
+    private void assertAuditEvents(double rate, int requestCount, long expectedEvents,
+                                   BiConsumer<HugeGraphAuthProxy, Runnable> sender) {
+        String graphName = ("audit_rate_" + rate + "_" + requestCount).replace('.', '_');
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        HugeConfig config = Mockito.mock(HugeConfig.class);
+        Mockito.when(graph.name()).thenReturn(graphName);
+        Mockito.when(graph.graphSpace()).thenReturn("DEFAULT");
+        Mockito.when(graph.spaceGraphName()).thenReturn(graphName);
+        Mockito.when(graph.configuration()).thenReturn(config);
+        Mockito.when(graph.authManager()).thenReturn(Mockito.mock(AuthManager.class));
+        Mockito.when(graph.taskScheduler()).thenReturn(Mockito.mock(TaskScheduler.class));
+        Mockito.when(config.get(AuthOptions.AUTH_CACHE_EXPIRE)).thenReturn(3600L);
+        Mockito.when(config.get(AuthOptions.AUTH_CACHE_CAPACITY)).thenReturn(100L);
+        Mockito.when(config.get(AuthOptions.AUTH_AUDIT_LOG_RATE)).thenReturn(rate);
+
+        HugeGraphAuthProxy proxy = new HugeGraphAuthProxy(graph);
+        HugeGraphAuthProxy.Context userContext = new HugeGraphAuthProxy.Context(
+                new HugeAuthenticator.User("audit-user",
+                        RolePermission.role("DEFAULT", graphName, HugePermission.WRITE)));
+        Runnable request = () -> {
+            setContext(userContext);
+            try {
+                proxy.loadingMode();
+            } finally {
+                HugeGraphAuthProxy.resetContext();
+            }
+        };
+
+        TestAppender appender = new TestAppender();
+        appender.start();
+        LoggerContext context = (LoggerContext) LogManager.getContext(false);
+        org.apache.logging.log4j.core.config.Configuration configuration =
+                context.getConfiguration();
+        String loggerName = HugeGraphAuthProxy.class.getName();
+        LoggerConfig previous = configuration.getLoggers().get(loggerName);
+        LoggerConfig logger = new LoggerConfig(loggerName, Level.INFO, false);
+        logger.addAppender(appender, Level.INFO, null);
+        configuration.addLogger(loggerName, logger);
+        context.updateLoggers();
+        try {
+            sender.accept(proxy, request);
+
+            Mockito.verify(graph, Mockito.times(requestCount)).loadingMode();
+            long auditEvents = appender.events().stream()
+                    .map(event -> event.getMessage().getFormattedMessage())
+                    .filter(message -> message.startsWith("User 'audit-user' is allowed"))
+                    .count();
+            Assert.assertEquals(expectedEvents, auditEvents);
+        } finally {
+            configuration.removeLogger(loggerName);
+            if (previous != null) {
+                configuration.addLogger(loggerName, previous);
+            }
+            context.updateLoggers();
+            appender.stop();
+        }
+    }
+
+    @Test
     public void testValidateUserDoesNotLogBearerToken() {
         String token = "secret-proxy-bearer-token";
         HugeGraph graph = Mockito.mock(HugeGraph.class);
@@ -779,7 +889,7 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
         TestAppender() {
             super("HugeGraphAuthProxyTestAppender", (Filter) null,
                   (Layout<?>) null, true, Property.EMPTY_ARRAY);
-            this.events = new ArrayList<>();
+            this.events = Collections.synchronizedList(new ArrayList<>());
         }
 
         @Override

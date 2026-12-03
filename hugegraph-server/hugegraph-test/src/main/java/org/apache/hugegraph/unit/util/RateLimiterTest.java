@@ -18,10 +18,19 @@
 package org.apache.hugegraph.unit.util;
 
 import java.lang.reflect.Constructor;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Timer;
 import java.util.TimerTask;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 
+import org.apache.hugegraph.config.AuthOptions;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.util.FixedTimerWindowRateLimiter;
@@ -29,6 +38,8 @@ import org.apache.hugegraph.util.FixedWatchWindowRateLimiter;
 import org.apache.hugegraph.util.RateLimiter;
 import org.junit.Before;
 import org.junit.Test;
+
+import com.google.common.base.Ticker;
 
 public abstract class RateLimiterTest {
 
@@ -75,6 +86,103 @@ public abstract class RateLimiterTest {
         @Override
         public RateLimiter newRateLimiter(int rate) {
             return new FixedTimerWindowRateLimiter(rate);
+        }
+
+        @Test
+        public void testFractionalRateAllowsTheFirstPermit() {
+            Assert.assertTrue(RateLimiter.create(0.5).tryAcquire());
+        }
+
+        @Test
+        public void testFractionalRateUsesWholeIntervalWithoutAccumulatingPermits() {
+            AtomicLong time = new AtomicLong(-TimeUnit.SECONDS.toNanos(1));
+            RateLimiter limiter = fractionalLimiter(0.5, time);
+            long interval = TimeUnit.SECONDS.toNanos(2);
+
+            Assert.assertTrue(limiter.tryAcquire());
+            Assert.assertFalse(limiter.tryAcquire());
+            time.addAndGet(interval - 1);
+            Assert.assertFalse(limiter.tryAcquire());
+            time.incrementAndGet();
+            Assert.assertTrue(limiter.tryAcquire());
+
+            time.addAndGet(TimeUnit.DAYS.toNanos(1));
+            Assert.assertTrue(limiter.tryAcquire());
+            Assert.assertFalse(limiter.tryAcquire());
+        }
+
+        @Test
+        public void testSmallestPositiveRateCannotOverflowIntoAnImmediatePermit() {
+            AtomicLong time = new AtomicLong();
+            RateLimiter limiter = fractionalLimiter(Double.MIN_VALUE, time);
+
+            Assert.assertTrue(limiter.tryAcquire());
+            Assert.assertFalse(limiter.tryAcquire());
+            time.set(Long.MAX_VALUE);
+            Assert.assertFalse(limiter.tryAcquire());
+        }
+
+        @Test
+        public void testFractionalRateExposesOnlyOnePermitToConcurrentRequests() throws Exception {
+            AtomicLong time = new AtomicLong();
+            RateLimiter limiter = fractionalLimiter(0.5, time);
+            int threads = 8;
+            ExecutorService executor = Executors.newFixedThreadPool(threads);
+            try {
+                this.assertConcurrentPermits(executor, limiter, threads, 1);
+                time.addAndGet(TimeUnit.SECONDS.toNanos(2) - 1);
+                this.assertConcurrentPermits(executor, limiter, threads, 0);
+                time.incrementAndGet();
+                this.assertConcurrentPermits(executor, limiter, threads, 1);
+            } finally {
+                executor.shutdownNow();
+            }
+        }
+
+        @Test
+        public void testZeroAndLegacyRates() {
+            double defaultRate = AuthOptions.AUTH_AUDIT_LOG_RATE.defaultValue();
+            Assert.assertEquals(1000.0, defaultRate, 0.0);
+            for (double rate : new double[]{0.0, 1.0, 1.75, defaultRate}) {
+                RateLimiter limiter = RateLimiter.create(rate);
+                Assert.assertInstanceOf(FixedTimerWindowRateLimiter.class, limiter);
+                Timer timer = Whitebox.getInternalState(limiter, "timer");
+                timer.cancel();
+                for (int i = 0; i < (int) rate; i++) {
+                    Assert.assertTrue(limiter.tryAcquire());
+                }
+                Assert.assertFalse(limiter.tryAcquire());
+            }
+        }
+
+        private static RateLimiter fractionalLimiter(double rate, AtomicLong time) {
+            RateLimiter limiter = RateLimiter.create(rate);
+            Whitebox.setInternalState(limiter, "ticker", new Ticker() {
+                @Override
+                public long read() {
+                    return time.get();
+                }
+            });
+            return limiter;
+        }
+
+        private void assertConcurrentPermits(ExecutorService executor, RateLimiter limiter,
+                                             int threads, int expected) throws Exception {
+            CyclicBarrier start = new CyclicBarrier(threads);
+            List<Future<Boolean>> results = new ArrayList<>(threads);
+            for (int i = 0; i < threads; i++) {
+                results.add(executor.submit(() -> {
+                    start.await(10, TimeUnit.SECONDS);
+                    return limiter.tryAcquire();
+                }));
+            }
+            int permits = 0;
+            for (Future<Boolean> result : results) {
+                if (result.get(10, TimeUnit.SECONDS)) {
+                    permits++;
+                }
+            }
+            Assert.assertEquals(expected, permits);
         }
 
         @Test
