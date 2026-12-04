@@ -76,6 +76,40 @@ public class ShortestPathTraverserTest extends BaseUnitTest {
     }
 
     @Test
+    public void testDenseLayerKeepsFirstParent() {
+        new TestTraverser();
+        Id source = IdGenerator.of(0L);
+        Id target = IdGenerator.of(8192L);
+        Id sharedChild = IdGenerator.of(4097L);
+        ShortestPathRecords records = new ShortestPathRecords(source, target);
+
+        records.startOneLayer(true);
+        Assert.assertEquals(source, records.nextKey());
+        for (int i = 1; i <= 4096; i++) {
+            Assert.assertTrue(records.findPath(IdGenerator.of(i), id -> true,
+                                               false, false).isEmpty());
+        }
+        records.finishOneLayer();
+
+        records.startOneLayer(true);
+        Id firstParent = records.nextKey();
+        Assert.assertTrue(records.findPath(sharedChild, id -> true, false,
+                                           false).isEmpty());
+        Id secondParent = records.nextKey();
+        Assert.assertNotEquals(firstParent, secondParent);
+        Assert.assertTrue(records.findPath(sharedChild, id -> true, false,
+                                           false).isEmpty());
+        records.finishOneLayer();
+
+        records.startOneLayer(false);
+        Assert.assertEquals(target, records.nextKey());
+        PathSet paths = records.findPath(sharedChild, id -> true, false, false);
+        Assert.assertEquals(1, paths.size());
+        Assert.assertEquals(Arrays.asList(source, firstParent, sharedChild, target),
+                            paths.iterator().next().vertices());
+    }
+
+    @Test
     public void testShortestPathWithSparseStringIds() {
         Id source = IdGenerator.of("person:7763");
         Id first = IdGenerator.of("person:15393162799074");

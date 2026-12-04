@@ -25,8 +25,8 @@ import java.util.function.Function;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.traversal.algorithm.HugeTraverser.Path;
 import org.apache.hugegraph.traversal.algorithm.HugeTraverser.PathSet;
+import org.apache.hugegraph.traversal.algorithm.records.record.Int2IntHashRecord;
 import org.apache.hugegraph.traversal.algorithm.records.record.Record;
-import org.apache.hugegraph.traversal.algorithm.records.record.RecordType;
 import org.eclipse.collections.impl.set.mutable.primitive.IntHashSet;
 
 public class ShortestPathRecords extends DoubleWayMultiPathsRecords {
@@ -35,9 +35,8 @@ public class ShortestPathRecords extends DoubleWayMultiPathsRecords {
     private boolean pathFound;
 
     public ShortestPathRecords(Id sourceV, Id targetV) {
-        // ID hash codes are sparse; fixed-address records allocate large arrays
-        // for a handful of vertices. Reuse the hash-backed path records instead.
-        super(RecordType.ARRAY, false, sourceV, targetV);
+        // Keep one parent per visited vertex, regardless of the ID range.
+        super(Int2IntHashRecord::new, false, sourceV, targetV);
 
         this.accessedVertices = new IntHashSet();
         this.accessedVertices.add(this.code(sourceV));
