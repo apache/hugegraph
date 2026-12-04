@@ -33,8 +33,10 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
@@ -54,6 +56,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.rocksdb.Options;
+import org.rocksdb.RocksDB;
 
 /**
  * End-to-end cloud recovery/mirroring against a <em>real</em> {@link RocksDBSession} plus an
@@ -236,6 +240,131 @@ public class CloudRecoveryIntegrationTest {
         recovered.close();
     }
 
+    /**
+     * A DB name reopened at a different directory restarts SST numbering there, so its file numbers
+     * overlap the old directory's. The per-name cloud state reset
+     * ({@code CloudStorageEventListener.resetStateIfDbMovedDir} -> {@code clearDb}) must make the new
+     * directory publish its own SSTs rather than skip them as already confirmed; otherwise the
+     * published MANIFEST would name SSTs that are absent under the new prefix and a disk loss could
+     * not be recovered. B's per-SST event uploads are made to fail (uploads not from a {@code _cloudmeta_}
+     * checkpoint dir) so that only the metadata publish can put them in cloud.
+     */
+    @Test
+    public void testReopenAtNewDirectoryPublishesOwnSsts() throws Exception {
+        this.dbName = "mvdb";
+        InMemoryCloudStore cloud = new InMemoryCloudStore();
+        this.listener = CloudStorageTestFactory.newListener(cloud,
+                Collections.singletonList(this.baseDir.toString()),
+                true, 0L, null, new CloudSyncTracker());
+        factory.addRocksdbChangedListener(this.listener);
+
+        // --- Directory A: the default path ---
+        RocksDBSession first = factory.createGraphDB(this.baseDir.toString(), this.dbName, 0);
+        String dirA = first.getDbPath();
+        assertTrue(dirA.endsWith(this.dbName), dirA);
+        // Several flushes so that A's SST numbers span the range B's fresh numbering will hit.
+        for (int round = 0; round < 4; round++) {
+            writeKeys(first, "a-key-" + round + "-", "a-value-", 25);
+            first.flush(true);
+        }
+        assertTrue(this.listener.syncMetadataSnapshotInline(cloud, this.dbName));
+        assertTrue(cloud.fileExists(this.dbName + "/CURRENT"));
+        Set<String> sstNamesInA = sstNamesUnder(cloud, this.dbName + "/");
+        assertFalse(sstNamesInA.isEmpty(), "directory A must have published SSTs");
+
+        first.close();
+        factory.releaseGraphDB(this.dbName);
+
+        // --- Directory B: a newer versioned directory that already holds a local DB (as after a
+        // snapshot install). Having a local CURRENT keeps the open from being redirected back to
+        // A's remote copy; the open then picks B, being the newest, and drops the old A locally. ---
+        String dirBName = this.dbName + "_8";
+        File dirB = this.baseDir.resolve(dirBName).toFile();
+        try (Options opts = new Options().setCreateIfMissing(true);
+             RocksDB seed = RocksDB.open(opts, dirB.getAbsolutePath())) {
+            assertNotNull(seed);
+        }
+        assertTrue(new File(dirB, "CURRENT").exists());
+
+        RocksDBSession second = factory.createGraphDB(this.baseDir.toString(), this.dbName, 0);
+        String dirBPath = second.getDbPath();
+        assertFalse(dirA.equals(dirBPath), "the reopen must land in a different directory");
+        assertTrue(dirBPath.endsWith(dirBName), dirBPath);
+
+        // Lose B's per-SST event uploads so the metadata publish is the only path that can put B's
+        // SSTs under B's prefix. A stale per-name confirmation from A (same SST numbers) would make
+        // that publish skip them and name SSTs that do not exist in cloud.
+        cloud.failEventUploadsUnder(dirBName + "/");
+        Map<String, String> expectedB = writeKeys(second, "b-key-", "b-value-", 100);
+        second.flush(true);
+        assertTrue(this.listener.syncMetadataSnapshotInline(cloud, this.dbName));
+        assertTrue(cloud.fileExists(dirBName + "/CURRENT"),
+                   "directory B must publish its own CURRENT");
+
+        // Every live SST of B must exist under B's own prefix, not merely under A's.
+        List<RocksDBFactory.LiveSstFile> live = factory.getLiveSstFiles(this.dbName);
+        assertFalse(live.isEmpty(), "directory B must have live SSTs");
+        Set<String> liveNames = new HashSet<>();
+        for (RocksDBFactory.LiveSstFile sst : live) {
+            String fileName = new File(sst.getAbsolutePath()).getName();
+            liveNames.add(fileName);
+            assertTrue(cloud.fileExists(dirBName + "/" + fileName),
+                       "live SST " + fileName + " must be published under " + dirBName);
+        }
+        // B restarts file numbering, so at least one of its SST numbers also exists in A; those are
+        // exactly the files a stale per-name confirmation would have skipped.
+        Set<String> overlap = new HashSet<>(liveNames);
+        overlap.retainAll(sstNamesInA);
+        assertFalse(overlap.isEmpty(),
+                    "test precondition: B's SST numbers must overlap A's, live=" + liveNames
+                    + " A=" + sstNamesInA);
+
+        // --- Disk loss of B: must recover everything from B's own prefix ---
+        second.close();
+        factory.releaseGraphDB(this.dbName);
+        deleteRecursively(dirB);
+        assertFalse(dirB.exists());
+
+        RocksDBSession recovered = factory.createGraphDB(this.baseDir.toString(), this.dbName, 0);
+        assertEquals(dirBPath, recovered.getDbPath(),
+                     "the open must restore the newest directory");
+        recovered.checkTable("t");
+        SessionOperator rop = recovered.sessionOp();
+        for (Map.Entry<String, String> e : expectedB.entrySet()) {
+            assertArrayEquals(e.getValue().getBytes(StandardCharsets.UTF_8),
+                              rop.get("t", e.getKey().getBytes(StandardCharsets.UTF_8)),
+                              "recovered value mismatch for " + e.getKey());
+        }
+        recovered.close();
+    }
+
+    private static Map<String, String> writeKeys(RocksDBSession session, String keyPrefix,
+                                                 String valuePrefix, int count) {
+        session.checkTable("t");
+        Map<String, String> written = new HashMap<>();
+        SessionOperator op = session.sessionOp();
+        op.prepare();
+        for (int i = 0; i < count; i++) {
+            String k = keyPrefix + i;
+            String v = valuePrefix + i;
+            op.put("t", k.getBytes(StandardCharsets.UTF_8), v.getBytes(StandardCharsets.UTF_8));
+            written.put(k, v);
+        }
+        op.commit();
+        return written;
+    }
+
+    /** File names of the {@code .sst} objects stored directly under {@code dirPrefix}. */
+    private static Set<String> sstNamesUnder(InMemoryCloudStore cloud, String dirPrefix) {
+        Set<String> names = new HashSet<>();
+        for (String key : cloud.listFiles(dirPrefix)) {
+            if (key.endsWith(".sst")) {
+                names.add(key.substring(key.lastIndexOf('/') + 1));
+            }
+        }
+        return names;
+    }
+
     // =========================================================================
     // Real RocksDB JNI callback: failure is given up on, session stays stable
     // =========================================================================
@@ -356,6 +485,15 @@ public class CloudRecoveryIntegrationTest {
     private static final class InMemoryCloudStore implements CloudStorageProvider {
 
         private final Map<String, byte[]> objects = new ConcurrentHashMap<>();
+        private volatile String failEventUploadsUnderPrefix;
+
+        /**
+         * Makes uploads under {@code prefix} fail unless they come from a metadata-publish
+         * checkpoint dir, i.e. only the per-SST event uploads are lost. {@code null} disables it.
+         */
+        void failEventUploadsUnder(String prefix) {
+            this.failEventUploadsUnderPrefix = prefix;
+        }
 
         @Override
         public String providerName() {
@@ -369,6 +507,11 @@ public class CloudRecoveryIntegrationTest {
 
         @Override
         public void uploadFile(String localPath, String remoteKey) throws IOException {
+            String failPrefix = this.failEventUploadsUnderPrefix;
+            if (failPrefix != null && remoteKey.startsWith(failPrefix)
+                && !localPath.contains("_cloudmeta_")) {
+                throw new IOException("simulated lost event upload: " + remoteKey);
+            }
             objects.put(remoteKey, Files.readAllBytes(Paths.get(localPath)));
         }
 

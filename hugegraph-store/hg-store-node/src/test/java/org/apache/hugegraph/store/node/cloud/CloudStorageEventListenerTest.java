@@ -1581,6 +1581,69 @@ public class CloudStorageEventListenerTest {
     }
 
     @Test
+    public void restoreMissingLiveFiles_dropsConfirmationWhenDbReopenedDuringDownload()
+            throws Exception {
+        Path tmpRoot = Files.createTempDirectory("hgstore-test-storage");
+        Path partitionDir = tmpRoot.resolve("0");
+        Files.createDirectories(partitionDir);
+
+        CloudSyncTracker tracker = new CloudSyncTracker();
+        // Simulates recordDb -> clearDb (DB reopened at a new dir) while the download runs.
+        CapturingProvider provider = new CapturingProvider() {
+            @Override
+            public void downloadFile(String remoteKey, String localPath) throws IOException {
+                super.downloadFile(remoteKey, localPath);
+                tracker.clearDb("0");
+            }
+        };
+        CloudStorageEventListener l = CloudStorageTestFactory.newListener(
+                provider, List.of(tmpRoot.toString()), true, 0L, null, tracker);
+        provider.putRemoteFile("0/000001.sst", "sst-body".getBytes());
+
+        String localPath = partitionDir.resolve("000001.sst").toString();
+        List<LiveSstFile> live = List.of(new LiveSstFile(localPath, "default"));
+
+        try {
+            long epoch = tracker.currentEpoch("0");
+            int restored = l.restoreMissingLiveFiles(provider, "0", live, epoch);
+            assertEquals(1, restored);
+            // The file is still restored locally...
+            assertTrue(Files.exists(partitionDir.resolve("000001.sst")));
+            // ...but the old-dir SST number must not be confirmed under the new epoch.
+            assertTrue(tracker.currentEpoch("0") != epoch);
+            assertFalse(tracker.isConfirmed("0", localPath));
+            assertEquals(0L, tracker.confirmedCount("0"));
+        } finally {
+            deleteRecursively(tmpRoot.toFile());
+        }
+    }
+
+    @Test
+    public void restoreMissingLiveFiles_confirmsWhenEpochUnchanged() throws Exception {
+        Path tmpRoot = Files.createTempDirectory("hgstore-test-storage");
+        Path partitionDir = tmpRoot.resolve("0");
+        Files.createDirectories(partitionDir);
+
+        CloudSyncTracker tracker = new CloudSyncTracker();
+        CapturingProvider provider = new CapturingProvider();
+        CloudStorageEventListener l = CloudStorageTestFactory.newListener(
+                provider, List.of(tmpRoot.toString()), true, 0L, null, tracker);
+        provider.putRemoteFile("0/000001.sst", "sst-body".getBytes());
+
+        String localPath = partitionDir.resolve("000001.sst").toString();
+        List<LiveSstFile> live = List.of(new LiveSstFile(localPath, "default"));
+
+        try {
+            int restored = l.restoreMissingLiveFiles(provider, "0", live,
+                                                     tracker.currentEpoch("0"));
+            assertEquals(1, restored);
+            assertTrue(tracker.isConfirmed("0", localPath));
+        } finally {
+            deleteRecursively(tmpRoot.toFile());
+        }
+    }
+
+    @Test
     public void readMissGuard_skipsRepeatedAttemptsWithinWindow() {
         CloudStorageEventListener l =
                 CloudStorageTestFactory.newListener(new CapturingProvider(), List.of(DATA_ROOT),

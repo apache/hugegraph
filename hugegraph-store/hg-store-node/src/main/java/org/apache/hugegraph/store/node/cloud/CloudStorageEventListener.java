@@ -723,8 +723,12 @@ public class CloudStorageEventListener implements RocksdbChangedListener, AutoCl
         if (!shouldAttemptReadMissHydration(dbName, table)) {
             return false;
         }
+        // Pin to the epoch BEFORE reading the live set: a reopen at a new directory during the
+        // download must not let an old-dir SST number be confirmed under the new epoch.
+        long epoch = syncTracker.currentEpoch(dbName);
         int restored = restoreMissingLiveFiles(provider, dbName,
-                                               RocksDBFactory.getInstance().getLiveSstFiles(dbName));
+                                               RocksDBFactory.getInstance().getLiveSstFiles(dbName),
+                                               epoch);
         if (restored > 0) {
             log.info("Cloud read-miss hydration: restored {} missing live SST file(s) for db={}",
                      restored, dbName);
@@ -737,10 +741,12 @@ public class CloudStorageEventListener implements RocksdbChangedListener, AutoCl
      * Downloads back any SST files that are live in RocksDB's manifest but missing on local disk,
      * writing each to its original path. Returns the number of files restored.
      *
-     * <p>Package-private testable seam: caller supplies the live-file set.
+     * <p>Package-private testable seam: caller supplies the live-file set. Confirmations are
+     * pinned to {@code epoch}, which the caller captured before reading the live set: if the DB
+     * is reopened in between, the confirmation is dropped (the only cost is a re-upload).
      */
     int restoreMissingLiveFiles(CloudStorageProvider provider, String dbName,
-                                List<LiveSstFile> liveFiles) {
+                                List<LiveSstFile> liveFiles, long epoch) {
         int restored = 0;
         for (LiveSstFile live : liveFiles) {
             Path localPath = Paths.get(live.getAbsolutePath());
@@ -765,7 +771,11 @@ public class CloudStorageEventListener implements RocksdbChangedListener, AutoCl
                     continue;
                 }
                 downloadAtomically(provider, remoteKey, localPath);
-                syncTracker.markConfirmed(dbName, live.getAbsolutePath());
+                if (!syncTracker.markConfirmedIfEpoch(dbName, live.getAbsolutePath(), epoch)) {
+                    // The file was still restored locally, so it counts as restored.
+                    log.info("Cloud read-miss: confirmation dropped, DB reopened during restore: "
+                             + "db={}, key={}, epoch={}", dbName, remoteKey, epoch);
+                }
                 restored++;
             } catch (IOException e) {
                 log.warn("Cloud read-miss restore failed: db={}, key={}, reason={}",
@@ -775,6 +785,13 @@ public class CloudStorageEventListener implements RocksdbChangedListener, AutoCl
             }
         }
         return restored;
+    }
+
+    /** Convenience overload pinned to the DB's current epoch (package-private for tests). */
+    int restoreMissingLiveFiles(CloudStorageProvider provider, String dbName,
+                                List<LiveSstFile> liveFiles) {
+        return restoreMissingLiveFiles(provider, dbName, liveFiles,
+                                       syncTracker.currentEpoch(dbName));
     }
 
     /**
