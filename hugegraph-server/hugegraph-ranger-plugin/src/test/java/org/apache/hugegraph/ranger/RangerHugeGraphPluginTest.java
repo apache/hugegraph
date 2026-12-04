@@ -107,6 +107,51 @@ public class RangerHugeGraphPluginTest {
                                     RangerHugeGraphPlugin.RES_LABEL));
     }
 
+    /**
+     * A graph-level check (ResourceType.NONE, e.g. list/get graph) must match
+     * policies on any resource under the graph, so it carries only the graph
+     * space and graph and uses the descendants matching scope.
+     */
+    @Test
+    public void testBuildRequestForNoneTypeMatchesDescendants() {
+        RangerHugeGraphPlugin plugin = new RangerHugeGraphPlugin("hugegraph", null);
+        RangerAccessRequestImpl request = plugin.buildRequest(
+                "bob", "DEFAULT", "hugegraph", ResourceType.NONE, "*",
+                HugePermission.READ);
+
+        Assert.assertEquals(ResourceMatchingScope.SELF_OR_DESCENDANTS,
+                            request.getResourceMatchingScope());
+        Assert.assertEquals("DEFAULT",
+                            request.getResource().getValue(
+                                    RangerHugeGraphPlugin.RES_GRAPHSPACE));
+        Assert.assertEquals("hugegraph",
+                            request.getResource().getValue(
+                                    RangerHugeGraphPlugin.RES_GRAPH));
+        Assert.assertNull(request.getResource().getValue(
+                RangerHugeGraphPlugin.RES_RESOURCE_TYPE));
+        Assert.assertNull(request.getResource().getValue(
+                RangerHugeGraphPlugin.RES_LABEL));
+        Assert.assertEquals("read", request.getAccessType());
+        Assert.assertEquals(request.getAccessType(), request.getAction());
+    }
+
+    @Test
+    public void testBuildRequestForRealTypeUsesDefaultScope() {
+        RangerHugeGraphPlugin plugin = new RangerHugeGraphPlugin("hugegraph", null);
+        RangerAccessRequestImpl request = plugin.buildRequest(
+                "bob", "DEFAULT", "hugegraph", ResourceType.VERTEX, "person",
+                HugePermission.READ);
+
+        Assert.assertEquals(ResourceMatchingScope.SELF,
+                            request.getResourceMatchingScope());
+        Assert.assertEquals("vertex",
+                            request.getResource().getValue(
+                                    RangerHugeGraphPlugin.RES_RESOURCE_TYPE));
+        Assert.assertEquals("person",
+                            request.getResource().getValue(
+                                    RangerHugeGraphPlugin.RES_LABEL));
+    }
+
     @Test
     public void testBuildAnyAccessRequestHasNoResourceKeys() {
         RangerHugeGraphPlugin plugin = new RangerHugeGraphPlugin("hugegraph", null);

@@ -64,6 +64,22 @@ The `docker-compose.yml` defines the stack with 4 services:
 - `rest-server.properties` — HugeGraph REST server config
 - `solr-init.sh` — creates the `ranger_audits` Solr core on startup
 
+> **Both server configs must name the Ranger authenticator.** `rest-server.properties`
+> (`auth.authenticator`) covers the REST API; `conf/gremlin-server.yaml` needs its own
+> `authentication` block, which `Dockerfile.hugegraph` appends when building the image:
+>
+> ```yaml
+> authentication: {
+>   authenticator: org.apache.hugegraph.ranger.RangerHugeGraphAuthenticator,
+>   authenticationHandler: org.apache.hugegraph.auth.WsAndHttpBasicAuthHandler,
+>   config: {tokens: conf/rest-server.properties}
+> }
+> ```
+>
+> Without it the Gremlin server accepts unauthenticated requests and `POST /gremlin` runs
+> as `admin`, which is exempt from Ranger enforcement: any logged-in user can read the
+> whole graph through Gremlin even where the REST API denies them.
+
 The Ranger Admin password is `rangerR0cks!`: the `apache/ranger:2.9.0` image uses
 `RANGER_DB_PASSWORD` from `docker-compose.yml` for the `admin` login as well as the DB user.
 
@@ -82,7 +98,8 @@ The Ranger Admin password is `rangerR0cks!`: the `apache/ranger:2.9.0` image use
 docker compose -f docker/hgRangerIntegration/docker-compose.yml up -d
 ```
 
-The Solr and Ranger Admin containers take a few minutes to initialise. Check status:
+The Solr and Ranger Admin containers take ~30 s to initialise with cached images, and a few
+minutes on the first build. Check status:
 
 ```bash
 docker compose -f docker/hgRangerIntegration/docker-compose.yml ps
@@ -121,7 +138,7 @@ These steps are one-time setup. Run them after Ranger Admin is healthy.
 ### 4a. Register the service definition
 
 ```bash
-curl -s -u admin:rangerR0cks! \
+curl -s -u 'admin:rangerR0cks!' \
   -X POST http://localhost:6080/service/plugins/definitions \
   -H "Content-Type: application/json" \
   -d @hugegraph-server/hugegraph-ranger-plugin/src/main/resources/ranger-servicedef-hugegraph.json
@@ -134,7 +151,7 @@ If you see `service def with the name[hugegraph] already exists` the definition 
 ### 4b. Create a HugeGraph service instance
 
 ```bash
-curl -s -u admin:rangerR0cks! \
+curl -s -u 'admin:rangerR0cks!' \
   -X POST http://localhost:6080/service/plugins/services \
   -H "Content-Type: application/json" \
   -d '{
@@ -153,7 +170,7 @@ curl -s -u admin:rangerR0cks! \
 
 Expected: HTTP 200 with a JSON body containing `"id"`. Confirm:
 ```bash
-curl -s -u admin:rangerR0cks! \
+curl -s -u 'admin:rangerR0cks!' \
   http://localhost:6080/service/plugins/services/name/hugegraph | python3 -m json.tool | grep '"id"'
 ```
 
@@ -172,7 +189,7 @@ Confirm it with the exact call the autocomplete makes. `lookupResource/hugegraph
 the service *instance* name from step 4b, so run that step first:
 
 ```bash
-curl -s -u admin:rangerR0cks! \
+curl -s -u 'admin:rangerR0cks!' \
   -X POST http://localhost:6080/service/plugins/services/lookupResource/hugegraph \
   -H "Content-Type: application/json" \
   -d '{"userInput":"","resourceName":"graph","resources":{"graphspace":["DEFAULT"]}}'
@@ -194,7 +211,7 @@ docker exec ranger ls \
 docker logs ranger 2>&1 | grep -iE "hugegraph|ClassNotFound"
 
 # is implClass still set on the service definition?
-curl -s -u admin:rangerR0cks! \
+curl -s -u 'admin:rangerR0cks!' \
   http://localhost:6080/service/plugins/definitions/name/hugegraph \
   | grep -o '"implClass":"[^"]*"'
 ```
@@ -237,7 +254,7 @@ Ranger grants them nothing. Register both users in Ranger Admin first:
 
 ```bash
 for u in bob alice; do
-  curl -s -u admin:rangerR0cks! \
+  curl -s -u 'admin:rangerR0cks!' \
     -X POST http://localhost:6080/service/xusers/secure/users \
     -H "Content-Type: application/json" \
     -d "{\"name\": \"$u\", \"firstName\": \"$u\", \"password\": \"${u}Ranger1\",
@@ -254,10 +271,16 @@ Ranger's password rules and are never used; HugeGraph still checks `bobpass` and
 > `admin` user must all be in a **single combined policy** with separate `policyItems`
 > entries.
 
-> **Why `resource-type: ["*"]`?** The Ranger plugin checks permissions using
-> `ResourceType.ALL` at login time to build the user's role. The policy must cover `"*"`
-> (wildcard) so that `"all"` matches. Using `["vertex"]` would not match and the user
-> would be denied everything.
+> **Why `resource-type: ["*"]`?** `"*"` is used in this example so that the policy covers
+> every resource type. A scoped policy (for example `resource-type: ["vertex"]` or
+> `label: ["person"]`) is also admitted at login, because the login check asks whether any
+> policy grants the action on any resource, and the graph stays visible in the graph
+> listing and graph get. Ranger then decides each request on its real type and label.
+> Reading elements also requires READ on the label's schema type, so `["vertex"]` alone is
+> not enough: use `["vertex", "vertex_label"]` for vertices (`edge_label` for edges, and
+> `property_key` may also be needed for labels that have properties). With a label-scoped
+> policy (for example `label: ["person"]`), the unfiltered vertex list fails with `400`
+> when other vertex labels exist; query by label (`?label=person`) or by id instead.
 
 > **Why include `admin`?** `HugeGraphAuthProxy` still calls into the Ranger authorizer
 > for the `admin` role so that admin's actions land in Ranger's audit log — but it
@@ -268,7 +291,7 @@ Ranger's password rules and are never used; HugeGraph still checks `bobpass` and
 > let through unconditionally.
 
 ```bash
-curl -s -u admin:rangerR0cks! \
+curl -s -u 'admin:rangerR0cks!' \
   -X POST http://localhost:6080/service/plugins/policies \
   -H "Content-Type: application/json" \
   -d '{
@@ -325,11 +348,14 @@ curl -s -o /dev/null -w "%{http_code}\n" -u admin:admin \
   http://localhost:8080/graphspaces/DEFAULT/graphs/hugegraph/schema/propertykeys
 # Expected: 200
 
-curl -s -u admin:rangerR0cks! \
+curl -s -u 'admin:rangerR0cks!' \
   "http://localhost:6080/service/assets/accessAudit?requestUser=admin&sortBy=eventTime&descending=true&pageSize=5" \
   | python3 -m json.tool | grep -E '"eventTime"|"accessResult"'
 # Expected: accessResult 1 (Allowed) for the most recent entries
 ```
+
+Audit events can take up to ~1 minute to reach Ranger Admin (Solr delivery is slow), so the
+query may come back empty at first. Re-run it until it returns entries.
 
 ---
 
@@ -426,9 +452,8 @@ the audit log after this request: there should be **no** new entry for it, since
 Bob's policy covers `resource-type: ["*"]` which includes edges, so this succeeds either
 way. Because the `likes` edge created in Setup is a real element, this request is also
 checked against Ranger with the *real* resource-type/label being accessed (`edge`/`likes`
-here), not just the coarse `ResourceType.ALL` grant fetched once at login — see Test 3b
-below for a case that actually depends on this distinction, since this test would pass
-either way.
+here) — see Test 3b below for a case that actually depends on the real label, since this
+test would pass either way.
 
 ```bash
 curl -s -o /dev/null -w "%{http_code}\n" -u bob:bobpass \
@@ -439,33 +464,28 @@ Expected: `200`, with the `likes` edge from `p1` to `s1` in the `edges` array.
 
 ### Test 3b — Fine-grained per-label denial ❌ (regression test for real enforcement)
 
-Keep bob's wildcard `label: ["*"]` read grant in place — it is what lets him pass the
-coarse `ResourceType.ALL`/`*` role check done once at login
-(`RangerAuthManager.mergeRangerRole`). Ranger policies are additive/allow-list: a policy
-that grants read on `label: ["person"]` only adds a grant, it never implies "deny read on
-every other label." So **narrowing** bob's grant to `person` only (replacing the wildcard)
-does not produce a person/software split — it makes Ranger deny read for *every* label,
-including `person`, because bob then has no grant at all that matches the coarse
-`ResourceType.ALL` check, and `HugeGraphAuthProxy.verifyResPermission()` rejects him at the
-local `RolePerm.match()` gate before the per-element Ranger check is ever consulted.
-
-To get an actual split, add a second, higher-priority policy with an explicit
-**`denyPolicyItems`** entry scoped to `label: ["software"]`, while leaving bob's wildcard
-allow grant untouched. Ranger evaluates deny policies with priority over allow policies for
-a matching resource, so: the coarse per-login check still grants bob `READ` (nothing denies
-`resource-type: ALL`/`*`), and the per-element check on the real label then denies
-`software` specifically while `person` still matches only the allow.
+Keep bob's wildcard `label: ["*"]` read grant in place. Ranger policies are
+additive/allow-list: a policy that grants read on `label: ["person"]` only adds a grant, it
+never implies "deny read on every other label." Narrowing bob's allow grant to `person`
+would split by-id and `?label=` reads into person (allowed) and software (denied), but the
+unfiltered `/graph/vertices` list would return `400` ("Failed to serialize vertices")
+because the `software` vertex label is denied. This test instead keeps the wildcard allow
+and adds a second, higher-priority policy with an explicit **`denyPolicyItems`** entry scoped to
+`label: ["software"]`, to demonstrate deny-over-allow on the real label. Ranger evaluates
+deny policies with priority over allow policies for a matching resource, so the per-element
+check on the real label denies `software` specifically while `person` still matches only
+the allow.
 
 ```bash
 # 1. Get the combined policy id (created in Step 6)
-POLICY_ID=$(curl -s -u admin:rangerR0cks! \
+POLICY_ID=$(curl -s -u 'admin:rangerR0cks!' \
   "http://localhost:6080/service/plugins/policies?serviceName=hugegraph&policyName=hugegraph-access" \
   | python3 -m json.tool | grep '"id"' | head -1 | grep -o '[0-9]*')
 echo "Policy id: $POLICY_ID"
 
 # 2. Add a deny policy for bob's read on label "software" only. Bob's wildcard read
 #    grant in hugegraph-access (id=$POLICY_ID) is left untouched — this is additive.
-curl -s -u admin:rangerR0cks! \
+curl -s -u 'admin:rangerR0cks!' \
   -X POST http://localhost:6080/service/plugins/policies \
   -H "Content-Type: application/json" \
   -d '{
@@ -527,6 +547,9 @@ Confirm the denial reached the real per-request check (not a local-role rejectio
 bob's base role still grants `READ` generally) by checking the audit log for a `result: 0`
 entry with `resource` containing `.../vertex/software` and `reqUser: bob`:
 
+The local audit file is flushed in batches, so the `result: 0` entry can appear a few
+seconds after the 403. Wait ~10 s first (or re-run the command if the entry is missing):
+
 ```bash
 docker exec hugegraph tail -n 20 /var/log/ranger/audit/hugegraph_ranger_audit.log
 ```
@@ -535,13 +558,41 @@ docker exec hugegraph tail -n 20 /var/log/ranger/audit/hugegraph_ranger_audit.lo
 so later steps that expect bob to read any label are not affected by this deny rule.
 
 ```bash
-DENY_POLICY_ID=$(curl -s -u admin:rangerR0cks! \
+DENY_POLICY_ID=$(curl -s -u 'admin:rangerR0cks!' \
   "http://localhost:6080/service/plugins/policies?serviceName=hugegraph&policyName=hugegraph-bob-deny-software" \
   | python3 -m json.tool | grep '"id"' | head -1 | grep -o '[0-9]*')
-curl -s -u admin:rangerR0cks! -X DELETE \
+curl -s -u 'admin:rangerR0cks!' -X DELETE \
   "http://localhost:6080/service/plugins/policies/$DENY_POLICY_ID" -o /dev/null -w "%{http_code}\n"
 # Expected: 204
 sleep 35
+```
+
+### Test 3c — Gremlin is enforced ❌/✅
+
+Bob's Step 6 policy grants `read` but not `execute`, so he must not be able to run Gremlin.
+This guards against the Gremlin server being left unauthenticated (see Step 2).
+
+```bash
+# Bob has no execute grant — denied
+curl -s -w "\n%{http_code}\n" -u bob:bobpass \
+  -X POST http://localhost:8080/gremlin \
+  -H "Content-Type: application/json" \
+  -d '{"gremlin":"g.V().limit(10)","bindings":{},"language":"gremlin-groovy","aliases":{"graph":"DEFAULT-hugegraph","g":"__g_DEFAULT-hugegraph"}}'
+# Expected: 403, "Permission denied: execute ... type=GREMLIN"
+
+# Alice (admin grant) — allowed, returns p1 and s1
+curl -s -w "\n%{http_code}\n" -u alice:alicepass \
+  -X POST http://localhost:8080/gremlin \
+  -H "Content-Type: application/json" \
+  -d '{"gremlin":"g.V().limit(10)","bindings":{},"language":"gremlin-groovy","aliases":{"graph":"DEFAULT-hugegraph","g":"__g_DEFAULT-hugegraph"}}'
+# Expected: 200 with vertices p1 and s1
+```
+
+Confirm Gremlin ran as the real user, not `admin`:
+
+```bash
+docker exec hugegraph grep "execute" logs/audit-hugegraph-server.log | tail -n 5
+# Expected: "User 'alice' is allowed to execute ..." (never User 'admin' for these requests)
 ```
 
 ### Test 4 — Alice can do everything ✅
@@ -621,6 +672,9 @@ with real `resource`/`access` values even with Ranger Admin stopped.
 docker compose -f docker/hgRangerIntegration/docker-compose.yml start ranger
 ```
 
+Wait until `ranger` is healthy again
+(`docker compose -f docker/hgRangerIntegration/docker-compose.yml ps`) before continuing.
+
 ---
 
 ## Step 9 — Test Dynamic Policy Update
@@ -641,13 +695,13 @@ curl -s -o /dev/null -w "%{http_code}\n" -u bob:bobpass \
 # Expected: 403
 
 # 2. Get the policy id
-POLICY_ID=$(curl -s -u admin:rangerR0cks! \
+POLICY_ID=$(curl -s -u 'admin:rangerR0cks!' \
   "http://localhost:6080/service/plugins/policies?serviceName=hugegraph&policyName=hugegraph-access" \
   | python3 -m json.tool | grep '"id"' | head -1 | grep -o '[0-9]*')
 echo "Policy id: $POLICY_ID"
 
 # 3. Update the policy — add write access for bob alongside existing read
-curl -s -u admin:rangerR0cks! \
+curl -s -u 'admin:rangerR0cks!' \
   -X PUT "http://localhost:6080/service/plugins/policies/$POLICY_ID" \
   -H "Content-Type: application/json" \
   -d "{
@@ -725,6 +779,9 @@ docker logs hugegraph | grep -i ranger
 # RangerHugeGraphAuthenticator initialised, Ranger service=hugegraph
 ```
 
+These lines appear more than once (one per plugin instance initialised, e.g. 3 times);
+this is expected.
+
 ### Policy reload log
 
 ```bash
@@ -744,10 +801,10 @@ docker exec hugegraph ls /tmp/ranger/cache/hugegraph/
 
 ```bash
 # Query Solr for recent audit events
-curl -s 'http://localhost:8983/solr/ranger_audits/select?q=*:*&rows=10' | jq .response.docs[]
+curl -s 'http://localhost:8983/solr/ranger_audits/select?q=*:*&rows=10' | jq '.response.docs[]'
 
 # Check Solr collection status
-curl -s 'http://localhost:8983/solr/admin/cores?action=STATUS&core=ranger_audits' | jq .status.ranger_audits
+curl -s 'http://localhost:8983/solr/admin/cores?action=STATUS&core=ranger_audits' | jq '.status.ranger_audits'
 ```
 
 **HugeGraph plugin audit:** Logged to file. View from the HugeGraph container:
@@ -759,10 +816,11 @@ docker exec hugegraph tail -f /var/log/ranger/audit/hugegraph_ranger_audit.log
 Each request is now checked against Ranger with the real graphspace/graph/resource-type/label
 being accessed (not a hardcoded wildcard), and the audited access type is populated correctly.
 For example, bob reading a vertex with label `person` in graph `hugegraph`/graphspace `DEFAULT`
-produces an audit entry like:
+produces an audit entry like this (abridged and illustrative; real entries carry more
+fields):
 
 ```json
-{"repo":"hugegraph","sess_exprtime":1725106832,"access":"read","reqUser":"bob","cliIP":"172.21.0.1","action":"read","resource":"DEFAULT/hugegraph/vertex/person","result":1,"agent":"curl","policy":22,"role":"ROLE_SEARCHER"}
+{"repo":"hugegraph","access":"read","reqUser":"bob","cliIP":null,"action":"read","resource":"DEFAULT/hugegraph/vertex/person","result":1,"agent":"hugegraph","policy":22,"reqData":"DEFAULT/hugegraph/VERTEX/person","enforcer":"ranger-acl","logType":"RangerAudit"}
 ```
 
 Before the per-request enforcement fix, every entry showed `"access":""`/`"action":null` and a
@@ -772,11 +830,12 @@ columns, so use those to confirm real values are now flowing through, e.g.
 `Resource Path=DEFAULT/hugegraph/vertex/person`, `Access Type=read`.
 
 **Note on "Resource Type":** unlike Resource Path and Access Type, the audited `resType` /
-"Resource Type" column will **always** read `label`, never `vertex`/`edge`/`schema`. This is
-not a bug in the plugin — `RangerDefaultAuditHandler` populates `resType` from
-`RangerAccessResource.getLeafName()`, which Ranger derives from the service definition's
-*deepest configured resource level name* (`ranger-servicedef-hugegraph.json` defines
-`graphspace → graph → resource-type → label`, so `label` is always the leaf). HugeGraph's own
+"Resource Type" column reads `label` for element and schema checks, never
+`vertex`/`edge`/`schema`, and `graph` for graph-level checks (listing or getting a graph, whose
+Resource Path is just `DEFAULT/hugegraph`). This is not a bug in the plugin —
+`RangerDefaultAuditHandler` populates `resType` from `RangerAccessResource.getLeafName()`, the
+deepest resource level set on the request (`ranger-servicedef-hugegraph.json` defines
+`graphspace → graph → resource-type → label`, and graph-level checks stop at `graph`). HugeGraph's own
 notion of resource type (`VERTEX`/`EDGE`/`SCHEMA`/...) is carried instead in the third segment
 of the `resource` / "Resource Path" field (`.../vertex/person` above) — that is the field to
 check when validating that the real resource type reached Ranger, not "Resource Type".
@@ -827,7 +886,7 @@ The HugeGraph Ranger plugin writes each audit event to both destinations:
   `ranger-solr`, which is what the Ranger Admin UI Audit tab and
   `/service/assets/accessAudit` read
 
-Solr delivery is asynchronous, so an event can take several seconds to appear in Ranger
+Solr delivery is asynchronous, so an event can take up to ~1 minute to appear in Ranger
 Admin; the local file is the quicker place to check while testing.
 
 ---
@@ -840,11 +899,13 @@ Admin; the local file is the quicker place to check while testing.
 | `Authentication failed` (HTTP 401) for `bob`/`alice` although the password is right | Ranger grants the user nothing, usually because the Step 6 policy was rejected with `User name: bob specified in policy does not exist in ranger admin` | Register the users in Ranger (start of Step 6), re-run the policy `curl`, then wait ~30 s for the policy refresh |
 | `Error getting policies ... "Unauthenticated access not allowed"` in the HugeGraph log; Ranger policies have no effect | Ranger Admin rejects anonymous policy downloads, so the plugin runs without policies | The `ranger` image must include the `allow.unauthenticated.download.access` patch from `Dockerfile.ranger`: rebuild it and recreate the container (`docker compose -f docker/hgRangerIntegration/docker-compose.yml up -d --build --force-recreate ranger`), then restart `hugegraph` |
 | `ClassNotFoundException: RangerHugeGraphAuthenticator` or `NoClassDefFoundError: org/apache/hadoop/conf/Configuration` | Image built without `-Dwith-ranger-plugin`, or with a stale cached layer | Confirm the jar is in the container: `docker exec hugegraph ls lib/ \| grep ranger`. If missing, rebuild: `docker compose -f docker/hgRangerIntegration/docker-compose.yml build --no-cache hugegraph` |
+| `ERROR ... RangerScriptConditionEvaluator - failed to initialize condition 'accessed-after-expiry': script engine 'JavaScript' was not created` on each policy refresh | Ranger's built-in expiry condition needs a JavaScript script engine, which the JRE 17 image does not include. Harmless here: no policies use script conditions | None needed; ignore |
 | All users denied after Ranger Admin restart | Policy cache missing | Check `/tmp/ranger/cache/hugegraph/` exists and is writable |
 | Policy changes not taking effect | Poll interval not elapsed | Default is 30 s; reduce `ranger.plugin.hugegraph.policy.pollIntervalMs` for testing |
 | `no service found with name[hugegraph]` when creating a policy | Service instance was never created because `implClass` blocked it | Check the plugin JAR per step 4c (or clear `implClass`), then redo step 4b |
 | Policy editor shows no Graph Space / Graph / Resource Type suggestions | Ranger Admin cannot call `RangerHugeGraphService.lookupResource()` — either `implClass` is empty or the plugin JAR is not on Ranger Admin's classpath | Complete step 4c and confirm the `lookupResource` curl there returns `["hugegraph"]`. Resource fields are free-text, so you can always type values manually |
 | Code changes have no effect after `docker compose up -d --build hugegraph` (old jar still running) | `Dockerfile.hugegraph` declares `VOLUME /hugegraph-server`, so the whole server dir — including `lib/` — is an anonymous volume that Compose **reuses** when it recreates the container. The rebuilt image is ignored. | Confirm with `docker exec hugegraph ls -l /hugegraph-server/lib/ \| grep ranger` and compare against the image: `docker run --rm --entrypoint sh hugegraph-ranger-local:latest -c 'ls -l lib/ \| grep ranger'`. Fix by recreating the volume: `docker compose -f docker/hgRangerIntegration/docker-compose.yml up -d --build --renew-anon-volumes hugegraph` — note this **wipes the graph data**, so re-run Steps 5-6. To keep the data, `docker cp` the new jar into `/hugegraph-server/lib/` and `docker restart hugegraph` instead |
+| Gremlin queries return data the REST API denies; audit log shows `User 'admin'` for Gremlin requests | `conf/gremlin-server.yaml` lacks the `authentication` block (image built from an older `Dockerfile.hugegraph`, or a reused anonymous volume) | Check `docker exec hugegraph grep -A4 authentication conf/gremlin-server.yaml`. Rebuild with `--renew-anon-volumes` (see the `VOLUME` row above), or append the block from Step 2 to `conf/gremlin-server.yaml` and `docker restart hugegraph` |
 | Ranger Admin returns 401 | Wrong password | Ranger Admin password is `rangerR0cks!` — hardcoded in the image, not overridable via env var |
 | HugeGraph container exits immediately | Bad `rest-server.properties` mount | Run `docker logs hugegraph` and check for config parse errors |
 | Ranger Admin slow to start | DB initialisation takes time | The `start_period` is 180 s — wait up to 3 min before assuming a failure |

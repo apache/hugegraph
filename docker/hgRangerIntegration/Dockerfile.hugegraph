@@ -55,6 +55,17 @@ RUN apt-get -q update \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* \
     && sed -i "s/^restserver.url.*$/restserver.url=http:\/\/0.0.0.0:8080/g" ./conf/rest-server.properties \
+    # Without an authentication block in gremlin-server.yaml, Gremlin accepts every request
+    # unauthenticated and REST /gremlin runs as "admin", which bypasses Ranger enforcement.
+    && if ! grep -q '^authentication:' ./conf/gremlin-server.yaml; then \
+         printf '%s\n' \
+           '' \
+           'authentication: {' \
+           '  authenticator: org.apache.hugegraph.ranger.RangerHugeGraphAuthenticator,' \
+           '  authenticationHandler: org.apache.hugegraph.auth.WsAndHttpBasicAuthHandler,' \
+           '  config: {tokens: conf/rest-server.properties}' \
+           '}' >> ./conf/gremlin-server.yaml; \
+       fi \
     && mkdir -p /var/log/ranger/audit \
     && chmod 755 /var/log/ranger/audit
 

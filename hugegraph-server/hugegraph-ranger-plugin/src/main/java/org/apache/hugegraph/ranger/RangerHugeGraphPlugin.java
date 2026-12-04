@@ -193,6 +193,10 @@ public class RangerHugeGraphPlugin extends RangerBasePlugin implements ResourceA
     /**
      * Build the Ranger access request for a single permission check. Package-visible
      * for unit testing (constructing a real request without a live policy engine).
+     *
+     * <p>{@link ResourceType#NONE} is a graph-level check (e.g. list or get a
+     * graph) that locally means "any resource of this graph", so it is sent to
+     * Ranger without a resource type or label.
      */
     RangerAccessRequestImpl buildRequest(String username,
                                          String graphSpace,
@@ -200,12 +204,26 @@ public class RangerHugeGraphPlugin extends RangerBasePlugin implements ResourceA
                                          ResourceType resourceType,
                                          String label,
                                          HugePermission permission) {
-        RangerAccessResourceImpl resource = buildResource(
-                graphSpace, graph, resourceType, label);
+        // NONE means "any resource of this graph" locally. Sent as
+        // resource-type="none" / label="*" it would match no policy scoped
+        // to a type or label, hiding the graph from listing. Set only the
+        // graph levels and match policies on the resources below them.
+        ResourceMatchingScope scope = resourceType == ResourceType.NONE ?
+                                      ResourceMatchingScope.SELF_OR_DESCENDANTS :
+                                      ResourceMatchingScope.SELF;
+        RangerAccessResourceImpl resource;
+        if (scope == ResourceMatchingScope.SELF_OR_DESCENDANTS) {
+            resource = new RangerAccessResourceImpl();
+            resource.setValue(RES_GRAPHSPACE, graphSpace);
+            resource.setValue(RES_GRAPH, graph);
+        } else {
+            resource = buildResource(graphSpace, graph, resourceType, label);
+        }
         String accessType = hugePermToRangerAccess(permission);
 
         RangerAccessRequestImpl request = new RangerAccessRequestImpl(
                 resource, accessType, username, null, null);
+        request.setResourceMatchingScope(scope);
         request.setAccessTime(new Date());
         request.setRequestData(graphSpace + "/" + graph + "/" +
                                resourceType + "/" + label);
