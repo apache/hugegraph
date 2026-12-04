@@ -33,6 +33,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
+import java.security.cert.CertificateException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -54,6 +55,7 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.api.filter.AuthenticationFilter;
@@ -436,18 +438,25 @@ public class EmbeddedGremlinRestExecutorTest {
     }
 
     @Test
-    public void testFactorySupportsTlsListenerAndHttpsTarget() throws Exception {
+    public void testFactoryChecksBothUrlAndListenerProtocol() throws Exception {
         Settings.SslSettings previousSsl = settings.ssl;
         int previousPort = settings.port;
         try {
             settings.ssl = new Settings.SslSettings();
-            settings.ssl.enabled = true;
-            assertEmbedded(new HugeConfig(Map.of(
-                    "gremlinserver.url", "https://127.0.0.1:" + settings.port)));
-            settings.port = 443;
-            assertEmbedded(new HugeConfig(Map.of("gremlinserver.url", "https://127.0.0.1")));
-            settings.port = 80;
-            assertEmbedded(new HugeConfig(Map.of("gremlinserver.url", "http://127.0.0.1")));
+            for (boolean tls : Arrays.asList(false, true)) {
+                settings.ssl.enabled = tls;
+                for (String scheme : Arrays.asList("http", "https")) {
+                    settings.port = scheme.equals("http") ? 80 : 443;
+                    HugeConfig target = new HugeConfig(Map.of("gremlinserver.url", scheme + "://127.0.0.1"));
+                    try (GremlinRestExecutor executor = GremlinRestExecutorFactory.create(target, server, "")) {
+                        if (!tls && scheme.equals("http")) {
+                            Assert.assertTrue(executor instanceof EmbeddedGremlinRestExecutor);
+                        } else {
+                            Assert.assertTrue(executor instanceof ForwardGremlinRestExecutor);
+                        }
+                    }
+                }
+            }
         } finally {
             settings.ssl = previousSsl;
             settings.port = previousPort;
@@ -455,7 +464,7 @@ public class EmbeddedGremlinRestExecutorTest {
     }
 
     @Test
-    public void testEmbeddedExecutionWithRunningTlsListener() throws Exception {
+    public void testHttpsForwardingRejectsUntrustedServerCertificate() throws Exception {
         checkTlsExecution(ClientAuth.NONE);
     }
 
@@ -537,21 +546,19 @@ public class EmbeddedGremlinRestExecutorTest {
                     HttpResponse.BodyHandlers.ofString());
             Assert.assertEquals(200, forwarded.statusCode());
             try (GremlinRestExecutor executor = GremlinRestExecutorFactory.create(local, secured, "")) {
+                Assert.assertTrue(executor instanceof ForwardGremlinRestExecutor);
+                // The forwarding client does not trust this test's freshly generated certificate.
+                Throwable failure = Assert.assertThrows(ProcessingException.class,
+                        () -> executor.post(null, body("1+2"), "test"));
+                Assert.assertTrue(failure.toString(),
+                                  ExceptionUtils.indexOfType(failure, CertificateException.class) >= 0);
                 if (clientAuth == ClientAuth.REQUIRE) {
-                    Assert.assertTrue(executor instanceof ForwardGremlinRestExecutor);
                     // Trust the server, but present no client identity.
                     SSLContext anonymous = SSLContext.getInstance("TLS");
                     anonymous.init(null, trust.getTrustManagers(), null);
                     HttpClient noCertificate = HttpClient.newBuilder().sslContext(anonymous).build();
                     Assert.assertThrows(java.io.IOException.class, () -> noCertificate.send(
                             forwarded.request(), HttpResponse.BodyHandlers.ofString()));
-                    return;
-                }
-                Assert.assertTrue(executor instanceof EmbeddedGremlinRestExecutor);
-                GremlinRestExecutorFactory.initialize(executor, secured);
-                try (Response response = executor.post(null, body("1+2"), "test")) {
-                    Assert.assertEquals(200, response.getStatus());
-                    Assert.assertEquals(JsonUtil.fromJson(forwarded.body(), Map.class), json(response));
                 }
             }
         } finally {

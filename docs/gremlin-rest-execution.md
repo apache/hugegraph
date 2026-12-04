@@ -1,13 +1,13 @@
 # REST Gremlin execution
 
 JSON requests to REST `GET /gremlin` and `POST /gremlin` automatically execute
-in-process when `gremlinserver.url` identifies the local Gremlin Server started by
+in-process when a plain HTTP target identifies a compatible local HTTP listener started by
 `HugeGraphServer`. Targets on other hosts or ports use HTTP forwarding. There is no
 execution-mode configuration option.
 
 ```text
-local Gremlin target:  REST -------------------------------------> Gremlin workers
-remote Gremlin target: REST -> Jersey HTTP client -> Gremlin HTTP -> Gremlin workers
+eligible HTTP target:  REST -------------------------------------> Gremlin workers
+other Gremlin targets: REST -> Jersey HTTP client -> Gremlin HTTP -> Gremlin workers
 ```
 
 Both paths use the configured graph manager, script engines and JSON serializer.
@@ -36,11 +36,10 @@ interpreted as 80/443. Unresolved hostnames, mixed or mismatched target addresse
 other hosts or ports remain on the forwarding path.
 A standalone `RestServer` without a co-started Gremlin Server always forwards.
 
-Local HTTPS listeners using server authentication alone are eligible for embedded execution.
-When TLS is enabled and `ssl.needClientAuth` is `REQUIRE`, REST forwards to the configured
-listener so its TLS handshake enforces client-certificate authentication. TinkerPop 3.8.1
-also treats `OPTIONAL` as `REQUIRE`. A programmatic TLS context override likewise uses
-forwarding so the listener applies the override's certificate policy.
+HTTPS targets use the forwarding client for certificate trust and hostname verification.
+TLS listeners use forwarding for client-certificate authentication and any custom TLS
+policy. If the URL scheme disagrees with the listener protocol, the client connects
+using the configured URL and reports the normal transport error.
 
 Restart after changing the target URL. There is no automatic forwarding retry after
 an embedded execution failure: a query may already have committed even when the caller
