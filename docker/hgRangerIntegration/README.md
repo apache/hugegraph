@@ -89,6 +89,12 @@ The Ranger Admin password is `rangerR0cks!`: the `apache/ranger:2.9.0` image use
 > (`Unauthenticated access not allowed` in the HugeGraph log). Production deployments must
 > authenticate the plugin to Ranger Admin (Kerberos or JWT) instead.
 
+> **Test stack only:** the Ranger Admin (`rangerR0cks!`) and HugeGraph (`admin`) passwords
+> are fixed in this directory, so `docker-compose.yml` publishes ports 6080 and 8080 on
+> `127.0.0.1` only, like Solr's 8983. To reach the stack from another machine, use an SSH
+> tunnel (`ssh -L 6080:localhost:6080 -L 8080:localhost:8080 <host>`). Production
+> deployments must set their own admin passwords and network exposure.
+
 ---
 
 ## Step 3 — Start the Stack

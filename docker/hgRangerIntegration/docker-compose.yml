@@ -76,7 +76,7 @@ services:
       RANGER_DB_USER: rangeradmin
       RANGER_DB_PASSWORD: "rangerR0cks!"
     ports:
-      - "6080:6080"
+      - "127.0.0.1:6080:6080"
     # login.jsp is static and answers 200 even when Admin has no database, so
     # probe an authenticated, DB-backed API instead.
     healthcheck:
@@ -96,7 +96,7 @@ services:
       ranger:
         condition: service_healthy
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - ./ranger-hugegraph-security.xml:/hugegraph-server/conf/ranger-hugegraph-security.xml:ro
       - ./rest-server.properties:/hugegraph-server/conf/rest-server.properties:ro
