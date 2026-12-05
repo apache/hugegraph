@@ -18,6 +18,8 @@
 package org.apache.hugegraph.rpc;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -48,6 +50,7 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
     private final String remoteUrls;
     private final Map<String, ConsumerConfig<?>> configs;
     private final List<ConsumerBootstrap<?>> bootstraps;
+    private final Map<ConsumerBootstrap<?>, Object> proxies;
 
     static {
         ExtensionLoaderFactory.getExtensionLoader(Cluster.class)
@@ -60,6 +63,7 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
         this.remoteUrls = remoteUrls;
         this.configs = new ConcurrentHashMap<>();
         this.bootstraps = new CopyOnWriteArrayList<>();
+        this.proxies = Collections.synchronizedMap(new IdentityHashMap<>());
     }
 
     @Override
@@ -77,8 +81,12 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
                                        (ConsumerConfig<T>) existing;
             ConsumerBootstrap<T> bootstrap = Bootstraps.from(config);
             try {
-                proxy.set(bootstrap.refer());
+                T referred = bootstrap.refer();
+                if (referred != null) {
+                    this.proxies.put(bootstrap, referred);
+                }
                 this.bootstraps.add(bootstrap);
+                proxy.set(referred);
             } catch (RuntimeException | Error failure) {
                 // Retain the cleanup owner even when refer never returned a proxy.
                 this.bootstraps.add(bootstrap);
@@ -91,11 +99,16 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
 
     @Override
     public boolean removeServiceProxy(String graph, String interfaceId, Object proxy) {
+        if (proxy == null) {
+            return false;
+        }
         String serviceId = graph == null ? interfaceId : interfaceId + ":" + graph;
         boolean[] removed = {false};
         this.configs.computeIfPresent(serviceId, (key, config) -> {
             for (ConsumerBootstrap<?> bootstrap : this.bootstraps) {
-                if (bootstrap.getConsumerConfig() == config && bootstrap.getProxyIns() == proxy) {
+                if (bootstrap.getConsumerConfig() == config &&
+                    (bootstrap.getProxyIns() == proxy ||
+                     this.proxies.get(bootstrap) == proxy)) {
                     Throwable failure = this.cleanup(bootstrap, null);
                     if (failure != null) {
                         throwFailure(failure);
@@ -104,12 +117,7 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
                     break;
                 }
             }
-            for (ConsumerBootstrap<?> bootstrap : this.bootstraps) {
-                if (bootstrap.getConsumerConfig() == config) {
-                    return config;
-                }
-            }
-            return null;
+            return this.hasBootstrap(config) ? config : null;
         });
         return removed[0];
     }
@@ -134,9 +142,23 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
         for (ConsumerBootstrap<?> bootstrap : this.bootstraps) {
             failure = this.cleanup(bootstrap, failure);
         }
+        for (String serviceId : this.configs.keySet()) {
+            this.configs.computeIfPresent(serviceId, (key, config) -> {
+                return this.hasBootstrap(config) ? config : null;
+            });
+        }
         if (failure != null) {
             throwFailure(failure);
         }
+    }
+
+    private boolean hasBootstrap(ConsumerConfig<?> config) {
+        for (ConsumerBootstrap<?> bootstrap : this.bootstraps) {
+            if (bootstrap.getConsumerConfig() == config) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Throwable cleanup(ConsumerBootstrap<?> bootstrap, Throwable failure) {
@@ -158,6 +180,7 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
         }
         if (complete) {
             this.bootstraps.remove(bootstrap);
+            this.proxies.remove(bootstrap);
         }
         return failure;
     }
