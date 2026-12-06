@@ -23,24 +23,19 @@ import jakarta.inject.Singleton;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.container.ContainerResponseFilter;
-import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.ext.Provider;
 
 @Provider
 @Singleton
 public class LoadReleaseFilter implements ContainerResponseFilter {
 
-    @Context
-    private jakarta.inject.Provider<WorkLoad> loadProvider;
-
     @Override
     public void filter(ContainerRequestContext requestContext,
                        ContainerResponseContext responseContext) {
-        if (LoadDetectFilter.isWhiteAPI(requestContext)) {
-            return;
+        WorkLoad load = (WorkLoad) requestContext.getProperty(LoadDetectFilter.REQUEST_LOAD);
+        if (load != null) {
+            requestContext.removeProperty(LoadDetectFilter.REQUEST_LOAD);
+            load.decrementAndGet();
         }
-
-        WorkLoad load = this.loadProvider.get();
-        load.decrementAndGet();
     }
 }

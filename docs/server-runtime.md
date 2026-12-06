@@ -563,6 +563,15 @@ retain their names. Other methods share `_other`.
 Slow-query log entries use the same matched route for the `path` field. If
 no resource method matches, the log keeps the request path for diagnosis.
 
+## REST request admission
+
+The REST worker-load counter increases when a request enters worker-load
+admission. The response filter releases that request's count, including when
+admission rejects it. Requests on the allowlist and requests stopped before
+admission leave the counter unchanged. The
+`restserver.max_worker_threads` and `restserver.min_free_memory` settings continue
+to control admission rejections with HTTP 503.
+
 ## Cypher HTTP contracts
 
 ### Request forms
