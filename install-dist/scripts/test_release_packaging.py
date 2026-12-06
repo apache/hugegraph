@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 VERSION = "0.0.0-fixture"
 NAME = f"apache-hugegraph-{VERSION}"
 MAVEN = {"m": "http://maven.apache.org/POM/4.0.0"}
-MAVEN_FLAGS = ["mvn", "-o", "-B", "-ntp"]
+MAVEN_FLAGS = ["mvn", "-B", "-ntp"]
 
 
 def write(path, value):
@@ -59,10 +59,11 @@ class ReleasePackagingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="hugegraph release ") as directory:
             root = Path(directory)
             model = root / "effective.xml"
-            subprocess.run(
+            result = subprocess.run(
                 [*MAVEN_FLAGS, "-pl", "install-dist", "help:effective-pom", f"-Doutput={model}"],
-                cwd=ROOT, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             )
+            self.assertEqual(result.returncode, 0, result.stdout)
             plugins = ElementTree.parse(model).findall("./m:build/m:plugins/m:plugin", MAVEN)
             antrun = next(plugin for plugin in plugins
                           if plugin.findtext("m:artifactId", namespaces=MAVEN) == "maven-antrun-plugin")
