@@ -25,7 +25,6 @@ import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
-import java.util.function.Consumer;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang.StringUtils;
@@ -80,42 +79,47 @@ public class PdConfigureListener implements
         String pdAddress = event.getEnvironment().getProperty("pdserver.address");
         pdConfFile = new File(configFilePath);
 
-        KvClient client = new KvClient(PDConfig.of(pdAddress));
+        KvClient<WatchResponse> client = new KvClient<>(PDConfig.of(pdAddress));
+        initializeConfiguration(sources, client);
+    }
+
+    private void initializeConfiguration(MutablePropertySources sources,
+                                         KvClient<WatchResponse> client) {
+        String operation = "read initial configuration from PD";
         try {
             ScanPrefixResponse response = client.scanPrefix(CONFIG_PREFIX);
-            Map<String, String> kvsMap = response.getKvsMap();
-            String pdConfig = kvsMap.get(CONFIG_FIX_PREFIX);
-            if (!StringUtils.isEmpty(pdConfig)) {
-                updatePdConfig(sources, client, pdConfig);
-            } else {
-                // send local application-pd.yml to pd
+            String pdConfig = response.getKvsMap().get(CONFIG_FIX_PREFIX);
+            if (StringUtils.isEmpty(pdConfig)) {
+                operation = "read local configuration";
                 if (pdConfFile.exists()) {
-                    String commons = FileUtils.readFileToString(pdConfFile, Charsets.UTF_8);
-                    log.info("Sending local {} to PD with key {}", PD_CONFIG_FILE_NAME,
-                             CONFIG_FIX_PREFIX);
-                    client.put(CONFIG_FIX_PREFIX, commons);
+                    String config = FileUtils.readFileToString(pdConfFile, Charsets.UTF_8);
+                    log.info("Sending local {} to PD with key {}", PD_CONFIG_FILE_NAME, CONFIG_FIX_PREFIX);
+                    operation = "publish local configuration to PD";
+                    client.put(CONFIG_FIX_PREFIX, config);
                 }
+            } else if (!updatePdConfig(sources, client, pdConfig)) {
+                return;
             }
+            operation = "subscribe to PD configuration changes";
             log.info("Listening for Store configuration changes on PD key {}", TIMESTAMP_KEY);
-            client.listen(TIMESTAMP_KEY, (Consumer<WatchResponse>) o -> {
+            client.listen(TIMESTAMP_KEY, ignored -> {
                 log.info("Received a Store configuration update on PD key {}", TIMESTAMP_KEY);
+                String updateOperation = "read updated configuration from PD";
                 try {
-                    // Prioritize updating the latest configuration file to avoid old files being
-                    // loaded first when modifying parameters like ports.
-                    ScanPrefixResponse responseNew = client.scanPrefix(CONFIG_PREFIX);
-                    Map<String, String> kvsMapNew = responseNew.getKvsMap();
-                    String config = kvsMapNew.get(CONFIG_FIX_PREFIX);
-                    updatePdConfig(sources, client, config);
-                    restart();
+                    // Prefer the latest configuration so stale properties cannot override the update.
+                    ScanPrefixResponse updated = client.scanPrefix(CONFIG_PREFIX);
+                    String config = updated.getKvsMap().get(CONFIG_FIX_PREFIX);
+                    if (updatePdConfig(sources, client, config)) {
+                        updateOperation = "restart after applying PD configuration";
+                        restart();
+                    }
                 } catch (Exception e) {
-                    logSyncFailure("apply configuration update", e);
+                    logSyncFailure(updateOperation, e);
                 }
             });
-
         } catch (Exception e) {
-            logSyncFailure("initialize configuration sync", e);
+            logSyncFailure(operation, e);
         }
-
     }
 
     private static void logSyncFailure(String operation, Exception failure) {
@@ -130,23 +134,30 @@ public class PdConfigureListener implements
         }
     }
 
-    private void updatePdConfig(MutablePropertySources sources, KvClient client,
-                                String pdConfig) throws
-                                                 PDException,
-                                                 IOException {
-        Properties configs = getYmlConfig(pdConfig);
-        String property = client.get(TIMESTAMP_KEY).getValue();
-        long pdLastModified = 0;
-        if (!StringUtils.isEmpty(property)) {
-            pdLastModified = Long.parseLong(property);
-        }
-        if (!pdConfFile.exists() || pdConfFile.lastModified() <= pdLastModified) {
-            log.info("Updating {} from PD, timestamp={}, propertyCount={}",
-                     PD_CONFIG_FILE_NAME, pdLastModified, configs.size());
-            writeYml(pdConfig);
-            dropOverriddenMemory(configs, sources);
-            PropertiesPropertySource source = new PropertiesPropertySource("pd-config", configs);
-            sources.addFirst(source);
+    private boolean updatePdConfig(MutablePropertySources sources, KvClient<?> client,
+                                   String pdConfig) {
+        String operation = "parse PD configuration";
+        try {
+            Properties configs = getYmlConfig(pdConfig);
+            operation = "read configuration timestamp from PD";
+            String property = client.get(TIMESTAMP_KEY).getValue();
+            operation = "parse PD configuration timestamp";
+            long pdLastModified = StringUtils.isEmpty(property) ? 0L : Long.parseLong(property);
+            operation = "check local configuration timestamp";
+            if (!pdConfFile.exists() || pdConfFile.lastModified() <= pdLastModified) {
+                log.info("Updating {} from PD, timestamp={}, propertyCount={}",
+                         PD_CONFIG_FILE_NAME, pdLastModified, configs.size());
+                operation = "write PD configuration locally";
+                writeYml(pdConfig);
+                operation = "apply PD configuration to local properties";
+                dropOverriddenMemory(configs, sources);
+                PropertiesPropertySource source = new PropertiesPropertySource("pd-config", configs);
+                sources.addFirst(source);
+            }
+            return true;
+        } catch (Exception e) {
+            logSyncFailure(operation, e);
+            return false;
         }
     }
 
@@ -223,7 +234,6 @@ public class PdConfigureListener implements
         if (os.toLowerCase(Locale.getDefault()).contains("win")) {
             builder = new ProcessBuilder("cmd", "/c", restartShellPath).inheritIO();
         } else {
-            log.info("run shell {}", restartShellPath);
             builder = new ProcessBuilder("sh", "-c", restartShellPath).inheritIO();
         }
         SecureRandom random = new SecureRandom();
@@ -231,7 +241,7 @@ public class PdConfigureListener implements
         log.info("app will restart in {} seconds:", sleepTime);
         Thread.sleep(sleepTime * 1000);
         Process process = builder.start();
-        log.info("waiting restart.... {}", restartShellPath);
+        log.info("Waiting for the Store restart script to exit");
         process.waitFor();
     }
 

@@ -74,19 +74,9 @@ public class PdConfigureListenerLogTest {
         String value = "demo-widget";
         String config = "display-label: " + value + "\n";
         Path file = directory.resolve("application-pd.yml");
-        PdConfigureListener listener = new PdConfigureListener();
-        Field pdConfigFile = PdConfigureListener.class.getDeclaredField("pdConfFile");
-        pdConfigFile.setAccessible(true);
-        pdConfigFile.set(listener, file.toFile());
-        KvClient<?> client = Mockito.mock(KvClient.class);
-        Mockito.when(client.get("S:Timestamp"))
-               .thenReturn(KResponse.newBuilder().setValue("17").build());
+        PdConfigureListener listener = newListener(file);
         MutablePropertySources sources = new MutablePropertySources();
-
-        Method update = PdConfigureListener.class.getDeclaredMethod(
-                "updatePdConfig", MutablePropertySources.class, KvClient.class, String.class);
-        update.setAccessible(true);
-        update.invoke(listener, sources, client, config);
+        Assertions.assertTrue(updateConfig(listener, sources, configClient(), config));
 
         List<String> messages = this.events.stream()
                                            .map(event -> event.getMessage().getFormattedMessage())
@@ -98,18 +88,75 @@ public class PdConfigureListenerLogTest {
     }
 
     @Test
-    public void testLogsSyncFailureContextAndPdCode() throws Exception {
-        Method logFailure = PdConfigureListener.class.getDeclaredMethod("logSyncFailure",
-                                                                       String.class, Exception.class);
-        logFailure.setAccessible(true);
-        logFailure.invoke(null, "initialize configuration sync", new PDException(7, "Example PD failure"));
-        logFailure.invoke(null, "apply configuration update", new IllegalStateException("Example update failure"));
+    public void testLogsPdFailureAtInitialRead(@TempDir Path directory) throws Exception {
+        PdConfigureListener listener = newListener(directory.resolve("application-pd.yml"));
+        KvClient<?> client = Mockito.mock(KvClient.class);
+        Mockito.when(client.scanPrefix("S:")).thenThrow(new PDException(7, "Example PD failure"));
+        Method initialize = PdConfigureListener.class.getDeclaredMethod(
+                "initializeConfiguration", MutablePropertySources.class, KvClient.class);
+        initialize.setAccessible(true);
+        initialize.invoke(listener, new MutablePropertySources(), client);
 
-        Assertions.assertEquals(2, this.events.size());
+        Assertions.assertEquals(1, this.events.size());
         assertErrorContext(this.events.get(0),
-                           "Failed to initialize configuration sync for Store, errorType=PDException, pdErrorCode=7");
-        assertErrorContext(this.events.get(1),
-                           "Failed to apply configuration update for Store, errorType=IllegalStateException");
+                           "Failed to read initial configuration from PD for Store, " +
+                           "errorType=PDException, pdErrorCode=7");
+    }
+
+    @Test
+    public void testLogsFailureAtConfigParse(@TempDir Path directory) throws Exception {
+        Path file = directory.resolve("application-pd.yml");
+        PdConfigureListener listener = newListener(file);
+        String incompleteYaml = "display-label: [";
+        MutablePropertySources sources = new MutablePropertySources();
+
+        Assertions.assertFalse(updateConfig(listener, sources, configClient(), incompleteYaml));
+        Assertions.assertEquals(1, this.events.size());
+        assertErrorContext(this.events.get(0),
+                           "Failed to parse PD configuration for Store, errorType=ParserException");
+        Assertions.assertFalse(Files.exists(file));
+        Assertions.assertNull(sources.get("pd-config"));
+    }
+
+    @Test
+    public void testLogsFailureAtLocalConfigWrite(@TempDir Path directory) throws Exception {
+        Path parentFile = Files.createFile(directory.resolve("file-instead-of-directory"));
+        PdConfigureListener listener = newListener(parentFile.resolve("application-pd.yml"));
+        MutablePropertySources sources = new MutablePropertySources();
+
+        Assertions.assertFalse(updateConfig(listener, sources, configClient(), "display-label: sample\n"));
+        List<LogEvent> errors = this.events.stream()
+                                          .filter(event -> event.getLevel() == Level.ERROR)
+                                          .toList();
+        Assertions.assertEquals(1, errors.size());
+        LogEvent failure = errors.get(0);
+        Assertions.assertTrue(failure.getMessage().getFormattedMessage().matches(
+                "Failed to write PD configuration locally for Store, errorType=\\w+"));
+        Assertions.assertNull(failure.getThrown());
+        Assertions.assertNull(sources.get("pd-config"));
+    }
+
+    private static PdConfigureListener newListener(Path file) throws ReflectiveOperationException {
+        PdConfigureListener listener = new PdConfigureListener();
+        Field pdConfigFile = PdConfigureListener.class.getDeclaredField("pdConfFile");
+        pdConfigFile.setAccessible(true);
+        pdConfigFile.set(listener, file.toFile());
+        return listener;
+    }
+
+    private static KvClient<?> configClient() throws PDException {
+        KvClient<?> client = Mockito.mock(KvClient.class);
+        Mockito.when(client.get("S:Timestamp"))
+               .thenReturn(KResponse.newBuilder().setValue("17").build());
+        return client;
+    }
+
+    private static boolean updateConfig(PdConfigureListener listener, MutablePropertySources sources,
+                                        KvClient<?> client, String config) throws ReflectiveOperationException {
+        Method update = PdConfigureListener.class.getDeclaredMethod(
+                "updatePdConfig", MutablePropertySources.class, KvClient.class, String.class);
+        update.setAccessible(true);
+        return (boolean) update.invoke(listener, sources, client, config);
     }
 
     private static void assertErrorContext(LogEvent event, String message) {
