@@ -279,10 +279,7 @@ function props_load(file,    raw, rc, content, nl, stripped, next_raw, start, lo
             sub(/^[ \t\f]+/, "", next_raw)
             logical = logical next_raw
         }
-        # java.util.Properties ignores whitespace before the key; strip it
-        # so split_kv's separator scan agrees (an indented key used to be
-        # read as a key whose name started with a space, and a set then
-        # appended a second definition of the real key).
+# Strip leading whitespace so the key name matches java.util.Properties.
         sub(/^[ \t\f]+/, "", logical)
         split_kv(logical)
         NBLOCK++
@@ -315,16 +312,9 @@ function props_load(file,    raw, rc, content, nl, stripped, next_raw, start, lo
 
 function props_set(file, key, enc_val,    tmp, bak, cmd, b, first, ln, msg, nbs, tail) {
     props_load(file)
-    # A value whose written form leaves an odd number of backslashes at the end
-    # of the physical line turns the line after it into a continuation of that
-    # value.  The line has to be judged as the server sees it: commons
-    # configuration trims the line before it looks for the continuation, so
-    # `abc\ ` -- the spelling encode_prop_value used to give a trailing space --
-    # reaches the server as `abc\` and swallows whatever follows it.  Measured
-    # against commons-configuration2 (what HugeConfig extends), the same input
-    # read back yields no property at all, so a secret written this way never
-    # reaches the server that is supposed to authenticate with it.  The
-    # entrypoint has to refuse instead of guessing a target.
+# Odd trailing backslashes continue the physical line; commons-configuration
+# trims before testing continuation, so a trailing `\ ` is read as `\` and swallows
+# the next property. Refuse rather than guess the intended target.
     tail = enc_val
     sub(/[ \t\f\r]+$/, "", tail)
     nbs = 0

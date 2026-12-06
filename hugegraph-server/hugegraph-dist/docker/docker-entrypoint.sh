@@ -76,7 +76,7 @@ if [[ -z "${YAMLSCAN}" ]]; then
     exit 1
 fi
 
-# Keep typed/list mappings on their existing encoder; auth strings use native-reader escapes below.
+# Auth strings and typed/list values share this encoder.
 # TODO: relax Helm's password-space guard once its minimum Server image includes this auth encoder.
 encode_prop_value() {
     local value="$1" encoded="" char
@@ -87,12 +87,7 @@ encode_prop_value() {
         char="${value:i:1}"
         case "${char}" in
             "\\") encoded+="\\\\" ;;
-            # \u0020 and not `\ `: both readers turn it back into a space, but
-            # a line right-trimmed before the continuation check -- which is how
-            # commons-configuration reads it -- leaves the backslash of `\ `
-            # behind at the end of the line, and that swallows the property
-            # written under it.  A secret ending in a space used to move
-            # auth.authenticator inside the password value.
+# \u0020 survives right-trimming before continuation detection; `\ ` does not.
             " ") encoded+="\\u0020" ;;
             $'\t') encoded+="\\t" ;;
             $'\n') encoded+="\\n" ;;
@@ -132,7 +127,7 @@ encode_auth_prop_value() {
         printf '%s' "${value}" | iconv -f "${encoding}" -t UTF-16BE | od -An -v -tx1 | \
             tr -d ' \n' | sed 's/..../\\u&/g'
     else
-        encode_prop_value "${value}" | sed 's/\\ /\\u0020/g'
+        encode_prop_value "${value}"
     fi
 }
 
@@ -157,15 +152,8 @@ get_prop_decoded() {
 # What the top-level authentication mapping of gremlin-server.yaml says about
 # authentication, as one of three states: none, named, nameless.
 #
-# The question and its answer live in yamlscan.awk, which reads the mapping the
-# way snakeyaml presents it to the server: only a column-0 `authentication`
-# mapping counts, only its direct `authenticator` child names a class, comment
-# text never counts as content, and a nested `config.authenticator` belongs to
-# the config map rather than to the server.  Those distinctions are the whole
-# decision -- an earlier grep-shaped version of this function reported `named`
-# for `authentication: {} # authenticator: X` and for a class nested under
-# `config:`, which passed the REST/Gremlin parity check while Gremlin was
-# running on AllowAllAuthenticator.
+# yamlscan.awk answers the server's question: root authentication mapping,
+# direct authenticator child, comments ignored, nested config excluded.
 yaml_auth_state() {
     local yaml="./conf/gremlin-server.yaml"
 
@@ -345,7 +333,7 @@ esac
 if [[ -n "${HG_SERVER_SERVICE_ID:-}" ]]; then
     # Service names can contain spaces. Commons Configuration keeps a backslash
     # before a literal space, but decodes Unicode escapes, including at the edges.
-    service_id_encoded=$(encode_prop_value "${HG_SERVER_SERVICE_ID}" | sed 's/\\ /\\u0020/g')
+    service_id_encoded=$(encode_prop_value "${HG_SERVER_SERVICE_ID}")
     set_prop_encoded "server.service_id" "${service_id_encoded}" "${REST_SERVER_CONF}"
 fi
 [[ -n "${HG_SERVER_GRAPHSPACE:-}" ]] && \

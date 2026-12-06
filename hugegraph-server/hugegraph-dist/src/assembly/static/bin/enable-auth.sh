@@ -41,15 +41,8 @@ fail() {
     exit 1
 }
 
-# Reading and writing .properties files goes through props.awk, the same helper
-# the docker entrypoint uses, because the keys below can be spelled in every way
-# java.util.Properties accepts: `=`/`:`/bare-whitespace separators, a form feed
-# as whitespace, `\.` or `\u002e` for the dots, and LF, CRLF or CR line
-# terminators.  grep and sed see a different file.  A legal
-# `gremlin\u002egraph=org.apache.hugegraph.HugeFactory` matched no pattern at
-# all, so the factory was never wrapped for auth even though both servers were
-# told authentication was on -- and the CR byte that the previous pattern had
-# to be handed a carriage return for is now handled by the reader itself.
+# Property reading/writing goes through props.awk: it handles java.util.Properties
+# escapes, separators and CR/CRLF/LF, which grep/sed do not.
 #
 # props.awk is packaged in this same bin/ directory by the release assembly, so
 # it is present in the tarball and in the image.  PROPS_AWK lets a caller point
@@ -205,19 +198,10 @@ if [ ! -d "$BAK_CONF" ]; then
         fail "cannot back up ${GRAPH_CONF}"
 fi
 
-# Both writes below skip a side that already carries a real value, so they are
-# no-ops on a mounted config or a re-run.  Appending unconditionally used to
-# create duplicate definitions that the properties parser (first definition
-# wins) and the yaml parser (last wins) resolved in opposite directions, leaving
-# Gremlin and REST on different authenticators.  That is why the REST side goes
-# through ensure_rest_prop rather than a presence guard plus an append: a
-# presence guard also lets a defined-but-empty key count as answered, and the
-# appended default would then be the definition the server never reads.
-#
-# Appended with `>>` rather than `sed -i '$a\...'`: GNU sed's `$` address never
-# matches when the file has no lines, so on an empty mounted config every append
-# silently did nothing.  `sed -i '$a'` also closed the previous last line for us,
-# which `>>` does not, so a file without a trailing newline gets one first.
+# Both writes skip a side that already carries a real value: re-runs are no-ops and
+# no duplicate definitions are created (properties takes the first, YAML the last).
+# Append with >> so GNU sed's $ address cannot fail on an empty file and so a
+# missing trailing newline is added.
 #
 # Every write here has to be seen to succeed.  The docker entrypoint runs this
 # script and trusts its exit status, and a partially updated tree -- REST
@@ -301,18 +285,8 @@ if [[ "${GREMLIN_AUTH}" == "nameless" ]]; then
     fail "${GREMLIN_SERVER_CONF} carries an authentication mapping that names no authenticator, or a shape the reader refuses; writing ${REST_SERVER_CONF} beside it would enforce on REST and leave Gremlin on its default. Name authentication.authenticator in that mapping, or drop the mapping and let this script write both sides."
 fi
 
-# Every value the decisions below act on is read here, before the first write.
-# A plain assignment is what makes the read fatal: errexit sees the status of a
-# command substitution on an assignment statement, while `[[ -n "$(props_get
-# ...)" ]]` looked only at the text and discarded it.  Reading rest-server.properties
-# from ensure_rest_prop instead discovered an unreadable file one statement after
-# the yaml block had been appended, leaving the yaml naming StandardAuthenticator
-# beside a REST config with no `auth.authenticator` -- the one-sided tree this
-# script exists to prevent. Older installations without a reader then refused to
-# repair themselves: the appended block reads as a mapping, so a rerun after the operator
-# fixes the include line stops on the unverifiable branch below.
-# graphs/hugegraph.properties was read last of all, so an unreadable graph config
-# let the run write both auth sides and leave the factory unwrapped.
+# Read every value before the first write: plain assignments make read failures
+# fatal under errexit, so an unreadable config cannot leave one auth side written.
 REST_AUTHENTICATOR=$(props_get "auth.authenticator" "${CONF}/${REST_SERVER_CONF}")
 REST_GRAPH_STORE=$(props_get "auth.graph_store" "${CONF}/${REST_SERVER_CONF}")
 GRAPH_FACTORY=$(props_get "gremlin.graph" "${CONF}/graphs/${GRAPH_CONF}")

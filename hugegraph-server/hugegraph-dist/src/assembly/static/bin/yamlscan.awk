@@ -103,9 +103,7 @@
 #      `authenticator: >-\r` as an empty value, so a Windows-saved config that
 #      does name a class stopped its own boot.
 #
-# Quote characters come from sprintf so this file holds no literal apostrophe:
-# an awk program written into a single-quoted shell string breaks on one, and
-# that has cost this repo twice already.
+# Quotes come from sprintf so this awk file holds no literal apostrophe.
 
 function apos() { return sprintf("%c", 39) }
 function dquo() { return sprintf("%c", 34) }
@@ -677,10 +675,7 @@ function handle_line(raw,    line, ind, v, t, f) {
         if (!split_pair(line)) return
         ROOT_IND = ind
     } else if (ind == ROOT_IND && in_auth && !flow) {
-        # A root-level sibling closes the mapping being read -- but not while a
-        # flow collection is still open, or the closing brace of a flow mapping
-        # spread over several lines was taken for a sibling and the direct
-        # authenticator it did name was never committed.
+# A root-level sibling closes the mapping, except while a flow collection is open.
         in_auth = 0
         flow = 0
         child = -1
