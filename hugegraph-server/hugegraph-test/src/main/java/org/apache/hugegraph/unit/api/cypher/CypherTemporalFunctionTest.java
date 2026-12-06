@@ -371,6 +371,60 @@ public class CypherTemporalFunctionTest {
         Assert.assertEquals("💖", binding(unicode.getValue(), "  cypher.fold.substring."));
     }
 
+    @Test
+    public void testListEqualityWithEqualValuesFoldsToTrue() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "RETURN [1, 2] = [1, 2] AS v", Collections.emptyMap());
+
+        Assert.assertTrue(equality.getKey(), equality.getKey().contains("true"));
+        Assert.assertFalse(equality.getKey(), equality.getKey().contains("false"));
+    }
+
+    @Test
+    public void testListEqualityWithNullAndEqualValuesFoldsToNull() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "RETURN [1, null] = [1, 2] AS v", Collections.emptyMap());
+
+        Assert.assertTrue(equality.getKey(), equality.getKey().contains("null"));
+        Assert.assertFalse(equality.getKey(), equality.getKey().contains("false"));
+    }
+
+    @Test
+    public void testSizeFoldsListLength() {
+        Map.Entry<String, Map<String, Object>> size = translate(
+                "RETURN size([1, 2, 3]) AS v", Collections.emptyMap());
+
+        Assert.assertEquals(3L, binding(size.getValue(), "  cypher.fold.size."));
+    }
+
+    @Test
+    public void testSizeLeavesUnsupportedArgumentToTranslator() {
+        Map<String, Object> parameters = Collections.singletonMap("x", 1.5);
+        Map.Entry<String, Map<String, Object>> size = translate(
+                "RETURN size($x) AS v", parameters);
+
+        Assert.assertTrue(size.getKey(), size.getKey().contains("cypherSize"));
+    }
+
+    @Test
+    public void testSplitLeavesNonStringSourceToTranslator() {
+        Map.Entry<String, Map<String, Object>> split = translate(
+                "RETURN split(null, \",\") AS v", Collections.emptyMap());
+
+        Assert.assertTrue(split.getKey(), split.getKey().contains("cypherSplit"));
+    }
+
+    @Test
+    public void testSubstringLeavesInvalidArgumentsToTranslator() {
+        Map.Entry<String, Map<String, Object>> negativeStart = translate(
+                "RETURN substring(\"abc\", -1) AS v", Collections.emptyMap());
+        Assert.assertTrue(negativeStart.getKey(), negativeStart.getKey().contains("cypherSubstring"));
+
+        Map.Entry<String, Map<String, Object>> oversizedLength = translate(
+                "RETURN substring(\"abc\", 0, 2147483648) AS v", Collections.emptyMap());
+        Assert.assertTrue(oversizedLength.getKey(), oversizedLength.getKey().contains("cypherSubstring"));
+    }
+
     private static Object binding(Map<String, Object> parameters, String prefix) {
         for (Map.Entry<String, Object> entry : parameters.entrySet()) {
             if (entry.getKey().startsWith(prefix)) {
