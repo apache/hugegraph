@@ -91,13 +91,14 @@ public class PdConfigureListener implements
                 // send local application-pd.yml to pd
                 if (pdConfFile.exists()) {
                     String commons = FileUtils.readFileToString(pdConfFile, Charsets.UTF_8);
-                    log.info("send local application-pd.yml to pd....{}", commons);
+                    log.info("Sending local {} to PD with key {}", PD_CONFIG_FILE_NAME,
+                             CONFIG_FIX_PREFIX);
                     client.put(CONFIG_FIX_PREFIX, commons);
                 }
             }
-            log.info("Start listening for keys :" + TIMESTAMP_KEY);
+            log.info("Listening for Store configuration changes on PD key {}", TIMESTAMP_KEY);
             client.listen(TIMESTAMP_KEY, (Consumer<WatchResponse>) o -> {
-                log.info("receive message to restart :" + o);
+                log.info("Received a Store configuration update on PD key {}", TIMESTAMP_KEY);
                 try {
                     // Prioritize updating the latest configuration file to avoid old files being
                     // loaded first when modifying parameters like ports.
@@ -107,14 +108,26 @@ public class PdConfigureListener implements
                     updatePdConfig(sources, client, config);
                     restart();
                 } catch (Exception e) {
-                    log.error("start listener with error:", e);
+                    logSyncFailure("apply configuration update", e);
                 }
             });
 
         } catch (Exception e) {
-            log.error("start listener with error:", e);
+            logSyncFailure("initialize configuration sync", e);
         }
 
+    }
+
+    private static void logSyncFailure(String operation, Exception failure) {
+        // Configuration parser diagnostics can contain part of the input document.
+        if (failure instanceof PDException) {
+            int code = ((PDException) failure).getErrorCode();
+            log.error("Failed to {} for Store, errorType={}, pdErrorCode={}",
+                      operation, failure.getClass().getSimpleName(), code);
+        } else {
+            log.error("Failed to {} for Store, errorType={}",
+                      operation, failure.getClass().getSimpleName());
+        }
     }
 
     private void updatePdConfig(MutablePropertySources sources, KvClient client,
@@ -128,7 +141,8 @@ public class PdConfigureListener implements
             pdLastModified = Long.parseLong(property);
         }
         if (!pdConfFile.exists() || pdConfFile.lastModified() <= pdLastModified) {
-            log.info("update local application-pd.yml from pd....{}", pdConfig);
+            log.info("Updating {} from PD, timestamp={}, propertyCount={}",
+                     PD_CONFIG_FILE_NAME, pdLastModified, configs.size());
             writeYml(pdConfig);
             dropOverriddenMemory(configs, sources);
             PropertiesPropertySource source = new PropertiesPropertySource("pd-config", configs);

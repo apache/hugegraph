@@ -65,7 +65,7 @@ public class PdMetaDriver implements MetaDriver {
         try {
             this.client.put(key, value);
         } catch (PDException e) {
-            throw new HugeException("Failed to put '%s:%s' to pd", e, key, value);
+            throw new HugeException("Failed to put '%s' to pd", e, key);
         }
     }
 
