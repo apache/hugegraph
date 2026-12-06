@@ -27,18 +27,28 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.regex.Pattern;
 
 import org.opencypher.gremlin.translation.CypherAst;
+import org.opencypher.v9_0.expressions.DoubleLiteral;
+import org.opencypher.v9_0.expressions.Equals;
 import org.opencypher.v9_0.expressions.Expression;
+import org.opencypher.v9_0.expressions.False;
 import org.opencypher.v9_0.expressions.FunctionInvocation;
+import org.opencypher.v9_0.expressions.IntegerLiteral;
+import org.opencypher.v9_0.expressions.ListLiteral;
+import org.opencypher.v9_0.expressions.Null;
 import org.opencypher.v9_0.expressions.Parameter;
 import org.opencypher.v9_0.expressions.StringLiteral;
+import org.opencypher.v9_0.expressions.True;
 import org.opencypher.v9_0.util.InputPosition;
 import org.opencypher.v9_0.util.symbols.AnyType;
 import org.opencypher.v9_0.util.symbols.CypherType;
@@ -52,34 +62,38 @@ import scala.collection.JavaConverters;
 import scala.collection.Seq;
 
 /**
- * Rewrites the Cypher temporal constructor functions that the cypher-for-gremlin
- * translator does not implement into parameters bound to native date values.
+ * Rewrites Cypher literal functions that the cypher-for-gremlin
+ * translator implements incorrectly or does not implement into parameters bound to native date values.
  * <p>
  * The translator's function list is fixed inside its own dependency, so the
- * supported constructors (date, datetime, localdatetime) are folded into the
- * parsed statement right before translation: each call with a foldable argument
+ * supported functions are folded into the parsed statement right before
+ * translation: each call with a foldable argument
  * becomes a synthetic bound parameter and the date value is added to the
- * bindings. Calls that cannot be folded are left in place and keep failing
- * with the translator's original error, as do all other temporal functions.
+ * bindings. Calls that cannot be folded are left in place and keep the translator's
+ * original behavior.
  */
-public final class CypherTemporalFunctions {
+public final class CypherLiteralFunctions {
 
-    private static final Logger logger = getLogger(CypherTemporalFunctions.class);
+    private static final Logger logger = getLogger(CypherLiteralFunctions.class);
 
     private static final String DATE = "date";
     private static final String DATETIME = "datetime";
     private static final String LOCALDATETIME = "localdatetime";
+    private static final String SIZE = "size";
+    private static final String SPLIT = "split";
+    private static final String SUBSTRING = "substring";
+    private static final Object NOT_LITERAL = new Object();
 
     // Two leading spaces keep the prefix away from ordinary parameter names;
     // backtick-escaped Cypher parameters can still carry it, so generated
     // names skip every one the request already occupies.
     private static final String SYNTHETIC_PREFIX = "  cypher.fold.";
 
-    private CypherTemporalFunctions() {
+    private CypherLiteralFunctions() {
     }
 
     /**
-     * Folds the supported temporal constructors in the parsed statement and
+     * Folds the supported literal function calls in the parsed statement and
      * returns the effective request parameters for translation: the same
      * instance when nothing was folded, a copy carrying the synthetic
      * bindings otherwise. The parsed statement is only replaced when the
@@ -88,7 +102,7 @@ public final class CypherTemporalFunctions {
      * are carried over with the statement.
      */
     public static Map<String, Object> fold(CypherAst ast, Map<String, Object> parameters) {
-        TemporalFold fold = new TemporalFold(parameters);
+        LiteralFold fold = new LiteralFold(parameters);
         try {
             Field statementField = CypherAst.class.getDeclaredField("statement");
             Field parametersField = CypherAst.class.getDeclaredField("parameters");
@@ -98,7 +112,7 @@ public final class CypherTemporalFunctions {
             typesField.setAccessible(true);
 
             Object folded = fold.copy(ast.statement());
-            if (fold.bindings.isEmpty()) {
+            if (!fold.changed) {
                 return parameters;
             }
             Object merged = mergeParameters(parametersField.get(ast), fold.bindings);
@@ -107,7 +121,7 @@ public final class CypherTemporalFunctions {
             parametersField.set(ast, merged);
             typesField.set(ast, types);
         } catch (Exception | LinkageError e) {
-            logger.warn("Failed to fold temporal functions, keeping the parsed statement", e);
+            logger.warn("Failed to fold literal functions, keeping the parsed statement", e);
             return parameters;
         }
         Map<String, Object> effective = new LinkedHashMap<>(parameters);
@@ -149,7 +163,7 @@ public final class CypherTemporalFunctions {
     }
 
     /**
-     * Returns a copy of the given parameters in which folded temporal values
+     * Returns a copy of the given parameters in which folded values
      * are replaced by a printable constructor form, so the string translation
      * stays executable Groovy instead of rendering a date through toString.
      */
@@ -175,7 +189,7 @@ public final class CypherTemporalFunctions {
     }
 
     /**
-     * Renders a folded date as an explicit constructor so that the EXPLAIN
+     * Renders a folded date value as an explicit constructor so that the EXPLAIN
      * translation of the string writer stays valid Groovy.
      */
     private static final class GroovyDate {
@@ -192,7 +206,7 @@ public final class CypherTemporalFunctions {
         }
     }
 
-    private static final class TemporalFold {
+    private static final class LiteralFold {
 
         private final Map<String, Object> parameters;
         private final Map<String, Object> bindings = new LinkedHashMap<>();
@@ -202,14 +216,15 @@ public final class CypherTemporalFunctions {
         // One clock read per statement: the bare constructors of a query
         // derive from a single instant.
         private final Instant now = Instant.now();
+        private boolean changed = false;
         private int counter = 0;
 
-        private TemporalFold(Map<String, Object> parameters) {
+        private LiteralFold(Map<String, Object> parameters) {
             this.parameters = parameters;
         }
 
         /**
-         * Returns a copy of the node with temporal constructors folded in, or
+         * Returns a copy of the node with literal function calls folded in, or
          * the same instance when the subtree does not change. Subtrees that
          * cannot be rebuilt are shared with the original statement, so the
          * copy stays minimal.
@@ -218,6 +233,7 @@ public final class CypherTemporalFunctions {
             Object copied = copyNode(node);
             if (node instanceof Expression) {
                 this.copies.put(node, copied);
+                this.changed |= copied != node;
             }
             return copied;
         }
@@ -226,6 +242,12 @@ public final class CypherTemporalFunctions {
             if (node == null || node instanceof String || node instanceof Number ||
                 node instanceof Boolean || node instanceof Character) {
                 return node;
+            }
+            if (node instanceof Equals equals) {
+                Object folded = foldListEquality(equals);
+                if (folded != null) {
+                    return folded;
+                }
             }
             if (node instanceof FunctionInvocation functionInvocation) {
                 Object folded = foldCall(functionInvocation);
@@ -267,12 +289,25 @@ public final class CypherTemporalFunctions {
             // Function names resolve case-insensitively, like the parser and
             // the translator do, so match the lower-case spelling.
             String name = call.name().toLowerCase(Locale.ROOT);
-            if (!DATE.equals(name) && !DATETIME.equals(name) && !LOCALDATETIME.equals(name)) {
-                return null;
-            }
             if (call.distinct() || !call.namespace().parts().isEmpty()) {
                 return null;
             }
+            if (DATE.equals(name) || DATETIME.equals(name) || LOCALDATETIME.equals(name)) {
+                return foldTemporal(call, name);
+            }
+            if (SIZE.equals(name)) {
+                return foldSize(call);
+            }
+            if (SPLIT.equals(name)) {
+                return foldSplit(call);
+            }
+            if (SUBSTRING.equals(name)) {
+                return foldSubstring(call);
+            }
+            return null;
+        }
+
+        private Object foldTemporal(FunctionInvocation call, String name) {
             Seq<?> arguments = call.args();
             Date value;
             if (arguments.isEmpty()) {
@@ -289,9 +324,156 @@ public final class CypherTemporalFunctions {
             } else {
                 return null;
             }
+            return binding(name, value, call.position());
+        }
+
+        private Object foldSize(FunctionInvocation call) {
+            Seq<?> arguments = call.args();
+            if (arguments.size() != 1) {
+                return null;
+            }
+            Object value = literalValue(arguments.head());
+            if (value == NOT_LITERAL) {
+                return null;
+            }
+            if (value == null) {
+                return new Null(call.position());
+            }
+            if (value instanceof String string) {
+                return binding(SIZE, (long) string.codePointCount(0, string.length()), call.position());
+            }
+            if (value instanceof List<?> list) {
+                return binding(SIZE, (long) list.size(), call.position());
+            }
+            return null;
+        }
+
+        private Object foldSplit(FunctionInvocation call) {
+            Seq<?> arguments = call.args();
+            if (arguments.size() != 2) {
+                return null;
+            }
+            Object source = literalValue(arguments.apply(0));
+            Object delimiter = literalValue(arguments.apply(1));
+            if (!(source instanceof String sourceString) ||
+                !(delimiter instanceof String delimiterString) ||
+                delimiterString.isEmpty()) {
+                return null;
+            }
+            List<String> parts = Arrays.asList(
+                    sourceString.split(Pattern.quote(delimiterString), -1));
+            return binding(SPLIT, parts, call.position());
+        }
+
+        private Object foldSubstring(FunctionInvocation call) {
+            Seq<?> arguments = call.args();
+            if (arguments.size() != 2 && arguments.size() != 3) {
+                return null;
+            }
+            Object source = literalValue(arguments.apply(0));
+            Object startValue = literalValue(arguments.apply(1));
+            Object lengthValue = arguments.size() == 3 ? literalValue(arguments.apply(2)) : null;
+            if (!(source instanceof String string) ||
+                !(startValue instanceof Number startNumber) ||
+                (arguments.size() == 3 && !(lengthValue instanceof Number))) {
+                return null;
+            }
+            long startValueLong = startNumber.longValue();
+            if (startValueLong < 0 || startValueLong > Integer.MAX_VALUE) {
+                return null;
+            }
+            int codePoints = string.codePointCount(0, string.length());
+            int start = (int) startValueLong;
+            int end = codePoints;
+            if (lengthValue instanceof Number lengthNumber) {
+                long length = lengthNumber.longValue();
+                if (length < 0 || length > Integer.MAX_VALUE) {
+                    return null;
+                }
+                end = (int) Math.min((long) codePoints, (long) start + length);
+            }
+            if (start >= codePoints || end <= start) {
+                return binding(SUBSTRING, "", call.position());
+            }
+            int startOffset = string.offsetByCodePoints(0, start);
+            int endOffset = string.offsetByCodePoints(0, end);
+            return binding(SUBSTRING, string.substring(startOffset, endOffset), call.position());
+        }
+
+        private Object foldListEquality(Equals equals) {
+            if (!(equals.lhs() instanceof ListLiteral left) ||
+                !(equals.rhs() instanceof ListLiteral right)) {
+                return null;
+            }
+            Seq<?> leftValues = left.expressions();
+            Seq<?> rightValues = right.expressions();
+            if (leftValues.size() != rightValues.size()) {
+                return new False(equals.position());
+            }
+            boolean unknown = false;
+            for (int index = 0; index < leftValues.size(); index++) {
+                Object leftValue = literalValue(leftValues.apply(index));
+                Object rightValue = literalValue(rightValues.apply(index));
+                if (leftValue == NOT_LITERAL || rightValue == NOT_LITERAL ||
+                    leftValue instanceof List<?> || rightValue instanceof List<?>) {
+                    return null;
+                }
+                if (leftValue == null || rightValue == null) {
+                    unknown = true;
+                    continue;
+                }
+                if (!valueEquals(leftValue, rightValue)) {
+                    return new False(equals.position());
+                }
+            }
+            return unknown ? new Null(equals.position()) : new True(equals.position());
+        }
+
+        private boolean valueEquals(Object left, Object right) {
+            if (left instanceof Number leftNumber && right instanceof Number rightNumber) {
+                return Double.compare(leftNumber.doubleValue(), rightNumber.doubleValue()) == 0;
+            }
+            return Objects.equals(left, right);
+        }
+
+        private Object literalValue(Object argument) {
+            if (argument instanceof StringLiteral stringLiteral) {
+                return stringLiteral.value();
+            }
+            if (argument instanceof IntegerLiteral integerLiteral) {
+                return integerLiteral.value();
+            }
+            if (argument instanceof DoubleLiteral doubleLiteral) {
+                return doubleLiteral.value();
+            }
+            if (argument instanceof Null) {
+                return null;
+            }
+            if (argument instanceof ListLiteral listLiteral) {
+                List<Object> values = new ArrayList<>();
+                scala.collection.Iterator<?> iterator = listLiteral.expressions().iterator();
+                while (iterator.hasNext()) {
+                    Object value = literalValue(iterator.next());
+                    if (value == NOT_LITERAL) {
+                        return NOT_LITERAL;
+                    }
+                    values.add(value);
+                }
+                return values;
+            }
+            if (argument instanceof Parameter matchedParameter) {
+                String name = matchedParameter.name();
+                if (this.parameters.containsKey(name)) {
+                    return this.parameters.get(name);
+                }
+            }
+            return NOT_LITERAL;
+        }
+
+        private Parameter binding(String name, Object value, InputPosition position) {
             String binding = nextBindingName(name);
             this.bindings.put(binding, value);
-            return new Parameter(binding, AnyType.instance(), call.position());
+            return new Parameter(binding, AnyType.instance(), position);
         }
 
         private String nextBindingName(String name) {

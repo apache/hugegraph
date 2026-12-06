@@ -22,6 +22,7 @@ import java.text.SimpleDateFormat;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.Date;
@@ -31,7 +32,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
 
-import org.apache.hugegraph.opencypher.CypherTemporalFunctions;
+import org.apache.hugegraph.opencypher.CypherLiteralFunctions;
 import org.junit.Assert;
 import org.junit.Test;
 import org.opencypher.gremlin.translation.CypherAst;
@@ -262,7 +263,7 @@ public class CypherTemporalFunctionTest {
         String query = "MATCH (n) WHERE n.d0 = date('2000-01-01') RETURN n";
         Map<String, Object> empty = Collections.emptyMap();
         CypherAst ast = CypherAst.parse(query, empty);
-        Map<String, Object> effective = CypherTemporalFunctions.fold(ast, empty);
+        Map<String, Object> effective = CypherLiteralFunctions.fold(ast, empty);
         Date folded = syntheticBinding(effective, "  cypher.fold.date.");
 
         Translator<String, GroovyPredicate> strTranslator = Translator.builder()
@@ -273,7 +274,7 @@ public class CypherTemporalFunctionTest {
                                             strTranslator.features(),
                                             ProcedureContext.global());
         String gremlin = TranslationWriter.write(ir, strTranslator,
-                CypherTemporalFunctions.explainParameters(effective));
+                CypherLiteralFunctions.explainParameters(effective));
 
         Assert.assertTrue(gremlin, gremlin.contains("new Date(" + folded.getTime() + "L)"));
         Assert.assertFalse(gremlin, gremlin.contains(folded.toString()));
@@ -298,10 +299,92 @@ public class CypherTemporalFunctionTest {
         Assert.assertTrue(relationship.getKey(), relationship.getKey().contains("valueMap"));
     }
 
+    @Test
+    public void testSizeFoldsNullAndUnicodeCodePoints() {
+        Map.Entry<String, Map<String, Object>> nullSize = translate(
+                "RETURN size(null) AS v", Collections.emptyMap());
+        Assert.assertTrue(nullSize.getKey(), nullSize.getKey().contains("null"));
+        Assert.assertFalse(nullSize.getKey(), nullSize.getKey().contains("cypherSize"));
+
+        Map.Entry<String, Map<String, Object>> unicode = translate(
+                "RETURN size(\"💖\") AS v", Collections.emptyMap());
+        Assert.assertEquals(1L, binding(unicode.getValue(), "  cypher.fold.size."));
+    }
+
+    @Test
+    public void testListEqualityWithNullFoldsToNull() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "RETURN [null] = [null] AS v", Collections.emptyMap());
+
+        Assert.assertTrue(equality.getKey(), equality.getKey().contains("null"));
+        Assert.assertFalse(equality.getKey(), equality.getKey().contains("cypherEquals"));
+    }
+
+    @Test
+    public void testScalarNullEqualityIsLeftToTranslator() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "MATCH (n) WHERE n.name = null RETURN n", Collections.emptyMap());
+
+        Assert.assertTrue(equality.getKey(),
+                          equality.getKey().contains("has('name', eq('  cypher.null'))"));
+    }
+
+    @Test
+    public void testListEqualityWithNullAndDifferentValuesIsFalse() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "RETURN [1, null] = [2, 3] AS v", Collections.emptyMap());
+
+        Assert.assertFalse(equality.getKey(), equality.getKey().contains("cypherEquals"));
+        Assert.assertTrue(equality.getKey(), equality.getKey().contains("false"));
+    }
+
+    @Test
+    public void testListEqualityWithDifferentLengthsIsFalse() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "RETURN [null] = [1, 2] AS v", Collections.emptyMap());
+
+        Assert.assertFalse(equality.getKey(), equality.getKey().contains("cypherEquals"));
+        Assert.assertTrue(equality.getKey(), equality.getKey().contains("false"));
+    }
+
+    @Test
+    public void testSplitKeepsTrailingEmptyField() {
+        Map.Entry<String, Map<String, Object>> split = translate(
+                "RETURN split(\"a,\", \",\") AS v", Collections.emptyMap());
+
+        Assert.assertEquals(Arrays.asList("a", ""),
+                            binding(split.getValue(), "  cypher.fold.split."));
+    }
+
+    @Test
+    public void testSubstringClampsOutOfRangeAndUsesCodePoints() {
+        Map.Entry<String, Map<String, Object>> pastEnd = translate(
+                "RETURN substring(\"a\", 2, 1) AS v", Collections.emptyMap());
+        Assert.assertEquals("", binding(pastEnd.getValue(), "  cypher.fold.substring."));
+
+        Map.Entry<String, Map<String, Object>> middle = translate(
+                "RETURN substring(\"abcdef\", 2, 3) AS v", Collections.emptyMap());
+        Assert.assertEquals("cde", binding(middle.getValue(), "  cypher.fold.substring."));
+
+        Map.Entry<String, Map<String, Object>> unicode = translate(
+                "RETURN substring(\"a💖b\", 1, 1) AS v", Collections.emptyMap());
+        Assert.assertEquals("💖", binding(unicode.getValue(), "  cypher.fold.substring."));
+    }
+
+    private static Object binding(Map<String, Object> parameters, String prefix) {
+        for (Map.Entry<String, Object> entry : parameters.entrySet()) {
+            if (entry.getKey().startsWith(prefix)) {
+                return entry.getValue();
+            }
+        }
+        Assert.fail("Missing synthetic binding with prefix " + prefix);
+        return null;
+    }
+
     private static Map.Entry<String, Map<String, Object>> translate(String query,
                                                                     Map<String, Object> parameters) {
         CypherAst ast = CypherAst.parse(query, parameters);
-        Map<String, Object> effective = CypherTemporalFunctions.fold(ast, parameters);
+        Map<String, Object> effective = CypherLiteralFunctions.fold(ast, parameters);
         String gremlin = ast.buildTranslation(Translator.builder().gremlinGroovy()
                                                         .build("gremlin+cfog_server_extensions" +
                                                                "+inline_parameters"));
