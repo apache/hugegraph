@@ -67,6 +67,13 @@ public class CountApiTest extends BaseApiTest {
     }
 
     @Test
+    public void testCountRejectsNullRequest() {
+        String error = assertResponseStatus(400, client().post(path, "null"));
+        Assert.assertEquals("The request body can't be null",
+                            assertJsonContains(error, "message"));
+    }
+
+    @Test
     public void testCountRejectsMissingOrEmptySteps() {
         String source = listAllVertexName2Ids().get("marko");
         for (String steps : new String[]{"", ", \"steps\": null",
@@ -76,6 +83,15 @@ public class CountApiTest extends BaseApiTest {
             Assert.assertEquals("The steps of request can't be null or empty",
                                 assertJsonContains(error, "message"));
         }
+    }
+
+    @Test
+    public void testCountRejectsNullStep() {
+        String source = listAllVertexName2Ids().get("marko");
+        String request = String.format("{\"source\": \"%s\", \"steps\": [{}, null]}", source);
+        String error = assertResponseStatus(400, client().post(path, request));
+        Assert.assertEquals("The steps of request can't contain null",
+                            assertJsonContains(error, "message"));
     }
 
     @Test

@@ -71,6 +71,7 @@ public class CountAPI extends API {
         LOG.debug("Graph [{}] get count from '{}' with request {}",
                   graph, request);
 
+        E.checkArgumentNotNull(request, "The request body can't be null");
         E.checkArgumentNotNull(request.source,
                                "The source of request can't be null");
         Id sourceId = HugeVertex.getIdValue(request.source);
@@ -97,6 +98,7 @@ public class CountAPI extends API {
         int stepSize = request.steps.size();
         List<EdgeStep> steps = new ArrayList<>(stepSize);
         for (Step step : request.steps) {
+            E.checkArgumentNotNull(step, "The steps of request can't contain null");
             steps.add(step.jsonToStep(graph));
         }
         return steps;
