@@ -47,7 +47,6 @@ import lombok.extern.slf4j.Slf4j;
 //        MetricServiceTest.class,
 //        TaskManagerTest.class,
 //        CleanTaskTest.class,
-//        MetadataKeyHelperTest.class,
 //        HgStoreEngineTest.class,
 //        PartitionEngineTest.class,
 //        PartitionManagerTest.class,
