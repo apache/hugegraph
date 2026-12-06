@@ -37,10 +37,12 @@ query.
 ### TTL in direct Store counts
 
 For a pure streaming COUNT through `QueryService.query`, `check_ttl=true` filters
-expired vertex, edge and raw index rows before aggregation. If the Store cannot read
-the TTL for a row in these plans, the query reports an error. With `check_ttl=false`,
-matching expired rows can contribute until storage cleanup. The unary
-`QueryService.count` continues to count physical rows.
+expired vertex and edge rows before aggregation in `TABLE_SCAN`, `PRIMARY_SCAN`,
+and `INDEX_SCAN` plans that read those rows. For raw index rows, the COUNT filter
+applies to `NO_SCAN` with `load_property_from_index=false`. If the Store cannot read
+the TTL for a row covered by the filter, the query reports an error.
+With `check_ttl=false`, matching expired rows can contribute until storage cleanup.
+The unary `QueryService.count` continues to count physical rows.
 
 ### Client response and iterator ownership
 
