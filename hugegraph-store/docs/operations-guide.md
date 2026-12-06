@@ -530,7 +530,7 @@ scp backup-store1-*.tar.gz backup-server:/backups/
      curl --fail-with-body --user "hg:${PD_SECRET}" -X DELETE "${PD_REST}/v1/store/${OLD_STORE_ID}"
      ```
      A successful removal returns the body `OK`. A failure can still return HTTP 200
-     with an error body. After confirming `OK`, query `/v1/stores`, check that the response
+     with a body other than `OK`. After confirming `OK`, query `/v1/stores`, check that the response
      has `status: 0` and that `data.stores` is an array, then confirm that no entry has
      the old `storeId`.
 
