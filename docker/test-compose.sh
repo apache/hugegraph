@@ -314,17 +314,17 @@ assert_dev_override() {
 }
 
 cleanup() {
-    local restore_status=0
+    local status="$1"
     if [[ -n "${ACTIVE_PROJECT}" ]]; then
         compose_active down -v --remove-orphans >/dev/null 2>&1 || true
     fi
-    restore_hubble_configs || restore_status=$?
+    restore_hubble_configs || status=$?
     [[ -z "${RENDER_DIR}" ]] || rm -rf "${RENDER_DIR}"
-    return "${restore_status}"
+    exit "${status}"
 }
 
 install_cleanup_traps() {
-    trap cleanup EXIT
+    trap 'cleanup "$?"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
 }
@@ -384,6 +384,8 @@ restore_hubble_configs() {
 assert_hubble_configs_restored_on_failure() {
     local fixture="${RENDER_DIR}/hubble-prepare-failure" first second status
     mkdir -p "${fixture}/conf/hubble"
+    # Match the child's DOCKER_DIR even when TMPDIR contains redundant slashes.
+    fixture="$(cd "${fixture}" && pwd)"
     cp "${DOCKER_DIR}/test-compose.sh" "${fixture}"
     cat > "${fixture}/set-hubble-pd-password.sh" <<'EOF'
 #!/usr/bin/env bash
