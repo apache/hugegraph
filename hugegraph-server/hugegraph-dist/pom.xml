@@ -396,6 +396,7 @@
                                         <tar destfile="${final.destfile}" compression="gzip">
                                             <tarfileset dir="${top.level.dir}/" filemode="755">
                                                 <include name="${final.name}/**"/>
+                                                <exclude name="${final.name}/.swagger-ui.*/**"/>
                                             </tarfileset>
                                         </tar>
                                     </target>

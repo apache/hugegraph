@@ -80,7 +80,6 @@ jobs:
           "$TRAVIS_DIR/test-start-server.sh"
           "$TRAVIS_DIR/test-riscv64-java-runtime.sh"
           bash "$TRAVIS_DIR/test-tinkerpop-reports.sh"
-          bash "$TRAVIS_DIR/test-download-swagger-ui.sh"
 
       - name: Validate Docker integration
         if: ${{ env.BACKEND == 'rocksdb' }}
@@ -96,10 +95,11 @@ jobs:
             hugegraph-server/hugegraph-dist/src/assembly/static \
             hugegraph-store/hg-store-dist/src/assembly/static/bin/util.sh
 
-      - name: Run Java security properties tests
-        if: ${{ env.BACKEND == 'rocksdb' }}
+      - name: Check Swagger UI and Java security properties
+        if: inputs.backend == 'rocksdb'
         run: |
           mvn package -Dmaven.test.skip=true -pl hugegraph-server/hugegraph-dist -am -ntp
+          bash "$TRAVIS_DIR/test-download-swagger-ui.sh"
           VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
           SERVER_DIR=hugegraph-server/apache-hugegraph-server-$VERSION/
           $TRAVIS_DIR/test-java-security-properties.sh \
