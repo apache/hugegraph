@@ -57,7 +57,7 @@ And here are links of other repositories:
 
 ## Licence
 
-Same as HugeGraph, hugegraph-commons are also licensed under [Apache 2.0](./LICENSE) License.
+HugeGraph Commons is distributed under the [Apache License, Version 2.0](../LICENSE).
 
 ### Contact Us
 
