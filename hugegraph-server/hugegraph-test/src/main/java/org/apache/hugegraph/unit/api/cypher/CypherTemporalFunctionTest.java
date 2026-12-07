@@ -359,6 +359,23 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
+    public void testListEqualityWithUnknownInWhereIsLeftToTranslator() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "MATCH (n) WHERE [$a] = [1] RETURN n", Collections.singletonMap("a", null));
+
+        Assert.assertFalse(equality.getKey(), equality.getKey().contains("constant(null)"));
+    }
+
+    @Test
+    public void testListEqualityLeavesBigIntegerParametersToTranslator() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "RETURN [$x] = [1] AS v",
+                Collections.singletonMap("x", new java.math.BigInteger("18446744073709551617")));
+
+        Assert.assertTrue(equality.getKey(), equality.getKey().contains("18446744073709551617"));
+    }
+
+    @Test
     public void testListEqualityComparesIntegerAndFloatNumerically() {
         Map.Entry<String, Map<String, Object>> mixed = translate(
                 "RETURN [1] = [1.0] AS v", Collections.emptyMap());

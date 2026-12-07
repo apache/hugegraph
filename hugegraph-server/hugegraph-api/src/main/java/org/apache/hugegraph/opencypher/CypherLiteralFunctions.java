@@ -38,6 +38,7 @@ import java.util.Objects;
 import java.util.regex.Pattern;
 
 import org.opencypher.gremlin.translation.CypherAst;
+import org.opencypher.v9_0.ast.Where;
 import org.opencypher.v9_0.expressions.DoubleLiteral;
 import org.opencypher.v9_0.expressions.Equals;
 import org.opencypher.v9_0.expressions.Expression;
@@ -217,6 +218,7 @@ public final class CypherLiteralFunctions {
         // derive from a single instant.
         private final Instant now = Instant.now();
         private boolean changed = false;
+        private boolean inPredicate = false;
         private int counter = 0;
 
         private LiteralFold(Map<String, Object> parameters) {
@@ -242,6 +244,18 @@ public final class CypherLiteralFunctions {
             if (node == null || node instanceof String || node instanceof Number ||
                 node instanceof Boolean || node instanceof Character) {
                 return node;
+            }
+            if (node instanceof Where where) {
+                boolean previous = this.inPredicate;
+                this.inPredicate = true;
+                Object copied;
+                try {
+                    copied = copy(where.expression());
+                } finally {
+                    this.inPredicate = previous;
+                }
+                return copied == where.expression() ? where :
+                       where.copy((Expression) copied, where.position());
             }
             if (node instanceof Equals equals) {
                 Object folded = foldListEquality(equals);
@@ -422,11 +436,28 @@ public final class CypherLiteralFunctions {
                     unknown = true;
                     continue;
                 }
+                if ((leftValue instanceof Number && !isSupportedNumber(leftValue)) ||
+                    (rightValue instanceof Number && !isSupportedNumber(rightValue))) {
+                    // longValue() would truncate BigInteger-like parameters;
+                    // leave those comparisons to the translator.
+                    return null;
+                }
                 if (!valueEquals(leftValue, rightValue)) {
                     return new False(equals.position());
                 }
             }
-            return unknown ? new Null(equals.position()) : new True(equals.position());
+            if (unknown) {
+                // In a WHERE predicate the translator renders Null as
+                // constant(null), which passes every traverser.  Leave the
+                // comparison to the translator so it filters as Cypher does.
+                return this.inPredicate ? null : new Null(equals.position());
+            }
+            return new True(equals.position());
+        }
+
+        private static boolean isSupportedNumber(Object value) {
+            return value instanceof Integer || value instanceof Long ||
+                   value instanceof Float || value instanceof Double;
         }
 
         private boolean valueEquals(Object left, Object right) {
