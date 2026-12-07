@@ -348,6 +348,24 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
+    public void testListEqualityComparesLargeIntegersExactly() {
+        Map.Entry<String, Map<String, Object>> different = translate(
+                "RETURN [9007199254740993] = [9007199254740992] AS v", Collections.emptyMap());
+        Assert.assertTrue(different.getKey(), different.getKey().contains("false"));
+
+        Map.Entry<String, Map<String, Object>> equal = translate(
+                "RETURN [9007199254740993] = [9007199254740993] AS v", Collections.emptyMap());
+        Assert.assertTrue(equal.getKey(), equal.getKey().contains("true"));
+    }
+
+    @Test
+    public void testListEqualityComparesIntegerAndFloatNumerically() {
+        Map.Entry<String, Map<String, Object>> mixed = translate(
+                "RETURN [1] = [1.0] AS v", Collections.emptyMap());
+        Assert.assertTrue(mixed.getKey(), mixed.getKey().contains("true"));
+    }
+
+    @Test
     public void testSplitKeepsTrailingEmptyField() {
         Map.Entry<String, Map<String, Object>> split = translate(
                 "RETURN split(\"a,\", \",\") AS v", Collections.emptyMap());

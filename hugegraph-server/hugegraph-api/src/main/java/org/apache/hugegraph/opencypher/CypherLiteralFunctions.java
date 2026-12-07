@@ -431,7 +431,13 @@ public final class CypherLiteralFunctions {
 
         private boolean valueEquals(Object left, Object right) {
             if (left instanceof Number leftNumber && right instanceof Number rightNumber) {
-                return Double.compare(leftNumber.doubleValue(), rightNumber.doubleValue()) == 0;
+                // Integer values above 2^53 round to the same double, so compare
+                // them exactly unless one side is a floating-point value.
+                if (leftNumber instanceof Float || leftNumber instanceof Double ||
+                    rightNumber instanceof Float || rightNumber instanceof Double) {
+                    return Double.compare(leftNumber.doubleValue(), rightNumber.doubleValue()) == 0;
+                }
+                return leftNumber.longValue() == rightNumber.longValue();
             }
             return Objects.equals(left, right);
         }
