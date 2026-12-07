@@ -170,6 +170,9 @@ def select(project, paths):
                 selected.update({"macos", "macos_full", "riscv64"})
             if path.startswith("install-dist/"):
                 selected.add("dependency_license")
+                if path == "install-dist/pom.xml":
+                    # RocksDB's Swagger UI contract checks this combined archive definition.
+                    selected.add("server")
                 continue
             if (path in SECURITY_INPUTS
                     or {"auth", "security", "permission", "permissions"}.intersection(p.parts)
