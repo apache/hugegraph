@@ -19,6 +19,7 @@ package org.apache.hugegraph.store.business.itrv2;
 
 import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.function.Function;
 
 import org.apache.hugegraph.rocksdb.access.ScanIterator;
 
@@ -34,12 +35,19 @@ public class MapLimitIterator<T> implements ScanIterator {
 
     private static final Integer SET_MAX_SIZE = 100000;
     private final ScanIterator iterator;
-    private final Set<T> set;
+    private final Set<Object> set;
+    private final Function<T, Object> keyExtractor;
     private T current = null;
+    private Object currentKey = null;
     private boolean closed;
 
     public MapLimitIterator(ScanIterator iterator) {
+        this(iterator, element -> element);
+    }
+
+    public MapLimitIterator(ScanIterator iterator, Function<T, Object> keyExtractor) {
         this.iterator = iterator;
+        this.keyExtractor = keyExtractor;
         set = new ConcurrentHashSet<>();
     }
 
@@ -66,18 +74,27 @@ public class MapLimitIterator<T> implements ScanIterator {
         }
         while (iterator.hasNext()) {
             var tmp = (T) iterator.next();
-            if (tmp != null && !set.contains(tmp)) {
-                current = tmp;
-                break;
+            if (tmp != null) {
+                Object key = this.keyOf(tmp);
+                if (!set.contains(key)) {
+                    current = tmp;
+                    currentKey = key;
+                    break;
+                }
             }
         }
 
         // Control the size of the set
         if (current != null && set.size() <= SET_MAX_SIZE) {
-            set.add(current);
+            set.add(currentKey);
         }
 
         return current != null;
+    }
+
+    private Object keyOf(T element) {
+        Object key = this.keyExtractor.apply(element);
+        return key == null ? element : key;
     }
 
     /**
@@ -93,6 +110,7 @@ public class MapLimitIterator<T> implements ScanIterator {
         }
         T1 result = (T1) current;
         current = null;
+        currentKey = null;
         return result;
     }
 
@@ -144,6 +162,7 @@ public class MapLimitIterator<T> implements ScanIterator {
     public void close() {
         this.closed = true;
         this.current = null;
+        this.currentKey = null;
         try {
             iterator.close();
         } finally {
