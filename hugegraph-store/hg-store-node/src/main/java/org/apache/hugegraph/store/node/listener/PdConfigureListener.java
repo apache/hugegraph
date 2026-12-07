@@ -45,6 +45,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 import com.google.common.base.Charsets;
 
+import io.grpc.StatusRuntimeException;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
@@ -123,14 +124,18 @@ public class PdConfigureListener implements
     }
 
     private static void logSyncFailure(String operation, Exception failure) {
-        // Configuration parser diagnostics can contain part of the input document.
+        // Keep diagnostics to types and codes so messages and frames cannot expose configuration.
+        Throwable cause = failure.getCause();
+        String causeType = cause == null ? "none" : cause.getClass().getName();
+        String grpcStatus = cause instanceof StatusRuntimeException rpcFailure ?
+                            rpcFailure.getStatus().getCode().name() : "none";
         if (failure instanceof PDException) {
             int code = ((PDException) failure).getErrorCode();
-            log.error("Failed to {} for Store, errorType={}, pdErrorCode={}",
-                      operation, failure.getClass().getSimpleName(), code);
+            log.error("Failed to {} for Store, errorType={}, pdErrorCode={}, causeType={}, grpcStatus={}",
+                      operation, failure.getClass().getSimpleName(), code, causeType, grpcStatus);
         } else {
-            log.error("Failed to {} for Store, errorType={}",
-                      operation, failure.getClass().getSimpleName());
+            log.error("Failed to {} for Store, errorType={}, causeType={}, grpcStatus={}",
+                      operation, failure.getClass().getSimpleName(), causeType, grpcStatus);
         }
     }
 

@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.store.node.listener;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
@@ -40,6 +41,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 import org.springframework.core.env.MutablePropertySources;
+
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 
 public class PdConfigureListenerLogTest {
 
@@ -90,30 +94,54 @@ public class PdConfigureListenerLogTest {
     @Test
     public void testLogsPdFailureAtInitialRead(@TempDir Path directory) throws Exception {
         PdConfigureListener listener = newListener(directory.resolve("application-pd.yml"));
-        KvClient<?> client = Mockito.mock(KvClient.class);
-        Mockito.when(client.scanPrefix("S:")).thenThrow(new PDException(7, "Example PD failure"));
-        Method initialize = PdConfigureListener.class.getDeclaredMethod(
-                "initializeConfiguration", MutablePropertySources.class, KvClient.class);
-        initialize.setAccessible(true);
-        initialize.invoke(listener, new MutablePropertySources(), client);
+        initializeWithReadFailure(listener, new PDException(7, "Example PD failure"));
 
         Assertions.assertEquals(1, this.events.size());
         assertErrorContext(this.events.get(0),
                            "Failed to read initial configuration from PD for Store, " +
-                           "errorType=PDException, pdErrorCode=7");
+                           "errorType=PDException, pdErrorCode=7, causeType=none, grpcStatus=none");
+    }
+
+    @Test
+    public void testDistinguishesPdReadFailuresByImmediateCause(@TempDir Path directory)
+            throws Exception {
+        PdConfigureListener listener = newListener(directory.resolve("application-pd.yml"));
+        PDException transport = new PDException(7, "private endpoint",
+                                                new IOException("private transport details"));
+        transport.setStackTrace(new StackTraceElement[]{
+                new StackTraceElement("private.class", "privateMethod", "/private/file", 17)
+        });
+        initializeWithReadFailure(listener, transport);
+        initializeWithReadFailure(listener, new PDException(
+                7, "private configuration",
+                Status.UNAVAILABLE.withDescription("private status")
+                                  .withCause(new IllegalStateException("private cause"))
+                                  .asRuntimeException()));
+        initializeWithReadFailure(listener, new PDException(
+                7, "private timeout",
+                Status.DEADLINE_EXCEEDED.withDescription("private deadline").asRuntimeException()));
+
+        Assertions.assertEquals(3, this.events.size());
+        String prefix = "Failed to read initial configuration from PD for Store, " +
+                        "errorType=PDException, pdErrorCode=7, causeType=";
+        String grpcCause = StatusRuntimeException.class.getName();
+        assertErrorContext(this.events.get(0), prefix + IOException.class.getName() + ", grpcStatus=none");
+        assertErrorContext(this.events.get(1), prefix + grpcCause + ", grpcStatus=UNAVAILABLE");
+        assertErrorContext(this.events.get(2), prefix + grpcCause + ", grpcStatus=DEADLINE_EXCEEDED");
     }
 
     @Test
     public void testLogsFailureAtConfigParse(@TempDir Path directory) throws Exception {
         Path file = directory.resolve("application-pd.yml");
         PdConfigureListener listener = newListener(file);
-        String incompleteYaml = "display-label: [";
+        String incompleteYaml = "display-label: [private-config-value";
         MutablePropertySources sources = new MutablePropertySources();
 
         Assertions.assertFalse(updateConfig(listener, sources, configClient(), incompleteYaml));
         Assertions.assertEquals(1, this.events.size());
         assertErrorContext(this.events.get(0),
-                           "Failed to parse PD configuration for Store, errorType=ParserException");
+                           "Failed to parse PD configuration for Store, " +
+                           "errorType=ParserException, causeType=none, grpcStatus=none");
         Assertions.assertFalse(Files.exists(file));
         Assertions.assertNull(sources.get("pd-config"));
     }
@@ -131,9 +159,21 @@ public class PdConfigureListenerLogTest {
         Assertions.assertEquals(1, errors.size());
         LogEvent failure = errors.get(0);
         Assertions.assertTrue(failure.getMessage().getFormattedMessage().matches(
-                "Failed to write PD configuration locally for Store, errorType=\\w+"));
+                "Failed to write PD configuration locally for Store, errorType=\\w+, causeType=[\\w.$]+, grpcStatus=none"));
         Assertions.assertNull(failure.getThrown());
         Assertions.assertNull(sources.get("pd-config"));
+    }
+
+    private static void initializeWithReadFailure(PdConfigureListener listener, PDException failure)
+            throws Exception {
+        KvClient<?> client = Mockito.mock(KvClient.class);
+        Mockito.when(client.scanPrefix("S:")).thenAnswer(invocation -> {
+            throw failure;
+        });
+        Method initialize = PdConfigureListener.class.getDeclaredMethod(
+                "initializeConfiguration", MutablePropertySources.class, KvClient.class);
+        initialize.setAccessible(true);
+        initialize.invoke(listener, new MutablePropertySources(), client);
     }
 
     private static PdConfigureListener newListener(Path file) throws ReflectiveOperationException {
