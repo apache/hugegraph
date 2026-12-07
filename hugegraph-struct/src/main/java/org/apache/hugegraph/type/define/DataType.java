@@ -179,7 +179,9 @@ public enum DataType implements SerialEnum {
         } else if (value instanceof byte[] bytes) {
             return Blob.wrap(bytes);
         } else if (value instanceof ByteBuffer buffer) {
-            return Blob.wrap(buffer.array());
+            byte[] bytes = new byte[buffer.remaining()];
+            buffer.get(buffer.position(), bytes);
+            return Blob.wrap(bytes);
         } else if (value instanceof BytesBuffer buffer) {
             return Blob.wrap(buffer.bytes());
         } else if (value instanceof String str) {

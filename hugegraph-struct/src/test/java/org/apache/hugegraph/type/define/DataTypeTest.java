@@ -17,6 +17,9 @@
 
 package org.apache.hugegraph.type.define;
 
+import java.nio.ByteBuffer;
+
+import org.apache.hugegraph.util.Blob;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -38,5 +41,53 @@ public class DataTypeTest {
         Assert.assertEquals(Float.POSITIVE_INFINITY,
                             DataType.FLOAT.valueToNumber("Infinity"));
         Assert.assertNull(DataType.INT.valueToNumber("3"));
+    }
+
+    @Test
+    public void testValueToBlobUsesRemainingBytesOfSlice() {
+        ByteBuffer buffer = ByteBuffer.wrap(new byte[]{1, 2, 3, 4, 5}, 1, 3).slice();
+        buffer.position(1).limit(2).mark();
+
+        assertBlobConversion(buffer, new byte[]{3});
+        buffer.reset();
+        Assert.assertEquals(1, buffer.position());
+    }
+
+    @Test
+    public void testValueToBlobSupportsDirectBuffers() {
+        ByteBuffer buffer = ByteBuffer.allocateDirect(4);
+        buffer.put(new byte[]{1, 2, 3, 4}).flip();
+        buffer.position(1).limit(3);
+
+        assertBlobConversion(buffer, new byte[]{2, 3});
+    }
+
+    @Test
+    public void testValueToBlobSupportsReadOnlyAndEmptyBuffers() {
+        ByteBuffer buffer = ByteBuffer.wrap(new byte[]{1, 2, 3}).asReadOnlyBuffer();
+        buffer.position(1);
+
+        assertBlobConversion(buffer, new byte[]{2, 3});
+        buffer.position(buffer.limit());
+        assertBlobConversion(buffer, new byte[0]);
+    }
+
+    @Test
+    public void testValueToBlobKeepsOrdinaryHeapAndExistingInputs() {
+        byte[] bytes = {1, 2, 3};
+        assertBlobConversion(ByteBuffer.wrap(bytes), bytes);
+        Assert.assertArrayEquals(bytes, DataType.BLOB.valueToBlob(bytes).bytes());
+
+        Blob blob = Blob.wrap(bytes);
+        Assert.assertSame(blob, DataType.BLOB.valueToBlob(blob));
+    }
+
+    private static void assertBlobConversion(ByteBuffer buffer, byte[] expected) {
+        int position = buffer.position();
+        int limit = buffer.limit();
+
+        Assert.assertArrayEquals(expected, DataType.BLOB.valueToBlob(buffer).bytes());
+        Assert.assertEquals(position, buffer.position());
+        Assert.assertEquals(limit, buffer.limit());
     }
 }
