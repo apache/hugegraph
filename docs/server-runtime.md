@@ -11,6 +11,16 @@ The runtime uses TinkerPop 3.8.1 and Groovy 4.0.25. Build and run every module w
 17. Applications migrating from TinkerPop 3.5.1 must review the full version interval,
 including the configuration changes below.
 
+### Server example data
+
+Runnable Server examples load `hugegraph-example.properties` from their classpath. Each JVM
+uses a dedicated graph name and a new `hugegraph-example-*` directory under the Java
+temporary directory, with separate `data` and `wal` subdirectories. Reloading without
+a reset reuses that JVM's example data. The default reset clears only the example graph.
+Each new JVM run leaves its own directory for inspection. For repeated runs, set
+`-Djava.io.tmpdir` to a dedicated scratch directory. Inspect or remove the
+`hugegraph-example-*` directories after the JVMs using them have exited.
+
 ### Required JVM module options
 
 Server, store initialization, store dumping and Gremlin Console always load the
