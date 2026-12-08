@@ -323,7 +323,12 @@ cleanup() {
         compose_active down -v --remove-orphans >/dev/null 2>&1 || true
     fi
     restore_hubble_configs || cleanup_status=$?
-    [[ -z "${RENDER_DIR}" ]] || rm -rf "${RENDER_DIR}"
+    if [[ -n "${RENDER_DIR}" ]] && ! rm -rf "${RENDER_DIR}"; then
+        echo "Could not remove Compose render directory: ${RENDER_DIR}" >&2
+        if (( cleanup_status == 0 )); then
+            cleanup_status=1
+        fi
+    fi
     exit "${cleanup_status}"
 }
 
@@ -376,7 +381,10 @@ restore_hubble_configs() {
             # Terminal signals reach the whole process group, including cp.
             trap '' HUP INT TERM
             if [[ -f "${backup}" ]]; then
-                cp -p "${backup}" "${file}"
+                # Publish the original contents and mode together.
+                restore_file="$(mktemp "${file}.restore.XXXXXX")" || exit 1
+                trap 'rm -f -- "${restore_file}"' EXIT
+                cp -p "${backup}" "${restore_file}" && mv -f "${restore_file}" "${file}"
             else
                 rm -f "${file}"
             fi
@@ -401,6 +409,7 @@ assert_hubble_configs_restored_on_failure() {
     cat > "${fixture}/set-hubble-pd-password.sh" <<'EOF'
 #!/usr/bin/env bash
 set -eu
+[[ "${FIXTURE_FAIL_BEFORE_WRITE:-}" != true ]] || exit 42
 printf 'replacement fixture\n' > "$(dirname "$0")/conf/hubble/$1.local.properties"
 if [[ -n "${FIXTURE_RESTORE_PID_FILE:-}" ]]; then
     printf '%s\n' "${PPID}" > "${FIXTURE_RESTORE_PID_FILE}"
@@ -421,6 +430,15 @@ EOF
     cmp -s "${first}" "${fixture}/original-first"
     cmp -s "${second}" "${fixture}/original-second"
 
+    chmod 400 "${first}"
+    status=0
+    FIXTURE_FAIL_BEFORE_WRITE=true bash "${fixture}/test-compose.sh" render \
+        > "${fixture}/read-only.log" 2>&1 || status=$?
+    [[ "${status}" == "42" ]]
+    cmp -s "${first}" "${fixture}/original-first"
+    [[ -n "$(find "${first}" -prune -perm 400 -print)" ]]
+    cmp -s "${second}" "${fixture}/original-second"
+
     rm "${first}"
     status=0
     bash "${fixture}/test-compose.sh" render > "${fixture}/absent.log" 2>&1 || status=$?
@@ -432,7 +450,8 @@ EOF
     cat > "${fixture}/bin/cp" <<'EOF'
 #!/usr/bin/env bash
 set -eu
-if [[ $# == 3 && "$1" == -p && "$3" == "${FIXTURE_RESTORE_TARGET}" ]]; then
+if [[ $# == 3 && "$1" == -p &&
+      ( "$3" == "${FIXTURE_RESTORE_TARGET}" || "$3" == "${FIXTURE_RESTORE_TARGET}.restore."* ) ]]; then
     if [[ "${FIXTURE_RESTORE_SIGNAL:-}" == TERM ]]; then
         kill -TERM "$(< "${FIXTURE_RESTORE_PID_FILE}")" "$$"
     else
