@@ -431,10 +431,12 @@ enum ScanType {
 With the Java Store client, `StoreQueryParam` defaults to a limit of `0`, which
 leaves the result count unlimited. Use `setLimit(n)` with a positive value to
 cap the total results returned by `HgStoreSession.query()`. The client rejects
-negative and null limits before sending the request. If routing finds no
-active Store targets, the client reports a PD error, including for primary-key
-queries with an explicit partition. A successful query against a Store can
-still return no rows.
+negative and null limits before sending the request. Primary-key scans with
+explicit partition codes use their partition routes and can run without a
+broadcast target list. Scans that need to broadcast require a nonempty list of
+valid Store addresses. A missing direct route or an unusable broadcast list
+produces `NO_ACTIVE_STORE` before the request is sent. A successful query
+against a Store can still return no rows.
 
 For ordered queries, the limit applies after sorting, across all response
 batches.

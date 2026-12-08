@@ -19,6 +19,7 @@ package org.apache.hugegraph.store.client;
 
 import static org.apache.hugegraph.store.client.NodeTxSessionProxyTest.restoreNodePartitioner;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -34,7 +35,11 @@ import java.util.concurrent.LinkedBlockingQueue;
 
 import org.apache.hugegraph.HugeGraphSupplier;
 import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.pd.client.ClientCache;
+import org.apache.hugegraph.pd.client.PDClient;
+import org.apache.hugegraph.pd.common.KVPair;
 import org.apache.hugegraph.pd.common.PDException;
+import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.pd.grpc.Pdpb;
 import org.apache.hugegraph.store.HgKvIterator;
 import org.apache.hugegraph.store.HgStoreSession;
@@ -44,6 +49,7 @@ import org.apache.hugegraph.store.grpc.common.Kv;
 import org.apache.hugegraph.store.grpc.query.QueryRequest;
 import org.apache.hugegraph.store.grpc.query.QueryResponse;
 import org.apache.hugegraph.store.grpc.query.QueryServiceGrpc;
+import org.apache.hugegraph.store.grpc.query.ScanTypeParam;
 import org.apache.hugegraph.store.query.QueryTypeParam;
 import org.apache.hugegraph.store.query.StoreQueryParam;
 import org.apache.hugegraph.store.query.StoreQueryType;
@@ -51,6 +57,8 @@ import org.apache.hugegraph.structure.BaseElement;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+
+import com.google.protobuf.ByteString;
 
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
@@ -63,6 +71,7 @@ public class StoreQueryLimitTest {
     private static final String GRAPH = "query-limit";
     private static final int PARTITION_CODE = 12;
     private final BlockingQueue<Integer> limits = new LinkedBlockingQueue<>();
+    private final BlockingQueue<List<ByteString>> scannedKeys = new LinkedBlockingQueue<>();
     private ManagedChannel channel;
     private Server server;
     private HgStoreSession session;
@@ -172,23 +181,111 @@ public class StoreQueryLimitTest {
     }
 
     @Test(timeout = 5000)
-    public void testExplicitPartitionWithoutStoresReportsRoutingFailure() throws Exception {
-        when(this.partitioner.getStores(GRAPH)).thenReturn(List.of());
-        when(this.partitioner.partition(GRAPH, PARTITION_CODE)).thenReturn(this.address);
+    public void testExplicitPartitionWithoutAddressReportsRoutingFailure() throws Exception {
+        when(this.partitioner.partition(GRAPH, PARTITION_CODE)).thenReturn(null, " ");
 
-        PDException error = assertThrows(PDException.class,
-                                         () -> this.session.query(explicitPartitionQuery(), null));
-        assertEquals(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE, error.getErrorCode());
-        verify(this.partitioner, never()).partition(GRAPH, PARTITION_CODE);
+        this.assertNoRoute(primaryQuery(PARTITION_CODE));
+        this.assertNoRoute(primaryQuery(PARTITION_CODE));
         assertTrue(this.limits.isEmpty());
     }
 
     @Test(timeout = 5000)
-    public void testExplicitPartitionWithActiveStoreReachesQueryService() throws Exception {
+    public void testStreamingExplicitPartitionDoesNotRequireBroadcastStores() throws Exception {
+        when(this.partitioner.getStores(GRAPH)).thenReturn(List.of());
+        when(this.partitioner.partition(GRAPH, PARTITION_CODE)).thenReturn(this.address);
+        StoreQueryParam query = primaryQuery(PARTITION_CODE);
+        query.setLimit(1);
+
+        this.assertQueryLimit(query, 1, List.of(1L));
+        verify(this.partitioner).partition(GRAPH, PARTITION_CODE);
+        verify(this.partitioner, never()).getStores(GRAPH);
+    }
+
+    @Test(timeout = 5000)
+    public void testDefaultLimitExplicitPartitionDoesNotRequireBroadcastStores() throws Exception {
+        when(this.partitioner.getStores(GRAPH)).thenReturn(List.of());
         when(this.partitioner.partition(GRAPH, PARTITION_CODE)).thenReturn(this.address);
 
-        this.assertQueryLimit(explicitPartitionQuery(), 1, List.of(1L));
+        this.assertQueryLimit(primaryQuery(PARTITION_CODE), 0, List.of(1L, 2L, 3L));
         verify(this.partitioner).partition(GRAPH, PARTITION_CODE);
+        verify(this.partitioner, never()).getStores(GRAPH);
+    }
+
+    @Test(timeout = 5000)
+    public void testBroadcastPrimaryQueryUsesActiveStores() throws Exception {
+        this.assertQueryLimit(primaryQuery(-1), 0, List.of(1L, 2L, 3L));
+        verify(this.partitioner).getStores(GRAPH);
+        verify(this.partitioner, never()).partition(GRAPH, -1);
+    }
+
+    @Test(timeout = 5000)
+    public void testMixedPrimaryQueryRequiresBroadcastStores() throws Exception {
+        when(this.partitioner.getStores(GRAPH)).thenReturn(null);
+        this.assertNoRoute(primaryQuery(PARTITION_CODE, -1));
+        assertTrue(this.limits.isEmpty());
+    }
+
+    @Test(timeout = 5000)
+    public void testBroadcastWithAnInvalidAddressStartsNoRequests() throws Exception {
+        when(this.partitioner.getStores(GRAPH)).thenReturn(List.of(this.address, " "));
+
+        this.assertNoRoute(primaryQuery(-1));
+        assertTrue(this.limits.isEmpty());
+    }
+
+    @Test(timeout = 5000)
+    public void testExplicitPartitionPreservesPdError() throws Exception {
+        PDException failure = new PDException(Pdpb.ErrorType.NOT_LEADER_VALUE,
+                                              "PD leadership changed");
+        when(this.partitioner.partition(GRAPH, PARTITION_CODE)).thenThrow(failure);
+
+        assertSame(failure, assertThrows(PDException.class,
+                                       () -> this.session.query(primaryQuery(PARTITION_CODE), null)));
+        assertTrue(this.limits.isEmpty());
+    }
+
+    @Test
+    public void testPdPartitionWithoutLeaderReportsRoutingFailure() throws Exception {
+        PDClient pd = mock(PDClient.class);
+        when(pd.getPartitionByCode(GRAPH, PARTITION_CODE))
+                .thenReturn(new KVPair<>(Metapb.Partition.getDefaultInstance(), null));
+        var partitioner = new HgStoreNodePartitionerImpl(pd, this.manager);
+
+        PDException error = assertThrows(PDException.class,
+                                         () -> partitioner.partition(GRAPH, PARTITION_CODE));
+        assertEquals(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE, error.getErrorCode());
+    }
+
+    @Test(timeout = 5000)
+    public void testMixedPrimaryQuerySendsDirectKeyOnlyToItsStore() throws Exception {
+        when(this.partitioner.getStores(GRAPH))
+                .thenReturn(List.of(this.address, this.address + "-second"));
+        when(this.partitioner.partition(GRAPH, PARTITION_CODE)).thenReturn(this.address);
+        StoreQueryParam query = primaryQuery(PARTITION_CODE, -1);
+        query.setLimit(6);
+
+        this.assertQueryLimit(query, 6, List.of(1L, 2L, 3L, 1L, 2L, 3L), List.of(6, 6));
+        var requests = List.copyOf(this.scannedKeys);
+        assertEquals(2, requests.size());
+        var directKey = QueryExecutor.idToBytes(IdGenerator.of(1L));
+        var broadcastKey = QueryExecutor.idToBytes(IdGenerator.of(2L));
+        assertTrue(requests.contains(List.of(directKey, broadcastKey)));
+        assertTrue(requests.contains(List.of(broadcastKey)));
+        verify(this.partitioner).getStores(GRAPH);
+        verify(this.partitioner).partition(GRAPH, PARTITION_CODE);
+    }
+
+    @Test
+    public void testPdBroadcastUsesWarmCacheWithoutDiscovery() throws Exception {
+        PDClient pd = mock(PDClient.class);
+        ClientCache cache = mock(ClientCache.class);
+        when(pd.getCache()).thenReturn(cache);
+        when(cache.getLeaderStoreAddresses()).thenReturn(List.of(this.address));
+        var partitioner = new HgStoreNodePartitionerImpl(pd, this.manager);
+
+        assertEquals(List.of(this.address), partitioner.getStores(GRAPH));
+        verify(pd, never()).getActiveStores(GRAPH);
+        verify(pd, never()).getPartitionCache(GRAPH);
     }
 
     @Test(timeout = 5000)
@@ -209,6 +306,11 @@ public class StoreQueryLimitTest {
 
     private void assertQueryLimit(StoreQueryParam query, int expectedLimit,
                                   List<Long> expectedIds) throws Exception {
+        this.assertQueryLimit(query, expectedLimit, expectedIds, List.of(expectedLimit));
+    }
+
+    private void assertQueryLimit(StoreQueryParam query, int expectedLimit, List<Long> expectedIds,
+                                  List<Integer> requestLimits) throws Exception {
         HugeGraphSupplier schema = mock(HugeGraphSupplier.class);
         List<HgKvIterator<BaseElement>> results = this.session.query(query, schema);
         assertEquals(1, results.size());
@@ -220,7 +322,13 @@ public class StoreQueryLimitTest {
             }
         }
         assertEquals(expectedIds, ids);
-        assertEquals(List.of(expectedLimit), List.copyOf(this.limits));
+        assertEquals(requestLimits, List.copyOf(this.limits));
+    }
+
+    private void assertNoRoute(StoreQueryParam query) {
+        PDException error = assertThrows(PDException.class,
+                                         () -> this.session.query(query, null));
+        assertEquals(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE, error.getErrorCode());
     }
 
     private static StoreQueryParam query() {
@@ -232,32 +340,48 @@ public class StoreQueryLimitTest {
         return query;
     }
 
-    private static StoreQueryParam explicitPartitionQuery() {
+    private static StoreQueryParam primaryQuery(int... codes) {
         StoreQueryParam query = query();
         query.setQueryType(StoreQueryType.PRIMARY_SCAN);
-        query.setQueryParam(List.of(QueryTypeParam.ofIdScanParam(
-                QueryExecutor.idToBytes(IdGenerator.of(1L)).toByteArray(), PARTITION_CODE)));
-        query.setLimit(1);
+        List<QueryTypeParam> params = new ArrayList<>();
+        for (int i = 0; i < codes.length; i++) {
+            byte[] key = QueryExecutor.idToBytes(IdGenerator.of(i + 1L)).toByteArray();
+            params.add(QueryTypeParam.ofIdScanParam(key, codes[i]));
+        }
+        query.setQueryParam(params);
         return query;
     }
 
     private class RecordingQueryService extends QueryServiceGrpc.QueryServiceImplBase {
 
         @Override
+        public void query0(QueryRequest request, StreamObserver<QueryResponse> response) {
+            response.onNext(this.reply(request));
+            response.onCompleted();
+        }
+
+        private QueryResponse reply(QueryRequest request) {
+            StoreQueryLimitTest.this.limits.add(request.getLimit());
+            var keys = request.getScanTypeParamList().stream()
+                              .map(ScanTypeParam::getKeyStart).toList();
+            StoreQueryLimitTest.this.scannedKeys.add(keys);
+            QueryResponse.Builder response = QueryResponse.newBuilder()
+                                                          .setQueryId(request.getQueryId())
+                                                          .setIsOk(true)
+                                                          .setIsFinished(true);
+            for (long id = 1; id <= StoreQueryLimitTest.this.responseRows; id++) {
+                response.addData(Kv.newBuilder()
+                                   .setKey(QueryExecutor.idToBytes(IdGenerator.of(id))));
+            }
+            return response.build();
+        }
+
+        @Override
         public StreamObserver<QueryRequest> query(StreamObserver<QueryResponse> response) {
             return new StreamObserver<>() {
                 @Override
                 public void onNext(QueryRequest request) {
-                    StoreQueryLimitTest.this.limits.add(request.getLimit());
-                    QueryResponse.Builder reply = QueryResponse.newBuilder()
-                                                               .setQueryId(request.getQueryId())
-                                                               .setIsOk(true)
-                                                               .setIsFinished(true);
-                    for (long id = 1; id <= StoreQueryLimitTest.this.responseRows; id++) {
-                        reply.addData(Kv.newBuilder()
-                                        .setKey(QueryExecutor.idToBytes(IdGenerator.of(id))));
-                    }
-                    response.onNext(reply.build());
+                    response.onNext(reply(request));
                     response.onCompleted();
                 }
 
