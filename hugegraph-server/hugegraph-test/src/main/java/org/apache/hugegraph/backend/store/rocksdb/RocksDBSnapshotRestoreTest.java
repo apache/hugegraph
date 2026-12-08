@@ -2328,8 +2328,9 @@ public class RocksDBSnapshotRestoreTest {
             assertEquals(1, rocksdb.disposals);
             RuntimeException primary = new IllegalStateException("marker completion failed");
             Whitebox.invokeStatic(RocksDBStdSessions.class,
-                                 new Class<?>[]{OpenedRocksDB.class, RecoveryLock.class, Throwable.class},
-                                 "closeFailedOpen", opened, owner, primary);
+                                 new Class<?>[]{OpenedRocksDB.class, RecoveryLock.class, List.class,
+                                                Throwable.class},
+                                 "closeFailedOpen", opened, owner, List.of(), primary);
             assertSame(failure, primary.getSuppressed()[0]);
             assertTrue(owner.isOpen());
         } finally {
