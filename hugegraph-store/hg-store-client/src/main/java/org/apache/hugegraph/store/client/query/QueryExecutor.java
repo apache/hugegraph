@@ -494,8 +494,12 @@ public class QueryExecutor {
 
     private BaseElement fromKv(String table, Kv kv, boolean isAgg, boolean schemaRow) {
         if (isAgg) {
-            return KvElement.of(KvSerializer.fromBytes(kv.getKey().toByteArray()),
-                                KvSerializer.fromObjectBytes(kv.getValue().toByteArray()));
+            var keys = KvSerializer.fromBytes(kv.getKey().toByteArray());
+            if (keys.contains(null)) {
+                // Older Stores do not consistently sort null keys for the streaming merge.
+                throw new IllegalArgumentException("Store returned a null grouping key");
+            }
+            return KvElement.of(keys, KvSerializer.fromObjectBytes(kv.getValue().toByteArray()));
         }
 
         var backendColumn = BackendColumn.of(kv.getKey().toByteArray(), kv.getValue().toByteArray());
@@ -735,11 +739,14 @@ public class QueryExecutor {
 
                 private <T> T metadata(Supplier<T> accessor) {
                     try {
-                        return accessor.get();
+                        QueryResultScope.this.checkFailure();
+                        T value = accessor.get();
+                        QueryResultScope.this.checkFailure();
+                        return value;
                     } catch (RuntimeException observed) {
                         // A metadata accessor can initialize a merge that records its own failure.
                         this.reportFailure();
-                        throw observed;
+                        throw primaryFailure(observed);
                     }
                 }
 

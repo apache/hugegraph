@@ -55,8 +55,10 @@ nodes cannot be compared, the Java Store client reports an `HgStoreClientExcepti
 with the original cause and closes the query's open Store streams. The query stops
 producing rows.
 A caller that has already consumed earlier rows must treat them as an incomplete
-result. Matching null grouping keys, such as those for a missing property,
-combine into the same group across Store nodes.
+result. A grouped query also fails if a Store returns a null grouping key, such
+as a missing property value. The Store and the Java client can order these keys
+differently, which could split one group into several partial results. Ungrouped
+aggregates still work.
 
 ---
 

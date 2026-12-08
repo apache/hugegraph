@@ -26,9 +26,9 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import java.util.Collections;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.List;
@@ -214,6 +214,19 @@ public class StoreQueryDecodeTest {
     }
 
     @Test
+    public void nullListUnaryCountKeyStillDecodesAsNoGroup() throws Exception {
+        Fixture fixture = new Fixture(List.of(), page(true, aggregate("ffffffff")));
+        QueryExecutor executor = this.executor(fixture, List.of(FIRST_STORE));
+        try (HgKvIterator<BaseElement> rows = executor.getIterators(count()).get(0)) {
+            assertTrue(rows.hasNext());
+            KvElement value = (KvElement) rows.next();
+            assertTrue(value.getKeys().isEmpty());
+            assertEquals(List.of(2L), value.getValues());
+            assertFalse(rows.hasNext());
+        }
+    }
+
+    @Test
     public void malformedUnaryCountReportsTheDecodeCause() throws Exception {
         Fixture fixture = new Fixture(List.of(), page(true, aggregate(NO_GROUP_KEY, "ffffffff")));
         QueryExecutor executor = this.executor(fixture, List.of(FIRST_STORE));
@@ -291,6 +304,46 @@ public class StoreQueryDecodeTest {
     }
 
     @Test
+    public void firstReadErrorCancelsAStoreStillWaitingForItsFirstPage() throws Exception {
+        var waitingForPage = new CountDownLatch(1);
+        var cancelled = new CountDownLatch(1);
+        var slow = new StreamKvIterator<BaseElement>(ignored -> cancelled.countDown(), () -> {
+            waitingForPage.countDown();
+            try {
+                cancelled.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return null;
+        });
+        var failed = new StreamKvIterator<BaseElement>(ignored -> { }, () -> {
+            await(waitingForPage);
+            return new ErrorMessageIterator<>("Store read failed");
+        });
+        var result = new QueryExecutor.QueryResultScope();
+        result.add(slow);
+        result.add(failed);
+        // Use the slow reader on the invoking branch of parallel initialization.
+        var merge = new StreamSortedIterator<>(List.of(failed, slow), (left, right) -> 0, failure -> {
+            result.fail(failure);
+            return failure;
+        });
+        var pool = new ForkJoinPool(2);
+        try (var rows = result.guard(merge)) {
+            var read = pool.submit(rows::hasNext);
+            var failure = assertThrows(ExecutionException.class, () -> read.get(5, TimeUnit.SECONDS)).getCause();
+            assertTrue(failure.toString(), failure instanceof HgStoreClientException);
+            assertTrue(failure.toString(), failure.getMessage().contains("Store read failed"));
+            assertEquals(0L, cancelled.getCount());
+            assertFalse(rows.hasNext());
+        } finally {
+            cancelled.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     public void incompatibleOrderByValuesCancelBothOpenStoresDuringMerge() throws Exception {
         Fixture fixture = new Fixture(List.of(List.of(page(false, orderedVertex(10, DataType.INT, 1),
                                                                  orderedVertex(12, DataType.TEXT, "three"))),
@@ -339,27 +392,33 @@ public class StoreQueryDecodeTest {
 
     @Test
     public void matchingGroupingKeysStillMergeAcrossStores() throws Exception {
-        this.assertMatchingGroupingKeysMergeAcrossStores(aggregate(GROUP_KEY), List.of(1));
-    }
-
-    @Test
-    public void missingPropertiesShareOneGroupingKeyAcrossStores() throws Exception {
-        this.assertMatchingGroupingKeysMergeAcrossStores(aggregate("000000017f"),
-                                                        Collections.singletonList(null));
-    }
-
-    private void assertMatchingGroupingKeysMergeAcrossStores(Kv row, List<?> key) throws Exception {
+        Kv row = aggregate(GROUP_KEY);
         Fixture fixture = new Fixture(List.of(List.of(page(true, row)), List.of(page(true, row))), page(true));
         QueryExecutor executor = this.executor(fixture, List.of(FIRST_STORE, SECOND_STORE));
         try (var rows = executor.getIterators(groupedCount()).get(0)) {
             assertEquals(2, fixture.opened.get());
             assertTrue(rows.hasNext());
             KvElement aggregate = (KvElement) rows.next();
-            assertEquals(key, aggregate.getKeys());
+            assertEquals(List.of(1), aggregate.getKeys());
             assertEquals(List.of(4L), aggregate.getValues());
             assertFalse(rows.hasNext());
         }
         assertEquals(2L, fixture.cancelled.getCount());
+    }
+
+    @Test
+    public void nullableGroupingKeyCannotSplitAcrossStores() throws Exception {
+        Kv known = aggregate(GROUP_KEY);
+        Kv missing = aggregate("000000017f");
+        Fixture fixture = new Fixture(List.of(List.of(page(true, known, missing)),
+                                              List.of(page(true, known, missing))), page(true));
+        QueryExecutor executor = this.executor(fixture, List.of(FIRST_STORE, SECOND_STORE));
+        try (var rows = executor.getIterators(groupedCount()).get(0)) {
+            var failure = assertThrows(HgStoreClientException.class, rows::hasNext);
+            assertDecodeFailure(failure);
+            assertTrue(failure.getCause().getMessage().contains("null grouping key"));
+            assertFalse(rows.hasNext());
+        }
     }
 
     private HgStoreClientException assertGroupedFailureCancelsBothStores(Kv badRow) throws Exception {
@@ -387,6 +446,21 @@ public class StoreQueryDecodeTest {
         result.fail(primary);
         result.add(new StreamKvIterator<>(ignored -> { throw closeFailure; }, () -> null));
         assertEquals(List.of(closeFailure), List.of(primary.getSuppressed()));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void metadataCannotReadOrSeekAfterTheTerminalFailureHasBeenReported() {
+        var result = new QueryExecutor.QueryResultScope();
+        HgKvIterator<BaseElement> delegate = mock(HgKvIterator.class);
+        var rows = result.guard(delegate);
+        var failure = new HgStoreClientException("Query already failed");
+        result.fail(failure);
+
+        assertSame(failure, assertThrows(HgStoreClientException.class, rows::hasNext));
+        assertSame(failure, assertThrows(HgStoreClientException.class, rows::key));
+        assertSame(failure, assertThrows(HgStoreClientException.class, () -> rows.seek(new byte[0])));
+        verifyNoInteractions(delegate);
     }
 
     @Test(timeout = 10000)

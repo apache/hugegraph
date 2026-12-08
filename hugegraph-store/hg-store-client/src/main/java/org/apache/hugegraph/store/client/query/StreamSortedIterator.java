@@ -32,7 +32,7 @@ public class StreamSortedIterator<E> implements HgKvIterator<E> {
 
     private final List<HgKvIterator<E>> iterators;
     private final PriorityBlockingQueue<Tuple2<E, Integer>> pq;
-    private final UnaryOperator<RuntimeException> onOfferFailure;
+    private final UnaryOperator<RuntimeException> onMergeFailure;
 
     private final AtomicBoolean initialized = new AtomicBoolean(false);
 
@@ -41,9 +41,9 @@ public class StreamSortedIterator<E> implements HgKvIterator<E> {
     }
 
     StreamSortedIterator(List<HgKvIterator<E>> iterators, Comparator<E> comparator,
-                         UnaryOperator<RuntimeException> onOfferFailure) {
+                         UnaryOperator<RuntimeException> onMergeFailure) {
         this.iterators = iterators;
-        this.onOfferFailure = onOfferFailure;
+        this.onMergeFailure = onMergeFailure;
         // Note: PriorityBlockingQueue is used instead of PriorityQueue to ensure thread safety during parallel initialization.
         this.pq = new PriorityBlockingQueue<>(iterators.size(),
                                               (o1, o2) -> comparator.compare(o1.getV1(),
@@ -63,22 +63,19 @@ public class StreamSortedIterator<E> implements HgKvIterator<E> {
                       .map(itr -> new Tuple2<>(itr, index.getAndIncrement()))
                       .collect(Collectors.toList())
                       .parallelStream()
-                      .forEach(tuple -> {
-                          var itr = tuple.getV1();
-                          if (itr.hasNext()) {
-                              this.offer(new Tuple2<>(itr.next(), tuple.getV2()));
-                          }
-                      });
+                      .forEach(tuple -> this.offerNext(tuple.getV1(), tuple.getV2()));
 
         this.initialized.set(true);
     }
 
-    private void offer(Tuple2<E, Integer> row) {
+    private void offerNext(HgKvIterator<E> iterator, int index) {
         try {
-            this.pq.offer(row);
+            if (iterator.hasNext()) {
+                this.pq.offer(Tuple2.of(iterator.next(), index));
+            }
         } catch (RuntimeException failure) {
             // Cancel any blocked sibling reads before parallel initialization joins.
-            throw this.onOfferFailure.apply(failure);
+            throw this.onMergeFailure.apply(failure);
         }
     }
 
@@ -144,9 +141,7 @@ public class StreamSortedIterator<E> implements HgKvIterator<E> {
     public E next() {
         var pair = this.pq.poll();
         assert pair != null;
-        if (iterators.get(pair.getV2()).hasNext()) {
-            this.offer(Tuple2.of(iterators.get(pair.getV2()).next(), pair.getV2()));
-        }
+        this.offerNext(iterators.get(pair.getV2()), pair.getV2());
         return pair.getV1();
     }
 }
