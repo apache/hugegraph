@@ -16,10 +16,10 @@
 # HBase standalone for local HugeGraph HBase backend development & testing.
 #
 # Usage:
-#   Start:  docker compose -f docker/hbase/docker-compose.hbase.yml up -d --wait
+#   Start:  docker compose -f docker/hbase/docker-compose.hbase.yml up -d --wait --wait-timeout 900
 #   Standalone HugeGraph on host:
 #           HBASE_MASTER_HOSTNAME=localhost HBASE_REGIONSERVER_HOSTNAME=localhost \
-#           docker compose -f docker/hbase/docker-compose.hbase.yml up -d --wait
+#           docker compose -f docker/hbase/docker-compose.hbase.yml up -d --wait --wait-timeout 900
 #   Verify: docker exec hg-hbase-test bash /healthcheck.sh
 #   Test:   mvn test -pl hugegraph-server/hugegraph-test -am -P core-test,hbase
 #   Stop:   docker compose -f docker/hbase/docker-compose.hbase.yml down -v
@@ -65,8 +65,8 @@ services:
       - ./healthcheck.sh:/healthcheck.sh:ro
     healthcheck:
       test: ["CMD", "bash", "/healthcheck.sh"]
-      interval: 10s
-      timeout: 10s
+      interval: 30s
+      timeout: 25s
       retries: 15
       start_period: 12m
     restart: unless-stopped

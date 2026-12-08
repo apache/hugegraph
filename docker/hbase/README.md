@@ -31,13 +31,14 @@ cd "$ROOT_DIR"
 docker compose -p hg-hbase -f docker/hbase/docker-compose.hbase.yml down -v
 docker compose -p hg-hbase -f docker/hbase/docker-compose.hbase.yml build --no-cache hbase
 HBASE_MASTER_HOSTNAME=localhost HBASE_REGIONSERVER_HOSTNAME=localhost \
-docker compose -p hg-hbase -f docker/hbase/docker-compose.hbase.yml up -d --wait
+docker compose -p hg-hbase -f docker/hbase/docker-compose.hbase.yml up -d --wait --wait-timeout 900 &&
 echo "HBase Master and RegionServer are ready"
 # Optional troubleshooting stream:
 # docker compose -p hg-hbase -f docker/hbase/docker-compose.hbase.yml logs -f hbase
 ```
-`--wait` checks ZooKeeper, an active Master and a live RegionServer. The Compose
-probe also works with an existing image because it reads the script from this checkout.
+The readiness probe checks ZooKeeper, an active Master, a live RegionServer and a successful
+read-only request to the initialized Master. Compose reads the probe from this checkout,
+so it also works with an existing image. The wait is capped at 900 seconds.
 
 ```bash
 # 2) Configure HugeGraph (standalone runtime)
@@ -81,7 +82,7 @@ cd "$ROOT_DIR"
 # 1) Start HBase
 docker compose -p hg-hbase -f docker/hbase/docker-compose.hbase.yml down -v
 docker compose -p hg-hbase -f docker/hbase/docker-compose.hbase.yml build --no-cache hbase
-HBASE_HOSTNAME=hbase docker compose -p hg-hbase -f docker/hbase/docker-compose.hbase.yml up -d --wait
+HBASE_HOSTNAME=hbase docker compose -p hg-hbase -f docker/hbase/docker-compose.hbase.yml up -d --wait --wait-timeout 900 &&
 echo "HBase Master and RegionServer are ready"
 # Optional troubleshooting stream:
 # docker compose -p hg-hbase -f docker/hbase/docker-compose.hbase.yml logs -f hbase

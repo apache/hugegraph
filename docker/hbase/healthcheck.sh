@@ -27,3 +27,9 @@ master="$(curl --fail --silent --noproxy 127.0.0.1 --max-time 3 --get \
     'http://127.0.0.1:16010/jmx')"
 grep -Eq '"tag.isActiveMaster"[[:space:]]*:[[:space:]]*"true"' <<< "$master"
 grep -Eq '"numRegionServers"[[:space:]]*:[[:space:]]*[1-9][0-9]*[[:space:]]*[,}]' <<< "$master"
+
+# The initialized Master check is performed by HBase's namespace descriptor RPC.
+# A Master can be active and have a RegionServer before it accepts that RPC.
+timeout --kill-after=2s 12s hbase shell -n >/dev/null <<'HBASE_COMMAND'
+describe_namespace 'default'
+HBASE_COMMAND
