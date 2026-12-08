@@ -443,8 +443,7 @@ public final class KvStream extends
             != other.getVersion()) {
             return false;
         }
-        if (!getStream()
-                .equals(other.getStream())) {
+        if (!payloadView(stream_).equals(payloadView(other.stream_))) {
             return false;
         }
         return type_ == other.type_ && unknownFields.equals(other.unknownFields);
@@ -465,7 +464,7 @@ public final class KvStream extends
         hash = (37 * hash) + VERSION_FIELD_NUMBER;
         hash = (53 * hash) + getVersion();
         hash = (37 * hash) + STREAM_FIELD_NUMBER;
-        hash = (53 * hash) + getStream().hashCode();
+        hash = (53 * hash) + payloadView(stream_).hashCode();
         hash = (37 * hash) + TYPE_FIELD_NUMBER;
         hash = (53 * hash) + type_;
         hash = (29 * hash) + unknownFields.hashCode();
@@ -656,7 +655,7 @@ public final class KvStream extends
             if (other.getVersion() != 0) {
                 setVersion(other.getVersion());
             }
-            if (other.getStream() != ByteBuffer.allocate(0)) {
+            if (other.getStream().limit() > 0) {
                 setStream(other.getStream());
             }
             if (other.getTypeValue() != 0) {

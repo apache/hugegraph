@@ -109,6 +109,26 @@ public class KvStreamTypeTest {
     }
 
     @Test
+    public void testMergeTypeOnlyPreservesPayload() throws Exception {
+        byte[] payload = {11, 22, 33};
+        KvStream frame = KvStream.newBuilder().setStream(ByteBuffer.wrap(payload)).build();
+        KvStream typeOnly = KvStream.newBuilder().setType(KvStreamType.STREAM_TYPE_KV).build();
+        KvStream expected = KvStream.newBuilder()
+                                    .setStream(ByteBuffer.wrap(payload))
+                                    .setType(KvStreamType.STREAM_TYPE_KV)
+                                    .build();
+
+        KvStream merged = frame.toBuilder().mergeFrom(typeOnly).build();
+        KvStream mergedFromWire = KvStream.newBuilder()
+                                         .mergeFrom(frame.toByteArray())
+                                         .mergeFrom(typeOnly.toByteArray())
+                                         .build();
+
+        assertEquals(expected, merged);
+        assertEquals(expected, mergedFromWire);
+    }
+
+    @Test
     public void testPayloadWithOffsetOrInaccessibleArray() throws Exception {
         ByteBuffer padded = ByteBuffer.wrap(new byte[]{99, 11, 22, 33, 99});
         padded.position(1).limit(4);
@@ -121,7 +141,11 @@ public class KvStreamTypeTest {
             KvStream message = KvStream.newBuilder().setStream(buffer).build();
             ByteString expected = ByteString.copyFrom(new byte[]{11, 22, 33});
             assertEquals(expected, message.getStreamBytes());
-            assertArrayEquals(new byte[]{42, 3, 11, 22, 33}, message.toByteArray());
+            byte[] wire = message.toByteArray();
+            assertArrayEquals(new byte[]{42, 3, 11, 22, 33}, wire);
+            KvStream parsed = KvStream.parseFrom(wire);
+            assertEquals(message, parsed);
+            assertEquals(message.hashCode(), parsed.hashCode());
             assertEquals(1, buffer.position());
             assertEquals(3, buffer.limit());
         }
