@@ -167,6 +167,28 @@ public class AggregationTypesTest {
     }
 
     @Test
+    public void floatingPointMaximumPrefersPositiveZeroInBothOrders() {
+        var max = AggregationFunctionParam.ofMax(DOUBLE, FIELD);
+        byte[] negative = aggregatePartition(MAX, DOUBLE, -0.0d);
+        byte[] positive = aggregatePartition(MAX, DOUBLE, 0.0d);
+        assertEquals(0.0d, queryResult(max, negative, positive));
+        assertEquals(0.0d, queryResult(max, positive, negative));
+        assertEquals(0.0d, queryResult(max, aggregatePartition(MAX, DOUBLE, -0.0d, 0.0d)));
+        assertEquals(0.0d, queryResult(max, aggregatePartition(MAX, DOUBLE, 0.0d, -0.0d)));
+    }
+
+    @Test
+    public void floatingPointMinimumPrefersNegativeZeroInBothOrders() {
+        var min = AggregationFunctionParam.ofMin(FLOAT, FIELD);
+        byte[] negative = aggregatePartition(MIN, FLOAT, -0.0f);
+        byte[] positive = aggregatePartition(MIN, FLOAT, 0.0f);
+        assertEquals(-0.0d, queryResult(min, positive, negative));
+        assertEquals(-0.0d, queryResult(min, negative, positive));
+        assertEquals(-0.0d, queryResult(min, aggregatePartition(MIN, FLOAT, 0.0f, -0.0f)));
+        assertEquals(-0.0d, queryResult(min, aggregatePartition(MIN, FLOAT, -0.0f, 0.0f)));
+    }
+
+    @Test
     public void floatingPointPartitionsPreserveInfinityWithEmptyNeighbors() {
         var max = AggregationFunctionParam.ofMax(FLOAT, FIELD);
         var min = AggregationFunctionParam.ofMin(DOUBLE, FIELD);

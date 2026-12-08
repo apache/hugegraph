@@ -245,7 +245,7 @@ public class AggregationFunctions {
 
         private static boolean shouldReplace(double current, double next) {
             // Match graph aggregation: ignore NaN once a numeric value is present.
-            return Double.isNaN(current) || current < next;
+            return Double.isNaN(current) || (!Double.isNaN(next) && Double.compare(current, next) < 0);
         }
 
         /**
@@ -387,7 +387,7 @@ public class AggregationFunctions {
 
         private static boolean shouldReplace(double current, double next) {
             // Match graph aggregation: ignore NaN once a numeric value is present.
-            return Double.isNaN(current) || current > next;
+            return Double.isNaN(current) || (!Double.isNaN(next) && Double.compare(current, next) > 0);
         }
 
         /**
