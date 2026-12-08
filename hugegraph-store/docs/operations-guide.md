@@ -711,9 +711,11 @@ desired/observed membership protocol or protection against partial PD partition 
          "${PD_REST}/v1/store/${STORE_ID}"
     ```
 
-   Check that the JSON response has `status: 0` and that `store.state` is `Exiting`
-   or already `Tombstone`. PD can return an error in the JSON body with HTTP 200.
-   If the request is rejected, resolve the reported error before continuing.
+   Check that the JSON response has `status: 0` and that `store.state` is `Exiting`.
+   PD can return an error in the JSON body with HTTP 200. If a retry reports that
+   the Store was already removed, query `/v1/stores` and confirm that this ID is
+   `Tombstone` before proceeding to retirement verification. Resolve other errors
+   before continuing.
 
 2. **Verify retirement**. Keep the Store running while it drains. Wait for PD to report
    `Tombstone` for this Store and verify that no shard group references its ID. Check that
