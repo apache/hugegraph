@@ -63,14 +63,21 @@ public final class IntIntMap implements RamMap {
 
     @Override
     public void readFrom(DataInputStream buffer) throws IOException {
+        readFromAndGetMaxOffset(buffer);
+    }
+
+    long readFromAndGetMaxOffset(DataInputStream buffer) throws IOException {
         int size = buffer.readInt();
         if (size > this.array.length) {
             throw new HugeException("Invalid size %s, expect < %s",
                                     size, this.array.length);
         }
+        long maxOffset = 0L;
         for (int i = 0; i < size; i++) {
             int value = buffer.readInt();
             this.array[i] = value;
+            maxOffset = Math.max(maxOffset, Math.abs((long) value));
         }
+        return maxOffset;
     }
 }

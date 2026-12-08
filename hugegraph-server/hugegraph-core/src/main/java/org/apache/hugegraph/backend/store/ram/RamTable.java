@@ -152,11 +152,11 @@ public final class RamTable {
         try (FileInputStream fis = new FileInputStream(file);
              BufferedInputStream bis = new BufferedInputStream(fis);
              DataInputStream input = new DataInputStream(bis)) {
-            // read vertices
-            this.verticesLow.readFrom(input);
-            this.verticesHigh.readFrom(input);
-            // read edges
-            this.edges.readFrom(input);
+            long low = this.verticesLow.readFromAndGetMaxOffset(input);
+            long high = this.verticesHigh.readFromAndGetMaxOffset(input);
+            // Adjacency offsets identify the last edge even in a padded legacy file.
+            int usedSize = Math.toIntExact(Math.max(low, high) + 1L);
+            this.edges.readFrom(input, usedSize);
         }
     }
 
