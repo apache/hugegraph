@@ -43,7 +43,6 @@ import lombok.extern.slf4j.Slf4j;
 //        RaftUtilsTest.class,
 //        UnsafeUtilTest.class,
 //        MetricServiceTest.class,
-//        TaskManagerTest.class,
 //        CleanTaskTest.class,
 //        HgStoreEngineTest.class,
 //        PartitionEngineTest.class,

@@ -260,6 +260,7 @@
                                 <include>**/MiscUtilClassTest.java</include>
                                 <include>**/RaftOperationTest.java</include>
                                 <include>**/RaftUtilsConfigurationTest.java</include>
+                                <include>**/TaskManagerTest.java</include>
                                 <include>**/ZipUtilsTest.java</include>
                             </includes>
                         </configuration>
