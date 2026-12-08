@@ -242,6 +242,7 @@
                                  closing". -->
                             <reuseForks>false</reuseForks>
                             <includes>
+                                <include>**/PartitionEngineLifecycleTest.java</include>
                                 <include>**/CoreSuiteTest.java</include>
                                 <include>**/JRaftMetricsTest.java</include>
                                 <include>**/IpUtilTest.java</include>
