@@ -140,6 +140,17 @@ class ReleasePackagingTest(unittest.TestCase):
             self.assertEqual(list(archive.parent.iterdir()), [archive])
             self.assertFalse(list((module / "target").glob("package-dist-*.sh")))
 
+            checkout_dist = root / NAME
+            checkout_dist.rename(root / "previous-checkout-copy")
+            write(checkout_dist, "unexpected file")
+            result = build(env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Checkout distribution path must be a real directory", result.stdout)
+            self.assertNotIn("fixture tar failure", result.stdout)
+            self.assertEqual(checkout_dist.read_text(), "unexpected file")
+            self.assertEqual(archive.read_bytes(), original_archive)
+            self.assertEqual(list(archive.parent.iterdir()), [archive])
+
     def test_invalid_release_inputs_preserve_previous_stage(self):
         with tempfile.TemporaryDirectory(prefix="hugegraph release ") as directory:
             root = Path(directory)

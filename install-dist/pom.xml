@@ -53,6 +53,17 @@
 
                                     cd ..
                                     root_path="$PWD"
+                                    checkout_dist="$root_path/${final.name}"
+
+                                    check_checkout_dist() {
+                                        if [[ -L "$checkout_dist" ||
+                                              ( -e "$checkout_dist" && ! -d "$checkout_dist" ) ]]; then
+                                            printf 'Checkout distribution path must be a real directory: %s\n' \
+                                                   "$checkout_dist" >&2
+                                            return 1
+                                        fi
+                                    }
+                                    check_checkout_dist
                                     output_dir="$root_path/target"
                                     mkdir -p "$output_dir"
                                     archive="$output_dir/${final.name}.tar.gz"
@@ -76,8 +87,8 @@
                                     COPYFILE_DISABLE=1 tar zcvf "$staged_archive" -C "$stage_root" "./${final.name}"
 
                                     # Keep the checkout's runnable copy, including local runtime files.
-                                    checkout_dist="$root_path/${final.name}"
-                                    if [[ -e "$checkout_dist" || -L "$checkout_dist" ]]; then
+                                    check_checkout_dist
+                                    if [[ -d "$checkout_dist" ]]; then
                                         cp -r "$release_dir/." "$checkout_dist/"
                                     else
                                         mv "$release_dir" "$root_path/"

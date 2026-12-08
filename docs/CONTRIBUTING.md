@@ -83,7 +83,8 @@ same version before using the helper to sign and stage the archives in dev SVN.
 See [`apache-release.sh`](../install-dist/scripts/apache-release.sh).
 
 Maven creates the binary archive from a fresh staging directory each time. The runnable copy
-under `apache-hugegraph-<version>/` in the checkout is for local use.
+under `apache-hugegraph-<version>/` in the checkout is for local use. If it already exists,
+it must be a real directory.
 
 Run the packaging regression with `python3 install-dist/scripts/test_release_packaging.py`
 using Java 17 and Maven. Maven resolves any missing plugins on the first run. The test uses
