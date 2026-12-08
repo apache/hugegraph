@@ -23,6 +23,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -341,7 +342,7 @@ public class VertexLabel extends SchemaLabel {
                     break;
                 case P.STATUS:
                     vertexLabel.status(
-                        SchemaStatus.valueOf(((String) entry.getValue()).toUpperCase()));
+                        SchemaStatus.valueOf(((String) entry.getValue()).toUpperCase(Locale.ROOT)));
                     break;
                 case P.USERDATA:
                     vertexLabel.userdata(new Userdata((Map<String, Object>) entry.getValue()));
@@ -376,7 +377,7 @@ public class VertexLabel extends SchemaLabel {
                     break;
                 case P.ID_STRATEGY:
                     IdStrategy idStrategy =
-                            IdStrategy.valueOf(((String) entry.getValue()).toUpperCase());
+                            IdStrategy.valueOf(((String) entry.getValue()).toUpperCase(Locale.ROOT));
                     vertexLabel.idStrategy(idStrategy);
                     break;
                 case P.PRIMARY_KEYS:

@@ -19,22 +19,22 @@ package org.apache.hugegraph.unit.perf;
 
 import java.util.Map;
 
+import org.apache.hugegraph.perf.PerfUtil;
+import org.apache.hugegraph.testutil.Assert;
+import org.apache.hugegraph.unit.BaseUnitTest;
+import org.apache.hugegraph.unit.perf.testclass.LightProfileFixture;
+import org.apache.hugegraph.unit.perf.testclass.LightProfileOverheadFixture;
+import org.apache.hugegraph.unit.perf.testclass.ProfileFixture;
+import org.apache.hugegraph.unit.perf.testclass.ProfileOverheadFixture;
+import org.apache.hugegraph.unit.perf.testclass2.PackageProfileFixture;
 import org.junit.After;
 import org.junit.Test;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import org.apache.hugegraph.testutil.Assert;
-import org.apache.hugegraph.unit.perf.testclass.TestClass;
-import org.apache.hugegraph.unit.perf.testclass.TestPerfLightClass;
-import org.apache.hugegraph.unit.perf.testclass2.TestClass4Package;
-import org.apache.hugegraph.perf.PerfUtil;
-import org.apache.hugegraph.unit.BaseUnitTest;
-import org.apache.hugegraph.unit.perf.testclass.TestLightClass;
-import org.apache.hugegraph.unit.perf.testclass.TestPerfClass;
-
 public class PerfUtilTest extends BaseUnitTest {
 
+    // Profiling fixtures must stay unloaded until profileClass or profilePackage defines them.
     private static final String prefix =
                                 "org.apache.hugegraph.unit.perf.testclass.";
     private static final PerfUtil perf = PerfUtil.instance();
@@ -46,9 +46,9 @@ public class PerfUtilTest extends BaseUnitTest {
 
     @Test
     public void testPerfUtil() throws Throwable {
-        perf.profileClass(prefix + "TestClass$Foo");
+        perf.profileClass(prefix + "ProfileFixture$Foo");
 
-        TestClass.Foo obj = new TestClass.Foo();
+        ProfileFixture.Foo obj = new ProfileFixture.Foo();
         obj.foo();
 
         perf.toString();
@@ -75,7 +75,7 @@ public class PerfUtilTest extends BaseUnitTest {
         assertContains(json, "foo.foo/foo.bar#total_children_wasted", -1);
         assertContains(json, "foo.foo/foo.bar#total_children_times", -1);
 
-        TestClass test = new TestClass();
+        ProfileFixture test = new ProfileFixture();
         test.test();
         json = perf.toJson();
         assertContains(json, "foo.bar#times", 1);
@@ -97,11 +97,11 @@ public class PerfUtilTest extends BaseUnitTest {
 
     @Test
     public void testPerfUtil4LightStopwatch() throws Throwable {
-        perf.profileClass(prefix + "TestLightClass$Foo");
+        perf.profileClass(prefix + "LightProfileFixture$Foo");
 
         PerfUtil.useLightStopwatch(true);
 
-        TestLightClass.Foo obj = new TestLightClass.Foo();
+        LightProfileFixture.Foo obj = new LightProfileFixture.Foo();
         obj.foo();
 
         perf.toString();
@@ -146,9 +146,9 @@ public class PerfUtilTest extends BaseUnitTest {
 
     @Test
     public void testPerfUtil4LightStopwatcAndSwitch() throws Throwable {
-        perf.profileClass(prefix + "TestLightClass$Bar");
+        perf.profileClass(prefix + "LightProfileFixture$Bar");
 
-        TestLightClass.Bar bar = new TestLightClass.Bar();
+        LightProfileFixture.Bar bar = new LightProfileFixture.Bar();
         bar.foo();
 
         perf.toString();
@@ -212,10 +212,10 @@ public class PerfUtilTest extends BaseUnitTest {
 
     @Test
     public void testPerfUtilWithSingleThread() throws Throwable {
-        perf.profileClass(prefix + "TestClass$Bar");
+        perf.profileClass(prefix + "ProfileFixture$Bar");
         PerfUtil.profileSingleThread(true);
 
-        TestClass.Bar obj = new TestClass.Bar();
+        ProfileFixture.Bar obj = new ProfileFixture.Bar();
         obj.foo();
         perf.toString();
         perf.toECharts();
@@ -252,7 +252,7 @@ public class PerfUtilTest extends BaseUnitTest {
     public void testPerfUtilWithProfilePackage() throws Throwable {
         perf.profilePackage("org.apache.hugegraph.unit.perf.testclass2");
 
-        TestClass4Package.Foo obj = new TestClass4Package.Foo();
+        PackageProfileFixture.Foo obj = new PackageProfileFixture.Foo();
         obj.foo();
 
         perf.toString();
@@ -262,7 +262,7 @@ public class PerfUtilTest extends BaseUnitTest {
         assertContains(json, "foo#times", 1);
         assertContains(json, "foo/bar#times", 1);
 
-        TestClass4Package test = new TestClass4Package();
+        PackageProfileFixture test = new PackageProfileFixture();
         test.test();
         json = perf.toJson();
         assertContains(json, "test#times", 1);
@@ -285,10 +285,10 @@ public class PerfUtilTest extends BaseUnitTest {
 
     @Test
     public void testPerfUtilWithProfileParentClass() throws Throwable {
-        perf.profileClass(prefix + "TestClass$Base");
-        perf.profileClass(prefix + "TestClass$Sub");
+        perf.profileClass(prefix + "ProfileFixture$Base");
+        perf.profileClass(prefix + "ProfileFixture$Sub");
 
-        TestClass.Sub obj = new TestClass.Sub();
+        ProfileFixture.Sub obj = new ProfileFixture.Sub();
         obj.func();
         obj.func1();
         obj.func2();
@@ -306,9 +306,9 @@ public class PerfUtilTest extends BaseUnitTest {
 
     @Test
     public void testPerfUtilWithProfileManually() throws Throwable {
-        perf.profileClass(prefix + "TestClass$ManuallyProfile");
+        perf.profileClass(prefix + "ProfileFixture$ManuallyProfile");
 
-        TestClass.ManuallyProfile obj = new TestClass.ManuallyProfile();
+        ProfileFixture.ManuallyProfile obj = new ProfileFixture.ManuallyProfile();
 
         obj.foo();
 
@@ -349,14 +349,14 @@ public class PerfUtilTest extends BaseUnitTest {
 
     @Test
     public void testPerfUtilPerf() throws Throwable {
-        perf.profileClass(prefix + "TestPerfClass");
-        perf.profileClass(prefix + "TestPerfClass$Foo");
+        perf.profileClass(prefix + "ProfileOverheadFixture");
+        perf.profileClass(prefix + "ProfileOverheadFixture$Foo");
 
         PerfUtil.profileSingleThread(true);
         PerfUtil.useLocalTimer(true);
 
         int times = 10000000;
-        TestPerfClass test = new TestPerfClass();
+        ProfileOverheadFixture test = new ProfileOverheadFixture();
         test.test(times);
         test.testNew();
 
@@ -392,15 +392,15 @@ public class PerfUtilTest extends BaseUnitTest {
 
     @Test
     public void testPerfUtilPerf4LightStopwatch() throws Throwable {
-        perf.profileClass(prefix + "TestPerfLightClass");
-        perf.profileClass(prefix + "TestPerfLightClass$Foo");
+        perf.profileClass(prefix + "LightProfileOverheadFixture");
+        perf.profileClass(prefix + "LightProfileOverheadFixture$Foo");
 
         PerfUtil.profileSingleThread(true);
         PerfUtil.useLightStopwatch(true);
         PerfUtil.useLocalTimer(true);
 
         int times = 10000000;
-        TestPerfLightClass test = new TestPerfLightClass();
+        LightProfileOverheadFixture test = new LightProfileOverheadFixture();
         test.test(times);
         test.testNew();
 

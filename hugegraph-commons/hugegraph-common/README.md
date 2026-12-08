@@ -31,7 +31,7 @@ by the configured store. This uses OkHttp's default hostname verifier.
 - Config: register and load config option with security check
 - Event: listening and notification, do something asynchronously
 - Iterator: some iterators with extra functions, map, filter, extend, etc.
-- Rest: RESTful client implemented on Jersey, POST, PUT, GET and DELETE
+- REST: OkHttp-based client for POST, PUT, GET and DELETE
 - Util: Performance analyzer, version checker, numeric and Collection utils, log and exception utils, etc.
 
 ## Licence
