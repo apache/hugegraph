@@ -194,6 +194,21 @@ HgStoreQuery sumQuery = HgStoreQuery.builder()
 long totalAge = session.aggregate(sumQuery);
 ```
 
+Store combines floating-point partial results using double-precision accumulators
+for both `FLOAT` and `DOUBLE` properties. `MAX` handles groups containing only
+negative floating-point values, and `SUM` accepts `FLOAT` inputs. For text,
+`MIN` and `MAX` compare values lexicographically. A partition with only missing
+text values contributes no value to either operation, and a group with no
+present text values returns `null`.
+
+Floating-point extrema skip `NaN` when a numeric value is present. A group
+containing only `NaN` or missing values returns `NaN`.
+
+The aggregate buffer encoding is compatible with version 1.7.0. During a
+rolling upgrade, `FLOAT SUM` needs the updated Store producers, and text
+extrema need the updated Java client. Upgrade both sides for the corrected
+floating-point extrema.
+
 ---
 
 ### Index Pushdown
