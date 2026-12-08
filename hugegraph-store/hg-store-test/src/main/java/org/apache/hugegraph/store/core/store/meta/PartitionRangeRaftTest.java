@@ -22,9 +22,6 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.ServerSocket;
-import java.util.HashMap;
 
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.store.HgStoreEngine;
@@ -34,9 +31,6 @@ import org.apache.hugegraph.store.meta.MetadataKeyHelper;
 import org.apache.hugegraph.store.meta.Partition;
 import org.apache.hugegraph.store.meta.PartitionManager;
 import org.apache.hugegraph.store.meta.ShardGroup;
-import org.apache.hugegraph.store.options.HgStoreEngineOptions;
-import org.apache.hugegraph.store.options.JobOptions;
-import org.apache.hugegraph.store.options.RaftRocksdbOptions;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.ClassRule;
@@ -54,36 +48,7 @@ public class PartitionRangeRaftTest {
 
     @BeforeClass
     public static void startStore() throws IOException {
-        HgStoreEngineOptions options = new HgStoreEngineOptions();
-        options.setDataPath(storage.newFolder("data").getAbsolutePath());
-        options.setRaftPath(storage.newFolder("raft").getAbsolutePath());
-        options.getRaftOptions().setMaxSegmentFileSize(4 * 1024 * 1024);
-        try (ServerSocket raft = reservePort();
-             ServerSocket grpc = reservePort()) {
-            options.setRaftAddress("127.0.0.1:" + raft.getLocalPort());
-            options.setGrpcAddress("127.0.0.1:" + grpc.getLocalPort());
-        }
-
-        HgStoreEngineOptions.FakePdOptions topology = new HgStoreEngineOptions.FakePdOptions();
-        topology.setStoreList(options.getGrpcAddress());
-        topology.setPeersList(options.getRaftAddress());
-        topology.setPartitionCount(1);
-        topology.setShardCount(1);
-        options.setFakePD(true);
-        options.setFakePdOptions(topology);
-
-        JobOptions jobs = new JobOptions();
-        jobs.setUninterruptibleCore(2);
-        jobs.setUninterruptibleMax(8);
-        jobs.setUninterruptibleQueueSize(1024);
-        options.setJobConfig(jobs);
-
-        options.setRocksdbConfig(new HashMap<>());
-        options.getRocksdbConfig().put("rocksdb.write_buffer_size", "1048576");
-        RaftRocksdbOptions.initRocksdbGlobalConfig(options.getRocksdbConfig());
-
-        store = HgStoreEngine.getInstance();
-        assertTrue(store.init(options));
+        store = IsolatedStoreEngine.start(storage, 1);
     }
 
     @AfterClass
@@ -137,10 +102,6 @@ public class PartitionRangeRaftTest {
         // PD can send a temporary empty subrange while splitting.
         assertAcknowledged(manager().updateRange(partition, 100, 100));
         assertStored(4, 100, 100, Metapb.PartitionState.PState_Normal);
-    }
-
-    private static ServerSocket reservePort() throws IOException {
-        return new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
     }
 
     private static PartitionManager manager() {

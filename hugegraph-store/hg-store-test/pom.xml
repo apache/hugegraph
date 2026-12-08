@@ -262,6 +262,7 @@
                                 <include>**/RaftOperationTest.java</include>
                                 <include>**/RaftUtilsConfigurationTest.java</include>
                                 <include>**/TaskManagerTest.java</include>
+                                <include>**/CleanTaskTest.java</include>
                                 <include>**/ZipUtilsTest.java</include>
                             </includes>
                         </configuration>
