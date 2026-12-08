@@ -247,6 +247,7 @@
                                 <include>**/MetadataKeyHelperTest.java</include>
                                 <include>**/IpUtilTest.java</include>
                                 <include>**/PartitionStateMachineTest.java</include>
+                                <include>**/PartitionRangeRaftTest.java</include>
                                 <include>**/PartitionMetaStoreWrapperIsolationTest.java</include>
                                 <include>**/PartitionEngineErrorTest.java</include>
                                 <include>**/PartitionLogStorageTest.java</include>
