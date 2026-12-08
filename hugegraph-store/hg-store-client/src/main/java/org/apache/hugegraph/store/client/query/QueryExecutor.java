@@ -286,6 +286,10 @@ public class QueryExecutor {
                                                                                            PDException {
         var graph = query.getGraph();
         var stores = this.nodePartitioner.getStores(graph);
+        if (stores.isEmpty()) {
+            throw new PDException(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE,
+                                  "No active Store targets for query");
+        }
 
         Map<String, QueryRequest.Builder> tasks = new HashMap<>();
 
@@ -312,11 +316,6 @@ public class QueryExecutor {
             for (String addr : stores) {
                 tasks.computeIfAbsent(addr, t -> fromQuery(query));
             }
-        }
-
-        if (stores.isEmpty() && tasks.isEmpty()) {
-            throw new PDException(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE,
-                                  "No active Store targets for query");
         }
 
         if (filterStore.get() != null) {

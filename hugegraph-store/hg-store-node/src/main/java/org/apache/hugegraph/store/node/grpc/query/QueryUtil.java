@@ -28,6 +28,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -216,7 +217,10 @@ public class QueryUtil {
      * @return query iterator.
      */
     public static ScanIterator getIterator(QueryRequest request) {
+        return getIterator(request, ignored -> { });
+    }
 
+    static ScanIterator getIterator(QueryRequest request, Consumer<Throwable> recordCleanupFailure) {
         var handler = new QueryUtil().getHandler();
 
         switch (request.getScanType()) {
@@ -251,7 +255,11 @@ public class QueryUtil {
                                          true,
                                          needIndexTransKey(request),
                                          request.getCheckTtl(),
-                                         request.getLimit());
+                                         request.getLimit(),
+                                         request.getCheckTtl() &&
+                                         isOnlyCountAggregationFunction(request) &&
+                                         countReadsElementRows(request),
+                                         recordCleanupFailure);
             default:
                 break;
         }

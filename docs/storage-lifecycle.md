@@ -40,7 +40,9 @@ For a pure streaming COUNT through `QueryService.query`, `check_ttl=true` filter
 expired vertex and edge rows before aggregation in `TABLE_SCAN`, `PRIMARY_SCAN`,
 and `INDEX_SCAN` plans that read those rows. For raw index rows, the COUNT filter
 applies to `NO_SCAN` with `load_property_from_index=false`. If the Store cannot read
-the TTL for a row covered by the filter, the query reports an error.
+the TTL for a row covered by the filter, the query reports an error. A mixed
+index scan also reports decode errors while resolving primary-key candidates,
+including when precise deduplication reads those candidates again.
 With `check_ttl=false`, matching expired rows can contribute until storage cleanup.
 The unary `QueryService.count` continues to count physical rows.
 

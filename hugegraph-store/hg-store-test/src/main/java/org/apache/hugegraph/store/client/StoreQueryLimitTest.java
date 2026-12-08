@@ -22,6 +22,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
@@ -42,6 +44,7 @@ import org.apache.hugegraph.store.grpc.common.Kv;
 import org.apache.hugegraph.store.grpc.query.QueryRequest;
 import org.apache.hugegraph.store.grpc.query.QueryResponse;
 import org.apache.hugegraph.store.grpc.query.QueryServiceGrpc;
+import org.apache.hugegraph.store.query.QueryTypeParam;
 import org.apache.hugegraph.store.query.StoreQueryParam;
 import org.apache.hugegraph.store.query.StoreQueryType;
 import org.apache.hugegraph.structure.BaseElement;
@@ -58,6 +61,7 @@ import io.grpc.stub.StreamObserver;
 public class StoreQueryLimitTest {
 
     private static final String GRAPH = "query-limit";
+    private static final int PARTITION_CODE = 12;
     private final BlockingQueue<Integer> limits = new LinkedBlockingQueue<>();
     private ManagedChannel channel;
     private Server server;
@@ -168,6 +172,26 @@ public class StoreQueryLimitTest {
     }
 
     @Test(timeout = 5000)
+    public void testExplicitPartitionWithoutStoresReportsRoutingFailure() throws Exception {
+        when(this.partitioner.getStores(GRAPH)).thenReturn(List.of());
+        when(this.partitioner.partition(GRAPH, PARTITION_CODE)).thenReturn(this.address);
+
+        PDException error = assertThrows(PDException.class,
+                                         () -> this.session.query(explicitPartitionQuery(), null));
+        assertEquals(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE, error.getErrorCode());
+        verify(this.partitioner, never()).partition(GRAPH, PARTITION_CODE);
+        assertTrue(this.limits.isEmpty());
+    }
+
+    @Test(timeout = 5000)
+    public void testExplicitPartitionWithActiveStoreReachesQueryService() throws Exception {
+        when(this.partitioner.partition(GRAPH, PARTITION_CODE)).thenReturn(this.address);
+
+        this.assertQueryLimit(explicitPartitionQuery(), 1, List.of(1L));
+        verify(this.partitioner).partition(GRAPH, PARTITION_CODE);
+    }
+
+    @Test(timeout = 5000)
     public void testStoreReturningNoRowsIsAnEmptyResult() throws Exception {
         this.responseRows = 0;
         this.assertQueryLimit(query(), 0, List.of());
@@ -205,6 +229,15 @@ public class StoreQueryLimitTest {
         query.setGraph(GRAPH);
         query.setTable("g+v");
         query.setQueryType(StoreQueryType.TABLE_SCAN);
+        return query;
+    }
+
+    private static StoreQueryParam explicitPartitionQuery() {
+        StoreQueryParam query = query();
+        query.setQueryType(StoreQueryType.PRIMARY_SCAN);
+        query.setQueryParam(List.of(QueryTypeParam.ofIdScanParam(
+                QueryExecutor.idToBytes(IdGenerator.of(1L)).toByteArray(), PARTITION_CODE)));
+        query.setLimit(1);
         return query;
     }
 

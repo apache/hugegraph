@@ -103,7 +103,7 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
     }
 
     ScanIterator getIterator(QueryRequest request) {
-        return QueryUtil.getIterator(request);
+        return QueryUtil.getIterator(request, this::recordCleanupFailure);
     }
 
     ScanIterator getCountIterator(QueryRequest request) {
@@ -281,7 +281,8 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
                 }
                 taskFinished();
                 Throwable failure = this.cleanupFailure.get();
-                if (failure != null && failure != e) {
+                if (failure != null && failure != e &&
+                    !Arrays.asList(e.getSuppressed()).contains(failure)) {
                     e.addSuppressed(failure);
                 }
                 throw e;
@@ -401,17 +402,21 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
         try {
             release.run();
         } catch (RuntimeException | Error failure) {
-            synchronized (this.cleanupFailure) {
-                Throwable first = this.cleanupFailure.get();
-                if (first == null) {
-                    this.cleanupFailure.set(failure);
-                } else if (first != failure) {
-                    first.addSuppressed(failure);
-                }
-            }
-            log.error("Aggregate query {} failed to release resources; Store shutdown remains blocked",
-                      this.queryId, failure);
+            recordCleanupFailure(failure);
         }
+    }
+
+    private void recordCleanupFailure(Throwable failure) {
+        synchronized (this.cleanupFailure) {
+            Throwable first = this.cleanupFailure.get();
+            if (first == null) {
+                this.cleanupFailure.set(failure);
+            } else if (first != failure) {
+                first.addSuppressed(failure);
+            }
+        }
+        log.error("Aggregate query {} failed to release resources; Store shutdown remains blocked",
+                  this.queryId, failure);
     }
 
     private void finishResponse() {

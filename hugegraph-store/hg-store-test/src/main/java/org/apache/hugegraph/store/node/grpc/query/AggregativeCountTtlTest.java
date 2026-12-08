@@ -22,11 +22,18 @@ import static org.apache.hugegraph.store.constant.HugeServerTables.OUT_EDGE_TABL
 import static org.apache.hugegraph.store.constant.HugeServerTables.VERTEX_TABLE;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.anyBoolean;
+import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyList;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
@@ -35,7 +42,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.LongStream;
 
@@ -48,6 +57,7 @@ import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.rocksdb.access.RocksDBOptions;
 import org.apache.hugegraph.rocksdb.access.RocksDBSession;
+import org.apache.hugegraph.rocksdb.access.ScanIterator;
 import org.apache.hugegraph.serializer.BinaryElementSerializer;
 import org.apache.hugegraph.serializer.BytesBuffer;
 import org.apache.hugegraph.store.business.BusinessHandler;
@@ -62,6 +72,7 @@ import org.apache.hugegraph.store.grpc.query.QueryServiceGrpc;
 import org.apache.hugegraph.store.grpc.query.ScanType;
 import org.apache.hugegraph.store.grpc.query.ScanTypeParam;
 import org.apache.hugegraph.store.query.KvSerializer;
+import org.apache.hugegraph.store.util.HgStoreException;
 import org.apache.hugegraph.store.util.SortShuffle;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.IndexLabel;
@@ -241,6 +252,117 @@ public class AggregativeCountTtlTest extends AggregativeQueryTestSupport {
         assertEquals(count.getQueryId(), response.getQueryId());
         assertFalse(response.getIsOk());
         assertFalse(response.getIsFinished());
+        assertEquals(0, response.getDataCount());
+    }
+
+    @Test
+    public void testMixedIndexCountReportsPrimarySchemaFailure() throws Exception {
+        this.useMixedIndexHandler();
+        QueryRequest count = mixedIndexCount();
+        assertCount(2L, this.stream(count));
+
+        when(this.schema.vertexLabelOrNone(this.timedVertex.id()))
+                .thenThrow(new IllegalStateException("primary schema lookup failed in test"));
+        assertCount(1L, this.stream(count.toBuilder().setCheckTtl(false).build()));
+        this.assertMixedIndexCountFailure(count);
+    }
+
+    @Test
+    public void testMixedIndexCountReportsPrimaryFailureOnPreciseDedupRescan() throws Exception {
+        this.useMixedIndexHandler();
+        when(this.schema.vertexLabelOrNone(this.timedVertex.id()))
+                .thenReturn(this.timedVertex)
+                .thenThrow(new IllegalStateException("primary schema lookup failed during rescan"));
+        QueryRequest count = mixedIndexCount().toBuilder().setDedupOption(DeDupOption.PRECISE_DEDUP)
+                                              .build();
+        Field threshold = staticField(BusinessHandlerImpl.class, "indexDataSize");
+        Object originalThreshold = threshold.get(null);
+        try {
+            // Force two passes even though the fixture deliberately uses very small data.
+            threshold.set(null, 0L);
+            this.assertMixedIndexCountFailure(count);
+        } finally {
+            threshold.set(null, originalThreshold);
+        }
+    }
+
+    @Test
+    public void testPreciseDedupPrepassDoesNotReleaseQueryOnCleanupFailure() throws Exception {
+        BusinessHandlerImpl handler = this.useMixedIndexHandler();
+        IllegalStateException readFailure = new IllegalStateException("primary read failed");
+        AtomicReference<IllegalStateException> closeFailure = new AtomicReference<>();
+        AtomicBoolean primaryFailed = new AtomicBoolean();
+        when(this.schema.vertexLabelOrNone(this.timedVertex.id())).thenAnswer(call -> {
+            primaryFailed.set(true);
+            throw readFailure;
+        });
+        doAnswer(call -> {
+            ScanIterator secondary = this.rows.sessionOp().scan(INDEX_TABLE, call.getArgument(3),
+                                                               call.getArgument(4));
+            ScanIterator iterator = spy(secondary);
+            doAnswer(close -> {
+                secondary.close();
+                if (primaryFailed.get()) {
+                    var failure = new IllegalStateException("secondary close failed");
+                    closeFailure.set(failure);
+                    throw failure;
+                }
+                return null;
+            }).when(iterator).close();
+            return iterator;
+        }).when(handler).scanPrefix(eq(GRAPH), anyInt(), eq(INDEX_TABLE), any(byte[].class), anyInt());
+        AtomicBoolean released = new AtomicBoolean();
+        var observer = new AggregativeQueryObserver(new ResponseRecorder(),
+                                                   this.service.getThreadPool(),
+                                                   TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS), 10,
+                                                   ignored -> released.set(true));
+        var count = mixedIndexCount().toBuilder().setDedupOption(DeDupOption.PRECISE_DEDUP).build();
+        Field threshold = staticField(BusinessHandlerImpl.class, "indexDataSize");
+        Object originalThreshold = threshold.get(null);
+        try {
+            threshold.set(null, 0L);
+            HgStoreException failure = assertThrows(HgStoreException.class,
+                                                   () -> observer.onNext(count));
+            assertSame(readFailure, failure.getCause());
+            assertEquals(1, failure.getSuppressed().length);
+            assertSame(closeFailure.get(), failure.getSuppressed()[0]);
+            assertFalse("failed cleanup must keep the query registered", released.get());
+        } finally {
+            threshold.set(null, originalThreshold);
+        }
+    }
+
+    private BusinessHandlerImpl useMixedIndexHandler() throws ReflectiveOperationException {
+        BusinessHandlerImpl handler = mock(BusinessHandlerImpl.class, CALLS_REAL_METHODS);
+        Field serializerField = BusinessHandlerImpl.class.getDeclaredField("serializer");
+        serializerField.setAccessible(true);
+        serializerField.set(handler, this.serializer);
+        doAnswer(call -> this.rows.sessionOp().get(VERTEX_TABLE, call.getArgument(3)))
+                .when(handler).doGet(eq(GRAPH), anyInt(), eq(VERTEX_TABLE), any(byte[].class));
+        doAnswer(call -> this.rows.sessionOp().scan(INDEX_TABLE, call.getArgument(3),
+                                                  call.getArgument(4)))
+                .when(handler).scanPrefix(eq(GRAPH), anyInt(), eq(INDEX_TABLE),
+                                         any(byte[].class), anyInt());
+        doAnswer(call -> List.of()).when(handler).getLeaderPartitionIds(GRAPH);
+        this.handlerSlot.set(null, handler);
+        return handler;
+    }
+
+    private QueryRequest mixedIndexCount() {
+        return request(VERTEX_TABLE, true).toBuilder()
+                .setScanType(ScanType.INDEX_SCAN)
+                .addIndexes(org.apache.hugegraph.store.grpc.query.Index.newBuilder()
+                        .addParams(ScanTypeParam.newBuilder().setKeyStart(ByteString.copyFrom(vertexKey(11)))))
+                .addIndexes(indexPrefix(this.untimedIndex))
+                .build();
+    }
+
+    private void assertMixedIndexCountFailure(QueryRequest count) throws InterruptedException {
+        ResponseRecorder recorder = this.exchange(count);
+        assertEquals(1, recorder.responses.size());
+        QueryResponse response = recorder.responses.get(0);
+        assertEquals(count.getQueryId(), response.getQueryId());
+        assertFalse("must reject the partial count", response.getIsOk());
         assertEquals(0, response.getDataCount());
     }
 
