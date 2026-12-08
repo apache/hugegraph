@@ -180,7 +180,6 @@ Controls PD-specific behavior.
 ```yaml
 pd:
   data-path: ./pd_data              # Metadata storage path
-  patrol-interval: 1800             # Partition rebalancing interval (seconds)
   initial-store-count: 1            # Bootstrap gate while no shard groups exist
   min-store-count: 0                # First-bootstrap seed for the persisted placement floor
   initial-store-list: 127.0.0.1:8500  # Auto-activated stores
@@ -189,7 +188,7 @@ pd:
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `pd.data-path` | String | `./pd_data` | Directory for RocksDB metadata storage and Raft logs. Ensure sufficient disk space and fast I/O (SSD recommended). |
-| `pd.patrol-interval` | Integer | `1800` | Interval (in seconds) for partition health patrol and automatic rebalancing. Lower values = more frequent checks. |
+| `pd.patrol-interval` | Integer | `1800` (distribution), `300` (Java fallback) | Accepted configuration value with no runtime consumer. Store health checks run on a fixed 60-second schedule. |
 | `pd.initial-store-count` | Integer | `1` | Required live Store count while no shard groups exist. It does not disable existing voting majorities after bootstrap. |
 | `pd.min-store-count` | Integer | `0` | First-bootstrap seed for persisted `PDConfig.min_store_count`, an extra eligible-Store floor for new placement and drain preflight. Existing persisted configuration takes precedence. Zero means no extra floor beyond the desired replica count. |
 | `pd.initial-store-list` | String | `127.0.0.1:8500` | Comma-separated list of Store gRPC addresses to auto-activate on startup. Useful for bootstrapping. |
@@ -198,10 +197,6 @@ pd:
 - `pd.data-path`: Use dedicated SSD with at least 50GB free space
   - PD opens its metadata RocksDB at `<pd.data-path>/rocksdb`. If its `LOCK` is still held, usually by a previous PD process that is still stopping, PD retries for up to 30 seconds and then fails startup. Run PD in the foreground (`-d false`) under a supervisor so that a failed start exits and is restarted.
   - Never delete the `LOCK` files in `<pd.data-path>/rocksdb/` or `<pd.data-path>/pd_raft/log/` to get past this: while the previous process is alive, two processes then write the same database. Stop or kill the old process instead.
-- `pd.patrol-interval`:
-  - Development: `300` (5 minutes) for fast testing
-  - Production: `1800` (30 minutes) to reduce overhead
-  - Large clusters: `3600` (1 hour)
 - `pd.initial-store-count`: Set to expected initial store count (e.g., `3` for 3 stores)
 
 #### Store bootstrap, placement and runtime quorum
@@ -370,7 +365,6 @@ raft:
 
 pd:
   data-path: ./pd_data
-  patrol-interval: 300              # Fast rebalancing for testing
   initial-store-count: 1
   initial-store-list: 127.0.0.1:8500
 
@@ -411,7 +405,6 @@ raft:
 
 pd:
   data-path: /data/pd/metadata
-  patrol-interval: 1800
   initial-store-count: 3
   initial-store-list: 192.168.1.20:8500,192.168.1.21:8500,192.168.1.22:8500
 
@@ -442,7 +435,6 @@ raft:
 
 pd:
   data-path: /data/pd/metadata
-  patrol-interval: 1800
   initial-store-count: 3
   initial-store-list: 192.168.1.20:8500,192.168.1.21:8500,192.168.1.22:8500
 
@@ -473,7 +465,6 @@ raft:
 
 pd:
   data-path: /data/pd/metadata
-  patrol-interval: 1800
   initial-store-count: 3
   initial-store-list: 192.168.1.20:8500,192.168.1.21:8500,192.168.1.22:8500
 
@@ -515,7 +506,6 @@ raft:
 
 pd:
   data-path: /data/pd/metadata
-  patrol-interval: 3600             # Lower frequency for large clusters
   initial-store-count: 5
   initial-store-list: 192.168.1.20:8500,192.168.1.21:8500,192.168.1.22:8500,192.168.1.23:8500,192.168.1.24:8500
 
@@ -703,7 +693,7 @@ sysctl -w net.ipv4.tcp_fin_timeout=30
 | PD Leader Changes | >2 per hour | Investigate network stability, increase election timeout |
 | Raft Log Lag | >1000 entries | Check follower disk I/O, network latency |
 | Store Heartbeat Failures | >5% | Check Store node health, network connectivity |
-| Partition Imbalance | >20% deviation | Reduce `patrol-interval`, check rebalancing logic |
+| Partition Imbalance | >20% deviation | Check replica counts and [request a shard balance](../../hugegraph-store/docs/operations-guide.md#issue-2-partition-imbalance) when appropriate |
 | GC Pause Time | >500ms | Tune GC settings, increase heap size |
 | Disk Usage (`pd.data-path`) | >80% | Clean up old snapshots, expand disk, increase `monitor_data_retention` |
 

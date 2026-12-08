@@ -41,8 +41,8 @@ HugeGraph PD (Placement Driver) is the control plane for HugeGraph distributed d
 │  └──────────────────────────────────────────────────────────┘   │
 │  ┌──────────────────────────────────────────────────────────┐   │
 │  │              Task Scheduling                              │   │
-│  │  - Partition patrol and health checks                     │   │
-│  │  - Automated rebalancing triggers                         │   │
+│  │  - Periodic Store health checks                           │   │
+│  │  - Requested shard and leader balance                     │   │
 │  │  - Metrics collection coordination                        │   │
 │  └──────────────────────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────────────────────┘
@@ -387,8 +387,7 @@ Manages Store node lifecycle and health monitoring.
 **Heartbeat Processing**:
 1. Update store last heartbeat timestamp
 2. Update store statistics (disk usage, partition count)
-3. Detect store failures (heartbeat timeout)
-4. Trigger partition rebalancing if needed
+3. Check Store state and heartbeat timeouts in the periodic Store patrol
 
 **Location**: `hg-pd-core/.../StoreNodeService.java`
 
@@ -397,13 +396,11 @@ Manages Store node lifecycle and health monitoring.
 Automated background tasks for cluster maintenance.
 
 **Scheduled Tasks**:
-- **Partition Patrol**: Periodically scan all partitions for health issues
-- **Balance Check**: Detect imbalanced partition distribution
-- **Store Monitor**: Check store health and trigger failover
-- **Metrics Collection**: Aggregate cluster metrics
+- **Store health**: Check Store state and heartbeat timeouts every 60 seconds.
+- **Maintenance**: Expire KV entries, check quotas, and clean up expired monitor data when enabled.
 
-**Configuration**:
-- `pd.patrol-interval`: Patrol interval in seconds (default: 1800)
+Shard and leader balancing run on request. See the
+[Store operations guide](../../hugegraph-store/docs/operations-guide.md#issue-2-partition-imbalance).
 
 #### KvService
 
@@ -682,8 +679,8 @@ Scenario: A new graph "social_network" is created with 12 partitions and 3 store
 Scenario: Store 3 is overloaded (8 partitions), Store 1 is underloaded (2 partitions).
 
 **Rebalancing Process**:
-1. TaskScheduleService detects imbalance during patrol
-2. PartitionService generates plan: Move 3 partitions from Store 3 to Store 1
+1. An operator checks replica counts and requests shard balance from the PD leader
+2. PD plans replica moves from Store 3 to Store 1
 3. For each partition to move:
    - PD → Raft commit: Add Store 1 as LEARNER to partition
    - PD → Instruct Store 3 to add Store 1 replica (via heartbeat)
@@ -703,7 +700,7 @@ HugeGraph PD provides a robust, highly available control plane for distributed H
 - **Raft Consensus**: Strong consistency and automatic failover
 - **Modular Design**: Clean separation of concerns across 8 modules
 - **Scalable Metadata**: RocksDB-backed persistence with efficient indexing
-- **Intelligent Scheduling**: Automated partition balancing and failure recovery
+- **Maintenance**: Store health checks and requested partition balancing
 - **gRPC Communication**: High-performance inter-service communication
 
 For configuration details, see [Configuration Guide](configuration.md).

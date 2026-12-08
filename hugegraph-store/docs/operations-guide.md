@@ -271,10 +271,9 @@ curl --fail-with-body "${PD_REST}/v1/ready"
 curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitionsAndStats"
 ```
 
-**Root Causes**:
-1. **New Store Added**: Partitions not yet rebalanced
-2. **PD Patrol Disabled**: Auto-rebalancing not running
-3. **Rebalancing Too Slow**: `patrol-interval` too high
+Adding a Store can leave replicas or leaders unevenly distributed. PD polls Store health
+every 60 seconds. Shard and leader balancing are requested operations, and
+`pd.patrol-interval` is unused by the scheduler.
 
 **Request a rebalance**
 

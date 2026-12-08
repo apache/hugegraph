@@ -509,7 +509,9 @@ Request sent to: S1 (leader of Partition 3)
 
 ### Partition Rebalancing
 
-**Trigger**: PD's patrol task detects imbalance (runs every `pd.patrol-interval` seconds)
+Shard and leader balance run on request. See the
+[partition imbalance procedure](operations-guide.md#issue-2-partition-imbalance)
+for the PD leader's REST commands.
 
 **Imbalance Scenarios**:
 1. **Uneven Partition Distribution**: One Store has significantly more partitions than others
@@ -529,9 +531,6 @@ Request sent to: S1 (leader of Partition 3)
 
 **Configuration** (in PD `application.yml`):
 ```yaml
-pd:
-  patrol-interval: 1800         # Rebalancing check interval (seconds)
-
 store:
   max-down-time: 172800         # Mark Store offline after 48 hours
 
