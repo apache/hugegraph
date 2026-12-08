@@ -115,49 +115,96 @@ public class QueryPlan {
     public Iterator<PipelineResult> finishResults() {
         Iterator<PipelineResult> rows = Collections.singleton(PipelineResult.EMPTY).iterator();
         for (QueryStage stage : this.stages) {
-            rows = applyStage(rows, stage);
+            rows = new ResultStageIterator(rows, stage);
         }
         return rows;
     }
 
-    private static Iterator<PipelineResult> applyStage(Iterator<PipelineResult> source,
-                                                        QueryStage stage) {
-        return new Iterator<>() {
-            private Iterator<PipelineResult> pending = Collections.emptyIterator();
-            private boolean stopped;
+    private static final class ResultStageIterator implements Iterator<PipelineResult>,
+                                                              AutoCloseable {
 
-            @Override
-            public boolean hasNext() {
-                while (!this.pending.hasNext() && !this.stopped && source.hasNext()) {
-                    PipelineResult input = source.next();
-                    try {
-                        if (stage.isIterator()) {
-                            Iterator<PipelineResult> output = stage.handleIterator(input);
-                            if (output != null) {
-                                this.pending = output;
-                            }
-                        } else {
-                            PipelineResult output = stage.handle(input);
-                            if (output != null) {
-                                this.pending = Collections.singleton(output).iterator();
-                            }
+        private final Iterator<PipelineResult> source;
+        private final QueryStage stage;
+        private Iterator<PipelineResult> pending;
+        private boolean stopped;
+        private boolean closed;
+
+        private ResultStageIterator(Iterator<PipelineResult> source, QueryStage stage) {
+            this.source = source;
+            this.stage = stage;
+        }
+
+        @Override
+        public boolean hasNext() {
+            while (!this.closed && !this.stopped) {
+                if (this.pending != null && this.pending.hasNext()) {
+                    return true;
+                }
+                closePending();
+                if (!this.source.hasNext()) {
+                    this.stopped = true;
+                    break;
+                }
+                PipelineResult input = this.source.next();
+                try {
+                    if (this.stage.isIterator()) {
+                        this.pending = this.stage.handleIterator(input);
+                    } else {
+                        PipelineResult output = this.stage.handle(input);
+                        if (output != null) {
+                            this.pending = Collections.singleton(output).iterator();
                         }
-                    } catch (EarlyStopException ignored) {
-                        // Rows already emitted by this stage remain part of the result.
-                        this.stopped = true;
                     }
+                } catch (EarlyStopException ignored) {
+                    // Rows already emitted by this stage remain part of the result.
+                    this.stopped = true;
                 }
-                return this.pending.hasNext();
             }
+            return false;
+        }
 
-            @Override
-            public PipelineResult next() {
-                if (!this.hasNext()) {
-                    throw new NoSuchElementException();
-                }
-                return this.pending.next();
+        @Override
+        public PipelineResult next() {
+            if (!this.hasNext()) {
+                throw new NoSuchElementException();
             }
-        };
+            return this.pending.next();
+        }
+
+        @Override
+        public void close() {
+            if (this.closed) {
+                return;
+            }
+            this.closed = true;
+            try (AutoCloseable upstream = () -> closeIterator(this.source)) {
+                closePending();
+            } catch (RuntimeException | Error e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalStateException("Failed to close result cursor", e);
+            }
+        }
+
+        private void closePending() {
+            closeIterator(this.pending);
+            this.pending = null;
+        }
+
+        private static void closeIterator(Iterator<PipelineResult> rows) {
+            if (rows instanceof AutoCloseable cursor) {
+                try {
+                    cursor.close();
+                } catch (RuntimeException | Error e) {
+                    throw e;
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Interrupted while closing result cursor", e);
+                } catch (Exception e) {
+                    throw new IllegalStateException("Failed to close result cursor", e);
+                }
+            }
+        }
     }
 
     @Override

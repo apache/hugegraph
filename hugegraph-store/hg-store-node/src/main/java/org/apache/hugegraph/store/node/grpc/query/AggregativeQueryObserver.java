@@ -379,7 +379,10 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
             }
         }
         if (cleanup) {
-            this.resultRows = null;
+            if (this.resultRows != null) {
+                cleanup(this.resultRows::close);
+                this.resultRows = null;
+            }
             if (this.plan != null) {
                 cleanup(this.plan::clear);
             }
