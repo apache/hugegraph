@@ -179,7 +179,8 @@ public class HugeConfig extends PropertiesConfiguration {
         this.configPath = path;
     }
 
-    private static Configuration loadConfigFile(String path) {
+    /** Reads the source configuration before applying registered option validation. */
+    public static Configuration loadConfigFile(String path) {
         E.checkNotNull(path, "config path");
         E.checkArgument(!path.isEmpty(),
                         "The config path can't be empty");
