@@ -61,20 +61,26 @@ has "$SERVER_BIN/start-hugegraph.sh" \
 has "$PD_BIN/start-hugegraph-pd.sh" \
     'reject_unsafe_path .*-o plugins dir. classpath' \
     "pd start: -o uses classpath mode"
-has "$STORE_BIN/start-hugegraph-store.sh" \
-    'reject_unsafe_path .*-o plugins dir. classpath' \
-    "store start: -o uses classpath mode"
 has "$SERVER_BIN/init-store.sh" \
     'reject_unsafe_path .*-o plugins dir. classpath' \
     "init-store: -o uses classpath mode"
 
-for f in "$SERVER_BIN/start-hugegraph.sh" "$PD_BIN/start-hugegraph-pd.sh" \
-         "$STORE_BIN/start-hugegraph-store.sh"; do
+for f in "$SERVER_BIN/start-hugegraph.sh" "$PD_BIN/start-hugegraph-pd.sh"; do
     n="$(basename "$f")"
     has "$f" 'reject_unsafe_path .*-c conf dir. crlf'  "$n: -c rejects CR/LF"
     has "$f" 'reject_unsafe_path .*-l logs dir. crlf'  "$n: -l rejects CR/LF"
     has "$f" 'reject_unsafe_path .*-i pid file. crlf'  "$n: -i rejects CR/LF"
 done
+
+# Store's -c/-l/-o/-i checks live in util.sh's validate_store_launch_paths,
+has "$STORE_BIN/util.sh" 'reject_unsafe_path .*-o plugins dir. classpath' \
+    "store (validate_store_launch_paths): -o uses classpath mode"
+has "$STORE_BIN/util.sh" 'reject_unsafe_path .*-c conf dir. crlf' \
+    "store (validate_store_launch_paths): -c rejects CR/LF"
+has "$STORE_BIN/util.sh" 'reject_unsafe_path .*-l logs dir. crlf' \
+    "store (validate_store_launch_paths): -l rejects CR/LF"
+has "$STORE_BIN/util.sh" 'reject_unsafe_path .*-i pid file. crlf' \
+    "store (validate_store_launch_paths): -i rejects CR/LF"
 
 
 echo "== 2. canonicalization =="
@@ -82,8 +88,7 @@ echo "== 2. canonicalization =="
 # -c is READ-ONLY, so it should use nocreate: a typo must fail naming the wrong
 # directory instead of silently creating an empty one. -l and -o are
 # written into, so they must keep the creating default.
-for f in "$SERVER_BIN/start-hugegraph.sh" "$PD_BIN/start-hugegraph-pd.sh" \
-         "$STORE_BIN/start-hugegraph-store.sh"; do
+for f in "$SERVER_BIN/start-hugegraph.sh" "$PD_BIN/start-hugegraph-pd.sh"; do
     n="$(basename "$f")"
     has "$f" 'CONF_OVERRIDE="\$\(canonicalize_dir "\$CONF_OVERRIDE" nocreate\)"' "$n: -c canonicalized nocreate"
     has "$f" 'LOGS_OVERRIDE="\$\(canonicalize_dir "\$LOGS_OVERRIDE"\)"'    "$n: -l canonicalized (creating)"
@@ -93,6 +98,16 @@ done
 has "$SERVER_BIN/init-store.sh" \
     'CONF_OVERRIDE="\$\(canonicalize_dir "\$CONF_OVERRIDE" nocreate\)"' \
     "init-store: -c canonicalized nocreate"
+
+# Store's canonicalization lives in util.sh's validate_store_launch_paths.
+has "$STORE_BIN/util.sh" 'CONF_OVERRIDE="\$\(canonicalize_dir "\$1" nocreate\)"' \
+    "store (validate_store_launch_paths): -c canonicalized nocreate"
+has "$STORE_BIN/util.sh" 'LOGS_OVERRIDE="\$\(canonicalize_dir "\$2"\)"' \
+    "store (validate_store_launch_paths): -l canonicalized (creating)"
+has "$STORE_BIN/util.sh" 'PLUGINS_OVERRIDE="\$\(canonicalize_dir "\$3"\)"' \
+    "store (validate_store_launch_paths): -o canonicalized (creating)"
+has "$STORE_BIN/util.sh" 'PID_FILE_OVERRIDE="\$\(canonicalize_file "\$4"\)"' \
+    "store (validate_store_launch_paths): -i canonicalized"
 
 # Stop scripts only READ the pid file, so they must not create its parent: a
 # typo like '-i /var/run/hugegraf/x.pid' would otherwise leave an empty tree.
@@ -105,7 +120,7 @@ done
 
 echo "== 3. writability / readability guards =="
 
-for f in "$PD_BIN/start-hugegraph-pd.sh" "$STORE_BIN/start-hugegraph-store.sh"; do
+for f in "$PD_BIN/start-hugegraph-pd.sh"; do
     n="$(basename "$f")"
     has "$f" 'ensure_path_writable "\$LOGS"'                     "$n: -l writability checked"
     has "$f" 'ensure_path_writable "\$PLUGINS"'                  "$n: -o writability checked"
@@ -117,6 +132,14 @@ has "$SERVER_BIN/hugegraph-server.sh" 'ensure_path_writable "\$LOGS" report_erro
     "hugegraph-server: -l writability checked"
 has "$SERVER_BIN/monitor-hugegraph.sh" 'ensure_path_writable "\$LOG_DIR"' \
     "monitor: -l writability checked"
+
+# Store's writability guards live in util.sh's validate_store_launch_paths.
+has "$STORE_BIN/util.sh" 'ensure_path_writable "\$LOGS"' \
+    "store (validate_store_launch_paths): -l writability checked"
+has "$STORE_BIN/util.sh" 'ensure_path_writable "\$PLUGINS"' \
+    "store (validate_store_launch_paths): -o writability checked"
+has "$STORE_BIN/util.sh" 'ensure_path_writable "\$\(dirname "\$PID_FILE"\)"' \
+    "store (validate_store_launch_paths): -i parent writability checked"
 
 # read_property cannot tell "file missing" from "property unset", so every
 # consumer must prove the file is readable first.
@@ -131,8 +154,8 @@ has "$SERVER_BIN/monitor-hugegraph.sh" 'ensure_file_readable .*rest-server.prope
 # the fixed $CONF directory, not via a read_property lookup guarded here.
 has "$PD_BIN/start-hugegraph-pd.sh" 'ensure_file_readable .*application.yml' \
     "pd start: -c config readable"
-has "$STORE_BIN/start-hugegraph-store.sh" 'ensure_file_readable .*application.yml' \
-    "store start: -c config readable"
+has "$STORE_BIN/util.sh" 'ensure_file_readable .*application.yml' \
+    "store (validate_store_launch_paths): -c config readable"
 
 # A relative 'graphs' value resolves against $TOP, not $CONF, so with -c set it
 # would silently initialize the packaged graphs instead of the operator's.
@@ -140,10 +163,18 @@ has "$SERVER_BIN/start-hugegraph.sh" 'reject_relative_conf_path' \
     "server start: relative conf path rejected"
 has "$SERVER_BIN/init-store.sh" 'reject_relative_conf_path' \
     "init-store: relative conf path rejected"
+# A relative 'data-path' resolves against $TOP, not $CONF: with -c set, the
+# stock 'data-path: ./storage' would silently keep writing into the packaged
+# location instead of the operator's external dir.
+has "$STORE_BIN/util.sh" 'reject_relative_conf_path "\$value" "data-path"' \
+    "store (validate_store_launch_paths): relative data-path rejected"
 
 echo "== 4. restart forwarding =="
 
 R="$STORE_BIN/restart-hugegraph-store.sh"
+# Restart must preflight with the same checks start-hugegraph-store.sh runs
+has "$R" 'validate_store_launch_paths' \
+    "restart: shares start's path validation (data-path/-Xlog included)"
 has "$R" 'STOP_ARGS\+=\(-i "\$PID_ARG"\)'   "restart: forwards -i to stop"
 has "$R" 'START_ARGS\+=\(-c "\$CONF_ARG"\)' "restart: forwards -c to start"
 has "$R" 'START_ARGS\+=\(-l "\$LOGS_ARG"\)' "restart: forwards -l to start"
@@ -196,6 +227,19 @@ run_start "$STORE_BIN/start-hugegraph-store.sh" -l "/tmp/hg-review:logs"
 { [ $RC -ne 0 ] && echo "$OUT" | grep -q "must not contain ':'"; } \
     && ok "store start: rejects ':' in -l (GC log -Xlog grammar)" \
     || bad "store start: rejects ':' in -l (GC log -Xlog grammar) (rc=$RC)"
+
+# Without -l, the GC log path stays relative (./logs/gc.log), so an install
+# dir whose own absolute path contains ':' must still start fine.
+SEC5_COLON="$(mktemp -d)/hg:review"
+mkdir -p "$SEC5_COLON/bin"
+cp "$STORE_BIN"/*.sh "$SEC5_COLON/bin/"
+cp "$STORE_BIN/jvm-module.options" "$SEC5_COLON/bin/" 2>/dev/null
+OUT="$(timeout 5 bash "$SEC5_COLON/bin/start-hugegraph-store.sh" 2>&1)"; RC=$?
+echo "$OUT" | grep -q "must not contain ':'" \
+    && bad "store start: install path with ':' wrongly rejected without -l" \
+    || ok "store start: install path with ':' accepted without -l"
+[ -s "$SEC5_COLON/bin/pid" ] && kill "$(cat "$SEC5_COLON/bin/pid")" 2>/dev/null
+rm -rf "$(dirname "$SEC5_COLON")"
 
 echo "== 6. behavioural: env-var entry point rejects the same as its CLI flag =="
 
@@ -289,6 +333,43 @@ chmod +x "$STUB"/*.sh
 bash "$STUB/restart-hugegraph-store.sh" -i "$TMP/x.pid" >/dev/null 2>&1
 [ $? -ne 0 ] && ok "restart: start failure propagates" \
              || bad "restart: start failure swallowed"
+
+echo "== 9a. behavioural: restart rejects stock data-path under -c before stop runs =="
+
+# Reproduces bug: a -c dir with the stock 'data-path: ./storage' was
+# only rejected inside start-hugegraph-store.sh, which runs AFTER stop already
+# killed the running process, leaving the Store down with no rollback. The
+# shared preflight (validate_store_launch_paths) must now catch it first, so
+# stop-hugegraph-store.sh's stub is never invoked.
+SEC9A="$TMP/sec9a"; mkdir -p "$SEC9A/conf"
+cat > "$SEC9A/conf/application.yml" <<'EOF'
+app:
+  data-path: ./storage
+EOF
+
+STUB9A="$TMP/stub9a"; mkdir -p "$STUB9A"
+cp "$STORE_BIN/restart-hugegraph-store.sh" "$STUB9A/"
+cp "$STORE_BIN/util.sh" "$STUB9A/"
+printf '#!/bin/bash\ntouch "%s/stopped"\nexit 0\n' "$SEC9A" > "$STUB9A/stop-hugegraph-store.sh"
+printf '#!/bin/bash\ntouch "%s/started"\nexit 0\n' "$SEC9A" > "$STUB9A/start-hugegraph-store.sh"
+chmod +x "$STUB9A"/*.sh
+
+OUT="$(bash "$STUB9A/restart-hugegraph-store.sh" -c "$SEC9A/conf" 2>&1)"
+RC=$?
+
+{ [ $RC -ne 0 ] && [ ! -f "$SEC9A/stopped" ]; } \
+    && ok "restart: stock data-path under -c rejected before stop runs" \
+    || bad "restart: stopped=$([ -f "$SEC9A/stopped" ] && echo yes || echo no) rc=$RC out=$OUT"
+
+[ ! -f "$SEC9A/started" ] \
+    && ok "restart: start never reached either" \
+    || bad "restart: start was unexpectedly invoked"
+
+echo "$OUT" | grep -q "data-path" \
+    && ok "restart: error message mentions data-path" \
+    || bad "restart: error message: $OUT"
+
+rm -rf "$SEC9A" "$STUB9A"
 
 echo "== 10. behavioural: no-argument restart honors inherited overrides =="
 

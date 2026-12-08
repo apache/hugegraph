@@ -189,6 +189,54 @@ function reject_relative_conf_path() {
     return 1
 }
 
+# Validate and resolve -c/-l/-o/-i exactly as start-hugegraph-store.sh does,
+# including the data-path and GC log ('-Xlog') checks. Shared by start and
+# restart so the two scripts remain in sync.
+# Sets (as globals): CONF_OVERRIDE LOGS_OVERRIDE PLUGINS_OVERRIDE
+# PID_FILE_OVERRIDE CONF LOGS PLUGINS PID_FILE
+# Requires $TOP and $BIN to already be set by the caller.
+# $1=raw -c  $2=raw -l  $3=raw -o  $4=raw -i
+function validate_store_launch_paths() {
+    reject_unsafe_path "$1" "-c conf dir" crlf || return 1
+    reject_unsafe_path "$2" "-l logs dir" crlf || return 1
+    reject_unsafe_path "$3" "-o plugins dir" classpath || return 1
+    reject_unsafe_path "$4" "-i pid file" crlf || return 1
+
+    CONF_OVERRIDE="$(canonicalize_dir "$1" nocreate)" || return 1
+    LOGS_OVERRIDE="$(canonicalize_dir "$2")" || return 1
+    PLUGINS_OVERRIDE="$(canonicalize_dir "$3")" || return 1
+    PID_FILE_OVERRIDE="$(canonicalize_file "$4")" || return 1
+
+    # Re-validate the resolved plugins path: cd/pwd resolves a relative
+    # override against the cwd, which can introduce an unsafe char that
+    # wasn't present in the raw value.
+    reject_unsafe_path "$PLUGINS_OVERRIDE" "-o plugins dir (resolved)" classpath || return 1
+
+    CONF="${CONF_OVERRIDE:-$TOP/conf}"
+    LOGS="${LOGS_OVERRIDE:-$TOP/logs}"
+    PLUGINS="${PLUGINS_OVERRIDE:-$TOP/plugins}"
+    PID_FILE="${PID_FILE_OVERRIDE:-$BIN/pid}"
+
+    ensure_path_writable "$LOGS" || return 1
+    ensure_path_writable "$PLUGINS" || return 1
+    ensure_path_writable "$(dirname "$PID_FILE")" || return 1
+
+    # Without -l, start.sh keeps the GC log path relative (safe regardless of
+    # $TOP); only an explicit -l gets embedded in the -Xlog value.
+    if [ -n "$LOGS_OVERRIDE" ]; then
+        reject_unsafe_path "$LOGS_OVERRIDE" "-l logs dir (GC log)" xlog || return 1
+    fi
+
+    if [ -n "$CONF_OVERRIDE" ]; then
+        ensure_file_readable "${CONF}/application.yml" "Store config" || return 1
+        local value
+        value=$(sed -n "s/^[[:space:]]*data-path:[[:space:]]*//p" \
+                "${CONF}/application.yml" | head -1 | tr -d "'\"")
+        reject_relative_conf_path "$value" "data-path" "${CONF}/application.yml" || return 1
+    fi
+    return 0
+}
+
 # Serialize concurrent cron edits (across both processes and scripts: start,
 # stop and restart can all touch the crontab around the same time). Uses
 # flock(1) when available; falls back to an atomic mkdir-based lock with a

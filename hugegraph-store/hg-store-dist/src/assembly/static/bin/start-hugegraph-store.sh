@@ -132,47 +132,9 @@ while getopts "d:c:g:i:j:l:o:y:" arg; do
     esac
 done
 
-reject_unsafe_path "$CONF_OVERRIDE" "-c conf dir" crlf || exit 1
-reject_unsafe_path "$LOGS_OVERRIDE" "-l logs dir" crlf || exit 1
-reject_unsafe_path "$PID_FILE_OVERRIDE" "-i pid file" crlf || exit 1
-# The plugins dir is joined into ':'-separated classpath/agent settings
-reject_unsafe_path "$PLUGINS_OVERRIDE" "-o plugins dir" classpath || exit 1
-
-# Canonicalize relative path overrides to absolute paths.
-CONF_OVERRIDE="$(canonicalize_dir "$CONF_OVERRIDE" nocreate)" || exit 1
-LOGS_OVERRIDE="$(canonicalize_dir "$LOGS_OVERRIDE")" || exit 1
-PLUGINS_OVERRIDE="$(canonicalize_dir "$PLUGINS_OVERRIDE")" || exit 1
-PID_FILE_OVERRIDE="$(canonicalize_file "$PID_FILE_OVERRIDE")" || exit 1
-
-# Re-validate the *effective*, canonicalized plugins path: cd/pwd resolves a
-# relative override against the current working directory, which can
-# introduce a ':' (or other unsafe char) that wasn't present in the raw value
-# (e.g. launching from a directory such as "/tmp/work:one").
-reject_unsafe_path "$PLUGINS_OVERRIDE" "-o plugins dir (resolved)" classpath || exit 1
-
-CONF="${CONF_OVERRIDE:-$TOP/conf}"
-LOGS="${LOGS_OVERRIDE:-$TOP/logs}"
-PLUGINS="${PLUGINS_OVERRIDE:-$TOP/plugins}"
+# Validates/resolves -c/-l/-o/-i, including the data-path and GC log checks.
+validate_store_launch_paths "$CONF_OVERRIDE" "$LOGS_OVERRIDE" "$PLUGINS_OVERRIDE" "$PID_FILE_OVERRIDE" || exit 1
 OUTPUT="${LOGS}/hugegraph-store-server.log"
-PID_FILE="${PID_FILE_OVERRIDE:-$BIN/pid}"
-
-ensure_path_writable "$LOGS"
-ensure_path_writable "$PLUGINS"
-ensure_path_writable "$(dirname "$PID_FILE")"
-
-# The file is handed to the JVM as -Dspring.config.location below. Spring Boot
-# would reject a missing location, but only after the JVM is up -- by which
-# point this script has written the PID file and exited 0, so a supervisor sees
-# a successful start and a process that dies moments later. Fail here instead,
-# while the exit code still means something.
-if [ -n "$CONF_OVERRIDE" ]; then
-    ensure_file_readable "${CONF}/application.yml" "Store config" || exit 1
-    # 'data-path' (and the commented-out 'raft-path') are the only relative
-    # path values store/application.yml may hold under 'app:'.
-    VALUE=$(sed -n "s/^[[:space:]]*data-path:[[:space:]]*//p" \
-            "${CONF}/application.yml" | head -1 | tr -d "'\"")
-    reject_relative_conf_path "$VALUE" "data-path" "${CONF}/application.yml" || exit 1
-fi
 
 export CONF_OVERRIDE LOGS_OVERRIDE PLUGINS_OVERRIDE PID_FILE_OVERRIDE
 
@@ -253,13 +215,14 @@ if [ "$JAVA_OPTIONS_ENV" = "" ]; then
     read -r -d '' -a USER_OPTIONS <<< "${USER_OPTION}"$'\0' || true
     JAVA_OPTIONS_ARR+=(${USER_OPTIONS[@]+"${USER_OPTIONS[@]}"})
 
-    # Rolling out detailed GC logs
-    # The JVM's -Xlog grammar delimits on ':', so an embedded ':' in $LOGS
-    # desyncs the parser ("Invalid decorator ...") and the JVM refuses to
-    # start -- quoting this argv element does not help, since Bash-level
-    # splitting is not the problem. Reject it here, before launch.
-    reject_unsafe_path "$LOGS" "-l logs dir (GC log)" xlog || exit 1
-    JAVA_OPTIONS_ARR+=("-Xlog:gc=info:file=${LOGS}/gc.log:time,uptime,level,tags:filecount=3,filesize=100m")
+    # Rolling out detailed GC logs. Keep this relative (cwd=$TOP) unless -l
+    # is set, so an install path containing ':' doesn't break a plain start.
+    if [ -n "$LOGS_OVERRIDE" ]; then
+        GC_LOG_FILE="${LOGS}/gc.log"
+    else
+        GC_LOG_FILE="logs/gc.log"
+    fi
+    JAVA_OPTIONS_ARR+=("-Xlog:gc=info:file=${GC_LOG_FILE}:time,uptime,level,tags:filecount=3,filesize=100m")
 else
     read -r -d '' -a JAVA_OPTIONS_ARR <<< "${JAVA_OPTIONS_ENV}"$'\0' || true
 fi

@@ -55,43 +55,8 @@ done
 
 . "$BIN"/util.sh
 
-# -c/-l/-o are validated only by start-hugegraph-store.sh, which runs *after*
-# the stop below. Check them here so an unusable override is rejected while the
-# Store is still up, instead of stopping it and then failing to start it again.
-# -i needs no check here: stop-hugegraph-store.sh validates it first, before it
-# touches the running process.
-reject_unsafe_path "$CONF_ARG" "-c conf dir" crlf || exit 1
-reject_unsafe_path "$LOGS_ARG" "-l logs dir" crlf || exit 1
-# The plugins dir is joined into ':'-separated classpath/agent settings
-reject_unsafe_path "$PLUGINS_ARG" "-o plugins dir" classpath || exit 1
-
-# The checks above only reject unsafe characters; they don't prove -c/-l/-o
-# are actually usable. Resolve them exactly as start-hugegraph-store.sh will
-# and run its writability/readability guards here too, so a bad
-# override is caught while the current Store is still up and serving traffic
-RESTART_CONF_OVERRIDE="$(canonicalize_dir "$CONF_ARG" nocreate)" || exit 1
-RESTART_LOGS_OVERRIDE="$(canonicalize_dir "$LOGS_ARG")" || exit 1
-RESTART_PLUGINS_OVERRIDE="$(canonicalize_dir "$PLUGINS_ARG")" || exit 1
-RESTART_PID_FILE_OVERRIDE="$(canonicalize_file "$PID_ARG")" || exit 1
-
-# Re-validate the *effective*, canonicalized plugins path: cd/pwd resolves a
-# relative override against the current working directory, which can
-# introduce a ':' (or other unsafe char) that wasn't present in the raw value
-# (e.g. launching from a directory such as "/tmp/work:one").
-reject_unsafe_path "$RESTART_PLUGINS_OVERRIDE" "-o plugins dir (resolved)" classpath || exit 1
-
-RESTART_CONF="${RESTART_CONF_OVERRIDE:-$TOP/conf}"
-RESTART_LOGS="${RESTART_LOGS_OVERRIDE:-$TOP/logs}"
-RESTART_PLUGINS="${RESTART_PLUGINS_OVERRIDE:-$TOP/plugins}"
-RESTART_PID_FILE="${RESTART_PID_FILE_OVERRIDE:-$BIN/pid}"
-
-ensure_path_writable "$RESTART_LOGS"
-ensure_path_writable "$RESTART_PLUGINS"
-ensure_path_writable "$(dirname "$RESTART_PID_FILE")"
-
-if [ -n "$RESTART_CONF_OVERRIDE" ]; then
-    ensure_file_readable "${RESTART_CONF}/application.yml" "Store config" || exit 1
-fi
+# -c/-l/-o/-i are validated only by start-hugegraph-store.sh, which runs *after* the stop below.
+validate_store_launch_paths "$CONF_ARG" "$LOGS_ARG" "$PLUGINS_ARG" "$PID_ARG" || exit 1
 
 # stop-hugegraph-store.sh only understands -i (the pid file).Forward the -i flag to stop script
 STOP_ARGS=()
