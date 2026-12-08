@@ -155,35 +155,37 @@ public class RocksDBStdSessions extends RocksDBSessions {
     @Override
     public synchronized void createTable(String... tables)
             throws RocksDBException {
-        this.checkValid();
-
-        List<ColumnFamilyDescriptor> descriptors = new ArrayList<>();
-        List<ColumnFamilyOptions> options = new ArrayList<>();
-        try {
-            for (String table : tables) {
-                if (this.rocksdb.get().existCf(table)) {
-                    continue;
+        synchronized (this.rocksdb) {
+            RocksDB db = this.rocksdb();
+            OpenedRocksDB opened = this.rocksdb.get();
+            List<ColumnFamilyDescriptor> descriptors = new ArrayList<>();
+            List<ColumnFamilyOptions> options = new ArrayList<>();
+            try {
+                for (String table : tables) {
+                    if (opened.existCf(table)) {
+                        continue;
+                    }
+                    ColumnFamilyDescriptor descriptor = new ColumnFamilyDescriptor(encode(table));
+                    ColumnFamilyOptions tableOptions = descriptor.getOptions();
+                    options.add(tableOptions);
+                    initOptions(this.config(), null, null, tableOptions, tableOptions);
+                    descriptors.add(descriptor);
                 }
-                ColumnFamilyDescriptor descriptor = new ColumnFamilyDescriptor(encode(table));
-                ColumnFamilyOptions tableOptions = descriptor.getOptions();
-                options.add(tableOptions);
-                initOptions(this.config(), null, null, tableOptions, tableOptions);
-                descriptors.add(descriptor);
-            }
 
-            // Creating the column families in one batch speeds up truncate().
-            List<ColumnFamilyHandle> handles = this.rocksdb().createColumnFamilies(descriptors);
-            for (ColumnFamilyHandle handle : handles) {
-                String table = decode(handle.getName());
-                this.rocksdb.get().addCf(table, new OpenedRocksDB.CFHandle(this.rocksdb(), handle));
+                // Creating the column families in one batch speeds up truncate().
+                List<ColumnFamilyHandle> handles = db.createColumnFamilies(descriptors);
+                for (ColumnFamilyHandle handle : handles) {
+                    String table = decode(handle.getName());
+                    opened.addCf(table, new OpenedRocksDB.CFHandle(db, handle));
+                }
+            } catch (RuntimeException | RocksDBException | Error failure) {
+                OpenedRocksDB.closeOpenResources(options, failure);
+                throw failure;
             }
-        } catch (RuntimeException | RocksDBException | Error failure) {
-            OpenedRocksDB.closeOpenResources(options, failure);
-            throw failure;
+            OpenedRocksDB.closeOpenResources(options, null);
+
+            this.ingestExternalFile();
         }
-        OpenedRocksDB.closeOpenResources(options, null);
-
-        this.ingestExternalFile();
     }
 
     @Override

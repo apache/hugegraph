@@ -102,9 +102,27 @@ public class OpenedRocksDB implements AutoCloseable {
 
     @Override
     public synchronized void close() {
-        this.closeNative();
-        RocksDBSnapshotRestore.unlock(this.recoveryLock);
-        this.recoveryLock = null;
+        Throwable failure = null;
+        try {
+            this.closeNative();
+        } catch (RuntimeException | Error e) {
+            failure = e;
+            throw e;
+        } finally {
+            if (this.nativeClosed) {
+                try {
+                    RocksDBSnapshotRestore.unlock(this.recoveryLock);
+                    this.recoveryLock = null;
+                } catch (RuntimeException | Error unlockFailure) {
+                    if (failure == null) {
+                        throw unlockFailure;
+                    }
+                    if (failure != unlockFailure) {
+                        failure.addSuppressed(unlockFailure);
+                    }
+                }
+            }
+        }
     }
 
     synchronized boolean ownsRecoveryLock() {
@@ -139,12 +157,12 @@ public class OpenedRocksDB implements AutoCloseable {
             // JNI clears isOwningHandle before disposal completes. Only a normal
             // return proves closure; a failed close must never release or transfer the lease.
             this.rocksdb.close();
-            closeOpenResources(this.openResources, null);
             this.nativeClosed = true;
         } catch (RuntimeException | Error e) {
             this.nativeCloseFailure = e;
             throw e;
         }
+        closeOpenResources(this.openResources, null);
     }
 
     static void closeOpenResources(List<? extends RocksObject> resources, Throwable cause) {

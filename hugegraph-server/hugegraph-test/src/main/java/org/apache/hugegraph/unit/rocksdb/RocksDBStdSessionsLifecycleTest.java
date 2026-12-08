@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -39,6 +40,7 @@ import org.apache.hugegraph.backend.store.rocksdb.RocksDBSessions.Session;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBStdSessions;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.OptionSpace;
+import org.apache.hugegraph.config.TypedOption;
 import org.apache.hugegraph.exception.BackendException;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
@@ -179,6 +181,65 @@ public class RocksDBStdSessionsLifecycleTest extends BaseUnitTest {
         // Neither the pending put nor the pending delete reached the DB
         Assert.assertNull(session.get(TABLE, getBytes("k1")));
         Assert.assertEquals("v2", getString(session.get(TABLE, getBytes("k2"))));
+    }
+
+    @Test
+    public void testConcurrentCopiesCreateSameColumnFamilyOnce() throws Exception {
+        RocksDBSessions owner = this.open(this.newPath("concurrent-create"));
+        CountDownLatch preparingOptions = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        HugeConfig slow = new HugeConfig(owner.config()) {
+            @Override
+            public <T, R> R get(TypedOption<T, R> option) {
+                if (option == RocksDBOptions.OPTIMIZE_MODE) {
+                    preparingOptions.countDown();
+                    try {
+                        Assert.assertTrue(resume.await(10L, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(e);
+                    }
+                }
+                return super.get(option);
+            }
+        };
+        RocksDBSessions alias = owner.copy(slow, "copy", "store");
+        alias.session();
+        String table = "shared-table";
+        FutureTask<Void> first = new FutureTask<>(() -> {
+            alias.createTable(table);
+            return null;
+        });
+        FutureTask<Void> second = new FutureTask<>(() -> {
+            owner.createTable(table);
+            return null;
+        });
+        Thread creating = new Thread(first, "alias-create-table");
+        Thread competing = new Thread(second, "owner-create-table");
+        try {
+            creating.start();
+            Assert.assertTrue(preparingOptions.await(5L, TimeUnit.SECONDS));
+            competing.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (competing.isAlive() && competing.getState() != Thread.State.BLOCKED &&
+                   System.nanoTime() < deadline) {
+                Thread.sleep(1L);
+            }
+            Thread.State state = competing.getState();
+            resume.countDown();
+            first.get(5L, TimeUnit.SECONDS);
+            second.get(5L, TimeUnit.SECONDS);
+            Assert.assertEquals(Thread.State.BLOCKED, state);
+
+            owner.session().put(table, getBytes("key"), getBytes("value"));
+            owner.session().commit();
+            Assert.assertEquals("value", getString(alias.session().get(table, getBytes("key"))));
+        } finally {
+            resume.countDown();
+            creating.join(5000L);
+            competing.join(5000L);
+            alias.close();
+        }
     }
 
     @Test
