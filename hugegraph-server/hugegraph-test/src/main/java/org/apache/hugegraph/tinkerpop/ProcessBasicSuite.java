@@ -20,8 +20,6 @@ package org.apache.hugegraph.tinkerpop;
 import org.apache.hugegraph.dist.RegisterUtil;
 import org.apache.hugegraph.tinkerpop.tests.HugeGraphWriteTest;
 import org.apache.tinkerpop.gremlin.AbstractGremlinSuite;
-import org.apache.tinkerpop.gremlin.GraphManager;
-import org.apache.tinkerpop.gremlin.GraphProvider;
 import org.apache.tinkerpop.gremlin.process.traversal.CoreTraversalTest;
 import org.apache.tinkerpop.gremlin.process.traversal.TraversalEngine;
 import org.apache.tinkerpop.gremlin.process.traversal.TraversalInterruptionTest;
@@ -301,15 +299,6 @@ public class ProcessBasicSuite extends AbstractGremlinSuite {
 
     @Override
     protected Statement withAfterClasses(final Statement statement) {
-        Statement wrappedStatement = new Statement() {
-            @Override
-            public void evaluate() throws Throwable {
-                statement.evaluate();
-                GraphProvider gp = GraphManager.setGraphProvider(null);
-                ((TestGraphProvider) gp).clear();
-                GraphManager.setGraphProvider(gp);
-            }
-        };
-        return super.withAfterClasses(wrappedStatement);
+        return super.withAfterClasses(TestGraphProvider.withSuiteCleanup(statement));
     }
 }
