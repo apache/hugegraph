@@ -259,6 +259,7 @@
                                 <include>**/CopyOnWriteCacheTest.java</include>
                                 <include>**/MiscUtilClassTest.java</include>
                                 <include>**/RaftOperationTest.java</include>
+                                <include>**/RaftUtilsConfigurationTest.java</include>
                                 <include>**/ZipUtilsTest.java</include>
                             </includes>
                         </configuration>
