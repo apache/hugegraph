@@ -20,12 +20,14 @@ package org.apache.hugegraph.store.node.controller;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.parallel.Resources.SYSTEM_PROPERTIES;
 import static org.mockito.Mockito.mock;
 
 import java.util.Map;
 
 import org.apache.hugegraph.store.node.grpc.HgStoreNodeService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
@@ -34,28 +36,30 @@ import org.springframework.core.env.MapPropertySource;
 import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
+@ResourceLock(SYSTEM_PROPERTIES)
 public class HgTestControllerRegistrationTest {
 
     private static final String ENABLED = "app.debug-rest.enabled";
 
     @Test
     public void testDebugControllerIsAbsentByDefault() {
-        assertControllerAbsent(Map.of());
+        assertControllerAbsent(null, Map.of());
     }
 
     @Test
-    public void testExplicitFalseKeepsControllerAbsent() {
-        assertControllerAbsent(Map.of(ENABLED, "false"));
+    public void testPdConfigCannotEnableController() {
+        assertControllerAbsent(null, Map.of(ENABLED, "true"));
+        assertControllerAbsent("false", Map.of(ENABLED, "true"));
     }
 
     @Test
     public void testUnexpectedValueKeepsControllerAbsent() {
-        assertControllerAbsent(Map.of(ENABLED, "yes"));
+        assertControllerAbsent("yes", Map.of(ENABLED, "true"));
     }
 
     @Test
     public void testOptInRegistersDevelopmentController() {
-        try (var context = startWebContext(Map.of(ENABLED, "true"))) {
+        try (var context = startWebContext("true", Map.of(ENABLED, "false"))) {
             var mapping = context.getBean(RequestMappingHandlerMapping.class);
             assertTrue(mapping.getHandlerMethods().values().stream()
                               .anyMatch(handler ->
@@ -63,8 +67,8 @@ public class HgTestControllerRegistrationTest {
         }
     }
 
-    private static void assertControllerAbsent(Map<String, Object> settings) {
-        try (var context = startWebContext(settings)) {
+    private static void assertControllerAbsent(String local, Map<String, Object> settings) {
+        try (var context = startWebContext(local, settings)) {
             assertFalse(context.containsBean("hgTestController"));
             var mapping = context.getBean(RequestMappingHandlerMapping.class);
             assertEquals(Map.of(), mapping.getHandlerMethods());
@@ -72,15 +76,29 @@ public class HgTestControllerRegistrationTest {
     }
 
     private static AnnotationConfigWebApplicationContext startWebContext(
-            Map<String, Object> settings) {
+            String local, Map<String, Object> settings) {
         var context = new AnnotationConfigWebApplicationContext();
         context.getEnvironment().getPropertySources().addFirst(
-                new MapPropertySource("testSettings", settings));
+                new MapPropertySource("pd-config", settings));
         context.addBeanFactoryPostProcessor(factory ->
                 factory.registerSingleton("nodeService", mock(HgStoreNodeService.class)));
         context.register(WebConfig.class);
-        context.refresh();
-        return context;
+        String previous = System.getProperty(ENABLED);
+        try {
+            setLocalProperty(local);
+            context.refresh();
+            return context;
+        } finally {
+            setLocalProperty(previous);
+        }
+    }
+
+    private static void setLocalProperty(String value) {
+        if (value == null) {
+            System.clearProperty(ENABLED);
+        } else {
+            System.setProperty(ENABLED, value);
+        }
     }
 
     @Configuration

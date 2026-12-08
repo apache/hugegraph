@@ -50,9 +50,6 @@ server:
   port: 8520
 
 app:
-  # Development-only REST routes are disabled by default.
-  # debug-rest:
-  #   enabled: false
   # Storage path, support multiple paths, separated by commas
   data-path: ./storage
   #raft-path: ./storage

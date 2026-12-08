@@ -143,14 +143,13 @@ Extract the distribution package and edit `conf/application.yml`:
 | `server.port` | `8520` | REST API port for management and metrics |
 | `app.data-path` | `./storage` | Directory for RocksDB data storage (supports multiple paths for multi-disk setups) |
 | `app.fake-pd` | `false` | Enable built-in PD mode for standalone testing (not for production) |
-| `app.debug-rest.enabled` | `false` | Register development-only REST routes in an isolated development Store |
 
 #### Development REST routes
 
 Store leaves its `/test` routes unregistered by default. To use them in an isolated
-development instance, set `app.debug-rest.enabled: true` in `conf/application.yml`
-and restart Store. If PD supplies the same setting through central configuration,
-its value takes precedence. Keep the default for deployed clusters. Regular
+development instance, append `-Dapp.debug-rest.enabled=true` to the Store service's
+local `JDK_JAVA_OPTIONS` and restart Store. Set it in the service environment if
+it should survive restarts. The switch is read from the Store JVM only. Regular
 management, health and metrics routes use their existing settings.
 
 #### Single-Node Development Example (with fake-pd)
