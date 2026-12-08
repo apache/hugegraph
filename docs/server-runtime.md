@@ -23,9 +23,9 @@ the cache. The limiter state is held in memory and resets when the cache entry i
 removed or the Server restarts.
 
 For values of `1` or above, the record limit is the integer part of the rate, capped at
-`Integer.MAX_VALUE`. For example, `1.9` sets a limit of one record. The existing timer
-runs once per second and clears the count only when it has reached the limit.
-A partial count carries forward.
+`Integer.MAX_VALUE`. For example, `1.9` sets a limit of one record. Once the count
+reaches the limit, recording can resume at the next one-second boundary. A partial
+count carries forward. Requests check the boundary without a separate timer per user.
 
 ### Required JVM module options
 

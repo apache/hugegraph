@@ -558,6 +558,7 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
 
     @Test
     public void testAuditLimiterUsesUsernameAndDeleteInvalidatesIt() {
+        var initialThreads = Thread.getAllStackTraces().keySet();
         HugeGraph graph = Mockito.mock(HugeGraph.class);
         HugeConfig config = Mockito.mock(HugeConfig.class);
         AuthManager authManager = Mockito.mock(AuthManager.class);
@@ -624,6 +625,8 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
         Assert.assertFalse(auditLimiters.containsKey(storedUserId));
         Mockito.verify(authManager, Mockito.times(2)).updateUser(storedUser);
         Mockito.verify(authManager).deleteUser(storedUserId);
+        Assert.assertFalse(Thread.getAllStackTraces().keySet().stream().anyMatch(thread ->
+                "RateAuditLog".equals(thread.getName()) && !initialThreads.contains(thread)));
     }
 
     @Test

@@ -17,48 +17,51 @@
 
 package org.apache.hugegraph.util;
 
-import java.util.Timer;
-import java.util.TimerTask;
-import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /**
- * This class is used for fixed window to limit request per second
- * The different with stopwatch is to use timer for reducing count times
+ * Fixed one-second windows anchored at construction. A partial count carries
+ * forward until it reaches the limit, and a full count clears at the next boundary.
  * <p>
  * TODO: Move to common module
  */
 public class FixedTimerWindowRateLimiter implements RateLimiter {
 
-    private final Timer timer;
-    private final LongAdder count;
+    private static final long WINDOW_NANOS = TimeUnit.MILLISECONDS.toNanos(RESET_PERIOD);
+
     private final int limit;
+    private final LongSupplier clock;
+    private final long startNanos;
+    private int count;
+    private long fullWindow;
 
     public FixedTimerWindowRateLimiter(int limitPerSecond) {
-        this(limitPerSecond, new Timer("RateAuditLog", true));
+        this(limitPerSecond, System::nanoTime);
     }
 
-    FixedTimerWindowRateLimiter(int limitPerSecond, Timer timer) {
-        this.timer = timer;
-        this.count = new LongAdder();
+    FixedTimerWindowRateLimiter(int limitPerSecond, LongSupplier clock) {
         this.limit = limitPerSecond;
-        // Count will be reset if hit limit (run once per 1000ms)
-        this.timer.schedule(new TimerTask() {
-            @Override
-            public void run() {
-                if (count.intValue() >= limit) {
-                    count.reset();
-                }
-            }
-        }, RESET_PERIOD, RESET_PERIOD);
+        this.clock = clock;
+        this.startNanos = clock.getAsLong();
     }
 
     @Override
-    public boolean tryAcquire() {
-        if (count.intValue() >= limit) {
+    public synchronized boolean tryAcquire() {
+        if (this.limit <= 0) {
             return false;
         }
 
-        count.increment();
+        long window = (this.clock.getAsLong() - this.startNanos) / WINDOW_NANOS;
+        if (this.count == this.limit) {
+            if (window == this.fullWindow) {
+                return false;
+            }
+            this.count = 0;
+        }
+        if (++this.count == this.limit) {
+            this.fullWindow = window;
+        }
         return true;
     }
 }
