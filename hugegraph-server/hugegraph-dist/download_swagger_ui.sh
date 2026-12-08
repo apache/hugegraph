@@ -19,8 +19,20 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 install_swagger_ui() (
-    destination="$1/swagger-ui"
-    install_dir="$(mktemp -d "$1/.swagger-ui.XXXXXX")"
+    device_id() {
+        stat -c %d -- "$1" 2>/dev/null || stat -f %d -- "$1"
+    }
+
+    distribution="$(cd -- "$1" && pwd -P)"
+    distribution_device="$(device_id "$distribution")"
+    parent_device="$(device_id "$distribution/..")"
+    if [[ "$distribution_device" != "$parent_device" ]]; then
+        echo "ERROR: Server distribution and its parent must be on the same filesystem: $distribution" >&2
+        exit 1
+    fi
+    destination="$distribution/swagger-ui"
+    # Stage beside the distribution so neither archive can include the backup.
+    install_dir="$(mktemp -d "${distribution}.swagger-ui.XXXXXX")"
     previous="${install_dir}/previous"
     published=false
     cleanup_install() {

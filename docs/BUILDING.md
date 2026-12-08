@@ -28,8 +28,8 @@ at `hugegraph-server/hugegraph-dist/v4.15.5.tar.gz`. Replace a damaged or incomp
 archive before retrying. Packaging fails if the build cannot prepare or install
 these assets. Installation copies the new assets in full before replacing an
 existing Swagger UI. If replacement and restoration both fail, the error
-reports where the previous assets are retained. The Server and combined release
-archives omit these recovery directories, which remain available on disk.
+reports the backup directory beside the Server distribution. Keep the distribution
+directory and its parent on the same mount.
 
 For a JAR-only build, run this command from the repository root. It builds the Server
 JARs and their dependencies, skipping Swagger UI and both distribution assemblies.
@@ -39,9 +39,7 @@ mvn clean package -pl hugegraph-server/hugegraph-dist -am -Dmaven.test.skip=true
     -Dskip-assembly-hugegraph -Dskip-tar-package
 ```
 
-To check download, installation and archive contents without network access, run the
-local fixtures from the repository root with Python 3 and the Maven Ant plugin cached
-by a Server packaging build.
+Run the download and installation regression locally from the repository root.
 
 ```bash
 bash hugegraph-server/hugegraph-dist/src/assembly/travis/test-download-swagger-ui.sh

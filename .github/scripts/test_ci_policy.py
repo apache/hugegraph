@@ -134,13 +134,6 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(policy.select("server", [".github/scripts/ci-policy.py"]),
                          policy.select("server", [".github/scripts/ci-policy.py", fixture]))
 
-    def test_combined_archive_pom_reaches_server_rocksdb_contracts(self):
-        plan = self.plan_for(["install-dist/pom.xml"])
-        self.assertEqual({"server", "macos", "dependency_license", "security"}, set(plan["selected"]))
-        self.assertIn("server-rocksdb", self.coordinator_jobs(plan))
-        release_license = self.plan_for(["install-dist/release-docs/LICENSE"])
-        self.assertEqual({"dependency_license"}, set(release_license["selected"]))
-
     def test_noncore_platforms_only_follow_direct_inputs(self):
         for path in ["hugegraph-server/hugegraph-hbase/src/main/A.java",
                      "hugegraph-server/hugegraph-dist/src/assembly/travis/install-hbase.sh",
@@ -380,8 +373,7 @@ class PolicyTest(unittest.TestCase):
                  ("test-riscv64-java-runtime.sh", {"server", "riscv64"}),
                  ("test-store-docker-entrypoint.sh", {"store"}),
                  ("test-start-hugegraph-store.sh", {"store"}),
-                 ("test-start-server.sh", {"server"}),
-                 ("test-download-swagger-ui.sh", {"server"})]
+                 ("test-start-server.sh", {"server"})]
         for name, suites in cases:
             script = policy.TRAVIS + name
             with self.subTest(script=script):

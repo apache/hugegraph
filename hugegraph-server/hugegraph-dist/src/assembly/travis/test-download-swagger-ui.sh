@@ -136,97 +136,19 @@ done
 run_install none
 cmp "${WORK}/source/${SOURCE_DIR}/index.html" "${installed}/index.html"
 [[ ! -e "${installed}/previous.js" ]]
-[[ -z "$(find "${release}" -name '.swagger-ui.*' -print)" ]]
+[[ -z "$(find "${WORK}" -maxdepth 1 -name 'release.swagger-ui.*' -print)" ]]
 
 if run_install rollback; then
     echo 'Swagger UI installation unexpectedly succeeded while rollback was unavailable' >&2
     exit 1
 fi
-backups=("${release}"/.swagger-ui.*/previous)
+backups=("${release}".swagger-ui.*/previous)
 [[ "${#backups[@]}" == 1 && -d "${backups[0]}" && ! -e "${installed}" ]]
-grep -Fqx "ERROR: Previous Swagger UI retained at ${backups[0]}" "${WORK}/install.log"
+backup_dir="$(cd -- "${backups[0]}" && pwd -P)"
+grep -Fqx "ERROR: Previous Swagger UI retained at ${backup_dir}" "${WORK}/install.log"
 cmp "${WORK}/source/${SOURCE_DIR}/index.html" "${backups[0]}/index.html"
 # The backup is still present after a later successful installation.
 run_install none
 cmp "${WORK}/source/${SOURCE_DIR}/index.html" "${backups[0]}/index.html"
 
-# Exercise both archive definitions against the retained backup and live UI.
-python3 - "${DIST_DIR}" "${WORK}" "${release}" "${backups[0]}" <<'PYTHON'
-from pathlib import Path, PurePosixPath
-import shutil
-import subprocess
-import sys
-import tarfile
-import xml.etree.ElementTree as ET
-
-dist, work, release, backup = map(Path, sys.argv[1:])
-def check_archive(path, component):
-    with tarfile.open(path) as archive:
-        paths = {PurePosixPath(name).as_posix() for name in archive.getnames()}
-    assert f"{component}/swagger-ui/index.html" in paths, f"{path.name} lost the live UI"
-    assert f"{component}/conf/.swagger-ui.control/marker.txt" in paths, (
-        f"{path.name} omitted an unrelated nested directory"
-    )
-    assert not any(name.startswith(f"{component}/.swagger-ui.") for name in paths), (
-        f"{path.name} included retained Swagger UI staging"
-    )
-
-
-nested = release / "conf/.swagger-ui.control"
-nested.mkdir(parents=True)
-(nested / "marker.txt").write_text("unrelated nested fixture\n")
-
-# Reuse the Server's actual Ant execution without resolving its reactor dependencies.
-namespace = "http://maven.apache.org/POM/4.0.0"
-ns = {"m": namespace}
-ET.register_namespace("", namespace)
-server_pom = ET.parse(dist / "pom.xml")
-for source_plugin in server_pom.findall(".//m:plugin[m:artifactId='maven-antrun-plugin']", ns):
-    execution = source_plugin.find("m:executions/m:execution[m:id='tar-package']", ns)
-    if execution is not None:
-        break
-else:
-    raise AssertionError("Standalone Server archive execution is missing")
-
-
-def element(parent, tag):
-    return ET.SubElement(parent, f"{{{namespace}}}{tag}")
-
-
-project = ET.Element(f"{{{namespace}}}project")
-for tag, value in (("modelVersion", "4.0.0"), ("groupId", "org.apache.hugegraph"),
-                   ("artifactId", "swagger-archive-fixture"), ("version", "1")):
-    element(project, tag).text = value
-plugin = element(element(element(project, "build"), "plugins"), "plugin")
-for tag in ("groupId", "artifactId", "version"):
-    element(plugin, tag).text = source_plugin.findtext(f"m:{tag}", namespaces=ns)
-element(plugin, "executions").append(execution)
-pom = work / "pom.xml"
-ET.ElementTree(project).write(pom, encoding="utf-8", xml_declaration=True)
-standalone_archive = work / "standalone.tar.gz"
-maven = ["mvn", "-o", "-q", "-ntp", "-f"]
-antrun = ":".join(source_plugin.findtext(f"m:{tag}", namespaces=ns)
-                  for tag in ("groupId", "artifactId", "version"))
-subprocess.run([*maven, str(pom), f"{antrun}:run@tar-package",
-                f"-Dtop.level.dir={work}", f"-Dfinal.name={release.name}",
-                f"-Dfinal.destfile={standalone_archive}"], check=True)
-check_archive(standalone_archive, release.name)
-
-repository = dist.parents[1]
-combined = work / "combined"
-component = "apache-hugegraph-server-fixture"
-shutil.copytree(release, combined / "hugegraph-server" / component)
-for module in ("pd", "store"):
-    (combined / f"hugegraph-{module}" / f"apache-hugegraph-{module}-fixture").mkdir(parents=True)
-(combined / "install-dist/release-docs").mkdir(parents=True)
-(combined / "target").mkdir()
-for file in ("pom.xml", "install-dist/pom.xml"):
-    shutil.copy2(repository / file, combined / file)
-shutil.copyfile(repository / "LICENSE", combined / "install-dist/release-docs/LICENSE")
-subprocess.run([*maven, str(combined / "install-dist/pom.xml"), f"{antrun}:run@default",
-                "-Drevision=fixture"], check=True)
-name = "apache-hugegraph-fixture"
-check_archive(combined / "target" / f"{name}.tar.gz", f"{name}/{component}")
-assert (backup / "index.html").is_file(), "Archive check removed the retained backup"
-PYTHON
-echo 'Swagger UI download, installation and archive fixtures passed'
+echo 'Swagger UI download and installation fixtures passed'

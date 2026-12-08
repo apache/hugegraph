@@ -55,8 +55,7 @@
                                     cp -r -v $root_path/hugegraph-server/apache-hugegraph-server-${project.version} ${final.name}/ || exit
                                     cp -r -v $root_path/install-dist/release-docs/* ${final.name}/ || exit
 
-                                    tar --exclude "./${final.name}/apache-hugegraph-server-${project.version}/.swagger-ui.*" \
-                                        -zcvf "$root_path/target/${final.name}.tar.gz" "./${final.name}" || exit 1
+                                    tar zcvf $root_path/target/${final.name}.tar.gz ./${final.name} || exit 1
 
                                     md5sum $root_path/target/${final.name}.tar.gz
                                     echo -n "hugegraph tar.gz available at: "
