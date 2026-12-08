@@ -157,11 +157,10 @@ public class PdConfigureListenerLogTest {
                                           .filter(event -> event.getLevel() == Level.ERROR)
                                           .toList();
         Assertions.assertEquals(1, errors.size());
-        LogEvent failure = errors.get(0);
-        Assertions.assertTrue(failure.getMessage().getFormattedMessage().matches(
-                "Failed to write PD configuration locally for Store, " +
-                "errorType=\\w+, causeType=[\\w.$]+, grpcStatus=none"));
-        Assertions.assertNull(failure.getThrown());
+        // A local write failure is reported as the error itself, with no wrapped cause.
+        assertErrorContext(errors.get(0),
+                           "Failed to write PD configuration locally for Store, " +
+                           "errorType=IOException, causeType=none, grpcStatus=none");
         Assertions.assertNull(sources.get("pd-config"));
     }
 
