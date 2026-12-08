@@ -17,7 +17,9 @@ Runnable Server examples load `hugegraph-example.properties` from their classpat
 uses a dedicated graph name and a new `hugegraph-example-*` directory under the Java
 temporary directory, with separate `data` and `wal` subdirectories. Reloading without
 a reset reuses that JVM's example data. The default reset clears only the example graph.
-After the examples exit, you can inspect or remove the temporary directory.
+Each new JVM run leaves its own directory for inspection. For repeated runs, set
+`-Djava.io.tmpdir` to a dedicated scratch directory. Inspect or remove the
+`hugegraph-example-*` directories after the JVMs using them have exited.
 
 ### Required JVM module options
 
