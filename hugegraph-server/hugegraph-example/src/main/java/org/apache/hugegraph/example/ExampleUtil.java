@@ -17,28 +17,37 @@
 
 package org.apache.hugegraph.example;
 
-import java.io.File;
+import java.io.IOException;
+import java.net.URL;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Iterator;
+import java.util.UUID;
 import java.util.concurrent.TimeoutException;
 
-import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.backend.store.rocksdb.RocksDBOptions;
+import org.apache.hugegraph.config.CoreOptions;
+import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.dist.RegisterUtil;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.masterelection.GlobalMasterInfo;
 import org.apache.hugegraph.perf.PerfUtil;
 import org.apache.hugegraph.task.HugeTask;
 import org.apache.hugegraph.task.TaskScheduler;
-import org.apache.hugegraph.util.Log;
-import org.slf4j.Logger;
 
 public class ExampleUtil {
 
-    private static final Logger LOG = Log.logger(ExampleUtil.class);
+    private static final String EXAMPLE_CONFIG = "/hugegraph-example.properties";
+    private static final String EXAMPLE_STORE =
+            "example_" + UUID.randomUUID().toString().replace("-", "");
+
+    private static Path storageDirectory;
 
     private static boolean registered = false;
 
-    public static void registerPlugins() {
+    public static synchronized void registerPlugins() {
         if (registered) {
             return;
         }
@@ -52,26 +61,31 @@ public class ExampleUtil {
         return loadGraph(true, false);
     }
 
-    public static HugeGraph loadGraph(boolean needClear, boolean needProfile) {
+    public static synchronized HugeGraph loadGraph(boolean needClear, boolean needProfile) {
         if (needProfile) {
             profile();
         }
 
         registerPlugins();
 
-        String conf = "hugegraph.properties";
-        try {
-            String path = ExampleUtil.class.getClassLoader()
-                                           .getResource(conf).getPath();
-            File file = new File(path);
-            if (file.exists() && file.isFile()) {
-                conf = path;
-            }
-        } catch (Exception ignored) {
-            LOG.warn("loadGraph warn {} ", ignored);
+        URL resource = ExampleUtil.class.getResource(EXAMPLE_CONFIG);
+        if (resource == null) {
+            throw new HugeException("Missing example configuration: %s", EXAMPLE_CONFIG);
         }
 
-        HugeGraph graph = HugeFactory.open(conf);
+        HugeConfig config = new HugeConfig(HugeFactory.getRemoteConfig(resource));
+        if (storageDirectory == null) {
+            try {
+                storageDirectory = Files.createTempDirectory("hugegraph-example-").toAbsolutePath();
+            } catch (IOException e) {
+                throw new HugeException("Failed to create example data directory", e);
+            }
+        }
+
+        config.setProperty(CoreOptions.STORE.name(), EXAMPLE_STORE);
+        config.setProperty(RocksDBOptions.DATA_PATH.name(), storageDirectory.resolve("data").toString());
+        config.setProperty(RocksDBOptions.WAL_PATH.name(), storageDirectory.resolve("wal").toString());
+        HugeGraph graph = HugeFactory.open(config);
 
         if (needClear) {
             graph.clearBackend();
