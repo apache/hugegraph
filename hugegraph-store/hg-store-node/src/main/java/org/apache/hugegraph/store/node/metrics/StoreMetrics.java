@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
+import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.store.HgStoreEngine;
 import org.apache.hugegraph.store.meta.Partition;
 
@@ -53,7 +54,35 @@ public final class StoreMetrics {
         Gauge.builder(PREFIX + ".graphs", StoreMetrics::updateGraphs)
              .description("Number of graphs stored in this node")
              .register(registry);
+        Gauge.builder(PREFIX + ".partitions.recovering",
+                      StoreMetrics::getRecoveringPartitions)
+             .description("Number of local partitions that are not in PState_Normal")
+             .register(registry);
+        Gauge.builder(PREFIX + ".raft.leader.count",
+                      StoreMetrics::getLeaderPartitionCount)
+             .description("Number of raft groups led by this store")
+             .register(registry);
+    }
 
+    private static int getRecoveringPartitions() {
+        return countRecoveringPartitions(getGraphPartitions());
+    }
+
+    static int countRecoveringPartitions(Map<String, Map<Integer, Partition>> partitions) {
+        int count = 0;
+        for (Map<Integer, Partition> graphPartitions : partitions.values()) {
+            for (Partition partition : graphPartitions.values()) {
+                if (partition.getProtoObj().getState() !=
+                    Metapb.PartitionState.PState_Normal) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static int getLeaderPartitionCount() {
+        return storeEngine.getLeaderPartition().size();
     }
 
     private static int getGraphs() {

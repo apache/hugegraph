@@ -171,6 +171,10 @@ scrape_configs:
 
 **Grafana Dashboard**: Import HugeGraph Store dashboard (JSON available in project)
 
+**Recovery metrics**:
+- `hg_partitions_recovering`: local partitions whose work state is not `PState_Normal`.
+- `hg_raft_leader_count`: Raft groups this Store currently leads.
+
 ### Alert Rules
 
 **Example Prometheus Alerts** (`alerts.yml`):
