@@ -21,6 +21,7 @@ import static org.slf4j.LoggerFactory.getLogger;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -463,11 +464,21 @@ public final class CypherLiteralFunctions {
                 // them exactly unless one side is a floating-point value.
                 if (leftNumber instanceof Float || leftNumber instanceof Double ||
                     rightNumber instanceof Float || rightNumber instanceof Double) {
-                    return Double.compare(leftNumber.doubleValue(), rightNumber.doubleValue()) == 0;
+                    // Compare the exact decimal values instead of rounding the
+                    // integer side to double (9007199254740993 would otherwise
+                    // equal 9007199254740992.0).
+                    return toBigDecimal(leftNumber).compareTo(toBigDecimal(rightNumber)) == 0;
                 }
                 return leftNumber.longValue() == rightNumber.longValue();
             }
             return Objects.equals(left, right);
+        }
+
+        private static BigDecimal toBigDecimal(Number number) {
+            if (number instanceof Float || number instanceof Double) {
+                return BigDecimal.valueOf(number.doubleValue());
+            }
+            return BigDecimal.valueOf(number.longValue());
         }
 
         private Object literalValue(Object argument) {

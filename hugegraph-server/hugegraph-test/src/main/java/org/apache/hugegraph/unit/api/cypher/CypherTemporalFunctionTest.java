@@ -392,6 +392,14 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
+    public void testListEqualityPreservesMixedNumericPrecision() {
+        Map.Entry<String, Map<String, Object>> different = translate(
+                "RETURN [9007199254740993] = [9007199254740992.0] AS v", Collections.emptyMap());
+
+        Assert.assertTrue(different.getKey(), different.getKey().contains("false"));
+    }
+
+    @Test
     public void testSplitKeepsTrailingEmptyField() {
         Map.Entry<String, Map<String, Object>> split = translate(
                 "RETURN split(\"a,\", \",\") AS v", Collections.emptyMap());
