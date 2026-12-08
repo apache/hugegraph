@@ -139,7 +139,11 @@ public class QueryExecutor {
                 }
                 if (o1 != null && o2 != null) {
                     if (o1 instanceof KvElement first && o2 instanceof KvElement second) {
-                        return first.compareTo(second);
+                        try {
+                            return first.compareTo(second);
+                        } catch (ClassCastException cause) {
+                            throw new HgStoreClientException("Incompatible Store grouping keys", cause);
+                        }
                     }
                     if (!(o1 instanceof KvElement)) {
                         throw new IllegalStateException(

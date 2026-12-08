@@ -28,6 +28,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -229,6 +230,52 @@ public class StoreQueryDecodeTest {
     public void groupedRowWithWrongAccumulatorTypeCancelsBothOpenStores() throws Exception {
         var failure = this.assertGroupedFailureCancelsBothStores(aggregate(GROUP_KEY, "000000010000000002"));
         assertTrue(failure.getCause() instanceof ClassCastException);
+    }
+
+    @Test
+    public void incompatibleGroupingKeyTypesCancelBothOpenStores() throws Exception {
+        Kv stringKey = aggregate("00000001040000000161");
+        Fixture fixture = new Fixture(List.of(List.of(page(false, aggregate(GROUP_KEY))),
+                                             List.of(page(false, stringKey))), page(true));
+        QueryExecutor executor = this.executor(fixture, List.of(FIRST_STORE, SECOND_STORE));
+        try (var rows = executor.getIterators(groupedCount()).get(0)) {
+            assertEquals(2, fixture.opened.get());
+            var failure = assertThrows(HgStoreClientException.class, rows::hasNext);
+            Throwable cause = failure;
+            while (cause instanceof HgStoreClientException && cause.getCause() != null) {
+                cause = cause.getCause();
+            }
+            assertTrue(failure.toString(), failure.getMessage().contains("grouping keys"));
+            assertTrue(cause.toString(), cause instanceof ClassCastException);
+            assertTrue("both Stores must see transport cancellation before iterator close",
+                       fixture.cancelled.await(5, TimeUnit.SECONDS));
+            assertFalse(rows.hasNext());
+        }
+    }
+
+    @Test
+    public void matchingGroupingKeysStillMergeAcrossStores() throws Exception {
+        this.assertMatchingGroupingKeysMergeAcrossStores(aggregate(GROUP_KEY), List.of(1));
+    }
+
+    @Test
+    public void missingPropertiesShareOneGroupingKeyAcrossStores() throws Exception {
+        this.assertMatchingGroupingKeysMergeAcrossStores(aggregate("000000017f"),
+                                                        Collections.singletonList(null));
+    }
+
+    private void assertMatchingGroupingKeysMergeAcrossStores(Kv row, List<?> key) throws Exception {
+        Fixture fixture = new Fixture(List.of(List.of(page(true, row)), List.of(page(true, row))), page(true));
+        QueryExecutor executor = this.executor(fixture, List.of(FIRST_STORE, SECOND_STORE));
+        try (var rows = executor.getIterators(groupedCount()).get(0)) {
+            assertEquals(2, fixture.opened.get());
+            assertTrue(rows.hasNext());
+            KvElement aggregate = (KvElement) rows.next();
+            assertEquals(key, aggregate.getKeys());
+            assertEquals(List.of(4L), aggregate.getValues());
+            assertFalse(rows.hasNext());
+        }
+        assertEquals(2L, fixture.cancelled.getCount());
     }
 
     private HgStoreClientException assertGroupedFailureCancelsBothStores(Kv badRow) throws Exception {

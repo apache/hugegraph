@@ -50,10 +50,12 @@ HugeGraph Store implements advanced query processing to minimize network traffic
 - **Streaming**: Large result sets streamed (no full materialization)
 - **Parallel Execution**: Queries across multiple partitions run concurrently
 
-If the Java Store client cannot decode a result row, it reports an
-`HgStoreClientException` with the decoding cause and closes the query's open
-Store streams. The query stops producing rows. A caller that has already
-consumed earlier rows must treat them as an incomplete result.
+If the Java Store client cannot decode a result row or compare grouping keys from
+different Store nodes, it reports an `HgStoreClientException` with the original
+cause and closes the query's open Store streams. The query stops producing rows.
+A caller that has already consumed earlier rows must treat them as an incomplete
+result. Matching null grouping keys, such as those for a missing property,
+combine into the same group across Store nodes.
 
 ---
 

@@ -18,6 +18,7 @@
 package org.apache.hugegraph.store.client.query;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -88,7 +89,7 @@ public class StreamFinalAggregationIterator<E> implements HgKvIterator<E> {
                 continue;
             }
 
-            if (keyEquals(next.getKeys(), prev.getKeys())) {
+            if (Objects.equals(next.getKeys(), prev.getKeys())) {
                 merge(next.getValues());
             } else {
                 // Generate result
@@ -130,22 +131,6 @@ public class StreamFinalAggregationIterator<E> implements HgKvIterator<E> {
         var rst = data;
         data = null;
         return (E) rst;
-    }
-
-    private boolean keyEquals(List l1, List l2) {
-        if (l1 == null && l2 == null) {
-            return true;
-        }
-        if (l1 != null && l2 == null || l1 == null || l1.size() != l2.size()) {
-            return false;
-        }
-
-        for (int i = 0; i < l1.size(); i++) {
-            if (!l1.get(i).equals(l2.get(i))) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private List<AggregationFunction> getAggregationList() {
