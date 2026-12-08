@@ -17,18 +17,26 @@
 
 package org.apache.hugegraph.store.node.controller;
 
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
+import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.config.OptionSpace;
 import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.rocksdb.access.RocksDBOptions;
 import org.apache.hugegraph.rocksdb.access.RocksDBSession;
 import org.apache.hugegraph.rocksdb.access.ScanIterator;
 import org.apache.hugegraph.rocksdb.access.SessionOperator;
@@ -42,7 +50,11 @@ import org.apache.hugegraph.store.util.HgStoreException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
+import org.rocksdb.RocksDB;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.google.protobuf.Int64Value;
@@ -55,6 +67,7 @@ public class FixGraphIdControllerTest {
     private static final String GRAPH = "graph-a";
 
     private FixGraphIdController controller;
+    private BusinessHandlerImpl handler;
     private RocksDBSession session;
     private SessionOperator operator;
 
@@ -64,14 +77,125 @@ public class FixGraphIdControllerTest {
         this.operator = mock(SessionOperator.class);
         when(this.session.sessionOp()).thenReturn(this.operator);
 
-        BusinessHandlerImpl handler = mock(BusinessHandlerImpl.class);
-        when(handler.getSession(PARTITION_ID)).thenReturn(this.session);
+        this.handler = mock(BusinessHandlerImpl.class);
+        when(this.handler.getSession(PARTITION_ID)).thenReturn(this.session);
         HgStoreEngine storeEngine = mock(HgStoreEngine.class);
-        when(storeEngine.getBusinessHandler()).thenReturn(handler);
+        when(storeEngine.getBusinessHandler()).thenReturn(this.handler);
         HgStoreNodeService nodeService = mock(HgStoreNodeService.class);
         when(nodeService.getStoreEngine()).thenReturn(storeEngine);
         this.controller = new FixGraphIdController();
         ReflectionTestUtils.setField(this.controller, "nodeService", nodeService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {GRAPH_ID, 65534})
+    public void testDeleteGraphIdCommitsAndReturnsBorrowedSession(int id, @TempDir Path tempDir) {
+        byte[] target = new byte[]{(byte) (id >> Byte.SIZE), (byte) id, 1};
+        int nextId = id + 1;
+        byte[] neighbor = new byte[]{(byte) (nextId >> Byte.SIZE), (byte) nextId, 1};
+        byte[] value = new byte[]{7};
+
+        try (var owner = repairDb(tempDir);
+             var borrowed = owner.clone()) {
+            when(this.handler.getSession(PARTITION_ID)).thenReturn(borrowed);
+            owner.checkTable("g+v");
+            owner.checkTable("g+oe");
+            var seed = owner.sessionOp();
+            seed.prepare();
+            for (String table : new String[]{"g+v", "g+oe"}) {
+                seed.put(table, target, value);
+                seed.put(table, neighbor, value);
+            }
+            seed.commit();
+
+            Assertions.assertEquals("OK", this.controller.deleteGraphId(PARTITION_ID, id));
+
+            for (String table : new String[]{"g+v", "g+oe"}) {
+                Assertions.assertNull(seed.get(table, target));
+                Assertions.assertArrayEquals(value, seed.get(table, neighbor));
+            }
+            Assertions.assertFalse(owner.tableIsExist("g+index"));
+            Assertions.assertEquals(1, owner.getRefCount());
+        }
+    }
+
+    @Test
+    public void testDeleteGraphIdRollsBackNativeBatchAfterCommitFailure(@TempDir Path tempDir) {
+        byte[] key = new byte[]{0, GRAPH_ID, 1};
+        byte[] value = new byte[]{7};
+        try (var owner = repairDb(tempDir); var borrowed = spy(owner.clone())) {
+            owner.checkTable("g+v");
+            owner.checkTable("g+oe");
+            var seed = owner.sessionOp();
+            seed.prepare();
+            seed.put("g+v", key, value);
+            seed.put("g+oe", key, value);
+            seed.commit();
+
+            var operator = spy(borrowed.sessionOp());
+            doReturn(operator).when(borrowed).sessionOp();
+            IllegalStateException failure = new IllegalStateException("write failed");
+            doThrow(failure).when(operator).commit();
+            when(this.handler.getSession(PARTITION_ID)).thenReturn(borrowed);
+
+            Assertions.assertSame(failure, Assertions.assertThrows(
+                    IllegalStateException.class,
+                    () -> this.controller.deleteGraphId(PARTITION_ID, GRAPH_ID)));
+
+            Assertions.assertArrayEquals(value, seed.get("g+v", key));
+            Assertions.assertArrayEquals(value, seed.get("g+oe", key));
+            Assertions.assertEquals(1, owner.getRefCount());
+            var lock = (ReentrantReadWriteLock) ReflectionTestUtils.getField(owner, "cfHandleLock");
+            Assertions.assertEquals(0, lock.getReadHoldCount());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 65535, 65536})
+    public void testDeleteGraphIdRejectsUnboundedOrTruncatedPrefixes(int id) {
+        Assertions.assertThrows(IllegalArgumentException.class,
+                                () -> this.controller.deleteGraphId(PARTITION_ID, id));
+        verify(this.handler, never()).getSession(PARTITION_ID);
+    }
+
+    @Test
+    public void testDeleteGraphIdReleasesSessionWithoutCreatingMissingTables() {
+        Assertions.assertEquals("OK", this.controller.deleteGraphId(PARTITION_ID, GRAPH_ID));
+
+        InOrder order = inOrder(this.operator, this.session);
+        order.verify(this.operator).prepare();
+        order.verify(this.operator).rollback();
+        order.verify(this.session).close();
+        verify(this.operator, never()).commit();
+    }
+
+    private static RocksDBSession repairDb(Path directory) {
+        RocksDB.loadLibrary();
+        OptionSpace.register("org/apache/hugegraph/store/rocksdb",
+                             RocksDBOptions.class.getName());
+        return new RocksDBSession(new HugeConfig(Map.of()), directory.toString(),
+                                  "diagnostic", 0);
+    }
+
+    @Test
+    public void testDeleteGraphIdRollsBackWhenEnqueueFails() {
+        byte[] prefix = FixGraphIdController.getShortBytes(GRAPH_ID);
+        IllegalStateException failure = new IllegalStateException("column family failure");
+        when(this.session.tableIsExist("g+v")).thenReturn(true);
+        when(this.session.tableIsExist("g+ie")).thenReturn(true);
+        doThrow(failure).when(this.operator).deletePrefix("g+ie", prefix);
+
+        Assertions.assertSame(failure, Assertions.assertThrows(
+                IllegalStateException.class,
+                () -> this.controller.deleteGraphId(PARTITION_ID, GRAPH_ID)));
+
+        InOrder order = inOrder(this.operator, this.session);
+        order.verify(this.operator).prepare();
+        order.verify(this.operator).deletePrefix("g+v", prefix);
+        order.verify(this.operator).deletePrefix("g+ie", prefix);
+        order.verify(this.operator).rollback();
+        order.verify(this.session).close();
+        verify(this.operator, never()).commit();
     }
 
     @Test

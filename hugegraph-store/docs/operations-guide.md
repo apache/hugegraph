@@ -464,6 +464,9 @@ by the failed entry.
 
 ## Backup and Recovery
 
+Graph ID deletion writes to the local Store. It commits changes to the existing
+data tables in one batch for the selected partition, then returns `OK`.
+
 ### Backup Strategies
 
 #### Strategy 1: Snapshot-Based Backup

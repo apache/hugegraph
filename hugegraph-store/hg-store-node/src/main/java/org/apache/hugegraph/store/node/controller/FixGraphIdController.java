@@ -17,8 +17,6 @@
 
 package org.apache.hugegraph.store.node.controller;
 
-import static org.apache.hugegraph.rocksdb.access.SessionOperatorImpl.increaseOne;
-
 import java.io.IOException;
 import java.util.AbstractMap;
 import java.util.ArrayList;
@@ -465,17 +463,40 @@ public class FixGraphIdController {
     @GetMapping(value = "/delete_graph_id/{partition}/{graph_id}", produces = "application/json")
     public String deleteGraphId(@PathVariable(value = "partition") int pid,
                                 @PathVariable("graph_id") int gid) {
-        byte[] start = getShortBytes(gid);
-        byte[] end = Arrays.copyOf(start, start.length);
-        increaseOne(end);
-        var businessHandler = nodeService.getStoreEngine().getBusinessHandler();
-
-        var op = businessHandler.getSession(pid).sessionOp();
-        var tables = List.of("g+v", "g+ie", "g+oe", "g+index", "g+olap");
-        for (var table : tables) {
-            op.deleteRange(table, start, end);
+        // Keep the historical repairable ID 65534. The all-ones prefix has no upper bound.
+        if (gid < 0 || gid >= 0xffff) {
+            throw new IllegalArgumentException("Graph ID must be in [0, 65535)");
         }
-        op.commit();
+        byte[] prefix = getShortBytes(gid);
+        var businessHandler = nodeService.getStoreEngine().getBusinessHandler();
+        var tables = List.of("g+v", "g+ie", "g+oe", "g+index", "g+olap");
+        try (var session = businessHandler.getSession(pid)) {
+            var op = session.sessionOp();
+            op.prepare();
+            try {
+                boolean changed = false;
+                for (String table : tables) {
+                    if (session.tableIsExist(table)) {
+                        op.deletePrefix(table, prefix);
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    op.commit();
+                    return "OK";
+                }
+            } catch (RuntimeException | Error failure) {
+                try {
+                    op.rollback();
+                } catch (RuntimeException | Error rollbackFailure) {
+                    if (rollbackFailure != failure) {
+                        failure.addSuppressed(rollbackFailure);
+                    }
+                }
+                throw failure;
+            }
+            op.rollback();
+        }
         return "OK";
     }
 
