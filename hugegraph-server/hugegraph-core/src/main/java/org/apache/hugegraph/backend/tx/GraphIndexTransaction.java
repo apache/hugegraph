@@ -1591,8 +1591,11 @@ public class GraphIndexTransaction extends AbstractTransaction {
          * The parameters don't make much sense and need to be improved
          */
         if (!query.paging()) {
-            long limit = Math.min(query.limit() * 10L + 8L,
-                                  Query.DEFAULT_CAPACITY);
+            long capacity = Query.defaultCapacity();
+            long limit = query.limit() * 10L + 8L;
+            if (capacity != Query.NO_CAPACITY) {
+                limit = Math.min(limit, capacity);
+            }
             query.limit(limit);
         }
     }

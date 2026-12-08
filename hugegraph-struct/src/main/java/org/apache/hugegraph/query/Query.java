@@ -57,6 +57,7 @@ public class Query implements Cloneable {
     public static final long DEFAULT_CAPACITY = 800000L; // HugeGraph-777
 
     private static final ThreadLocal<Long> CAPACITY_CONTEXT = new ThreadLocal<>();
+    private static volatile Long configuredDefaultCapacity = null;
 
     protected static final Query NONE = new Query(HugeType.UNKNOWN);
 
@@ -425,7 +426,8 @@ public class Query implements Cloneable {
     }
 
     public boolean bigCapacity() {
-        return this.capacity == NO_CAPACITY || this.capacity > DEFAULT_CAPACITY;
+        return this.capacity == NO_CAPACITY ||
+               this.capacity > defaultCapacity();
     }
 
     public void checkCapacity(long count) throws LimitExceedException {
@@ -631,21 +633,48 @@ public class Query implements Cloneable {
 
     public static long defaultCapacity(long capacity) {
         Long old = CAPACITY_CONTEXT.get();
+        long previous = old != null ? old : defaultCapacity();
         CAPACITY_CONTEXT.set(capacity);
-        return old != null ? old : DEFAULT_CAPACITY;
+        return previous;
     }
 
     public static long defaultCapacity() {
         Long capacity = CAPACITY_CONTEXT.get();
-        return capacity != null ? capacity : DEFAULT_CAPACITY;
+        if (capacity != null) {
+            return capacity;
+        }
+        Long configured = configuredDefaultCapacity;
+        return configured != null ? configured : DEFAULT_CAPACITY;
+    }
+
+    public static synchronized void initDefaultCapacity(long capacity,
+                                                        boolean explicit) {
+        E.checkArgument(capacity > 0L,
+                        "The default query capacity must be positive, " +
+                        "but got %s", capacity);
+        if (!explicit) {
+            return;
+        }
+        if (configuredDefaultCapacity == null) {
+            configuredDefaultCapacity = capacity;
+            return;
+        }
+        if (configuredDefaultCapacity == capacity) {
+            return;
+        }
+        throw new IllegalArgumentException(String.format(
+                "The process-wide default query capacity has been " +
+                "initialized to %s, but got conflicting value %s",
+                configuredDefaultCapacity, capacity));
     }
 
     public static void checkForceCapacity(long count)
             throws LimitExceedException {
-        if (count > DEFAULT_CAPACITY) {
+        long capacity = defaultCapacity();
+        if (capacity != NO_CAPACITY && count > capacity) {
             throw new LimitExceedException(
                     "Too many records(must <= %s) for one query",
-                    DEFAULT_CAPACITY);
+                    capacity);
         }
     }
 

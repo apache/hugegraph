@@ -241,6 +241,10 @@ public class StandardHugeGraph implements HugeGraph {
         BytesBuffer.initMaxBufferCapacity(
                 config.get(CoreOptions.SERIALIZER_BUFFER_MAX_CAPACITY),
                 explicitBufferCapacity);
+        boolean explicitDefaultCapacity = config.containsKey(
+                CoreOptions.QUERY_DEFAULT_CAPACITY.name());
+        Query.initDefaultCapacity(config.get(CoreOptions.QUERY_DEFAULT_CAPACITY),
+                                  explicitDefaultCapacity);
         MemoryManager.setMemoryMode(
                 MemoryManager.MemoryMode.fromValue(config.get(CoreOptions.MEMORY_MODE)));
         MemoryManager.setMaxMemoryCapacityInBytes(config.get(CoreOptions.MAX_MEMORY_CAPACITY));
