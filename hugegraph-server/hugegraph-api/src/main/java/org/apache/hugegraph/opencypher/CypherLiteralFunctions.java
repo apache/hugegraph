@@ -38,7 +38,7 @@ import java.util.Objects;
 import java.util.regex.Pattern;
 
 import org.opencypher.gremlin.translation.CypherAst;
-import org.opencypher.v9_0.ast.Where;
+import org.opencypher.v9_0.ast.Return;
 import org.opencypher.v9_0.expressions.DoubleLiteral;
 import org.opencypher.v9_0.expressions.Equals;
 import org.opencypher.v9_0.expressions.Expression;
@@ -218,7 +218,7 @@ public final class CypherLiteralFunctions {
         // derive from a single instant.
         private final Instant now = Instant.now();
         private boolean changed = false;
-        private boolean inPredicate = false;
+        private boolean inReturnClause = false;
         private int counter = 0;
 
         private LiteralFold(Map<String, Object> parameters) {
@@ -245,17 +245,17 @@ public final class CypherLiteralFunctions {
                 node instanceof Boolean || node instanceof Character) {
                 return node;
             }
-            if (node instanceof Where where) {
-                boolean previous = this.inPredicate;
-                this.inPredicate = true;
-                Object copied;
+            if (node instanceof Return returnClause) {
+                // A folded literal projected by WITH can make the translator
+                // drop a later WHERE filter on that alias, so list equality is
+                // folded only in RETURN items.
+                boolean previous = this.inReturnClause;
+                this.inReturnClause = true;
                 try {
-                    copied = copy(where.expression());
+                    return rebuild(returnClause);
                 } finally {
-                    this.inPredicate = previous;
+                    this.inReturnClause = previous;
                 }
-                return copied == where.expression() ? where :
-                       where.copy((Expression) copied, where.position());
             }
             if (node instanceof Equals equals) {
                 Object folded = foldListEquality(equals);
@@ -415,6 +415,9 @@ public final class CypherLiteralFunctions {
         }
 
         private Object foldListEquality(Equals equals) {
+            if (!this.inReturnClause) {
+                return null;
+            }
             if (!(equals.lhs() instanceof ListLiteral left) ||
                 !(equals.rhs() instanceof ListLiteral right)) {
                 return null;
@@ -446,13 +449,7 @@ public final class CypherLiteralFunctions {
                     return new False(equals.position());
                 }
             }
-            if (unknown) {
-                // In a WHERE predicate the translator renders Null as
-                // constant(null), which passes every traverser.  Leave the
-                // comparison to the translator so it filters as Cypher does.
-                return this.inPredicate ? null : new Null(equals.position());
-            }
-            return new True(equals.position());
+            return unknown ? new Null(equals.position()) : new True(equals.position());
         }
 
         private static boolean isSupportedNumber(Object value) {

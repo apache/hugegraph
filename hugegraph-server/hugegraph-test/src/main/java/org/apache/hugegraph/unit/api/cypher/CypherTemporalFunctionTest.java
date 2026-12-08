@@ -367,6 +367,15 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
+    public void testListEqualityInWithProjectionIsLeftToTranslator() {
+        Map.Entry<String, Map<String, Object>> result = translate(
+                "MATCH (n) WITH n, [$x, $y] = [1, 2] AS ok WHERE ok DETACH DELETE n",
+                Map.of("x", 1, "y", 3));
+
+        Assert.assertTrue(result.getKey(), result.getKey().contains("cypher.null"));
+    }
+
+    @Test
     public void testListEqualityLeavesBigIntegerParametersToTranslator() {
         Map.Entry<String, Map<String, Object>> equality = translate(
                 "RETURN [$x] = [1] AS v",
