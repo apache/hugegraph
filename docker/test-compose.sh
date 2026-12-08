@@ -446,7 +446,7 @@ EOF
     [[ -n "$(find "${first}" -prune -perm 400 -print)" ]]
     cmp -s "${second}" "${fixture}/original-second"
 
-    rm "${first}"
+    rm -f "${first}"
     status=0
     bash "${fixture}/test-compose.sh" render > "${fixture}/absent.log" 2>&1 || status=$?
     [[ "${status}" == "42" ]]
