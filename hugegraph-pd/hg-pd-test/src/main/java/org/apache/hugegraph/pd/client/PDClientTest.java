@@ -60,22 +60,28 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testSetGraph() {
-        Metapb.Graph graph = Metapb.Graph.newBuilder().setGraphName("test").build();
+    public void testCreateReadAndDeleteGraph() throws PDException {
+        String name = "pd-client-test/" + UUID.randomUUID() + "/g";
+        assertGraphAbsent(name);
+        Metapb.Graph graph = Metapb.Graph.newBuilder().setGraphName(name)
+                                         .setPartitionCount(1).build();
+        Metapb.Graph created = pdClient.setGraph(graph);
+        Metapb.Graph removed;
         try {
-            pdClient.setGraph(graph);
-        } catch (PDException e) {
-            e.printStackTrace();
+            Assert.assertEquals(name, created.getGraphName());
+            Assert.assertEquals(1, created.getPartitionCount());
+            Assert.assertEquals(created, pdClient.getGraph(name));
+        } finally {
+            removed = pdClient.delGraph(name);
         }
+        Assert.assertEquals(created, removed);
+        assertGraphAbsent(name);
     }
 
-    @Test
-    public void testGetGraph() {
-        try {
-            pdClient.getGraph("test");
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
+    private void assertGraphAbsent(String name) {
+        PDException error = Assert.assertThrows(PDException.class,
+                                                () -> pdClient.getGraph(name));
+        Assert.assertEquals(Pdpb.ErrorType.NOT_FOUND_VALUE, error.getErrorCode());
     }
 
     @Test
@@ -207,21 +213,20 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testGetGetLeader() {
-        try {
-            pdClient.getLeader();
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
+    public void testGetLeaderReturnsAddresses() throws PDException {
+        Metapb.Member leader = pdClient.getLeader();
+        Assert.assertFalse(leader.getGrpcUrl().isEmpty());
+        Assert.assertFalse(leader.getRaftUrl().isEmpty());
     }
 
     @Test
-    public void testGetMembers() {
-        try {
-            pdClient.getMembers();
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
+    public void testGetMembersIncludesLeader() throws PDException {
+        Pdpb.GetMembersResponse response = pdClient.getMembers();
+        Assert.assertTrue(response.hasLeader());
+        String leaderAddress = response.getLeader().getRaftUrl();
+        Assert.assertFalse(leaderAddress.isEmpty());
+        Assert.assertTrue(response.getMembersList().stream()
+                                  .anyMatch(member -> leaderAddress.equals(member.getRaftUrl())));
     }
 
     @Test
@@ -268,46 +273,46 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testSetGraphSpace() {
+    public void testCreateUpdateAndDeleteGraphSpace() throws PDException {
+        String space = "pd-client-space-" + UUID.randomUUID();
+        Assert.assertTrue(pdClient.getGraphSpace(space).isEmpty());
+        pdClient.setGraphSpace(space, 64L);
         try {
-            pdClient.setGraphSpace("test", 1L);
-        } catch (PDException e) {
-            e.printStackTrace();
+            assertSpaceLimit(space, 64L);
+            pdClient.setGraphSpace(space, 128L);
+            assertSpaceLimit(space, 128L);
+        } finally {
+            pdClient.deleteGraphSpace(space);
         }
+        Assert.assertTrue(pdClient.getGraphSpace(space).isEmpty());
+    }
+
+    private void assertSpaceLimit(String name, long limit) throws PDException {
+        List<Metapb.GraphSpace> matches = pdClient.getGraphSpace(name);
+        Assert.assertEquals(1, matches.size());
+        Assert.assertEquals(name, matches.get(0).getName());
+        Assert.assertEquals(limit, matches.get(0).getStorageLimit());
     }
 
     @Test
-    public void testGetGraphSpace() {
-        try {
-            pdClient.getGraphSpace("test");
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
+    public void testSetPDConfigRejectsEvenShardCount() {
+        PDException first = Assert.assertThrows(PDException.class,
+                                                () -> pdClient.setPDConfig(0, "", 0, 0L));
+        Assert.assertEquals(Pdpb.ErrorType.SET_CONFIG_SHARD_COUNT_ERROR_VALUE,
+                            first.getErrorCode());
+        PDException second = Assert.assertThrows(PDException.class,
+                () -> pdClient.setPDConfig(Metapb.PDConfig.getDefaultInstance()));
+        Assert.assertEquals(Pdpb.ErrorType.SET_CONFIG_SHARD_COUNT_ERROR_VALUE,
+                            second.getErrorCode());
     }
 
     @Test
-    public void testSetPDConfig() {
-        try {
-            pdClient.setPDConfig(0, "", 0, 0L);
-        } catch (PDException e) {
-            assert e.getErrorCode() == 112;
-        }
-        Metapb.PDConfig pdConfig = Metapb.PDConfig.newBuilder().build();
-
-        try {
-            pdClient.setPDConfig(pdConfig);
-        } catch (PDException e) {
-            assert e.getErrorCode() == 112;
-        }
-    }
-
-    @Test
-    public void testGetPDConfig() {
-        try {
-            pdClient.getPDConfig(0L);
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
+    public void testGetLatestPDConfigHasVersionAndPartitionSettings() throws PDException {
+        Metapb.PDConfig config = pdClient.getPDConfig(0L);
+        Assert.assertTrue(config.getVersion() > 0);
+        Assert.assertTrue(config.getPartitionCount() > 0);
+        Assert.assertTrue(config.getShardCount() > 0);
+        Assert.assertEquals(1, config.getShardCount() % 2);
     }
 
     @Test
@@ -406,12 +411,4 @@ public class PDClientTest extends BaseClientTest {
         }
     }
 
-    @Test
-    public void testdelGraph() {
-        try {
-            pdClient.delGraph("test");
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
-    }
 }
