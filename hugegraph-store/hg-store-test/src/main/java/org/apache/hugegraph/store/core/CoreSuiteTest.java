@@ -43,7 +43,6 @@ import lombok.extern.slf4j.Slf4j;
 //        RaftUtilsTest.class,
 //        RaftOperationTest.class,
 //        UnsafeUtilTest.class,
-//        CopyOnWriteCacheTest.class,
 //        MetricServiceTest.class,
 //        TaskManagerTest.class,
 //        CleanTaskTest.class,
@@ -51,8 +50,6 @@ import lombok.extern.slf4j.Slf4j;
 //        PartitionEngineTest.class,
 //        PartitionManagerTest.class,
 //        PartitionMetaStoreWrapperTest.class,
-//        ZipUtilsTest.class,
-//        MiscUtilClassTest.class,
 //        PartitionInstructionProcessorTest.class,
 //        // Try to put it last
 //        HgBusinessImplTest.class
