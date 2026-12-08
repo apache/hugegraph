@@ -509,7 +509,9 @@ Request sent to: S1 (leader of Partition 3)
 
 ### Partition Rebalancing
 
-**Trigger**: PD's patrol task detects imbalance (runs every `pd.patrol-interval` seconds)
+Shard and leader balance run on request. See the
+[partition imbalance procedure](operations-guide.md#issue-2-partition-imbalance)
+for the PD leader's REST commands.
 
 **Imbalance Scenarios**:
 1. **Uneven Partition Distribution**: One Store has significantly more partitions than others
@@ -529,9 +531,6 @@ Request sent to: S1 (leader of Partition 3)
 
 **Configuration** (in PD `application.yml`):
 ```yaml
-pd:
-  patrol-interval: 1800         # Rebalancing check interval (seconds)
-
 store:
   max-down-time: 172800         # Mark Store offline after 48 hours
 
@@ -753,47 +752,17 @@ PD (Placement Driver) serves as the **control plane** for HugeGraph Store, manag
 
 ### Control Flow: Partition Creation
 
-**Scenario**: PD decides to create a new partition on Store 1
+**Scenario**: A client requests routing for a graph key whose partition does not exist yet.
 
-```
-1. [PD Patrol Task]
-   Detect: Need more partitions for load balancing
+1. PD's `PartitionService` calculates the partition for the requested key, allocates or reuses
+   a shard group, and records the partition metadata.
+2. When PD adds a shard group, Store receives the watch event. Each assigned Store starts a
+   partition engine, and the peers elect a Raft leader.
+3. Store reports partition and leader information to PD. The client uses PD's routing information
+   to find the leader.
 
-2. [PD] → [PartitionService]
-   createPartition(partitionId=100, shards=[Store1, Store2, Store3])
-
-3. [PD] → [Store 1, Store 2, Store 3]
-   Instruction: CREATE_PARTITION (partitionId=100)
-
-4. [Each Store] → [PartitionInstructionListener]
-   Receive and validate instruction
-
-5. [Each Store] → [HgStoreEngine]
-   createPartitionEngine(partitionId=100, peers=[S1, S2, S3])
-
-6. [HgStoreEngine] → [PartitionEngine]
-   new PartitionEngine(partitionId=100)
-
-7. [PartitionEngine] → [RaftEngine]
-   Initialize Raft node with peer list
-
-8. [Raft Nodes] → [Raft Leader Election]
-   Perform leader election (typically 1-3 seconds)
-
-9. [New Leader] → [PD]
-   Report: updatePartitionLeader(100, leaderId)
-
-10. [All Stores] → [PD]
-    Report: Partition creation successful
-
-11. [PD] → [Metadata Store]
-    Update partition metadata: State = Normal
-
-12. [hg-store-client] → [PD]
-    Refresh partition routing cache
-```
-
-**Total Time**: ~5-10 seconds for a new partition to become operational
+For uneven replica placement, [request shard balancing](operations-guide.md#issue-2-partition-imbalance).
+It changes replica placement for existing partitions.
 
 ---
 
