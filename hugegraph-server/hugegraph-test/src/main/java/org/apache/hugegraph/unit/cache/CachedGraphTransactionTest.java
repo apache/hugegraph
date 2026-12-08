@@ -1067,12 +1067,10 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
         Assert.assertEquals(2L,
                             Whitebox.invoke(cache, "edgesCache", "size"));
 
-        cache.addVertexProperty(new HugeVertexProperty<>(v3,
-                                                         cache.graph().schema()
-                                                              .getPropertyKey("name"),
-                                                         "test-name"));
+        cache.addVertex(v3);
         cache.commit();
-        Assert.assertEquals(0L,
+        // Adding a vertex does not change the edges of existing vertices
+        Assert.assertEquals(2L,
                             Whitebox.invoke(cache, "edgesCache", "size"));
 
         Assert.assertTrue(cache.queryEdgesByVertex(IdGenerator.of(1)).hasNext());

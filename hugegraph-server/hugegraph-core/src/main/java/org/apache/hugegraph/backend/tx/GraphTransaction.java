@@ -288,6 +288,10 @@ public class GraphTransaction extends IndexableTransaction {
         return vertices;
     }
 
+    protected final int verticesInTxAddedSize() {
+        return this.addedVertices.size();
+    }
+
     protected final Collection<HugeVertex> verticesInTxRemoved() {
         return new ArrayList<>(this.removedVertices.values());
     }
