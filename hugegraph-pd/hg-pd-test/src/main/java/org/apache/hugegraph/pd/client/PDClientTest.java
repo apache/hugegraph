@@ -20,6 +20,7 @@ package org.apache.hugegraph.pd.client;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -78,12 +79,9 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testGetStore() {
-        try {
-            pdClient.getStore(0L);
-        } catch (PDException e) {
-            assert e.getErrorCode() == 101;
-        }
+    public void testGetMissingStore() {
+        PDException error = Assert.assertThrows(PDException.class, () -> pdClient.getStore(0L));
+        Assert.assertEquals(Pdpb.ErrorType.STORE_ID_NOT_EXIST_VALUE, error.getErrorCode());
     }
 
     @Test
@@ -125,7 +123,7 @@ public class PDClientTest extends BaseClientTest {
 
     @Test
     public void testKeyToCode() {
-        pdClient.keyToCode("test", "test".getBytes(StandardCharsets.UTF_8));
+        Assert.assertEquals(31912, pdClient.keyToCode("test", new byte[5]));
     }
 
     @Test
@@ -190,20 +188,21 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testGetIdByKey() {
+    public void testAllocateAndResetIdByKey() throws PDException {
+        String key = "pd-client-test-" + UUID.randomUUID();
         try {
-            pdClient.getIdByKey("test", 1);
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
-    }
+            Pdpb.GetIdResponse first = pdClient.getIdByKey(key, 3);
+            Assert.assertEquals(0L, first.getId());
+            Assert.assertEquals(3, first.getDelta());
 
-    @Test
-    public void testResetIdByKey() {
-        try {
-            pdClient.resetIdByKey("test");
-        } catch (PDException e) {
-            e.printStackTrace();
+            Pdpb.GetIdResponse second = pdClient.getIdByKey(key, 1);
+            Assert.assertEquals(3L, second.getId());
+            Assert.assertEquals(1, second.getDelta());
+
+            Assert.assertEquals(0, pdClient.resetIdByKey(key).getResult());
+            Assert.assertEquals(0L, pdClient.getIdByKey(key, 1).getId());
+        } finally {
+            pdClient.resetIdByKey(key);
         }
     }
 
