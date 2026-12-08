@@ -314,13 +314,16 @@ assert_dev_override() {
 }
 
 cleanup() {
-    local status="$1"
+    local cleanup_status="$1"
+    # Report an interrupt after cleanup so local configs can still be restored.
+    trap 'cleanup_status=130' INT
+    trap 'cleanup_status=143' TERM
     if [[ -n "${ACTIVE_PROJECT}" ]]; then
         compose_active down -v --remove-orphans >/dev/null 2>&1 || true
     fi
-    restore_hubble_configs || status=$?
+    restore_hubble_configs || cleanup_status=$?
     [[ -z "${RENDER_DIR}" ]] || rm -rf "${RENDER_DIR}"
-    exit "${status}"
+    exit "${cleanup_status}"
 }
 
 install_cleanup_traps() {
@@ -419,8 +422,12 @@ EOF
 #!/usr/bin/env bash
 set -eu
 if [[ $# == 3 && "$1" == -p && "$3" == "${FIXTURE_RESTORE_TARGET}" ]]; then
-    echo "fixture refused to restore the first file" >&2
-    exit 1
+    if [[ "${FIXTURE_RESTORE_SIGNAL:-}" == TERM ]]; then
+        kill -TERM "${PPID}"
+    else
+        echo "fixture refused to restore the first file" >&2
+        exit 1
+    fi
 fi
 exec "${FIXTURE_REAL_CP}" "$@"
 EOF
@@ -441,6 +448,17 @@ EOF
     grep -Fqx "replacement fixture" "${first}"
     cmp -s "${backups[0]}/hstore.local.properties" "${fixture}/original-first"
     cmp -s "${second}" "${fixture}/original-second"
+
+    cp "${fixture}/original-first" "${first}"
+    status=0
+    PATH="${fixture}/bin:${PATH}" TMPDIR="${fixture}" FIXTURE_RESTORE_SIGNAL=TERM \
+        FIXTURE_REAL_CP="$(command -v cp)" FIXTURE_RESTORE_TARGET="${first}" \
+        bash "${fixture}/test-compose.sh" render > "${fixture}/signal.log" 2>&1 || status=$?
+    [[ "${status}" == "143" ]]
+    cmp -s "${first}" "${fixture}/original-first"
+    cmp -s "${second}" "${fixture}/original-second"
+    backups=("${fixture}"/hugegraph-compose-hubble.*)
+    [[ "${#backups[@]}" == "1" && -d "${backups[0]}" ]]
 }
 
 assert_trace_ports() {
