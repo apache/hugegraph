@@ -274,6 +274,10 @@ store:
 | `store.monitor_data_interval` | Duration | `1 minute` | Interval for collecting Store metrics. Format: `<value> <unit>` (second, minute, hour). |
 | `store.monitor_data_retention` | Duration | `1 day` | Retention period for historical metrics. Format: `<value> <unit>` (day, month, year). |
 
+PD registers the cleanup task only on a node that is leader when the scheduler starts with
+monitoring enabled. A follower promoted later can collect metrics, but promotion alone does not
+register cleanup. Check that cleanup is running if historical samples continue to accumulate.
+
 **Production Recommendations**:
 - `store.max-down-time`:
   - Development: `300` (5 minutes) for fast failover testing
@@ -524,7 +528,6 @@ partition:
 - 5 PD nodes for maximum HA
 - Tolerates 2 PD node failures
 - 5 Store nodes for data distribution
-- Lower patrol frequency to reduce overhead
 - Long-term metrics retention (30 days)
 
 ## Production Tuning
@@ -695,7 +698,7 @@ sysctl -w net.ipv4.tcp_fin_timeout=30
 | Store Heartbeat Failures | >5% | Check Store node health, network connectivity |
 | Partition Imbalance | >20% deviation | Check replica counts and [request a shard balance](../../hugegraph-store/docs/operations-guide.md#issue-2-partition-imbalance) when appropriate |
 | GC Pause Time | >500ms | Tune GC settings, increase heap size |
-| Disk Usage (`pd.data-path`) | >80% | Clean up old snapshots, expand disk, increase `monitor_data_retention` |
+| Disk Usage (`pd.data-path`) | >80% | Check snapshot usage and monitor-data cleanup, shorten `monitor_data_retention` if metrics consume too much space, or expand disk |
 
 #### Prometheus Scrape Configuration
 

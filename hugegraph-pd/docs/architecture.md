@@ -175,7 +175,7 @@ org.apache.hugegraph.pd/
 ├── PartitionService         # Partition allocation and balancing
 ├── StoreNodeService         # Store registration and monitoring
 ├── StoreMonitorDataService  # Metrics collection and time-series
-├── TaskScheduleService      # Automated partition patrol
+├── TaskScheduleService      # Store health checks and maintenance
 ├── KvService                # Distributed KV operations
 ├── IdService                # ID generation service
 ├── ConfigService            # Configuration management
@@ -397,7 +397,9 @@ Automated background tasks for cluster maintenance.
 
 **Scheduled Tasks**:
 - **Store health**: Check Store state and heartbeat timeouts every 60 seconds.
-- **Maintenance**: Expire KV entries, check quotas, and clean up expired monitor data when enabled.
+- **Maintenance**: Expire KV entries and check quotas. PD registers monitor-data cleanup only if
+  this node is the leader when the scheduler starts and monitoring is enabled. A follower that
+  later becomes leader can collect metrics, but promotion alone does not register cleanup.
 
 Shard and leader balancing run on request. See the
 [Store operations guide](../../hugegraph-store/docs/operations-guide.md#issue-2-partition-imbalance).
@@ -567,16 +569,12 @@ Abstraction for Raft operations.
 
 ### Partition Balancing Flow
 
-```
-1. TaskScheduleService → Periodic patrol (every 30 min by default)
-2. PartitionService → Calculate partition distribution
-3. PartitionService → Identify imbalanced stores
-4. PartitionService → Generate balance plan
-5. PartitionService → Raft proposal (update partition metadata)
-6. PD → Send transfer instructions via heartbeat response
-7. Store → Execute partition transfers
-8. Store → Report completion via heartbeat
-```
+1. An operator requests shard balancing from the PD leader.
+2. `TaskScheduleService` checks the current distribution and selects eligible source and destination stores.
+3. `PartitionService` sends a shard membership change instruction to Store through the PD pulse stream.
+4. Store applies the membership change through Raft and reports the result to PD.
+
+Leader balancing is a separate request that changes leaders within existing shard groups.
 
 ## Interaction with Store and Server
 
