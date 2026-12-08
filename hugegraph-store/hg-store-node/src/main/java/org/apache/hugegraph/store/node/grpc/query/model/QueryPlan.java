@@ -18,9 +18,11 @@
 package org.apache.hugegraph.store.node.grpc.query.model;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.stream.Collectors;
 
 import org.apache.hugegraph.store.node.grpc.query.QueryStage;
@@ -108,6 +110,54 @@ public class QueryPlan {
         if (ret != null) {
             list.add(ret);
         }
+    }
+
+    public Iterator<PipelineResult> finishResults() {
+        Iterator<PipelineResult> rows = Collections.singleton(PipelineResult.EMPTY).iterator();
+        for (QueryStage stage : this.stages) {
+            rows = applyStage(rows, stage);
+        }
+        return rows;
+    }
+
+    private static Iterator<PipelineResult> applyStage(Iterator<PipelineResult> source,
+                                                        QueryStage stage) {
+        return new Iterator<>() {
+            private Iterator<PipelineResult> pending = Collections.emptyIterator();
+            private boolean stopped;
+
+            @Override
+            public boolean hasNext() {
+                while (!this.pending.hasNext() && !this.stopped && source.hasNext()) {
+                    PipelineResult input = source.next();
+                    try {
+                        if (stage.isIterator()) {
+                            Iterator<PipelineResult> output = stage.handleIterator(input);
+                            if (output != null) {
+                                this.pending = output;
+                            }
+                        } else {
+                            PipelineResult output = stage.handle(input);
+                            if (output != null) {
+                                this.pending = Collections.singleton(output).iterator();
+                            }
+                        }
+                    } catch (EarlyStopException ignored) {
+                        // Rows already emitted by this stage remain part of the result.
+                        this.stopped = true;
+                    }
+                }
+                return this.pending.hasNext();
+            }
+
+            @Override
+            public PipelineResult next() {
+                if (!this.hasNext()) {
+                    throw new NoSuchElementException();
+                }
+                return this.pending.next();
+            }
+        };
     }
 
     @Override

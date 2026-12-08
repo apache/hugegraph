@@ -33,9 +33,11 @@ import java.io.File;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 
 import org.apache.hugegraph.HugeGraphSupplier;
 import org.apache.hugegraph.backend.BackendColumn;
@@ -63,11 +65,13 @@ import org.apache.hugegraph.store.query.KvSerializer;
 import org.apache.hugegraph.store.util.SortShuffle;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.IndexLabel;
+import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.BaseEdge;
 import org.apache.hugegraph.structure.BaseVertex;
 import org.apache.hugegraph.structure.Index;
 import org.apache.hugegraph.type.HugeType;
+import org.apache.hugegraph.type.define.DataType;
 import org.apache.hugegraph.type.define.Directions;
 import org.apache.hugegraph.type.define.IndexType;
 import org.junit.After;
@@ -262,6 +266,44 @@ public class AggregativeCountTtlTest extends AggregativeQueryTestSupport {
             assertTrue(response.getIsFinished());
             assertCount(3L, response.getDataList());
         }
+    }
+
+    @Test
+    public void testOrderedQueryKeepsResultsWithLargeLimit() throws InterruptedException {
+        this.assertOrderedVertices(5, 10_000);
+    }
+
+    @Test
+    public void testUnlimitedOrderResumesAfterFirstBatch() throws InterruptedException {
+        this.assertOrderedVertices(13, 0);
+    }
+
+    private void assertOrderedVertices(int size, int limit) throws InterruptedException {
+        for (long id : new long[]{10, 11, 12}) {
+            this.delete(VERTEX_TABLE, vertexKey(id));
+        }
+        PropertyKey score = new PropertyKey(this.schema, IdGenerator.of(20), "score");
+        score.dataType(DataType.INT);
+        when(this.schema.propertyKey(score.id())).thenReturn(score);
+        VertexLabel label = vertexLabel(this.schema, 7, NO_TTL);
+        label.properties(Set.of(score.id()));
+        long lastId = 100L + size;
+        for (long id = 101; id <= lastId; id++) {
+            BaseVertex vertex = new BaseVertex(IdGenerator.of(id), label);
+            vertex.addProperty(score, (int) (lastId - id));
+            this.put(VERTEX_TABLE, BackendColumn.of(vertexKey(id),
+                     this.serializer.formatSchemaVertexValue(vertex)));
+        }
+        QueryRequest request = QueryRequest.newBuilder().setQueryId("ordered-vertices-" + limit)
+                .setGraph(GRAPH).setTable(VERTEX_TABLE).setScanType(ScanType.TABLE_SCAN)
+                .setSampleFactor(1.0).setSortOrder(true).setLimit(limit)
+                .addOrderBy(ByteString.copyFrom(BytesBuffer.allocate(8).writeId(score.id()).bytes()))
+                .build();
+        List<Long> expected = LongStream.iterate(lastId, id -> id - 1).limit(size).boxed().toList();
+        assertEquals(expected, this.stream(request).stream()
+                                   .map(row -> BytesBuffer.wrap(row.getKey().toByteArray())
+                                                          .readId().asLong())
+                                   .toList());
     }
 
     private void assertStreamCounts(String table) throws InterruptedException {

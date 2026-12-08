@@ -39,6 +39,7 @@ import org.apache.hugegraph.rocksdb.access.RocksDBSession;
 import org.apache.hugegraph.rocksdb.access.ScanIterator;
 import org.apache.hugegraph.serializer.BinaryElementSerializer;
 import org.apache.hugegraph.store.business.MultiPartitionIterator;
+import org.apache.hugegraph.store.business.itrv2.TypeTransIterator;
 import org.apache.hugegraph.store.grpc.common.Kv;
 import org.apache.hugegraph.store.grpc.query.QueryRequest;
 import org.apache.hugegraph.store.grpc.query.QueryResponse;
@@ -70,6 +71,7 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
     private final BinaryElementSerializer serializer = BinaryElementSerializer.getInstance();
     private final StreamObserver<QueryResponse> sender;
     private volatile ScanIterator iterator = null;
+    private ScanIterator resultRows;
     private QueryPlan plan = null;
     private String queryId;
     private final Consumer<AggregativeQueryObserver> completion;
@@ -377,6 +379,7 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
             }
         }
         if (cleanup) {
+            this.resultRows = null;
             if (this.plan != null) {
                 cleanup(this.plan::clear);
             }
@@ -532,7 +535,6 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
         ScanIterator itr = this.iterator;
         boolean empty = plan.isEmpty();
         boolean finish = false;
-        boolean checkIterator = true;
 
         int count = 0;
         long current = System.nanoTime();
@@ -543,70 +545,13 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
                     builder.setIsOk(true).setIsFinished(true);
                     return builder;
                 } else if (this.plan.hasIteratorResult()) {
-                    checkIterator = false;
-                    AtomicReference<Throwable> exception = new AtomicReference<>();
-                    if (this.iterator instanceof MultiPartitionIterator multiIterator) {
-                        var iterators = multiIterator.getIterators();
-                        CountDownLatch latch = new CountDownLatch(iterators.size());
-                        synchronized (this) {
-                            this.pendingTasks += iterators.size();
-                        }
-                        int submitted = 0;
-                        try {
-                            for (var itr2 : iterators) {
-                                threadPool.execute(() -> {
-                                    taskStarted();
-                                    try {
-                                        execute(itr2);
-                                    } catch (RuntimeException | Error e) {
-                                        exception.compareAndSet(null, e);
-                                    } finally {
-                                        try {
-                                            cleanup(itr2::close);
-                                            Throwable failure = this.cleanupFailure.get();
-                                            if (failure != null) {
-                                                exception.compareAndSet(null, new RuntimeException(
-                                                        "partition iterator cleanup failed", failure));
-                                            }
-                                        } finally {
-                                            latch.countDown();
-                                            workerFinished();
-                                        }
-                                    }
-                                });
-                                submitted++;
-                            }
-                        } catch (RuntimeException | Error failure) {
-                            // Rejection must also release iterators whose tasks were not accepted.
-                            for (int i = submitted; i < iterators.size(); i++) {
-                                try {
-                                    cleanup(iterators.get(i)::close);
-                                } finally {
-                                    latch.countDown();
-                                    taskFinished();
-                                }
-                            }
-                            throw failure;
-                        }
-                        if (!latch.await(timeout, TimeUnit.MILLISECONDS)) {
-                            throw new TimeoutException("partition query timed out");
-                        }
-                        if (exception.get() != null) {
-                            throw new RuntimeException("partition query failed", exception.get());
-                        }
-                    } else {
-                        // can't be parallel, but has agg like stage
-                        execute(this.iterator);
+                    if (this.resultRows == null) {
+                        this.resultRows = finishPipeline();
                     }
-
-                    if (this.clientCanceled.get()) {
+                    if (this.resultRows == null) {
                         return builder.setIsOk(false).setIsFinished(false);
                     }
-                    try {
-                        // last empty element
-                        itr = (ScanIterator) plan.execute(PipelineResult.EMPTY);
-                    } catch (EarlyStopException ignore) {
-                    }
+                    itr = this.resultRows;
                 } else {
                     itr = executePlainPipeline(this.iterator);
                 }
@@ -615,14 +560,10 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
             builder.clear();
 
             List<Kv> batchResult = new ArrayList<>();
-            while (!this.clientCanceled.get() && itr.hasNext()) {
-                if (count >= batchSize) {
-                    break;
-                }
-
+            while (count < this.batchSize && !this.clientCanceled.get() && itr.hasNext()) {
                 if (empty) {
                     // reading from raw iterator
-                    var column = (RocksDBSession.BackendColumn) iterator.next();
+                    var column = (RocksDBSession.BackendColumn) itr.next();
                     if (column != null) {
                         batchResult.add(kvBuilder.clear().setKey(ByteString.copyFrom(column.name))
                                                  .setValue(column.value == null ? ByteString.EMPTY :
@@ -651,6 +592,7 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
                 }
             }
 
+            finish = finish || this.clientCanceled.get() || !itr.hasNext();
             builder.addAllData(batchResult);
         } catch (Exception e) {
             if (e instanceof InterruptedException) {
@@ -662,15 +604,72 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
                     e.getStackTrace()));
         }
 
-        if (checkIterator) {
-            // check the iterator
-            finish = this.clientCanceled.get() || !itr.hasNext();
-        }
         log.debug("query id: {}, finished batch, with size :{}, finish:{}, cost: {} ms", queryId,
                   count,
                   finish, (System.nanoTime() - current) * 1.0 / 1000000);
 
         return builder.setIsOk(true).setIsFinished(finish);
+    }
+
+    private ScanIterator finishPipeline() throws InterruptedException, TimeoutException {
+        AtomicReference<Throwable> exception = new AtomicReference<>();
+        if (this.iterator instanceof MultiPartitionIterator multiIterator) {
+            var iterators = multiIterator.getIterators();
+            CountDownLatch latch = new CountDownLatch(iterators.size());
+            synchronized (this) {
+                this.pendingTasks += iterators.size();
+            }
+            int submitted = 0;
+            try {
+                for (var itr2 : iterators) {
+                    threadPool.execute(() -> {
+                        taskStarted();
+                        try {
+                            execute(itr2);
+                        } catch (RuntimeException | Error e) {
+                            exception.compareAndSet(null, e);
+                        } finally {
+                            try {
+                                cleanup(itr2::close);
+                                Throwable failure = this.cleanupFailure.get();
+                                if (failure != null) {
+                                    exception.compareAndSet(null, new RuntimeException(
+                                            "partition iterator cleanup failed", failure));
+                                }
+                            } finally {
+                                latch.countDown();
+                                workerFinished();
+                            }
+                        }
+                    });
+                    submitted++;
+                }
+            } catch (RuntimeException | Error failure) {
+                // Rejection must also release iterators whose tasks were not accepted.
+                for (int i = submitted; i < iterators.size(); i++) {
+                    try {
+                        cleanup(iterators.get(i)::close);
+                    } finally {
+                        latch.countDown();
+                        taskFinished();
+                    }
+                }
+                throw failure;
+            }
+            if (!latch.await(timeout, TimeUnit.MILLISECONDS)) {
+                throw new TimeoutException("partition query timed out");
+            }
+            if (exception.get() != null) {
+                throw new RuntimeException("partition query failed", exception.get());
+            }
+        } else {
+            // can't be parallel, but has agg like stage
+            execute(this.iterator);
+        }
+        if (this.clientCanceled.get()) {
+            return null;
+        }
+        return new TypeTransIterator<>(this.plan.finishResults(), row -> row);
     }
 
     public ScanIterator executePlainPipeline(ScanIterator itr) {

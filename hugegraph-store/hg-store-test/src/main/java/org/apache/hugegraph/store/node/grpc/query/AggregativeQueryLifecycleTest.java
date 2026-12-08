@@ -666,12 +666,9 @@ public class AggregativeQueryLifecycleTest extends AggregativeQueryTestSupport {
         ScanIterator child = mock(ScanIterator.class);
         MultiPartitionIterator iterator = mock(MultiPartitionIterator.class);
         when(iterator.getIterators()).thenReturn(Arrays.asList(child));
-        ScanIterator result = mock(ScanIterator.class);
-        when(result.hasNext()).thenReturn(true, false);
-        when(result.next()).thenReturn(PipelineResult.EMPTY);
         QueryPlan plan = mock(QueryPlan.class);
         when(plan.hasIteratorResult()).thenReturn(true);
-        when(plan.execute(PipelineResult.EMPTY)).thenReturn(result);
+        when(plan.finishResults()).thenReturn(Arrays.asList(PipelineResult.EMPTY).iterator());
         AtomicBoolean cleared = new AtomicBoolean();
         AtomicBoolean closed = new AtomicBoolean();
         doAnswer(invocation -> {

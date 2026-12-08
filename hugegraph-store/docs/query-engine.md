@@ -435,6 +435,9 @@ negative and null limits before sending the request. If routing finds no
 active Store targets, the client reports a PD error. A successful query
 against a Store can still return no rows.
 
+For ordered queries, the limit applies after sorting, across all response
+batches.
+
 **QueryResponse**:
 ```protobuf
 message QueryResponse {
