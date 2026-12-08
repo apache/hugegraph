@@ -25,10 +25,16 @@ import urllib.request
 KINDS = ('propertykeys', 'vertexlabels', 'edgelabels', 'indexlabels')
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        return None
+
+
 def client(base, role):
     user = os.environ.get('HG_' + role + '_USERNAME', 'admin')
     password = os.environ['HG_' + role + '_PASSWORD']
     token = base64.b64encode((user + ':' + password).encode()).decode()
+    opener = urllib.request.build_opener(NoRedirect)
 
     def request(method, suffix, body=None):
         data = None if body is None else json.dumps(body).encode()
@@ -36,7 +42,7 @@ def client(base, role):
                                      method=method, headers={
                                          'Authorization': 'Basic ' + token,
                                          'Content-Type': 'application/json'})
-        with urllib.request.urlopen(req, timeout=60) as response:
+        with opener.open(req, timeout=60) as response:
             raw = response.read().decode()
             return json.loads(raw) if raw else None
     return request
