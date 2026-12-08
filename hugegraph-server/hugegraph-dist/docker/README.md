@@ -91,12 +91,16 @@ To customize the preload, mount your own Groovy script. Images built from this v
 > The `docker-compose-trace.yaml` uses Grafana and Grafana Tempo, both of which are licensed under [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.en.html). Use this template for testing only.
 >
 
-The published Tempo, Prometheus and Grafana ports bind to `127.0.0.1` unless
-`HG_TRACE_HOST_IP` contains an explicit Docker host IP address. An empty value
-also uses `127.0.0.1`. Open Grafana at `http://127.0.0.1:3000`. Keep the
-default binding when using the bundled Server launcher, which sends traces
-to `127.0.0.1:4317`. For clients with configurable endpoints, set
-`HG_TRACE_HOST_IP=::1` to use loopback on an IPv6-enabled host.
+When `HG_TRACE_HOST_IP` is unset or empty, the published Tempo, Prometheus and
+Grafana ports bind to `127.0.0.1`. With that default, open Grafana at
+`http://127.0.0.1:3000`. If you set `HG_TRACE_HOST_IP` to a Docker host IP address,
+use that address in the Grafana URL. Put IPv6 addresses in square brackets in
+the URL. For example, `HG_TRACE_HOST_IP=::1` uses `http://[::1]:3000` on an
+IPv6-enabled host.
+
+Keep the default binding when using the bundled Server launcher, which sends
+traces to `127.0.0.1:4317`. Use a different binding with clients that let you
+configure the trace endpoint.
 
 Grafana grants anonymous administrator access in this example. Configure
 authentication and network access controls for the services before binding a
