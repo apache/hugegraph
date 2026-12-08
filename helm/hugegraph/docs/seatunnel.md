@@ -318,9 +318,12 @@ python3 helm/hugegraph/examples/seatunnel/clone/copy-schema.py \
 
 The script reads `HG_SOURCE_USERNAME/HG_SOURCE_PASSWORD` and
 `HG_TARGET_USERNAME/HG_TARGET_PASSWORD`. Use the final URL for each graph.
-If a proxy responds with an HTTP redirect, the script stops. Update the
-configured URL before retrying. Configure corresponding credentials in
-the engine Pods through Secrets, plus `HG_SOURCE_HOST/PORT/PROTOCOL` and
+If a proxy responds with an HTTP redirect, the script stops. Correct the URL
+and inspect the target before retrying. If the target has partial Schema or
+is still in RESTORING mode, retry using a new empty target graph in NONE mode.
+
+Configure corresponding credentials in the engine Pods through Secrets,
+plus `HG_SOURCE_HOST/PORT/PROTOCOL` and
 `HG_TARGET_HOST/PORT/PROTOCOL`. Addresses must be reachable from the engine Pods,
 not merely local port-forward addresses.
 
