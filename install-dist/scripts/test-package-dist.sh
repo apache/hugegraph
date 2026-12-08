@@ -76,8 +76,7 @@ release="$fixture/install-dist/scripts/apache-release.sh"
 sentinel="$fixture/install-dist/scripts/dist/apache-hugegraph/previous-release.asc"
 mkdir -p "$(dirname "$sentinel")"
 cp "$install_dist/scripts/apache-release.sh" "$release"
-printf '%s
-' 'previous release' > "$sentinel"
+printf '%s\n' 'previous release' > "$sentinel"
 for command in gpg shasum svn; do
     cat > "bin/$command" <<'SH'
 #!/bin/sh
@@ -86,15 +85,7 @@ exit 99
 SH
     chmod +x "bin/$command"
 done
-cat > bin/git <<'SH'
-#!/bin/sh
-if [ "$1" = rev-parse ] && [ "$2" = --verify ] && [ "$3" = --quiet ]; then
-    exit 1
-fi
-touch "$RELEASE_FIXTURE_MARKER"
-exit 99
-SH
-chmod +x bin/git
+git init --quiet
 export RELEASE_FIXTURE_MARKER="$fixture/unexpected-release-command"
 
 mv "$archive" saved.tar.gz
@@ -113,5 +104,4 @@ grep -qF "Unable to resolve local release branch 'release-$version'" release-err
 test "$(cat "$sentinel")" = 'previous release'
 cmp "$archive" previous.tar.gz
 test ! -e "$RELEASE_FIXTURE_MARKER"
-printf '%s
-' 'Repeat packaging, archive replacement, checkout path, and release preflight checks passed.'
+printf '%s\n' 'Repeat packaging, archive replacement, checkout path, and release preflight checks passed.'
