@@ -47,6 +47,8 @@ public class HgStoreStateService extends HgStoreStateGrpc.HgStoreStateImplBase {
     @Override
     public void unsubState(SubStateReq request, StreamObserver<Empty> observer) {
         HgStoreStateSubject.removeObserver(request.getSubId());
+        observer.onNext(Empty.getDefaultInstance());
+        observer.onCompleted();
     }
 
     @Override

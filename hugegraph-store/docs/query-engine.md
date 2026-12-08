@@ -520,52 +520,29 @@ message Variant {
 
 File: `hg-store-grpc/src/main/proto/store_state.proto`
 
+The subscription methods use these messages.
+
 ```protobuf
 service HgStoreState {
-  // Subscribe to state changes
-  rpc SubState(SubStateRequest) returns (stream StateResponse);
+  rpc SubState(SubStateReq) returns (stream NodeStateRes);
+  rpc UnsubState(SubStateReq) returns (google.protobuf.Empty);
+}
 
-  // Unsubscribe
-  rpc UnsubState(UnsubStateRequest) returns (UnsubStateResponse);
+message SubStateReq {
+  string subId = 1;
+}
 
-  // Get partition scan state
-  rpc GetScanState(GetScanStateRequest) returns (GetScanStateResponse);
-
-  // Get Raft peers
-  rpc GetPeers(GetPeersRequest) returns (GetPeersResponse);
+message NodeStateRes {
+  NodeStateType state = 1;
 }
 ```
 
-**StateResponse**:
-```protobuf
-message StateResponse {
-  NodeState node_state = 1;        // Store node state
-  repeated PartitionState partition_states = 2;
-}
-
-message NodeState {
-  int64 store_id = 1;
-  string address = 2;
-  NodeStateType state = 3;         // STARTING, ONLINE, PAUSE, STOPPING, ERROR
-}
-
-enum NodeStateType {
-  STARTING = 0;
-  STANDBY = 1;
-  ONLINE = 2;
-  PAUSE = 3;
-  STOPPING = 4;
-  HALTED = 5;
-  ERROR = 6;
-}
-
-message PartitionState {
-  int32 partition_id = 1;
-  int64 leader_term = 2;
-  string leader_address = 3;
-  PartitionStateType state = 4;
-}
-```
+Use a distinct, nonblank `subId` for each active subscription. Calling `SubState`
+again with the same ID on the same Store node replaces the previous stream and
+completes it. Calling `UnsubState` completes the matching stream and returns a
+single `Empty` response. Repeating `UnsubState` for an inactive ID also succeeds.
+When a client cancels its stream or disconnects, the Store removes that stream's
+registration. Other subscriptions remain active.
 
 ---
 
