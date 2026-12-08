@@ -61,7 +61,7 @@ public class Authentication implements ClientInterceptor {
                 headers.put(Consts.CREDENTIAL_KEY, authority);
                 String token = cache.get(name);
                 if (token != null) {
-                    headers.put(Consts.TOKEN_KEY, cache.get(name));
+                    headers.put(Consts.TOKEN_KEY, token);
                 }
                 SimpleForwardingClientCallListener<RespT> callListener =
                         new SimpleForwardingClientCallListener<>(listener) {
