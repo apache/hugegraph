@@ -42,10 +42,6 @@ operation.
 
 ### HBase backend initialization
 
-When HBase initialization cannot commit the backend version, it reports the commit failure.
-If clearing the pending client batch also fails, the original error retains that failure as
-a suppressed exception.
-
 When `hbase.enable_partition` is enabled, `hbase.vertex_partitions` and
 `hbase.edge_partitions` each accept 1 through 32,767. These counts set the
 regions for new graph tables and the range of partition prefixes for row keys.

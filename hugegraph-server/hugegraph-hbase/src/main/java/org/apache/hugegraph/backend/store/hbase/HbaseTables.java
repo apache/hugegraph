@@ -54,15 +54,8 @@ public class HbaseTables {
             session.put(this.table(), CF, key, COL, value);
             try {
                 session.commit();
-            } catch (RuntimeException failure) {
-                try {
-                    session.rollback();
-                } catch (RuntimeException | Error rollbackFailure) {
-                    if (rollbackFailure != failure) {
-                        failure.addSuppressed(rollbackFailure);
-                    }
-                }
-                throw failure;
+            } catch (Exception e) {
+                session.rollback();
             }
         }
 

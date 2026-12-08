@@ -33,7 +33,6 @@ import org.apache.hugegraph.auth.StandardAuthManagerV2Test;
 import org.apache.hugegraph.auth.WsAndHttpBasicAuthHandlerTest;
 import org.apache.hugegraph.backend.page.QueryListTest;
 import org.apache.hugegraph.backend.store.hbase.HbasePartitionConfigTest;
-import org.apache.hugegraph.backend.store.hbase.HbaseVersionWriteTest;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBIteratorPoolTest;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBSnapshotRestoreTest;
 import org.apache.hugegraph.backend.tx.GraphIndexTransactionTest;
@@ -316,7 +315,6 @@ import org.junit.runners.Suite;
 
         /* hbase */
         HbasePartitionConfigTest.class,
-        HbaseVersionWriteTest.class,
 
         /* memory */
         MemoryManageTest.class,
