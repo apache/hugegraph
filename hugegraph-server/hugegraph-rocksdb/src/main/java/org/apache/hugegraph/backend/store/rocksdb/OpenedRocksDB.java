@@ -139,7 +139,7 @@ public class OpenedRocksDB implements AutoCloseable {
             // JNI clears isOwningHandle before disposal completes. Only a normal
             // return proves closure; a failed close must never release or transfer the lease.
             this.rocksdb.close();
-            closeOpenResources(this.openResources);
+            closeOpenResources(this.openResources, null);
             this.nativeClosed = true;
         } catch (RuntimeException | Error e) {
             this.nativeCloseFailure = e;
@@ -147,7 +147,7 @@ public class OpenedRocksDB implements AutoCloseable {
         }
     }
 
-    static void closeOpenResources(List<RocksObject> resources) {
+    static void closeOpenResources(List<? extends RocksObject> resources, Throwable cause) {
         Throwable failure = null;
         for (int i = resources.size() - 1; i >= 0; i--) {
             try {
@@ -155,6 +155,12 @@ public class OpenedRocksDB implements AutoCloseable {
             } catch (RuntimeException | Error e) {
                 failure = CloseFailure.collect(failure, e);
             }
+        }
+        if (cause != null) {
+            if (failure != null && failure != cause) {
+                cause.addSuppressed(failure);
+            }
+            return;
         }
         if (failure instanceof Error error) {
             throw error;
