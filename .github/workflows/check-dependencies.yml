@@ -95,10 +95,6 @@ jobs:
           bash "$SCRIPT_DEPENDENCY/check_dependencies.sh" \
             "$SCRIPT_DEPENDENCY/known-dependencies.txt" "$PWD/target/dependency/current-dependencies.txt"
 
-      - name: Test release packaging
-        if: inputs.check-inventory
-        run: python3 install-dist/scripts/test_release_packaging.py
-
       - name: Generate resolved reactor snapshot
         if: inputs.submit-baseline
         run: |

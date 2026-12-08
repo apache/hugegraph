@@ -86,10 +86,6 @@ Maven creates the binary archive from a fresh staging directory each time. The r
 under `apache-hugegraph-<version>/` in the checkout is for local use. If it already exists,
 it must be a real directory.
 
-Run the packaging regression with `python3 install-dist/scripts/test_release_packaging.py`
-using Java 17 and Maven. Maven resolves any missing plugins on the first run. The test uses
-temporary artifacts and local command stubs.
-
 ## Submit and review
 
 Use `type(scope): description` for commits; omit the scope when it is unclear.

@@ -44,64 +44,12 @@
                         </goals>
                         <configuration>
                             <tasks>
-                                <!-- TODO: change to assembly plugin in future  -->
-                                <mkdir dir="${project.build.directory}"/>
-                                <tempfile property="dist.script" destdir="${project.build.directory}"
-                                          prefix="package-dist-" suffix=".sh" createfile="true" deleteonexit="true"/>
-                                <echo file="${dist.script}"><![CDATA[
-                                    set -e
-
-                                    cd ..
-                                    root_path="$PWD"
-                                    checkout_dist="$root_path/${final.name}"
-
-                                    check_checkout_dist() {
-                                        if [[ -L "$checkout_dist" ||
-                                              ( -e "$checkout_dist" && ! -d "$checkout_dist" ) ]]; then
-                                            printf 'Checkout distribution path must be a real directory: %s\n' \
-                                                   "$checkout_dist" >&2
-                                            return 1
-                                        fi
-                                    }
-                                    check_checkout_dist
-                                    output_dir="$root_path/target"
-                                    mkdir -p "$output_dir"
-                                    archive="$output_dir/${final.name}.tar.gz"
-                                    if [[ -d "$archive" ]]; then
-                                        printf 'Archive path names a directory: %s\n' "$archive" >&2
-                                        exit 1
-                                    fi
-                                    stage_root=$(mktemp -d "$output_dir/.${final.name}.XXXXXX")
-                                    trap 'rm -rf "$stage_root"' EXIT
-                                    trap 'exit 130' INT
-                                    trap 'exit 143' TERM
-                                    release_dir="$stage_root/${final.name}"
-                                    mkdir "$release_dir"
-                                    cp -r -v "$root_path/hugegraph-pd/apache-hugegraph-pd-${project.version}" "$release_dir/"
-                                    cp -r -v "$root_path/hugegraph-store/apache-hugegraph-store-${project.version}" "$release_dir/"
-                                    cp -r -v "$root_path/hugegraph-server/apache-hugegraph-server-${project.version}" "$release_dir/"
-                                    cp -r -v "$root_path/install-dist/release-docs/"* "$release_dir/"
-
-                                    staged_archive="$stage_root/${final.name}.tar.gz"
-                                    # Omit macOS metadata sidecars outside the release directory.
-                                    COPYFILE_DISABLE=1 tar zcvf "$staged_archive" -C "$stage_root" "./${final.name}"
-
-                                    # Keep the checkout's runnable copy, including local runtime files.
-                                    check_checkout_dist
-                                    if [[ -d "$checkout_dist" ]]; then
-                                        cp -r "$release_dir/." "$checkout_dist/"
-                                    else
-                                        mv "$release_dir" "$root_path/"
-                                    fi
-
-                                    mv -f "$staged_archive" "$archive"
-                                    md5sum "$archive" || true
-                                    echo "hugegraph tar.gz available at: $archive"
-                                ]]></echo>
-                                <exec executable="${shell-executable}" dir="${project.basedir}" failonerror="true">
-                                    <arg value="${dist.script}"/>
+                                <exec executable="${shell-executable}" dir="${project.basedir}/.."
+                                      failonerror="true">
+                                    <arg value="install-dist/package-dist.sh"/>
+                                    <arg value="${final.name}"/>
+                                    <arg value="${project.version}"/>
                                 </exec>
-                                <delete file="${dist.script}" quiet="true"/>
                             </tasks>
                         </configuration>
                     </execution>
