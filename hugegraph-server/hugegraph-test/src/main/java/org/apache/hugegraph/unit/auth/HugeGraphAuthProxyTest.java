@@ -22,7 +22,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -701,7 +706,23 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
             }).when(synchronizedMisses).getOrFetch(Mockito.eq(userKey), Mockito.any());
             Whitebox.setInternalState(proxy, "auditLimiters", synchronizedMisses);
 
-            runWithThreads(2, request);
+            ExecutorService workers = Executors.newFixedThreadPool(2);
+            try {
+                try {
+                    Future<?> first = workers.submit(request);
+                    Future<?> second = workers.submit(request);
+                    first.get(15L, TimeUnit.SECONDS);
+                    second.get(15L, TimeUnit.SECONDS);
+                } finally {
+                    workers.shutdownNow();
+                }
+                Assert.assertTrue(workers.awaitTermination(5L, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("Interrupted while waiting for audit workers", e);
+            } catch (ExecutionException | TimeoutException e) {
+                throw new AssertionError("Concurrent audit requests did not complete", e);
+            }
             Mockito.verify(synchronizedMisses, Mockito.times(2)).get(userKey);
         });
     }
