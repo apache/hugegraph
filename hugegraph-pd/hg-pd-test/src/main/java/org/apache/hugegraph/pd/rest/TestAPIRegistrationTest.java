@@ -27,8 +27,8 @@ import java.util.stream.Collectors;
 import org.apache.hugegraph.pd.config.PDConfig;
 import org.junit.Test;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
 import org.springframework.context.annotation.ComponentScan;
-import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.FilterType;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
@@ -37,6 +37,14 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
 public class TestAPIRegistrationTest {
 
     private static final String ENABLED = "pd.debug-rest.enabled";
+
+    @Test
+    public void testWebConfigIsExcludedFromComponentScanning() {
+        var scanner = new ClassPathScanningCandidateComponentProvider(true);
+        var candidates = scanner.findCandidateComponents(WebConfig.class.getPackageName());
+        assertFalse(candidates.stream().anyMatch(bean ->
+                WebConfig.class.getName().equals(bean.getBeanClassName())));
+    }
 
     @Test
     public void testDebugRoutesAreAbsentByDefault() {
@@ -90,7 +98,7 @@ public class TestAPIRegistrationTest {
         return context;
     }
 
-    @Configuration
+    // The isolated context registers this class explicitly.
     @ComponentScan(basePackageClasses = TestAPI.class, useDefaultFilters = false,
                    includeFilters = @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE,
                                                           classes = TestAPI.class))
