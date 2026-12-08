@@ -25,12 +25,16 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
 import java.io.File;
+import java.io.FileFilter;
+import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.hugegraph.pd.grpc.Metapb;
@@ -140,6 +144,38 @@ public class StoreMetadataPlacementTest extends BaseRocksDbTest {
     }
 
     @Test
+    public void testCapacityModeIgnoresDatabaseDeletedAfterEnumeration() throws Exception {
+        Path first = this.directory.newFolder("growth-after-deletion").toPath();
+        Path second = this.directory.newFolder("alternative").toPath();
+        Path removed = first.resolve("db/00002");
+        sizeFile(first.resolve("db/00001/data.sst"), 500);
+        sizeFile(removed.resolve("data.sst"), 100);
+        Map<Path, DiskSpace> space = Map.of(first, new DiskSpace(2000, 1400),
+                                          second, new DiskSpace(2000, 1200));
+        StoreMetadata metadata = this.metadata(location -> {
+            if (!Path.of(location).equals(removed.getParent())) {
+                return dataDirectory(location, space);
+            }
+            return new File(location) {
+                @Override
+                public File[] listFiles(FileFilter filter) {
+                    File[] databases = super.listFiles(filter);
+                    try {
+                        FileUtils.deleteDirectory(removed.toFile());
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                    return databases;
+                }
+            };
+        }, first, second);
+
+        assertEquals(first.toString(), metadata.getPartitionStoreLocation(1, "partition-1"));
+        assertTrue(Files.notExists(removed));
+        assertEquals(first.toString(), metadata.getPartitionStore(1).getStoreLocation());
+    }
+
+    @Test
     public void testCapacityModeStartsAtTwentyPercentAcrossVolumes() throws Exception {
         String volume = System.getProperty(SMALL_VOLUME);
         assumeTrue("Supply the path to a small separate test volume", volume != null);
@@ -207,8 +243,13 @@ public class StoreMetadataPlacementTest extends BaseRocksDbTest {
     }
 
     private StoreMetadata metadata(Map<Path, DiskSpace> space, Path... locations) throws Exception {
+        return this.metadata(location -> dataDirectory(location, space), locations);
+    }
+
+    private StoreMetadata metadata(Function<String, File> dataDirectory, Path... locations)
+                                   throws Exception {
         String metadataPath = this.directory.newFolder("metadata").toString();
-        return new StoreMetadata(options(locations), location -> dataDirectory(location, space)) {
+        return new StoreMetadata(options(locations), dataDirectory) {
             @Override
             protected RocksDBSession getRocksDBSession() {
                 return RocksDBFactory.getInstance().createGraphDB(metadataPath, metadataDb);

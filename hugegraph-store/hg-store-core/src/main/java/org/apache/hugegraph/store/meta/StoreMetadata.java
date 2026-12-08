@@ -20,6 +20,7 @@ package org.apache.hugegraph.store.meta;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -217,20 +218,31 @@ public class StoreMetadata extends GlobalMetaStore {
 
     // Allow each existing partition directory to grow to the largest current partition size.
     private long getLocDbSizeDelta(String path) {
-        File[] databases = new File(path, HgStoreEngineOptions.DB_Path_Prefix)
-                           .listFiles(File::isDirectory);
+        String dbPath = new File(path, HgStoreEngineOptions.DB_Path_Prefix).getPath();
+        File[] databases = this.dataDirectory.apply(dbPath).listFiles(File::isDirectory);
         if (databases == null) {
             return 0;
         }
 
         long max = 0;
         long sum = 0;
+        int count = 0;
         for (File database : databases) {
-            long size = FileUtils.sizeOfDirectory(database);
+            long size;
+            try {
+                size = FileUtils.sizeOfDirectory(database);
+            } catch (IllegalArgumentException e) {
+                // RocksDB can remove an old database after directory enumeration.
+                if (Files.notExists(database.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                    continue;
+                }
+                throw e;
+            }
             max = Math.max(max, size);
             sum += size;
+            count++;
         }
-        return max * databases.length - sum;
+        return max * count - sum;
     }
 
     private String getMinRaftLocation() {
