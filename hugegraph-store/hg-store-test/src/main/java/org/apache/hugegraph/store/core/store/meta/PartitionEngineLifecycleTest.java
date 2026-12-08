@@ -31,8 +31,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+
+import com.alipay.sofa.jraft.Status;
+import com.alipay.sofa.jraft.core.State;
 
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.rocksdb.access.RocksDBFactory;
@@ -65,9 +69,9 @@ public class PartitionEngineLifecycleTest {
     }
 
     @AfterClass
-    public static void stopStore() throws Exception {
+    public static void stopStore() throws IOException {
         if (store != null) {
-            store.shutdown();
+            IsolatedStoreEngine.stop(store);
         }
     }
 
@@ -175,11 +179,26 @@ public class PartitionEngineLifecycleTest {
         var metadata = store.getPartitionManager().getStoreMetadata();
         assertNotNull(metadata.getPartitionStore(group));
 
+        var node = engine.getRaftNode();
+        long before = node.getLastAppliedLogIndex();
+        engine.addBlankRaftTask();
+        await(() -> node.getLastAppliedLogIndex() > before, "Raft snapshot entry was not applied");
+        CompletableFuture<Status> saved = new CompletableFuture<>();
+        node.snapshot(saved::complete);
+        Status status = saved.get(5, TimeUnit.SECONDS);
+        assertTrue(status.toString(), status.isOk());
+        try (var snapshots = Files.list(snapshotPath.resolve("snapshot"))) {
+            assertTrue("Raft did not persist a snapshot",
+                       snapshots.anyMatch(path -> Files.isDirectory(path) &&
+                                                  path.getFileName().toString().startsWith("snapshot_")));
+        }
+
         store.destroyPartitionEngine(group, List.of(graph));
 
         assertNull(store.getPartitionEngine(group));
         assertFalse(engine.hasPartition(graph));
         assertNull(metadata.getPartitionStore(group));
+        assertEquals(State.STATE_SHUTDOWN, node.getNodeState());
         assertFalse(Files.exists(raftPath));
         assertFalse(Files.exists(snapshotPath));
         RocksDBFactory factory = RocksDBFactory.getInstance();

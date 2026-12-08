@@ -77,7 +77,11 @@ final class IsolatedStoreEngine {
             awaitRegistration(store);
             return store;
         } catch (IOException | RuntimeException | Error failure) {
-            shutdownAfterSetupFailure(store, failure);
+            try {
+                stop(store);
+            } catch (IOException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
             throw failure;
         }
     }
@@ -115,19 +119,19 @@ final class IsolatedStoreEngine {
         }
     }
 
-    private static void shutdownAfterSetupFailure(HgStoreEngine store, Throwable failure) {
+    static void stop(HgStoreEngine store) throws IOException {
         FutureTask<Void> shutdown = new FutureTask<>(store::shutdown, null);
-        startDaemon("test-store-startup-cleanup", shutdown);
-        // Shutdown can wait for the same heartbeat callback as registration.
+        startDaemon("test-store-cleanup", shutdown);
+        // Shutdown can wait for the heartbeat and Raft workers.
         try {
             shutdown.get(5, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            failure.addSuppressed(e);
+            throw new IOException("Interrupted while shutting down Store", e);
         } catch (ExecutionException e) {
-            failure.addSuppressed(e.getCause());
+            throw new IOException("Store shutdown failed", e.getCause());
         } catch (TimeoutException e) {
-            failure.addSuppressed(e);
+            throw new IOException("Store shutdown did not finish", e);
         }
     }
 
