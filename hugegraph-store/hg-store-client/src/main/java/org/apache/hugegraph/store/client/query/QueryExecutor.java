@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.apache.hugegraph.HugeGraphSupplier;
@@ -155,7 +156,7 @@ public class QueryExecutor {
                 }
 
                 return o1 != null ? 1 : -1;
-            });
+            }, result::reportMergeFailure);
 
             iterator = new StreamFinalAggregationIterator<>(iterator, query.getFuncList());
             if (query.getSampleFactor() != 1) {
@@ -165,10 +166,15 @@ public class QueryExecutor {
         } else if (!isEmpty(query.getOrderBy())) {
             // If sort
             if (query.getSortOrder() != StoreQueryParam.SORT_ORDER.STRICT_ORDER) {
-                iterator = new StreamSortedIterator<>(iterators,
-                                                      new BaseElementComparator(query.getOrderBy(),
-                                                                                query.getSortOrder() ==
-                                                                                StoreQueryParam.SORT_ORDER.ASC));
+                var comparator = new BaseElementComparator(query.getOrderBy(),
+                                                           query.getSortOrder() == StoreQueryParam.SORT_ORDER.ASC);
+                iterator = new StreamSortedIterator<>(iterators, (left, right) -> {
+                    try {
+                        return comparator.compare(left, right);
+                    } catch (ClassCastException cause) {
+                        throw new HgStoreClientException("Incompatible Store order-by values", cause);
+                    }
+                }, result::reportMergeFailure);
             } else {
                 iterator = new StreamStrictOrderIterator<>(query.getQueryParam(), iterators,
                                                            query.getGraph(), this.nodePartitioner);
@@ -643,6 +649,13 @@ public class QueryExecutor {
             }
         }
 
+        private RuntimeException reportMergeFailure(RuntimeException observed) {
+            if (observed instanceof HgStoreClientException) {
+                fail(observed);
+            }
+            return primaryFailure(observed);
+        }
+
         private RuntimeException primaryFailure(RuntimeException observed) {
             if (this.failure instanceof RuntimeException primary) {
                 this.cleanupComplete.join();
@@ -720,24 +733,37 @@ public class QueryExecutor {
                     iterator.close();
                 }
 
+                private <T> T metadata(Supplier<T> accessor) {
+                    try {
+                        return accessor.get();
+                    } catch (RuntimeException observed) {
+                        // A metadata accessor can initialize a merge that records its own failure.
+                        this.reportFailure();
+                        throw observed;
+                    }
+                }
+
                 @Override
                 public byte[] key() {
-                    return iterator.key();
+                    return this.metadata(iterator::key);
                 }
 
                 @Override
                 public byte[] value() {
-                    return iterator.value();
+                    return this.metadata(iterator::value);
                 }
 
                 @Override
                 public byte[] position() {
-                    return iterator.position();
+                    return this.metadata(iterator::position);
                 }
 
                 @Override
                 public void seek(byte[] position) {
-                    iterator.seek(position);
+                    this.metadata(() -> {
+                        iterator.seek(position);
+                        return null;
+                    });
                 }
             };
         }

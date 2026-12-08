@@ -30,16 +30,19 @@ import static org.mockito.Mockito.when;
 
 import java.util.Collections;
 import java.util.HexFormat;
+import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.hugegraph.HugeGraphSupplier;
+import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.serializer.BytesBuffer;
 import org.apache.hugegraph.store.HgKvIterator;
@@ -53,8 +56,13 @@ import org.apache.hugegraph.store.query.QueryTypeParam;
 import org.apache.hugegraph.store.query.StoreQueryParam;
 import org.apache.hugegraph.store.query.StoreQueryType;
 import org.apache.hugegraph.store.query.func.AggregationFunctionParam;
+import org.apache.hugegraph.struct.schema.PropertyKey;
+import org.apache.hugegraph.struct.schema.SchemaElement;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.BaseElement;
 import org.apache.hugegraph.structure.KvElement;
+import org.apache.hugegraph.type.define.Cardinality;
+import org.apache.hugegraph.type.define.DataType;
 import org.junit.After;
 import org.junit.Test;
 
@@ -72,6 +80,8 @@ public class StoreQueryDecodeTest {
     private static final String GRAPH = "decode-fixture";
     private static final String FIRST_STORE = "store-a";
     private static final String SECOND_STORE = "store-b";
+    private static final String THIRD_STORE = "store-c";
+    private static final Id ORDER_PROPERTY = IdGenerator.of(1);
     private static final HexFormat HEX = HexFormat.of();
     // Legacy COUNT rows use an INT grouping key and an AtomicLong accumulator.
     private static final String NO_GROUP_KEY = "00000000";
@@ -247,10 +257,84 @@ public class StoreQueryDecodeTest {
             }
             assertTrue(failure.toString(), failure.getMessage().contains("grouping keys"));
             assertTrue(cause.toString(), cause instanceof ClassCastException);
-            assertTrue("both Stores must see transport cancellation before iterator close",
+            assertTrue("all Stores must see transport cancellation before iterator close",
                        fixture.cancelled.await(5, TimeUnit.SECONDS));
             assertFalse(rows.hasNext());
         }
+    }
+
+    @Test
+    public void metadataComparisonFailureCancelsAStoreStillWaitingForItsFirstPage() throws Exception {
+        Fixture fixture = new Fixture(List.of(List.of(page(false, orderedVertex(10, DataType.INT, 1))),
+                                              List.of(),
+                                              List.of(page(false, orderedVertex(20, DataType.TEXT, "two")))),
+                                      page(true));
+        var query = orderedScan();
+        query.setQueryType(StoreQueryType.PRIMARY_SCAN);
+        query.setQueryParam(List.of(QueryTypeParam.ofIdScanParam(vertex(10).getKey().toByteArray(), 1),
+                                    QueryTypeParam.ofIdScanParam(vertex(20).getKey().toByteArray(), 2),
+                                    QueryTypeParam.ofIdScanParam(vertex(30).getKey().toByteArray(), 3)));
+        var executor = this.orderedExecutor(fixture, List.of(FIRST_STORE, SECOND_STORE, THIRD_STORE), 30000L);
+        var pool = new ForkJoinPool(3);
+        try (var rows = executor.getIterators(query).get(0)) {
+            assertEquals(3, fixture.opened.get());
+            var read = pool.submit(rows::key);
+            var failure = assertThrows(ExecutionException.class, () -> read.get(5, TimeUnit.SECONDS)).getCause();
+            assertTrue(failure.toString(), failure instanceof HgStoreClientException);
+            assertOrderByFailure((HgStoreClientException) failure, fixture);
+            assertFalse(rows.hasNext());
+            assertThrows(NoSuchElementException.class, rows::next);
+        } finally {
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    public void incompatibleOrderByValuesCancelBothOpenStoresDuringMerge() throws Exception {
+        Fixture fixture = new Fixture(List.of(List.of(page(false, orderedVertex(10, DataType.INT, 1),
+                                                                 orderedVertex(12, DataType.TEXT, "three"))),
+                                              List.of(page(false, orderedVertex(20, DataType.INT, 2)))),
+                                      page(true));
+        QueryExecutor executor = this.orderedExecutor(fixture, List.of(FIRST_STORE, SECOND_STORE), 3000L);
+        try (var rows = executor.getIterators(orderedScan()).get(0)) {
+            assertEquals(2, fixture.opened.get());
+            assertTrue(rows.hasNext());
+            assertOrderByFailure(assertThrows(HgStoreClientException.class, rows::next), fixture);
+            assertFalse(rows.hasNext());
+        }
+    }
+
+    @Test
+    public void compatibleOrderByValuesStillMergeAcrossStores() throws Exception {
+        Fixture fixture = new Fixture(List.of(List.of(page(true, orderedVertex(10, DataType.INT, 1),
+                                                                orderedVertex(12, DataType.INT, 3))),
+                                              List.of(page(true, orderedVertex(20, DataType.INT, 2)))),
+                                      page(true));
+        QueryExecutor executor = this.orderedExecutor(fixture, List.of(FIRST_STORE, SECOND_STORE), 3000L);
+        try (var rows = executor.getIterators(orderedScan()).get(0)) {
+            assertEquals(2, fixture.opened.get());
+            var failure = assertThrows(HgStoreClientException.class, rows::key);
+            assertTrue(failure.getMessage().contains("not supported"));
+            for (long id : new long[]{10L, 20L, 12L}) {
+                assertTrue(rows.hasNext());
+                assertEquals(id, rows.next().id().asLong());
+            }
+            assertFalse(rows.hasNext());
+        }
+        assertEquals(2L, fixture.cancelled.getCount());
+    }
+
+    private static void assertOrderByFailure(HgStoreClientException failure, Fixture fixture)
+            throws InterruptedException {
+        Throwable cause = failure;
+        while (cause instanceof HgStoreClientException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        assertTrue(failure.toString(), failure.getMessage().contains("order-by values"));
+        assertTrue(cause.toString(), cause instanceof ClassCastException);
+        assertTrue("all Stores must see transport cancellation before iterator close",
+                   fixture.cancelled.await(5, TimeUnit.SECONDS));
     }
 
     @Test
@@ -369,16 +453,30 @@ public class StoreQueryDecodeTest {
         assertNotNull(failure.getCause());
     }
 
+    private QueryExecutor orderedExecutor(Fixture fixture, List<String> stores, long timeout) throws Exception {
+        HugeGraphSupplier supplier = mock(HugeGraphSupplier.class);
+        when(supplier.vertexLabelOrNone(IdGenerator.of(1))).thenReturn(VertexLabel.NONE);
+        when(supplier.propertyKey(ORDER_PROPERTY)).thenAnswer(
+                ignored -> new PropertyKey(null, ORDER_PROPERTY, "order"));
+        return this.executor(fixture, stores, supplier, timeout);
+    }
+
     private QueryExecutor executor(Fixture fixture, List<String> stores) throws Exception {
+        return this.executor(fixture, stores, mock(HugeGraphSupplier.class), 3000L);
+    }
+
+    private QueryExecutor executor(Fixture fixture, List<String> stores, HugeGraphSupplier supplier, long timeout)
+            throws Exception {
         String address = InProcessServerBuilder.generateName();
         this.server = InProcessServerBuilder.forName(address).directExecutor().addService(fixture).build().start();
         this.channel = InProcessChannelBuilder.forName(address).directExecutor().build();
         QueryV2Client.setTestChannel(this.channel);
         HgStoreNodePartitioner partitioner = mock(HgStoreNodePartitioner.class);
         when(partitioner.getStores(GRAPH)).thenReturn(stores);
-        when(partitioner.partition(GRAPH, 1)).thenReturn(FIRST_STORE);
-        when(partitioner.partition(GRAPH, 2)).thenReturn(SECOND_STORE);
-        return new QueryExecutor(partitioner, mock(HugeGraphSupplier.class), 3000L);
+        for (int i = 0; i < stores.size(); i++) {
+            when(partitioner.partition(GRAPH, i + 1)).thenReturn(stores.get(i));
+        }
+        return new QueryExecutor(partitioner, supplier, timeout);
     }
 
     private static StoreQueryParam tableScan() {
@@ -387,6 +485,12 @@ public class StoreQueryDecodeTest {
         query.setGraph(GRAPH);
         query.setTable(VERTEX_TABLE);
         query.setQueryType(StoreQueryType.TABLE_SCAN);
+        return query;
+    }
+
+    private static StoreQueryParam orderedScan() {
+        StoreQueryParam query = tableScan();
+        query.setOrderBy(List.of(ORDER_PROPERTY));
         return query;
     }
 
@@ -405,6 +509,13 @@ public class StoreQueryDecodeTest {
     private static Kv vertex(long id) {
         byte[] key = BytesBuffer.allocate(8).writeId(IdGenerator.of(id)).bytes();
         return Kv.newBuilder().setKey(ByteString.copyFrom(key)).build();
+    }
+
+    private static Kv orderedVertex(long id, DataType type, Object value) {
+        byte[] taggedValue = BytesBuffer.allocate(32).writeId(IdGenerator.of(1))
+                                        .writeVInt(1).writeVInt(SchemaElement.schemaId(ORDER_PROPERTY))
+                                        .writeProperty(Cardinality.SINGLE, type, value).bytes();
+        return vertex(id).toBuilder().setValue(ByteString.copyFrom(taggedValue)).build();
     }
 
     private static Kv aggregate(String key) {
@@ -437,13 +548,21 @@ public class StoreQueryDecodeTest {
 
         @Override
         public StreamObserver<QueryRequest> query(StreamObserver<QueryResponse> sender) {
-            var responses = this.pages.get(this.opened.getAndIncrement()).iterator();
+            int openIndex = this.opened.getAndIncrement();
             ((ServerCallStreamObserver<QueryResponse>) sender).setOnCancelHandler(this.cancelled::countDown);
             return new StreamObserver<>() {
+                private Iterator<QueryResponse> responses;
+
                 @Override
                 public void onNext(QueryRequest request) {
-                    if (responses.hasNext()) {
-                        sender.onNext(responses.next());
+                    if (this.responses == null) {
+                        // Routed scans use the partition code independently of parallel stream-open order.
+                        int index = request.getScanTypeParamCount() == 0 ? openIndex :
+                                    request.getScanTypeParam(0).getCode() - 1;
+                        this.responses = Fixture.this.pages.get(index).iterator();
+                    }
+                    if (this.responses.hasNext()) {
+                        sender.onNext(this.responses.next());
                     }
                 }
 
