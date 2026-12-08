@@ -45,8 +45,8 @@ public class RestClientConfig {
     private Integer maxConns;
     private Integer maxConnsPerRoute;
     // unit in seconds
-    private Integer idleTime = 30;
-    private Integer maxIdleConns = 5;
+    private Integer idleTime;
+    private Integer maxIdleConns;
     private String trustStoreFile;
     private String trustStorePassword;
     private Consumer<OkHttpClient.Builder> builderCallback;
