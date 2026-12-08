@@ -22,6 +22,8 @@ import org.apache.hugegraph.pd.grpc.Metapb;
 
 public class Config extends Command {
 
+    private static final String SHARD_COUNT = "shardCount";
+
     public Config(String pd) {
         super(pd);
     }
@@ -30,55 +32,31 @@ public class Config extends Command {
     public void action(String[] params) throws PDException {
         if (params == null || params.length < 1 || params[0] == null ||
             params[0].trim().isEmpty()) {
-            System.err.println("Usage: config <key>[=<value>] (keys: shardCount, enableBatchLoad)");
+            System.err.println("Usage: config <key>[=<value>] (keys: " + SHARD_COUNT + ")");
             return;
         }
-        String param = params[0].trim();
-        String[] pair = param.split("=");
-        String key = pair[0].trim();
-        Object value = null;
-        if (pair.length > 1) {
-            value = pair[1].trim();
-        }
-        if (value == null) {
-            Metapb.PDConfig pdConfig = pdClient.getPDConfig();
-            switch (key) {
-                case "enableBatchLoad":
-                    //    value = pdConfig.getEnableBatchLoad();
-                    break;
-                case "shardCount":
-                    value = pdConfig.getShardCount();
-                    break;
-            }
 
-            System.out.println("Get config " + key + "=" + value);
-        } else {
-            Metapb.PDConfig.Builder builder = Metapb.PDConfig.newBuilder();
-            boolean changed = false;
-            switch (key) {
-                case "enableBatchLoad":
-                    //   builder.setEnableBatchLoad(Boolean.valueOf((String)value));
-                    break;
-                case "shardCount":
-                    try {
-                        builder.setShardCount(Integer.valueOf((String) value));
-                        changed = true;
-                    } catch (NumberFormatException nfe) {
-                        System.err.println("Invalid integer for shardCount: " + value);
-                        return;
-                    }
-                    break;
-                default:
-                    System.err.println(
-                            "Unknown key: " + key + " (supported: shardCount, enableBatchLoad)");
-                    return;
-            }
-            if (changed) {
-                pdClient.setPDConfig(builder.build());
-                System.out.println("Set config " + key + "=" + value);
-            } else {
-                System.err.println("No change applied");
-            }
+        String[] pair = params[0].split("=", 2);
+        String key = pair[0].trim();
+        if (!SHARD_COUNT.equals(key)) {
+            throw new IllegalArgumentException("Unknown key: " + key + " (supported: " +
+                                               SHARD_COUNT + ")");
         }
+        if (pair.length == 1) {
+            int shardCount = this.pdClient.getPDConfig().getShardCount();
+            System.out.println("Get config " + key + "=" + shardCount);
+            return;
+        }
+
+        String value = pair[1].trim();
+        int shardCount;
+        try {
+            shardCount = Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid integer for " + key + ": " + value, e);
+        }
+        Metapb.PDConfig config = Metapb.PDConfig.newBuilder().setShardCount(shardCount).build();
+        this.pdClient.setPDConfig(config);
+        System.out.println("Set config " + key + "=" + value);
     }
 }

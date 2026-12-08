@@ -329,6 +329,19 @@ initial_partitions = (store_count * store_max_shard_count) / default_shard_count
   - Large deployment: `200-500`
   - Limit based on Store disk capacity and expected data volume
 
+#### Read or update the runtime replica count with the PD CLI
+
+The `config` command in the `hg-pd-cli` assembly JAR supports `shardCount`. Use the PD gRPC
+address as the first argument. To read the current value:
+
+```bash
+java -jar "hg-pd-cli-<version>-jar-with-dependencies.jar" 127.0.0.1:8686 config shardCount
+```
+
+To request an update, append an integer with `=`, for example `shardCount=3`. The CLI rejects
+unknown keys and invalid integer values before contacting PD. PD requires an odd replica count
+that fits the available stores and resources.
+
 ### Management and Metrics
 
 Controls Spring Boot Actuator endpoints for monitoring.
