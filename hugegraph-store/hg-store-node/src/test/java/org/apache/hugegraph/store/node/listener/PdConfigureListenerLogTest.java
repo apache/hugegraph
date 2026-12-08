@@ -159,7 +159,8 @@ public class PdConfigureListenerLogTest {
         Assertions.assertEquals(1, errors.size());
         LogEvent failure = errors.get(0);
         Assertions.assertTrue(failure.getMessage().getFormattedMessage().matches(
-                "Failed to write PD configuration locally for Store, errorType=\\w+, causeType=[\\w.$]+, grpcStatus=none"));
+                "Failed to write PD configuration locally for Store, " +
+                "errorType=\\w+, causeType=[\\w.$]+, grpcStatus=none"));
         Assertions.assertNull(failure.getThrown());
         Assertions.assertNull(sources.get("pd-config"));
     }
