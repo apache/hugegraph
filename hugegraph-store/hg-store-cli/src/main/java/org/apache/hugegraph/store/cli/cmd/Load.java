@@ -37,6 +37,7 @@ import org.apache.hugegraph.store.HgOwnerKey;
 import org.apache.hugegraph.store.HgStoreClient;
 import org.apache.hugegraph.store.HgStoreSession;
 import org.apache.hugegraph.store.cli.util.HgCliUtil;
+import org.apache.hugegraph.store.constant.HugeServerTables;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -58,6 +59,10 @@ public class Load extends Command {
             params[0].isBlank() || params[1].isBlank() || params[2].isBlank()) {
             throw new IllegalArgumentException("Usage: load <graph> <file1[,file2...]> <table>");
         }
+        String table = params[2];
+        if (!HugeServerTables.TABLES_MAP.containsKey(table)) {
+            throw new IllegalArgumentException("Unknown Store table: " + table);
+        }
         String[] filenames = params[1].split(",", -1);
         List<Path> files = new ArrayList<>(filenames.length);
         for (String filename : filenames) {
@@ -66,7 +71,7 @@ public class Load extends Command {
             }
             files.add(Path.of(filename));
         }
-        new ImportRun(params[0], params[2]).run(files);
+        new ImportRun(params[0], table).run(files);
     }
 
     private final class ImportRun {
@@ -176,6 +181,7 @@ public class Load extends Command {
             try {
                 this.writers.execute(() -> {
                     try {
+                        // A queued batch can still be skipped after another task fails.
                         if (this.failure.get() == null) {
                             this.write(batch);
                         }

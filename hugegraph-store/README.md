@@ -148,13 +148,18 @@ java -jar hugegraph-store/hg-store-cli/target/hg-store-cli-1.8.0.jar \
   localhost:8686 load 'sandbox_graph|first.tsv,second.tsv|g+v' '|'
 ```
 
-Use keys and values prepared for the target Store table. Each record is split
-at the first tab. The CLI skips lines without a key or value and reports the
-number skipped. After reading all input and waiting for submitted writes, the
-CLI counts each input record in a batch for which the connected Store returned
-success. Repeated keys count separately. An empty input finishes with zero
-entries. A read or write failure exits with a nonzero code. Earlier writes may
-already be visible, including writes from a batch reported as failed.
+Use keys and values prepared for the target Store table. The CLI recognizes
+`g+v`, `g+oe`, `g+ie`, `g+index`, `g+task`, `g+olap`, `g+server`, and
+`unknown`, as defined in the [Store table mapping](hg-store-common/src/main/java/org/apache/hugegraph/store/constant/HugeServerTables.java).
+An unrecognized name fails before any input is read.
+
+Each record is split at the first tab. The CLI skips lines without a key or
+value and reports the number skipped. The count includes each input record in
+a batch for which the connected Store returned success. Repeated keys count
+separately. An empty input finishes with zero entries. On a read or write
+failure, the CLI skips batches that have not started, waits for active writes,
+and exits with a nonzero code. Earlier writes may already be visible, including
+writes from a batch reported as failed.
 
 To check the packaged entry point, help commands, and completion on local inputs
 without a cluster, run the smoke test with Python 3.

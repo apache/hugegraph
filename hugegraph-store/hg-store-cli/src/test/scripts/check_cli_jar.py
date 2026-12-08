@@ -83,14 +83,16 @@ def check_load(java, jar):
         (work_dir / 'empty.tsv').touch()
         (work_dir / 'invalid.tsv').write_text('missing separator\nkey\t\n', encoding='utf-8')
         cases = [
-            ('empty file', 'g|empty.tsv|t', 0, '0 acknowledged entries, 0 skipped lines'),
-            ('malformed rows', 'g|invalid.tsv|t', 0, '0 acknowledged entries, 2 skipped lines'),
-            ('missing file', 'g|missing.tsv|t', 1, 'Failed to read missing.tsv'),
+            ('empty file', 'g|empty.tsv|g+v', 0, '0 acknowledged entries, 0 skipped lines'),
+            ('malformed rows', 'g|invalid.tsv|g+v', 0, '0 acknowledged entries, 2 skipped lines'),
+            ('missing file', 'g|missing.tsv|g+v', 1, 'Failed to read missing.tsv'),
             ('invalid arguments', 'g', 1, 'Usage: load'),
+            ('invalid table', 'g|empty.tsv|not-a-table', 1,
+             'Unknown Store table: not-a-table'),
         ]
         if hasattr(os, 'mkfifo'):
             os.mkfifo(work_dir / 'without-writer.tsv')
-            cases.append(('missing input with a waiting peer', 'g|missing.tsv,without-writer.tsv|t',
+            cases.append(('missing input with a waiting peer', 'g|missing.tsv,without-writer.tsv|g+v',
                           1, 'Failed to read missing.tsv'))
         for label, params, code, expected in cases:
             command = load_command(java, jar, work_dir, params)
@@ -127,7 +129,7 @@ def check_slow_load(java, jar, work_dir, fail_other_input):
         held_input = work_dir / 'slow.tsv'
         os.mkfifo(held_input)
         files = 'slow.tsv,empty.tsv'
-    command = load_command(java, jar, work_dir, f'g|{files}|t')
+    command = load_command(java, jar, work_dir, f'g|{files}|g+v')
     child = subprocess.Popen(command, cwd=work_dir, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True)
     try:
