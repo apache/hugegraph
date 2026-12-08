@@ -29,6 +29,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.List;
@@ -404,6 +405,29 @@ public class StoreQueryDecodeTest {
             assertFalse(rows.hasNext());
         }
         assertEquals(2L, fixture.cancelled.getCount());
+    }
+
+    @Test
+    public void nullableGroupingKeyStillWorksWithOneStoreResultStream() throws Exception {
+        Kv known = aggregate(GROUP_KEY);
+        Kv missing = aggregate("000000017f");
+        Fixture fixture = new Fixture(List.of(List.of(page(true, known, missing))), page(true));
+        QueryExecutor executor = this.executor(fixture, List.of(FIRST_STORE, SECOND_STORE));
+        var query = groupedCount();
+        query.setQueryType(StoreQueryType.PRIMARY_SCAN);
+        query.setQueryParam(List.of(QueryTypeParam.ofIdScanParam(vertex(10).getKey().toByteArray(), 1)));
+        try (var rows = executor.getIterators(query).get(0)) {
+            assertEquals(1, fixture.opened.get());
+            assertTrue(rows.hasNext());
+            KvElement knownGroup = (KvElement) rows.next();
+            assertEquals(List.of(1), knownGroup.getKeys());
+            assertEquals(List.of(2L), knownGroup.getValues());
+            assertTrue(rows.hasNext());
+            KvElement missingGroup = (KvElement) rows.next();
+            assertEquals(Collections.singletonList(null), missingGroup.getKeys());
+            assertEquals(List.of(2L), missingGroup.getValues());
+            assertFalse(rows.hasNext());
+        }
     }
 
     @Test
