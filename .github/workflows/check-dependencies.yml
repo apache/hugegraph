@@ -62,6 +62,10 @@ jobs:
       - name: Test dependency inventory producer and checker
         run: python3 -m unittest discover -s install-dist/scripts/dependency -p 'test_*.py'
 
+      - name: Test release archive staging
+        if: inputs.check-inventory
+        run: bash install-dist/scripts/test-package-dist.sh
+
       - name: Verify baseline checkout and current master
         if: inputs.submit-baseline
         env:
