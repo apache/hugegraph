@@ -2,13 +2,18 @@
 
 This guide covers monitoring, troubleshooting, backup & recovery, and operational procedures for HugeGraph Store in production.
 
-> **PD REST credential.** Calls to a PD REST endpoint on port 8620, other than `/v1/health`, `/v1/ready`, `/actuator/**` and `/v1/prom/targets/*`, need HTTP Basic auth: one of the internal service names (`hg`, `store`, `hubble`, `vermeer`) and PD's `auth.secret-key` value as the password. A call without it gets HTTP 401, which for a mutating step such as `balanceLeaders` means the step did nothing. Export the secret before following a procedure that uses `${PD_SECRET}`:
+> **PD REST credentials.** Protected PD endpoints on port 8620 require HTTP Basic authentication.
+> Use an internal service name (`hg`, `store`, `hubble` or `vermeer`) and the configured PD
+> `auth.secret-key`. Set `PD_REST` to the leader's REST address and enter the secret before
+> running the PD examples:
 >
 > ```bash
-> read -rs PD_SECRET && export PD_SECRET
+> PD_REST=http://192.168.1.10:8620
+> read -rs PD_SECRET
 > ```
 >
-> Store endpoints on port 8520 are unaffected. Some PD examples in this guide still omit the credential; add `-u hg:"${PD_SECRET}"` when a call returns 401.
+> PD health, readiness, Actuator and Prometheus target endpoints are exempt from this check.
+> If a protected request returns HTTP 401, verify the credential before continuing.
 
 ## Table of Contents
 
@@ -96,16 +101,8 @@ curl http://<pd-host>:8620/actuator/metrics
 
 **Queries**:
 ```bash
-# Check partition distribution
-curl  http://localhost:8620/v1/partitionsAndStats 
-
-# Example output (imbalanced):
-# {
-#   {
-#   "partitions": {}, 
-#   "partitionStats: {}"
-#   }
-# }
+# Check partitions and partitionStats by graph
+curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitionsAndStats"
 ```
 
 #### 4. gRPC Metrics
@@ -235,8 +232,8 @@ tail -f logs/hugegraph-store.log | grep "Raft election"
 ping 192.168.1.21
 ping 192.168.1.22
 
-# Check Raft status (via PD)
-curl http://192.168.1.10:8620/pd/v1/partitions | jq '.[] | select(.leader == null)'
+# Inspect the shard roles in each entry under data.partitions
+curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitions"
 ```
 
 **Root Causes**:
@@ -263,43 +260,43 @@ curl http://192.168.1.10:8620/pd/v1/partitions | jq '.[] | select(.leader == nul
 - Uneven disk usage across Store nodes
 - Some nodes overloaded, others idle
 
-**Diagnosis**:
-```bash
-# Check partition distribution
-curl  http://localhost:8620/v1/partitionsAndStats 
+**Diagnosis**
 
-# Example output (imbalanced):
-# {
-#   {
-#   "partitions": {}, 
-#   "partitionStats: {}"
-#   }
-# }
+Use the PD leader's REST address for `PD_REST`. Check that `/v1/ready` reports `isLeader: true`,
+then compare partition replicas and leaders across Stores.
+
+```bash
+PD_REST=http://192.168.1.10:8620
+curl --fail-with-body "${PD_REST}/v1/ready"
+curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitionsAndStats"
 ```
 
-**Root Causes**:
-1. **New Store Added**: Partitions not yet rebalanced
-2. **PD Patrol Disabled**: Auto-rebalancing not running
-3. **Rebalancing Too Slow**: `patrol-interval` too high
+Adding a Store can leave replicas or leaders unevenly distributed. PD polls Store health
+every 60 seconds. Shard and leader balancing are requested operations, and
+`pd.patrol-interval` is unused by the scheduler.
 
-**Solutions**:
-1. **Trigger Manual Rebalance** (via PD API):
-   ```bash
-   curl http://192.168.1.10:8620/v1/balanceLeaders
-   ```
+**Request a rebalance**
 
-2. **Reduce Patrol Interval** (in PD `application.yml`):
-   ```yaml
-   pd:
-     patrol-interval: 600  # Rebalance every 10 minutes (instead of 30)
-   ```
+Wait for current maintenance and replica moves to finish. Choose the request that matches the
+imbalance. Both routes use HTTP GET and can change cluster state.
 
-3. **Check PD Logs**:
-   ```bash
-   tail -f logs/hugegraph-pd.log | grep "balance"
-   ```
+- To redistribute partition replicas, request a shard balance.
 
-4. **Wait**: Rebalancing is gradual (may take hours for large datasets)
+  ```bash
+  curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/task/balancePartitions"
+  ```
+
+- To redistribute leadership across existing replicas, request a leader balance.
+
+  ```bash
+  curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/task/balanceLeaders"
+  ```
+
+An empty response can mean PD skipped the task. For leader balance, an empty map can also come
+from a follower or a cluster that needs no transfers. A leader-balance response with
+`status: 1001` means another maintenance task is active. Check the PD leader and current tasks
+before retrying. A returned move or transfer plan describes work PD requested. Poll
+`/v1/partitions` and `/v1/stores` to verify the resulting placement, leadership and Store health.
 
 ---
 
@@ -341,8 +338,8 @@ iostat -x 1
 
 4. **Monitor Progress**:
    ```bash
-   # Check partition state transitions
-   curl http://192.168.1.10:8620/v1/partitions | grep -i migrating
+   # Inspect partition states and shard progress under data.partitions
+   curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitions"
    ```
 
 ---
@@ -500,7 +497,7 @@ scp backup-store1-*.tar.gz backup-server:/backups/
 1. **No immediate action needed**: Remaining replicas continue serving
 2. **Monitor**: Check if Raft leaders re-elected
    ```bash
-   curl http://192.168.1.10:8620/v1/partitions | grep leader
+   curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitions"
    ```
 
 3. **Replace Failed Node**:
@@ -513,20 +510,35 @@ scp backup-store1-*.tar.gz backup-server:/backups/
      leader so the replicas move to the new node:
      ```bash
      # Two entries share the address: the new ID and the old one
-     curl http://192.168.1.10:8620/v1/stores
-     curl -X POST -H 'Content-Type: application/json' -d '{"storeState":"Tombstone"}' \
-          http://192.168.1.10:8620/v1/store/<oldStoreId>
-     curl http://192.168.1.10:8620/v1/task/patrolPartitions
+     curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/stores"
+     ```
+     Set `OLD_STORE_ID` to the old numeric store ID from that response, then run:
+     ```bash
+     curl --fail-with-body --user "hg:${PD_SECRET}" \
+          -H 'Content-Type: application/json' -d '{"storeState":"Tombstone"}' \
+          "${PD_REST}/v1/store/${OLD_STORE_ID}"
+     ```
+     Verify that the response reports the store as `Tombstone` before requesting a patrol:
+     ```bash
+     curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/task/patrolPartitions"
      ```
      Every shard group in `/v1/shardGroups` should then list the new ID, and the new node's
-     `http://<store>:8520/v1/partition/<partitionId>` should answer for each group. Then remove
-     the old record with `curl -X DELETE http://192.168.1.10:8620/v1/store/<oldStoreId>`. Store
-     versions without the fix for apache/hugegraph#3227 never finish this: the groups keep the
-     old ID and the new node stays empty.
+     `http://<store>:8520/v1/partition/<partitionId>` should answer for each group. After
+     confirming those conditions, delete the old record:
+     ```bash
+     curl --fail-with-body --user "hg:${PD_SECRET}" -X DELETE "${PD_REST}/v1/store/${OLD_STORE_ID}"
+     ```
+     A successful removal returns the body `OK`. A failure can still return HTTP 200
+     with a body other than `OK`. After confirming `OK`, query `/v1/stores`, check that the response
+     has `status: 0` and that `data.stores` is an array, then confirm that no entry has
+     the old `storeId`.
+
+     Store versions that lack the fix for apache/hugegraph#3227 retain the old ID in the shard
+     groups and leave the new node empty.
 
 4. **Verify**: Check partition distribution
    ```bash
-    curl  http://localhost:8620/v1/partitionsAndStats
+   curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitionsAndStats"
    ```
 
 #### Scenario 2: Complete Store Cluster Failure
@@ -608,8 +620,10 @@ du -sh storage/
 
 **Partition Count**:
 ```bash
+# Point PD_REST at the PD leader.
+PD_REST=http://192.168.1.10:8620
 # Current partition count
-curl http://192.168.1.10:8620/v1/partitionsAndStatus
+curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitionsAndStats"
 
 # Recommendation: 3-5x Store node count
 # Example: 6 Store nodes → 18-30 partitions
@@ -637,22 +651,17 @@ curl http://192.168.1.10:8620/v1/partitionsAndStatus
 
 2. **Verify Registration**:
    ```bash
-   curl -u hg:"${PD_SECRET}" http://192.168.1.10:8620/v1/stores
+   curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/stores"
    # New Store should appear
    ```
 
-3. **Trigger Rebalancing** (optional):
-   ```bash
-   curl -u hg:"${PD_SECRET}" -X POST http://192.168.1.10:8620/v1/balanceLeaders
-   ```
+3. **Rebalance if needed.** On the PD leader, use the
+   [partition imbalance procedure](#issue-2-partition-imbalance) to request replica moves.
+   If only leadership is uneven, request a leader balance after any replica moves finish.
 
-4. **Monitor Rebalancing**:
-   ```bash
-   # Watch partition distribution
-   watch -n 10 'curl -u hg:"${PD_SECRET}" http://192.168.1.10:8620/v1/partitionsAndStatus'
-   ```
-
-5. **Verify**: Wait for even distribution (may take hours)
+4. **Verify placement.** Query `/v1/partitions` and `/v1/stores` on the PD leader. Check that
+   every shard group has the expected voting members and a leader, and that Store heartbeats
+   are fresh.
 
 Replica migration can leave learners in a Raft group while they receive a snapshot or catch up.
 If the same membership change is retried after a catch-up timeout, Store resumes those learners
@@ -693,25 +702,30 @@ desired/observed membership protocol or protection against partial PD partition 
 - Downsizing cluster (off-peak hours)
 
 **Process**:
-1. **Mark Store for Removal** (via PD API):
-    ```bash
-    curl --location --request POST 'http://localhost:8080/store/123' \
-    --header 'Content-Type: application/json' \
-    --data-raw '{
-    "storeState": "Off"
-    }'
-    ```
-   Refer to API definition in `StoreAPI::setStore`
+1. **Start draining the Store**. Set `PD_REST` to the PD leader's REST URL, `PD_SECRET`
+   to its REST password, and `STORE_ID` to the numeric ID of the Store to retire.
 
-2. **Wait for Migration**:
-   - PD migrates all partitions off this Store
+    ```bash
+    curl --fail-with-body --user "hg:${PD_SECRET}" \
+         -H 'Content-Type: application/json' -d '{"storeState":"Exiting"}' \
+         "${PD_REST}/v1/store/${STORE_ID}"
+    ```
+
+   Check that the JSON response has `status: 0` and that `store.state` is `Exiting`.
+   PD can return an error in the JSON body with HTTP 200. If a retry reports that
+   the Store was already removed, query `/v1/stores` and confirm that this ID is
+   `Tombstone` before proceeding to retirement verification. Resolve other errors
+   before continuing.
+
+2. **Verify retirement**. Keep the Store running while it drains. Wait for PD to report
+   `Tombstone` for this Store and verify that no shard group references its ID. Check that
+   the remaining replicas are healthy before stopping the Store. See the
+   [PD Store lifecycle](../../hugegraph-pd/docs/api-reference.md#store).
 
 3. **Stop Store Node**:
    ```bash
    bin/stop-hugegraph-store.sh
    ```
-
-4. **Remove from PD** (optional):
 
 ---
 

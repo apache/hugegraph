@@ -528,7 +528,7 @@ grpc:
 - Automate alerting (PagerDuty, Slack)
 
 **Reduce Manual Intervention**:
-- Enable auto-rebalancing (PD patrol)
+- Monitor replica and leader placement and [request a rebalance](operations-guide.md#issue-2-partition-imbalance) if needed
 - Enable auto-scaling (if using Kubernetes)
 
 ---
