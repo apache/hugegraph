@@ -702,25 +702,28 @@ desired/observed membership protocol or protection against partial PD partition 
 - Downsizing cluster (off-peak hours)
 
 **Process**:
-1. **Mark Store for Removal** (via PD API):
-    ```bash
-    curl --location --request POST 'http://localhost:8080/store/123' \
-    --header 'Content-Type: application/json' \
-    --data-raw '{
-    "storeState": "Off"
-    }'
-    ```
-   Refer to API definition in `StoreAPI::setStore`
+1. **Start draining the Store**. Set `PD_REST` to the PD leader's REST URL, `PD_SECRET`
+   to its REST password, and `STORE_ID` to the numeric ID of the Store to retire.
 
-2. **Wait for Migration**:
-   - PD migrates all partitions off this Store
+    ```bash
+    curl --fail-with-body --user "hg:${PD_SECRET}" \
+         -H 'Content-Type: application/json' -d '{"storeState":"Exiting"}' \
+         "${PD_REST}/v1/store/${STORE_ID}"
+    ```
+
+   Check that the JSON response has `status: 0` and that `store.state` is `Exiting`
+   or already `Tombstone`. PD can return an error in the JSON body with HTTP 200.
+   If the request is rejected, resolve the reported error before continuing.
+
+2. **Verify retirement**. Keep the Store running while it drains. Wait for PD to report
+   `Tombstone` for this Store and verify that no shard group references its ID. Check that
+   the remaining replicas are healthy before stopping the Store. See the
+   [PD Store lifecycle](../../hugegraph-pd/docs/api-reference.md#store).
 
 3. **Stop Store Node**:
    ```bash
    bin/stop-hugegraph-store.sh
    ```
-
-4. **Remove from PD** (optional):
 
 ---
 

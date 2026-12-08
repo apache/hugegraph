@@ -386,7 +386,6 @@ partition:
 **Characteristics**:
 - Single PD node (no HA)
 - No replication (`default-shard-count=1`)
-- Fast rebalancing for quick testing
 - Suitable for development, not for production
 
 ### 3-Node Cluster Deployment (Production Standard)
