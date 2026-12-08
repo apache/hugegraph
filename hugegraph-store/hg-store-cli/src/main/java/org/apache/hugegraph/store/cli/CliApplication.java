@@ -37,6 +37,10 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 public class CliApplication {
 
     public static void main(String[] args) {
+        System.exit(run(args));
+    }
+
+    static int run(String[] args) {
         if (args.length == 0 ||
             (args.length == 1 && ("-h".equals(args[0]) || "--help".equals(args[0])))) {
             System.out.println("Usage: java -jar <jar-file> <pd-address> <command> " +
@@ -45,7 +49,7 @@ public class CliApplication {
                                "the separator, as in '<graph>|<table>' '|'.");
             System.out.println("Commands: load, change_raft, check_peers, query, scan, shard, " +
                                "shard-single");
-            return;
+            return 0;
         }
 
         Logger log = LoggerFactory.getLogger(CliApplication.class);
@@ -77,13 +81,18 @@ public class CliApplication {
                     break;
                 default:
                     log.error("Parameter err, no program executed");
-                    return;
+                    return 1;
             }
             command.action(parameter.getParams());
+            return 0;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.error("CLI command interrupted", e);
+            return 1;
         } catch (Exception e) {
             log.error("run cli command with error:", e);
+            return 1;
         }
-        System.exit(0);
 
     }
 }

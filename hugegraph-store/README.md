@@ -141,8 +141,23 @@ the PD address first, then the command and its parameters. Quote multiple
 parameters as a single shell argument and pass the separator separately, as in
 `scan '<graph>|<table>' '|'`.
 
-To check the packaged entry point and verify that the help commands exit without
-errors or creating files, run the smoke test with Python 3.
+For example, import one or more comma-separated UTF-8 files into a raw Store table:
+
+```bash
+java -jar hugegraph-store/hg-store-cli/target/hg-store-cli-1.8.0.jar \
+  localhost:8686 load 'sandbox_graph|first.tsv,second.tsv|g+v' '|'
+```
+
+Use keys and values prepared for the target Store table. Each record is split
+at the first tab. The CLI skips lines without a key or value and reports the
+number skipped. After reading all input and waiting for submitted writes, the
+CLI counts each input record in a batch for which the connected Store returned
+success. Repeated keys count separately. An empty input finishes with zero
+entries. A read or write failure exits with a nonzero code. Earlier writes may
+already be visible, including writes from a batch reported as failed.
+
+To check the packaged entry point, help commands, and completion on local inputs
+without a cluster, run the smoke test with Python 3.
 
 ```bash
 python3 hugegraph-store/hg-store-cli/src/test/scripts/check_cli_jar.py \

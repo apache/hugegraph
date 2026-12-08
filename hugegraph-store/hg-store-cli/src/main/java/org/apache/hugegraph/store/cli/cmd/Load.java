@@ -18,18 +18,19 @@
 package org.apache.hugegraph.store.cli.cmd;
 
 import java.io.BufferedReader;
-import java.io.FileInputStream;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.hugegraph.pd.cli.cmd.Command;
 import org.apache.hugegraph.store.HgOwnerKey;
@@ -39,160 +40,203 @@ import org.apache.hugegraph.store.cli.util.HgCliUtil;
 
 import lombok.extern.slf4j.Slf4j;
 
-/**
- * @date 2023/10/18
- **/
 @Slf4j
 public class Load extends Command {
 
-    private static final int batchSize = 100000;
-    private static int readerSize = 5;
-    private static final long printSize = 10000000;
-    private static final long printCount = printSize * 1000;
-    private final int pc = Runtime.getRuntime().availableProcessors();
-    private final int size = pc * 2;
-    private final Semaphore semaphore = new Semaphore(size);
-    private final ThreadPoolExecutor executor =
-            new ThreadPoolExecutor(size, size, 0L, TimeUnit.MILLISECONDS,
-                                   new LinkedBlockingQueue<Runnable>());
-    private final LinkedBlockingQueue<List<String>> queue = new LinkedBlockingQueue<>(size * 2);
+    private static final int BATCH_SIZE = 100_000;
+    private static final long PROGRESS_INTERVAL = 10_000_000;
     private final HgStoreClient storeClient;
-    private final AtomicLong insertCount = new AtomicLong();
-    private final AtomicLong startTime = new AtomicLong();
-    private String table;
-    private final AtomicBoolean completed = new AtomicBoolean(false);
-    private String graph;
-    protected Runnable r = () -> {
-        long start = System.currentTimeMillis();
-        try {
-            while (!completed.get() || queue.peek() != null) {
-                semaphore.acquire();
-                List<String> data = queue.take();
-                Runnable task = () -> {
-                    try {
-                        put(table, data);
-                    } catch (Exception e) {
-                        log.error("put data with error:", e);
-                    } finally {
-                        semaphore.release();
-                    }
-                };
-                executor.submit(task);
-            }
-            semaphore.acquire(size);
-            semaphore.release(size);
-            log.info("*************************************************");
-            long all = insertCount.get();
-            long end = System.currentTimeMillis();
-            log.info("Load data: {}s，total: {} entries，average：{} entries/s", (end - start) / 1000,
-                     all, all * 1000 / (end - start));
-            log.info("*************************************************");
-        } catch (Exception e) {
-            log.error("submit task with error:", e);
-        } finally {
-            try {
-                executor.shutdownNow();
-            } catch (Exception e) {
-
-            }
-        }
-    };
 
     public Load(String pd) {
         super(pd);
-        storeClient = HgStoreClient.create(config);
+        this.storeClient = HgStoreClient.create(this.config);
     }
 
     @Override
     public void action(String[] params) throws InterruptedException {
-        if (params == null || params.length < 3) {
-            log.error("usage: load <graph> <file1[,file2...]> <table>");
-            return;
+        if (params == null || params.length < 3 ||
+            params[0].isBlank() || params[1].isBlank() || params[2].isBlank()) {
+            throw new IllegalArgumentException("Usage: load <graph> <file1[,file2...]> <table>");
         }
-        graph = params[0];
-        this.table = params[2];
-        Thread loadThread = new Thread(r, "load");
-        loadThread.start();
-        String path = params[1];
-        String[] split = path.split(",");
-        readerSize = split.length;
-        CountDownLatch latch = new CountDownLatch(readerSize);
-        log.info("--- start data loading---");
-        for (int i = 0; i < readerSize; i++) {
-            int fi = i;
-            new Thread(() -> {
-                try(InputStreamReader isr = new InputStreamReader(new FileInputStream(split[fi]),
-                                                                       StandardCharsets.UTF_8);
-                    BufferedReader reader = new BufferedReader(isr)) {
-                    long count = 0;
-                    String line;
-                    try {
-                        List<String> keys = new ArrayList<>(batchSize);
-                        while ((line = reader.readLine()) != null) {
-                            keys.add(line);
-                            count++;
-                            if (count % batchSize == 0) {
-                                List<String> data = keys;
-                                if (!data.isEmpty()) {
-                                    queue.put(keys);
-                                    keys = new ArrayList<>(batchSize);
-                                }
-                                continue;
+        String[] filenames = params[1].split(",", -1);
+        List<Path> files = new ArrayList<>(filenames.length);
+        for (String filename : filenames) {
+            if (filename.isEmpty()) {
+                throw new IllegalArgumentException("Empty filename in the load file list");
+            }
+            files.add(Path.of(filename));
+        }
+        new ImportRun(params[0], params[2]).run(files);
+    }
+
+    private final class ImportRun {
+
+        private final String graph;
+        private final String table;
+        private final int workerCount = Runtime.getRuntime().availableProcessors() * 2;
+        private final ExecutorService writers = Executors.newFixedThreadPool(this.workerCount);
+        // Bound both pending and running writes while the file readers are producing batches.
+        private final Semaphore writeSlots = new Semaphore(this.workerCount);
+        private final CountDownLatch readingDone = new CountDownLatch(1);
+        private final AtomicReference<Throwable> failure = new AtomicReference<>();
+        private final AtomicLong acknowledged = new AtomicLong();
+        private final AtomicLong skipped = new AtomicLong();
+        private final long started = System.nanoTime();
+
+        private ImportRun(String graph, String table) {
+            this.graph = graph;
+            this.table = table;
+        }
+
+        private void run(List<Path> files) throws InterruptedException {
+            AtomicInteger remaining = new AtomicInteger(files.size());
+            // Opening a named pipe can block before Java has an interruptible channel.
+            ExecutorService readers = Executors.newFixedThreadPool(files.size(), task -> {
+                Thread thread = new Thread(task, "store-load-reader");
+                thread.setDaemon(true);
+                return thread;
+            });
+            try {
+                log.info("Starting load of {} input file(s)", files.size());
+                for (Path file : files) {
+                    readers.execute(() -> {
+                        try {
+                            this.read(file);
+                        } finally {
+                            if (remaining.decrementAndGet() == 0) {
+                                this.readingDone.countDown();
                             }
                         }
-                        if (count % batchSize != 0) {
-                            queue.put(keys);
+                    });
+                }
+                readers.shutdown();
+                this.readingDone.await();
+                if (this.failure.get() != null) {
+                    readers.shutdownNow();
+                }
+                writers.shutdown();
+                writers.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+            } finally {
+                readers.shutdownNow();
+                writers.shutdownNow();
+            }
+
+            long count = this.acknowledged.get();
+            Throwable cause = this.failure.get();
+            if (cause != null) {
+                throw new IllegalStateException(
+                        "Load failed after " + count + " acknowledged entries; " +
+                        "writes may already be visible. Skipped malformed lines: " +
+                        this.skipped.get(), cause);
+            }
+            long millis = this.elapsedMillis();
+            log.info("Load complete: {} acknowledged entries, {} skipped lines, {} ms, {} entries/s",
+                     count, this.skipped.get(), millis, count * 1000 / Math.max(1, millis));
+        }
+
+        private void read(Path file) {
+            try (BufferedReader reader = Files.newBufferedReader(file)) {
+                List<String> batch = new ArrayList<>(BATCH_SIZE);
+                while (this.failure.get() == null) {
+                    String line = reader.readLine();
+                    if (line == null) {
+                        if (!batch.isEmpty()) {
+                            this.submit(batch);
                         }
-                    } catch (Exception e) {
-                        throw new RuntimeException(e);
+                        return;
                     }
-                } catch (Exception e) {
-                    log.error("send data with error:", e);
-                } finally {
-                    latch.countDown();
+                    batch.add(line);
+                    if (batch.size() == BATCH_SIZE) {
+                        this.submit(batch);
+                        batch = new ArrayList<>(BATCH_SIZE);
+                    }
                 }
-            }).start();
-        }
-        latch.await();
-        completed.set(true);
-        loadThread.join();
-    }
-
-    public boolean put(String table, List<String> keys) {
-        HgStoreSession session = storeClient.openSession(graph);
-        try {
-            session.beginTx();
-            for (String key : keys) {
-                int j = key.indexOf("\t");
-                if (j <= 0 || j == key.length() - 1) {
-                    log.warn("skip bad line: {}", key);
-                    continue;
-                }
-                String owner = key.substring(0, j);
-                HgOwnerKey hgKey = HgCliUtil.toOwnerKey(owner, owner);
-                byte[] value = HgCliUtil.toBytes(key.substring(j + 1));
-                session.put(table, hgKey, value);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                this.fail(e);
+            } catch (IOException e) {
+                this.fail(new IOException("Failed to read " + file, e));
+            } catch (RuntimeException | Error e) {
+                this.fail(e);
             }
-            session.commit();
-        } catch (Exception e) {
-            log.error("batch put failed, rolling back. size={}", keys.size(), e);
+        }
+
+        private void fail(Throwable cause) {
+            if (this.failure.compareAndSet(null, cause)) {
+                this.readingDone.countDown();
+            }
+        }
+
+        private void submit(List<String> batch) throws InterruptedException {
+            this.writeSlots.acquire();
+            if (this.failure.get() != null) {
+                this.writeSlots.release();
+                return;
+            }
             try {
-                session.rollback();
-            } catch (Exception e1) {
-                log.error("rolling back failed", e1);
+                this.writers.execute(() -> {
+                    try {
+                        if (this.failure.get() == null) {
+                            this.write(batch);
+                        }
+                    } catch (RuntimeException | Error e) {
+                        this.fail(e);
+                    } finally {
+                        this.writeSlots.release();
+                    }
+                });
+            } catch (RuntimeException | Error e) {
+                this.writeSlots.release();
+                throw e;
             }
-            return false;
         }
-        long sum;
-        if ((sum = insertCount.addAndGet(keys.size())) % printSize == 0) {
-            long c = System.currentTimeMillis();
-            long start = startTime.getAndSet(c);
-            if (c > start) {
-                log.info("count: {}, tps: {}, worker: {},task queue: {}", sum,
-                         printCount / (c - start), executor.getActiveCount(), queue.size());
-            }
-        }
-        return true;
-    }
 
+        private void write(List<String> batch) {
+            HgStoreSession session = null;
+            int rows = 0;
+            try {
+                for (String line : batch) {
+                    int tab = line.indexOf('\t');
+                    if (tab <= 0 || tab == line.length() - 1) {
+                        this.skipped.incrementAndGet();
+                        continue;
+                    }
+                    if (session == null) {
+                        session = Load.this.storeClient.openSession(this.graph);
+                        session.beginTx();
+                    }
+                    String owner = line.substring(0, tab);
+                    HgOwnerKey key = HgCliUtil.toOwnerKey(owner, owner);
+                    if (!session.put(this.table, key, HgCliUtil.toBytes(line.substring(tab + 1)))) {
+                        throw new IllegalStateException("Store rejected a load entry");
+                    }
+                    rows++;
+                }
+                if (session != null) {
+                    session.commit();
+                }
+            } catch (RuntimeException | Error e) {
+                if (session != null) {
+                    try {
+                        if (session.isTx()) {
+                            session.rollback();
+                        }
+                    } catch (RuntimeException rollback) {
+                        if (rollback != e) {
+                            e.addSuppressed(rollback);
+                        }
+                    }
+                }
+                throw e;
+            }
+            long count = this.acknowledged.addAndGet(rows);
+            if ((count - rows) / PROGRESS_INTERVAL < count / PROGRESS_INTERVAL) {
+                log.info("Load progress: {} acknowledged entries, {} ms", count, this.elapsedMillis());
+            }
+        }
+
+        private long elapsedMillis() {
+            return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - this.started);
+        }
+    }
 }

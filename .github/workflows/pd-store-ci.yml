@@ -326,7 +326,7 @@ jobs:
         run: |
           mvn clean package -U -Dmaven.javadoc.skip=true -Dmaven.test.skip=true -ntp --fail-at-end
 
-      - name: Verify packaged Store CLI help
+      - name: Verify packaged Store CLI
         run: |
           VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
           CLI_DIR=hugegraph-store/hg-store-cli
