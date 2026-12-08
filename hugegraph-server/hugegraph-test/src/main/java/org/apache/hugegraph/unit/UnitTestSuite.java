@@ -118,6 +118,7 @@ import org.apache.hugegraph.unit.core.ServerInfoManagerTest;
 import org.apache.hugegraph.unit.core.StandardHugeGraphClearBackendTest;
 import org.apache.hugegraph.unit.core.SystemSchemaStoreTest;
 import org.apache.hugegraph.unit.core.TaskSchedulerServerInfoTest;
+import org.apache.hugegraph.unit.core.TraversalSourcePredicateTest;
 import org.apache.hugegraph.unit.core.TraversalUtilTest;
 import org.apache.hugegraph.unit.id.EdgeIdTest;
 import org.apache.hugegraph.unit.id.IdTest;
@@ -239,6 +240,8 @@ import org.junit.runners.Suite;
         HugeFeaturesTest.class,
         StandardHugeGraphClearBackendTest.class,
         ConditionQueryFlattenTest.class,
+        // Run the real graph fixture before SecurityManagerTest shuts down the shared executors.
+        TraversalSourcePredicateTest.class,
         GraphIndexTransactionTest.class,
         GraphTransactionTest.class,
         QueryTest.class,
