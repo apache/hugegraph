@@ -20,10 +20,13 @@ package org.apache.hugegraph.store.node.grpc;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.net.InetAddress;
@@ -54,6 +57,7 @@ import com.google.protobuf.Empty;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
@@ -86,6 +90,36 @@ public class HgStoreStateServiceTest {
         this.server.shutdownNow();
         assertTrue(this.channel.awaitTermination(5, TimeUnit.SECONDS));
         assertTrue(this.server.awaitTermination(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void blankIdsAreRejectedByBothSubscriptionRpcs() {
+        var stub = HgStoreStateGrpc.newBlockingStub(this.channel)
+                                   .withDeadlineAfter(1, TimeUnit.SECONDS);
+        for (String id : List.of("", " \t")) {
+            var request = SubStateReq.newBuilder().setSubId(id).build();
+            var subscribeError = assertThrows(StatusRuntimeException.class,
+                                              () -> stub.subState(request).hasNext());
+            assertEquals(Status.Code.INVALID_ARGUMENT, subscribeError.getStatus().getCode());
+            var unsubscribeError = assertThrows(StatusRuntimeException.class,
+                                                () -> stub.unsubState(request));
+            assertEquals(Status.Code.INVALID_ARGUMENT, unsubscribeError.getStatus().getCode());
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void publicationDropsAnAlreadyCancelledObserver() {
+        String id = this.subscribedId.getSubId();
+        ServerCallStreamObserver<NodeStateRes> observer = mock(ServerCallStreamObserver.class);
+        HgStoreStateSubject.addObserver(id, observer);
+
+        // The cancellation handler has not removed the observer yet.
+        when(observer.isCancelled()).thenReturn(true);
+        HgStoreStateSubject.notifyAll(NodeStateType.ONLINE);
+
+        verify(observer, never()).onNext(any());
+        assertFalse(HgStoreStateSubject.subObserverHolder.containsKey(id));
     }
 
     @Test

@@ -83,6 +83,10 @@ public final class HgStoreStateSubject {
             if (subObserverHolder.get(subId) != observer) {
                 return;
             }
+            if (observer instanceof ServerCallStreamObserver<?> call && call.isCancelled()) {
+                subObserverHolder.remove(subId, observer);
+                return;
+            }
             try {
                 observer.onNext(response);
             } catch (RuntimeException e) {
