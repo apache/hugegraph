@@ -481,7 +481,7 @@ Comprehensive documentation for HugeGraph Store:
 - **Default Partitioning**: Hash-based (configurable in PD)
 - **Partition Count**: Recommended 3-5x the number of Store nodes for balanced distribution
 - **Replica Count**: 3 replicas per partition for production (configurable)
-- **Rebalancing**: Automatic partition rebalancing triggered by PD patrol (default: 30 minutes interval)
+- **Rebalancing**: [Request replica or leader balancing](docs/operations-guide.md#issue-2-partition-imbalance) from the PD leader
 
 ### Network Requirements
 
