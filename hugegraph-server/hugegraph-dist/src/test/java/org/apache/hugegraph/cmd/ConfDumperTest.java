@@ -136,6 +136,22 @@ public class ConfDumperTest {
     }
 
     @Test
+    public void testFailedReplacementCleansTemporaryReport() throws Exception {
+        String configuration = "task.schedule_period=7\n";
+        Path input = this.writeConfig("blocked.properties", configuration);
+        Path output = Files.createDirectory(Path.of(input + ".default"));
+        Path sentinel = Files.writeString(output.resolve("existing.txt"), "keep me\n");
+
+        assertThrows(IOException.class, () -> ConfDumper.dump(input));
+
+        assertEquals(configuration, Files.readString(input));
+        assertEquals("keep me\n", Files.readString(sentinel));
+        try (var files = Files.list(output.getParent())) {
+            assertFalse(files.anyMatch(p -> p.getFileName().toString().startsWith(".hugegraph-config-")));
+        }
+    }
+
+    @Test
     public void testReadsYamlAndXml() throws Exception {
         Path yaml = this.writeConfig("source.yaml", "task:\n  schedule_period: 37\n");
         Path xml = this.writeConfig("source.xml", """
@@ -159,6 +175,20 @@ public class ConfDumperTest {
 
         assertEquals("folder\nrecognize.fake=other", snapshot.getString("rocksdb.data_path"));
         assertFalse(snapshot.containsKey("recognize.fake"));
+    }
+
+    @Test
+    public void testRejectsInputSymlinkPointingToReport() throws Exception {
+        Path report = this.writeConfig("linked.properties.default", "task.schedule_period=23\n");
+        assumeTrue(Files.getFileStore(report).supportsFileAttributeView("posix"));
+        Path input = report.resolveSibling("linked.properties");
+        Files.createSymbolicLink(input, report.getFileName());
+
+        assertThrows(IOException.class, () -> ConfDumper.dump(input));
+
+        assertTrue(Files.isSymbolicLink(input));
+        assertEquals("task.schedule_period=23\n", Files.readString(report));
+        assertEquals("task.schedule_period=23\n", Files.readString(input));
     }
 
     @Test

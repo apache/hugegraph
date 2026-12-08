@@ -107,6 +107,9 @@ public class ConfDumper {
         }
 
         Path output = Path.of(input + ".default").toAbsolutePath();
+        if (Files.isSymbolicLink(input) && Files.exists(output) && Files.isSameFile(input, output)) {
+            throw new IOException("The input configuration points to the report path");
+        }
         Path temp = Files.createTempFile(output.getParent(), ".hugegraph-config-", ".tmp");
         try {
             var handler = new FileHandler(snapshot);
