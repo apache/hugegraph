@@ -25,6 +25,7 @@ import org.apache.hugegraph.store.meta.Partition;
 import org.apache.hugegraph.store.meta.Store;
 import org.apache.hugegraph.store.node.grpc.HgStoreNodeService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -39,6 +40,7 @@ import lombok.extern.slf4j.Slf4j;
  * For testing only
  */
 @RestController
+@ConditionalOnProperty(prefix = "app.debug-rest", name = "enabled", havingValue = "true")
 @Slf4j
 @RequestMapping("/test")
 public class HgTestController {
