@@ -26,6 +26,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.hugegraph.pd.grpc.Metapb;
@@ -43,12 +44,18 @@ public class StoreMetadata extends GlobalMetaStore {
     private static final double DATA_USAGE_THRESHOLD = 0.20;
     private final List<String> dataLocations;
     private final List<String> raftLocations;
+    private final Function<String, File> dataDirectory;
     private Store store = null;
 
     public StoreMetadata(MetadataOptions options) {
+        this(options, File::new);
+    }
+
+    StoreMetadata(MetadataOptions options, Function<String, File> dataDirectory) {
         super(options);
         dataLocations = Arrays.asList(options.getDataPath().split(","));
         raftLocations = Arrays.asList(options.getRaftPath().split(","));
+        this.dataDirectory = dataDirectory;
     }
 
     public List<String> getDataLocations() {
@@ -161,7 +168,7 @@ public class StoreMetadata extends GlobalMetaStore {
         Map<String, Long> usableSpace = new LinkedHashMap<>();
         boolean useCapacity = false;
         for (String location : this.dataLocations) {
-            File directory = new File(location);
+            File directory = this.dataDirectory.apply(location);
             try {
                 if (!directory.isDirectory()) {
                     Files.createDirectories(directory.toPath());

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.hugegraph.store.core.store.meta;
+package org.apache.hugegraph.store.meta;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
@@ -29,13 +29,13 @@ import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.UUID;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.rocksdb.access.RocksDBFactory;
 import org.apache.hugegraph.rocksdb.access.RocksDBSession;
-import org.apache.hugegraph.store.meta.StoreMetadata;
 import org.apache.hugegraph.store.options.MetadataOptions;
 import org.apache.hugegraph.store.rocksdb.BaseRocksDbTest;
 import org.apache.hugegraph.store.util.HgStoreException;
@@ -108,6 +108,38 @@ public class StoreMetadataPlacementTest extends BaseRocksDbTest {
     }
 
     @Test
+    public void testCapacityThresholdWithControlledVolumes() throws Exception {
+        Path first = this.directory.newFolder("smaller").toPath();
+        Path second = this.directory.newFolder("larger").toPath();
+        StoreMetadata metadata = this.metadata(
+                Map.of(first, new DiskSpace(1000, 700), second, new DiskSpace(4000, 3500)),
+                first, second);
+        saveAssignment(metadata, 1, second);
+        saveAssignment(metadata, 2, second);
+        Path data = first.resolve("db/00001/data.sst");
+
+        sizeFile(data, 199);
+        assertEquals(first.toString(), metadata.getPartitionStoreLocation(3, "partition-3"));
+        sizeFile(data, 200);
+        assertEquals(second.toString(), metadata.getPartitionStoreLocation(4, "partition-4"));
+        assertEquals(first.toString(), metadata.getPartitionStoreLocation(3, "partition-3"));
+    }
+
+    @Test
+    public void testEstimatedGrowthWithControlledVolumes() throws Exception {
+        Path first = this.directory.newFolder("growth-reserved").toPath();
+        Path second = this.directory.newFolder("growth-free").toPath();
+        sizeFile(first.resolve("db/00001/data.sst"), 500);
+        sizeFile(first.resolve("db/00002/data.sst"), 100);
+        Files.createFile(first.resolve("db/README"));
+        StoreMetadata metadata = this.metadata(
+                Map.of(first, new DiskSpace(2000, 1400), second, new DiskSpace(2000, 1200)),
+                first, second);
+
+        assertEquals(second.toString(), metadata.getPartitionStoreLocation(1, "partition-1"));
+    }
+
+    @Test
     public void testCapacityModeStartsAtTwentyPercentAcrossVolumes() throws Exception {
         String volume = System.getProperty(SMALL_VOLUME);
         assumeTrue("Supply the path to a small separate test volume", volume != null);
@@ -171,13 +203,38 @@ public class StoreMetadataPlacementTest extends BaseRocksDbTest {
     }
 
     private StoreMetadata metadata(Path... locations) throws Exception {
+        return this.metadata(Map.of(), locations);
+    }
+
+    private StoreMetadata metadata(Map<Path, DiskSpace> space, Path... locations) throws Exception {
         String metadataPath = this.directory.newFolder("metadata").toString();
-        return new StoreMetadata(options(locations)) {
+        return new StoreMetadata(options(locations), location -> dataDirectory(location, space)) {
             @Override
             protected RocksDBSession getRocksDBSession() {
                 return RocksDBFactory.getInstance().createGraphDB(metadataPath, metadataDb);
             }
         };
+    }
+
+    private static File dataDirectory(String location, Map<Path, DiskSpace> space) {
+        DiskSpace disk = space.get(Path.of(location));
+        if (disk == null) {
+            return new File(location);
+        }
+        return new File(location) {
+            @Override
+            public long getTotalSpace() {
+                return disk.capacity();
+            }
+
+            @Override
+            public long getUsableSpace() {
+                return disk.usable();
+            }
+        };
+    }
+
+    private record DiskSpace(long capacity, long usable) {
     }
 
     private static MetadataOptions options(Path... locations) {
