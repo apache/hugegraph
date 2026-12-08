@@ -321,6 +321,8 @@ The script reads `HG_SOURCE_USERNAME/HG_SOURCE_PASSWORD` and
 If a proxy responds with an HTTP redirect, the script stops. Correct the URL
 and inspect the target before retrying. If the target has partial Schema or
 is still in RESTORING mode, retry using a new empty target graph in NONE mode.
+For a replacement with a different name, update the target graph URL and the
+Sink `graph_name` in all four clone job configurations before running them.
 
 Configure corresponding credentials in the engine Pods through Secrets,
 plus `HG_SOURCE_HOST/PORT/PROTOCOL` and
