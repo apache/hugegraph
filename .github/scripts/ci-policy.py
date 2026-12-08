@@ -282,6 +282,14 @@ class StaleInputError(RuntimeError):
     """The checkout no longer represents the current PR inputs."""
 
 
+def is_ancestor(ancestor, descendant):
+    try:
+        git("merge-base", "--is-ancestor", ancestor, descendant)
+        return True
+    except subprocess.CalledProcessError:
+        return False
+
+
 def require_current_pr(plan, fetch):
     if not plan["pr"]:
         return
@@ -289,8 +297,11 @@ def require_current_pr(plan, fetch):
     if (live.get("state") != "open" or live["head"]["sha"] != plan["head"]
             or live["head"]["repo"]["full_name"] != plan["source"]
             or live["head"]["ref"] != plan["branch"]
+            or live["base"]["ref"] != plan["base_ref"]
             or live["base"]["repo"]["full_name"] != plan["repository"]):
         raise StaleInputError("PR inputs changed; refresh the branch and start a new PR run")
+    if not is_ancestor(plan["base"], live["base"]["sha"]):
+        raise StaleInputError("PR target history was rewritten; restart the PR run")
 
 
 def create_plan(project, event, repository, fetch=api, event_name=None):
@@ -298,7 +309,7 @@ def create_plan(project, event, repository, fetch=api, event_name=None):
         "pull_request" if "pull_request" in event else "push")
     paths = []
     plan = {"schema": 1, "project": project, "repository": repository, "pr": 0,
-            "source": repository, "branch": "", "base": "", "head": git("rev-parse", "HEAD"),
+            "source": repository, "branch": "", "base_ref": "", "base": "", "head": git("rev-parse", "HEAD"),
             "reason": "affected inputs", "testedMergeSHA": git("rev-parse", "HEAD"), "event": event_name}
     try:
         pr = event.get("pull_request")
@@ -308,10 +319,11 @@ def create_plan(project, event, repository, fetch=api, event_name=None):
             plan["pr"] = pr["number"]
             try:
                 plan.update(source=pr["head"]["repo"]["full_name"], base=pr["base"]["sha"],
-                            head=pr["head"]["sha"], branch=pr["head"]["ref"])
+                            base_ref=pr["base"]["ref"], head=pr["head"]["sha"], branch=pr["head"]["ref"])
             except (KeyError, TypeError) as error:
                 raise StaleInputError("PR event lacks required input identity") from error
-            if not all(isinstance(plan[key], str) and plan[key] for key in ("source", "base", "head", "branch")):
+            if not all(isinstance(plan[key], str) and plan[key]
+                       for key in ("source", "base_ref", "base", "head", "branch")):
                 raise StaleInputError("PR event has an empty input identity")
             parents = git("show", "-s", "--format=%P", plan["testedMergeSHA"]).split()
             if (plan["testedMergeSHA"] != os.environ.get("GITHUB_SHA")

@@ -72,7 +72,7 @@ class PolicyTest(unittest.TestCase):
         event = event or {"before": "base"}
         if event_name == "pull_request":
             event = {"pull_request": {"number": 7, "head": {"sha": "head", "ref": "feature",
-                     "repo": {"full_name": "alice/server"}}, "base": {"sha": "base"}}}
+                     "repo": {"full_name": "alice/server"}}, "base": {"sha": "base", "ref": "master"}}}
         with patch.object(policy, "git", side_effect=git), patch.object(
                 policy, "unsafe_documentation", return_value=False), patch.object(
                 policy, "require_current_pr"), patch.dict(os.environ, {"GITHUB_SHA": "merge"}):
@@ -283,12 +283,14 @@ class PolicyTest(unittest.TestCase):
 
     def test_toolchain_gate_keeps_summary_current_pr_and_cli_all(self):
         plan = {"schema": 1, "repository": "apache/toolchain", "project": "toolchain", "pr": 7,
-                "source": "alice/toolchain", "branch": "feature", "base": "base", "head": "head",
+                "source": "alice/toolchain", "branch": "feature", "base_ref": "master",
+                "base": "base", "head": "head",
                 "testedMergeSHA": "merge", "selected": ["client"], "expected": ["client"]}
         live = {"state": "open", "head": {"sha": "head", "ref": "feature", "repo": {"full_name": "alice/toolchain"}},
-                "base": {"repo": {"full_name": "apache/toolchain"}}}
+                "base": {"sha": "base", "ref": "master", "repo": {"full_name": "apache/toolchain"}}}
         results = {"plan": {"result": "success"}, "client": {"result": "success"}, "fixture": {"result": "success"}}
-        with tempfile.TemporaryDirectory() as directory, patch("builtins.print"):
+        with tempfile.TemporaryDirectory() as directory, patch("builtins.print"), patch.object(
+                policy, "git", return_value=""):
             root = Path(directory)
             summary = root / "summary.md"
             with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
@@ -654,7 +656,8 @@ class PolicyTest(unittest.TestCase):
                                 "-p", base, "-p", head, "-m", "PR merge")
             fixture.git("checkout", "--detach", "-q", merge)
             live = {"number": 7, "state": "open", "head": {"sha": head, "ref": "feature",
-                    "repo": {"full_name": "alice/server"}}, "base": {"sha": base, "repo": {"full_name": "apache/server"}}}
+                    "repo": {"full_name": "alice/server"}},
+                    "base": {"sha": base, "ref": "master", "repo": {"full_name": "apache/server"}}}
             calls = []
             def fetch(path):
                 calls.append(path)
@@ -667,10 +670,21 @@ class PolicyTest(unittest.TestCase):
             self.assertIn("hugegraph-server/A.java", plan["changedPaths"])
             for section, field, value in [("head", "sha", "new-head"), ("head", "ref", "other"),
                                           ("head", "repo", {"full_name": "other/fork"}),
+                                          ("base", "ref", "other"),
                                           ("base", "repo", {"full_name": "other/target"})]:
                 changed = dict(live, **{section: dict(live[section], **{field: value})})
                 with self.subTest(section=section, field=field), self.assertRaises(policy.StaleInputError):
                     fixture.plan({"pull_request": live}, lambda _: changed)
+            advanced = fixture.git("commit-tree", fixture.git("rev-parse", f"{base}^{{tree}}"),
+                                   "-p", base, "-m", "target advanced")
+            advanced_plan = fixture.plan({"pull_request": live},
+                                         lambda _: dict(live, base=dict(live["base"], sha=advanced)))
+            self.assertEqual(base, advanced_plan["base"])
+            rewritten = fixture.git("commit-tree", fixture.git("rev-parse", f"{base}^{{tree}}"),
+                                    "-m", "target rewritten")
+            with self.assertRaises(policy.StaleInputError):
+                fixture.plan({"pull_request": live},
+                             lambda _: dict(live, base=dict(live["base"], sha=rewritten)))
             with self.assertRaises(policy.StaleInputError):
                 fixture.plan({"pull_request": live}, lambda _: dict(live, state="closed"))
             fixture.git("checkout", "--detach", "-q", head)
@@ -679,7 +693,8 @@ class PolicyTest(unittest.TestCase):
 
     def test_queued_merge_uses_actual_target_parent_and_api_outage_keeps_pr_identity(self):
         live = {"number": 7, "state": "open", "head": {"sha": "head", "ref": "feature",
-                "repo": {"full_name": "alice/server"}}, "base": {"sha": "event-base", "repo": {"full_name": "apache/server"}}}
+                "repo": {"full_name": "alice/server"}},
+                "base": {"sha": "event-base", "ref": "master", "repo": {"full_name": "apache/server"}}}
         def git(*args):
             if args[0] == "show":
                 return "current-base head"
