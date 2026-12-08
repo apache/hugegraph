@@ -322,7 +322,16 @@ cleanup() {
     if [[ -n "${ACTIVE_PROJECT}" ]]; then
         compose_active down -v --remove-orphans >/dev/null 2>&1 || true
     fi
-    restore_hubble_configs || cleanup_status=$?
+    if restore_hubble_configs; then
+        if [[ -n "${HUBBLE_BACKUP_DIR}" ]] && ! rm -rf "${HUBBLE_BACKUP_DIR}"; then
+            echo "Could not remove Hubble config backups: ${HUBBLE_BACKUP_DIR}" >&2
+            if (( cleanup_status == 0 )); then
+                cleanup_status=1
+            fi
+        fi
+    else
+        cleanup_status=$?
+    fi
     if [[ -n "${RENDER_DIR}" ]] && ! rm -rf "${RENDER_DIR}"; then
         echo "Could not remove Compose render directory: ${RENDER_DIR}" >&2
         if (( cleanup_status == 0 )); then
@@ -396,8 +405,6 @@ restore_hubble_configs() {
         echo "Could not restore local Hubble configs. Backups remain at ${HUBBLE_BACKUP_DIR}" >&2
         return "${status}"
     fi
-    rm -rf "${HUBBLE_BACKUP_DIR}"
-    HUBBLE_BACKUP_DIR=""
 }
 
 assert_hubble_configs_restored_on_failure() {
@@ -490,6 +497,28 @@ EOF
     cmp -s "${second}" "${fixture}/original-second"
     backups=("${fixture}"/hugegraph-compose-hubble.*)
     [[ "${#backups[@]}" == "1" && -d "${backups[0]}" ]]
+
+    mkdir "${fixture}/backup-cleanup"
+    cat > "${fixture}/bin/rm" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+if [[ $# == 2 && "$1" == -rf && "$2" == "${TMPDIR}/hugegraph-compose-hubble."* ]]; then
+    exit 17
+fi
+exec "${FIXTURE_REAL_RM}" "$@"
+EOF
+    chmod +x "${fixture}/bin/rm"
+    status=0
+    PATH="${fixture}/bin:${PATH}" TMPDIR="${fixture}/backup-cleanup" \
+        FIXTURE_REAL_CP="$(command -v cp)" FIXTURE_RESTORE_TARGET="${first}-unused" \
+        FIXTURE_REAL_RM="$(command -v rm)" \
+        bash "${fixture}/test-compose.sh" render > "${fixture}/backup-cleanup.log" 2>&1 || status=$?
+    [[ "${status}" == "42" ]]
+    cmp -s "${first}" "${fixture}/original-first"
+    backups=("${fixture}/backup-cleanup"/hugegraph-compose-hubble.*)
+    [[ "${#backups[@]}" == "1" && -d "${backups[0]}" ]]
+    grep -Fqx "Could not remove Hubble config backups: ${backups[0]}" \
+              "${fixture}/backup-cleanup.log"
 }
 
 assert_trace_ports() {
