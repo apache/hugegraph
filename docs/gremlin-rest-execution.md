@@ -24,17 +24,16 @@ host and port in `conf/gremlin-server.yaml`:
 gremlinserver.url=http://127.0.0.1:8182
 ```
 
-Every address resolved for the target hostname must belong to the co-started listener.
-For a specific bind address, all target addresses must equal that address; another
-loopback or local interface address at the same port can identify a different process.
-For a wildcard bind, all target addresses must be concrete local addresses in the same
-address family. Cross-family wildcard/dual-stack cases conservatively use forwarding.
-Wildcard target URLs also use forwarding, since they do not identify a concrete endpoint.
+An embedded target must use an IPv4 or IPv6 address literal. Hostnames, including
+`localhost`, use HTTP forwarding so new connections can follow changes in name resolution.
+For a specific bind address, the target must equal that address. Another loopback or
+local interface address at the same port can identify a different process. A wildcard
+bind accepts concrete local targets of the same address family. Cross-family and
+wildcard targets use forwarding.
 
 The URL's port must match the co-started listener's port. Omitted HTTP/HTTPS ports are
-interpreted as 80/443. Unresolved hostnames, mixed or mismatched target addresses, and
-other hosts or ports remain on the forwarding path.
-A standalone `RestServer` without a co-started Gremlin Server always forwards.
+interpreted as 80/443. A standalone `RestServer` without a co-started Gremlin Server
+always forwards.
 
 HTTPS targets use the forwarding client for certificate trust and hostname verification.
 TLS listeners use forwarding for client-certificate authentication and any custom TLS

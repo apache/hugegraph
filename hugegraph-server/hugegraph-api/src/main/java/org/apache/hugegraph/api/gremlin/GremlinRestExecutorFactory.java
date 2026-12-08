@@ -37,6 +37,8 @@ import org.apache.tinkerpop.gremlin.server.auth.AllowAllAuthenticator;
 import org.apache.tinkerpop.gremlin.util.ser.MessageTextSerializer;
 import org.slf4j.Logger;
 
+import com.google.common.net.InetAddresses;
+
 public final class GremlinRestExecutorFactory {
 
     private static final Logger LOG = Log.logger(GremlinRestExecutorFactory.class);
@@ -109,10 +111,10 @@ public final class GremlinRestExecutorFactory {
             return false;
         }
         try {
-            return isSameProcessTarget(InetAddress.getAllByName(target.getHost()),
-                                       InetAddress.getByName(settings.host));
-        } catch (UnknownHostException ignored) {
-            // Keep unresolved forwarding targets on the existing HTTP client path.
+            // Forward hostnames so subsequent HTTP connections can resolve them again.
+            InetAddress targetAddress = InetAddresses.forUriString(target.getHost());
+            return isSameProcessTarget(new InetAddress[]{targetAddress}, InetAddress.getByName(settings.host));
+        } catch (IllegalArgumentException | UnknownHostException ignored) {
             return false;
         }
     }

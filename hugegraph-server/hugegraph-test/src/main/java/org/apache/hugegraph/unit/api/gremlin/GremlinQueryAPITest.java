@@ -19,11 +19,13 @@ package org.apache.hugegraph.unit.api.gremlin;
 
 import java.lang.reflect.Method;
 import java.net.InetAddress;
+import java.net.URI;
 
 import org.apache.hugegraph.api.gremlin.GremlinQueryAPI;
 import org.apache.hugegraph.api.gremlin.GremlinRestExecutorFactory;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.unit.BaseUnitTest;
+import org.apache.tinkerpop.gremlin.server.Settings;
 import org.junit.Test;
 
 public class GremlinQueryAPITest extends BaseUnitTest {
@@ -70,6 +72,22 @@ public class GremlinQueryAPITest extends BaseUnitTest {
         Assert.assertFalse(matchBadRequest(null));
         Assert.assertFalse(matchBadRequest("java.lang.NullPointerException"));
         Assert.assertFalse(matchBadRequest("java.io.IOException"));
+    }
+
+    @Test
+    public void testLiteralTargetsMayEmbedButLocalHostnamesForward() throws Exception {
+        Settings settings = new Settings();
+        settings.host = "127.0.0.1";
+        settings.port = 8182;
+        Method method = GremlinRestExecutorFactory.class.getDeclaredMethod(
+                "targetsLocalServer", URI.class, Settings.class);
+        method.setAccessible(true);
+
+        Assert.assertTrue((boolean) method.invoke(null, URI.create("http://127.0.0.1:8182"), settings));
+        Assert.assertFalse((boolean) method.invoke(null, URI.create("http://localhost:8182"), settings));
+
+        settings.host = "::1";
+        Assert.assertTrue((boolean) method.invoke(null, URI.create("http://[::1]:8182"), settings));
     }
 
     @Test
