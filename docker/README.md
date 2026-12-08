@@ -537,8 +537,9 @@ bash test-compose.sh render
 ```
 
 The HA render is mandatory even when local resources are insufficient to start its ten containers.
-The render mode also checks loopback binding for the tracing example and verifies that a failed
-config generation preserves Hubble's local property files. Fault cases use temporary placeholders.
+The render mode also checks loopback binding for the tracing example. Each test run generates its
+own Hubble configs under a temporary directory and leaves the checkout's local property files
+untouched. HStore smoke tests mount the test copy. The script removes its test files on exit.
 
 Run auth-on smoke checks for standalone and minimal HStore:
 

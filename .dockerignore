@@ -48,6 +48,7 @@ apache-hugegraph-*/
 .env.*.local
 /docker/.env
 docker/conf/hubble/*.local.properties*
+docker/conf/hubble/.compose-test.*
 
 # Git internals
 .git

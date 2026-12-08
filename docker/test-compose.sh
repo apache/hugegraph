@@ -35,6 +35,7 @@ CURL_TIMEOUTS=(--connect-timeout 5 --max-time 15)
 ACTIVE_PROJECT=""
 ACTIVE_FILES=()
 RENDER_DIR=""
+HUBBLE_CONFIG_DIR=""
 
 # How the render sees HG_SERVER_STARTUP_TIMEOUT_S. Stripped by default, so a
 # baseline render shows the Compose default whatever the developer exported;
@@ -232,9 +233,9 @@ assert_hstore() {
             .source == "store-data" and
             .target == "/hugegraph-store/storage")
     ' "${rendered}" >/dev/null
-    assert_file_property "${DOCKER_DIR}/conf/hubble/hstore.local.properties" \
+    assert_file_property "${HUBBLE_CONFIG_DIR}/conf/hubble/hstore.local.properties" \
                          "pd.peers=pd:8686"
-    assert_file_property "${DOCKER_DIR}/conf/hubble/hstore.local.properties" \
+    assert_file_property "${HUBBLE_CONFIG_DIR}/conf/hubble/hstore.local.properties" \
                          "operations.store.allowed_targets=[http://store:8520]"
 }
 
@@ -280,9 +281,9 @@ assert_ha() {
             .healthcheck.retries == 30 and
             .healthcheck.start_period == "1m0s")
     ' "${rendered}" >/dev/null
-    assert_file_property "${DOCKER_DIR}/conf/hubble/hstore-ha.local.properties" \
+    assert_file_property "${HUBBLE_CONFIG_DIR}/conf/hubble/hstore-ha.local.properties" \
                          "pd.peers=pd0:8686,pd1:8686,pd2:8686"
-    assert_file_property "${DOCKER_DIR}/conf/hubble/hstore-ha.local.properties" \
+    assert_file_property "${HUBBLE_CONFIG_DIR}/conf/hubble/hstore-ha.local.properties" \
         "operations.store.allowed_targets=[http://store0:8520,http://store1:8520,http://store2:8520]"
 }
 
@@ -315,29 +316,22 @@ assert_dev_override() {
 
 cleanup() {
     local cleanup_status="$1"
-    # Report an interrupt after cleanup so local configs can still be restored.
+    # Report a signal received while removing the project or its test files.
     trap 'cleanup_status=129' HUP
     trap 'cleanup_status=130' INT
     trap 'cleanup_status=143' TERM
     if [[ -n "${ACTIVE_PROJECT}" ]]; then
         compose_active down -v --remove-orphans >/dev/null 2>&1 || true
     fi
-    if restore_hubble_configs; then
-        if [[ -n "${HUBBLE_BACKUP_DIR}" ]] && ! rm -rf "${HUBBLE_BACKUP_DIR}"; then
-            echo "Could not remove Hubble config backups: ${HUBBLE_BACKUP_DIR}" >&2
+    local directory
+    for directory in "${HUBBLE_CONFIG_DIR}" "${RENDER_DIR}"; do
+        if [[ -n "${directory}" ]] && ! rm -rf "${directory}"; then
+            echo "Could not remove Compose test directory: ${directory}" >&2
             if (( cleanup_status == 0 )); then
                 cleanup_status=1
             fi
         fi
-    else
-        cleanup_status=$?
-    fi
-    if [[ -n "${RENDER_DIR}" ]] && ! rm -rf "${RENDER_DIR}"; then
-        echo "Could not remove Compose render directory: ${RENDER_DIR}" >&2
-        if (( cleanup_status == 0 )); then
-            cleanup_status=1
-        fi
-    fi
+    done
     exit "${cleanup_status}"
 }
 
@@ -348,177 +342,102 @@ install_cleanup_traps() {
     trap 'exit 143' TERM
 }
 
-# The HStore topologies mount conf/hubble/<name>.local.properties, which is
-# generated and untracked. Generate both with the CI secret before any render
-# or `up`; the binds pin create_host_path: false, so a missing file makes
-# Compose refuse to start. A developer's own local files are put back
-# afterwards.
-HUBBLE_BACKUP_DIR=""
-check_hubble_config_path() {
-    local file="$1"
-    if [[ -L "${file}" || ( -e "${file}" && ! -f "${file}" ) ]]; then
-        echo "Expected a regular local config file or an absent path: ${file}" >&2
-        return 1
-    fi
-}
-
+# Keep the test copies under the Docker project so the daemon can bind-mount them.
+# Copy only the tracked templates and helper. Developer configs stay outside this directory.
 prepare_hubble_configs() {
-    # The all mode reuses the configs prepared by render for smoke.
-    [[ -z "${HUBBLE_BACKUP_DIR}" ]] || return 0
-    local name file
-    HUBBLE_BACKUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hugegraph-compose-hubble.XXXXXX")"
+    [[ -z "${HUBBLE_CONFIG_DIR}" ]] || return 0
+    local name source
+    HUBBLE_CONFIG_DIR="$(mktemp -d "${DOCKER_DIR}/conf/hubble/.compose-test.XXXXXX")"
+    mkdir -p "${HUBBLE_CONFIG_DIR}/conf/hubble"
+    cp -p "${DOCKER_DIR}/set-hubble-pd-password.sh" "${HUBBLE_CONFIG_DIR}/"
     for name in hstore hstore-ha; do
-        file="${DOCKER_DIR}/conf/hubble/${name}.local.properties"
-        check_hubble_config_path "${file}"
-        [[ ! -f "${file}" ]] || cp -p "${file}" "${HUBBLE_BACKUP_DIR}/${name}.local.properties"
-        # Record the original state before the helper can replace the file.
-        : > "${HUBBLE_BACKUP_DIR}/${name}.prepared"
-        "${DOCKER_DIR}/set-hubble-pd-password.sh" "${name}" "${PD_SECRET}" >/dev/null
+        cp "${DOCKER_DIR}/conf/hubble/${name}.properties.example" \
+           "${HUBBLE_CONFIG_DIR}/conf/hubble/"
+        "${HUBBLE_CONFIG_DIR}/set-hubble-pd-password.sh" "${name}" "${PD_SECRET}" >/dev/null
+        source="./conf/hubble/${HUBBLE_CONFIG_DIR##*/}/conf/hubble/${name}.local.properties"
+        jq -n --arg source "${source}" '
+            {services: {hubble: {volumes: [{
+                type: "bind", source: $source,
+                target: "/hubble/conf/hugegraph-hubble.properties",
+                read_only: true, bind: {create_host_path: false}
+            }]}}}
+        ' > "${HUBBLE_CONFIG_DIR}/${name}.json"
     done
 }
 
-restore_hubble_configs() {
-    [[ -n "${HUBBLE_BACKUP_DIR}" ]] || return 0
-    local name file backup status=0
-    for name in hstore hstore-ha; do
-        [[ -f "${HUBBLE_BACKUP_DIR}/${name}.prepared" ]] || continue
-        file="${DOCKER_DIR}/conf/hubble/${name}.local.properties"
-        backup="${HUBBLE_BACKUP_DIR}/${name}.local.properties"
-        if ! check_hubble_config_path "${file}"; then
-            status=1
-        elif ! (
-            # Terminal signals reach the whole process group, including cp.
-            trap '' HUP INT TERM
-            if [[ -f "${backup}" ]]; then
-                # Publish the original contents and mode together.
-                restore_file="$(mktemp "${file}.restore.XXXXXX")" || exit 1
-                trap 'rm -f -- "${restore_file}"' EXIT
-                cp -p "${backup}" "${restore_file}" && mv -f "${restore_file}" "${file}"
-            else
-                rm -f "${file}"
-            fi
-        ); then
-            status=1
-        fi
-    done
-    if (( status != 0 )); then
-        echo "Could not restore local Hubble configs. Backups remain at ${HUBBLE_BACKUP_DIR}" >&2
-        return "${status}"
-    fi
+assert_hubble_test_bind() {
+    local compose_file="$1" topology="$2"
+    local rendered="${RENDER_DIR}/${topology}-test-bind.json"
+    local source="${HUBBLE_CONFIG_DIR}/conf/hubble/${topology}.local.properties"
+    render "${rendered}" -f "${compose_file}" -f "${HUBBLE_CONFIG_DIR}/${topology}.json"
+    jq -e --arg source "${source}" '
+        [.services.hubble.volumes[] |
+            select(.target == "/hubble/conf/hugegraph-hubble.properties")] |
+        length == 1 and all(.[];
+            .type == "bind" and .source == $source and .read_only == true and
+            .bind.create_host_path != true)
+    ' "${rendered}" >/dev/null
 }
 
-assert_hubble_configs_restored_on_failure() {
-    local fixture="${RENDER_DIR}/hubble-prepare-failure" first second status
+await_fixture_file() {
+    local _
+    for _ in {1..200}; do
+        [[ ! -f "$1" ]] || return 0
+        sleep 0.05
+    done
+    echo "Fixture did not create $1" >&2
+    return 1
+}
+
+assert_hubble_configs_isolated_on_failure() {
+    local fixture="${RENDER_DIR}/hubble-prepare-failure" config mode a_pid b_pid
+    local a_status=0 b_status=0 ready=0
     mkdir -p "${fixture}/conf/hubble"
-    # Match the child's DOCKER_DIR even when TMPDIR contains redundant slashes.
-    fixture="$(cd "${fixture}" && pwd)"
-    cp "${DOCKER_DIR}/test-compose.sh" "${fixture}"
+    cp "${DOCKER_DIR}/test-compose.sh" "${fixture}/"
+    : > "${fixture}/conf/hubble/hstore.properties.example"
+    : > "${fixture}/conf/hubble/hstore-ha.properties.example"
+    config="${fixture}/conf/hubble/hstore.local.properties"
+    printf 'developer config fixture\n' > "${config}"
+    chmod 400 "${config}"
     cat > "${fixture}/set-hubble-pd-password.sh" <<'EOF'
 #!/usr/bin/env bash
 set -eu
-[[ "${FIXTURE_FAIL_BEFORE_WRITE:-}" != true ]] || exit 42
-printf 'replacement fixture\n' > "$(dirname "$0")/conf/hubble/$1.local.properties"
-if [[ -n "${FIXTURE_RESTORE_PID_FILE:-}" ]]; then
-    printf '%s\n' "${PPID}" > "${FIXTURE_RESTORE_PID_FILE}"
-fi
-exit 42
+directory="$(dirname "$0")"
+printf 'generated test config %s\n' "${FIXTURE_RUN}" > "${directory}/conf/hubble/$1.local.properties"
+[[ "$1" == hstore-ha ]] || exit 0
+printf '%s\n' "${directory}" > "${FIXTURE_DIR}/${FIXTURE_RUN}.path"
+: > "${FIXTURE_DIR}/${FIXTURE_RUN}.ready"
+# Allow time for the parent to observe both children before releasing either.
+for _ in {1..600}; do
+    [[ ! -f "${FIXTURE_DIR}/${FIXTURE_RUN}.release" ]] || exit 42
+    sleep 0.05
+done
+exit 98
 EOF
     chmod +x "${fixture}/set-hubble-pd-password.sh"
-    first="${fixture}/conf/hubble/hstore.local.properties"
-    second="${fixture}/conf/hubble/hstore-ha.local.properties"
-    printf 'first original fixture\n' > "${fixture}/original-first"
-    printf 'second original fixture\n' > "${fixture}/original-second"
-    cp "${fixture}/original-first" "${first}"
-    cp "${fixture}/original-second" "${second}"
 
-    status=0
-    bash "${fixture}/test-compose.sh" render > "${fixture}/existing.log" 2>&1 || status=$?
-    [[ "${status}" == "42" ]]
-    cmp -s "${first}" "${fixture}/original-first"
-    cmp -s "${second}" "${fixture}/original-second"
+    FIXTURE_DIR="${fixture}" FIXTURE_RUN=a \
+        bash "${fixture}/test-compose.sh" render > "${fixture}/a.log" 2>&1 &
+    a_pid=$!
+    await_fixture_file "${fixture}/a.ready" || ready=$?
+    FIXTURE_DIR="${fixture}" FIXTURE_RUN=b \
+        bash "${fixture}/test-compose.sh" render > "${fixture}/b.log" 2>&1 &
+    b_pid=$!
+    await_fixture_file "${fixture}/b.ready" || ready=$?
+    # Both runs touched their configs. Let the first finish before the second exits.
+    : > "${fixture}/a.release"
+    wait "${a_pid}" || a_status=$?
+    : > "${fixture}/b.release"
+    wait "${b_pid}" || b_status=$?
 
-    chmod 400 "${first}"
-    status=0
-    FIXTURE_FAIL_BEFORE_WRITE=true bash "${fixture}/test-compose.sh" render \
-        > "${fixture}/read-only.log" 2>&1 || status=$?
-    [[ "${status}" == "42" ]]
-    cmp -s "${first}" "${fixture}/original-first"
-    [[ -n "$(find "${first}" -prune -perm 400 -print)" ]]
-    cmp -s "${second}" "${fixture}/original-second"
-
-    rm -f "${first}"
-    status=0
-    bash "${fixture}/test-compose.sh" render > "${fixture}/absent.log" 2>&1 || status=$?
-    [[ "${status}" == "42" ]]
-    [[ ! -e "${first}" ]]
-    cmp -s "${second}" "${fixture}/original-second"
-
-    mkdir -p "${fixture}/bin"
-    cat > "${fixture}/bin/cp" <<'EOF'
-#!/usr/bin/env bash
-set -eu
-if [[ $# == 3 && "$1" == -p &&
-      ( "$3" == "${FIXTURE_RESTORE_TARGET}" || "$3" == "${FIXTURE_RESTORE_TARGET}.restore."* ) ]]; then
-    if [[ "${FIXTURE_RESTORE_SIGNAL:-}" == TERM ]]; then
-        kill -TERM "$(< "${FIXTURE_RESTORE_PID_FILE}")" "$$"
-    else
-        echo "fixture refused to restore the first file" >&2
-        exit 1
-    fi
-fi
-exec "${FIXTURE_REAL_CP}" "$@"
-EOF
-    chmod +x "${fixture}/bin/cp"
-    cp "${fixture}/original-first" "${first}"
-
-    status=0
-    PATH="${fixture}/bin:${PATH}" TMPDIR="${fixture}" \
-        FIXTURE_REAL_CP="$(command -v cp)" FIXTURE_RESTORE_TARGET="${first}" \
-        bash "${fixture}/test-compose.sh" render > "${fixture}/restore.log" 2>&1 || status=$?
-    # The generator exits 42. The failed restore must surface its own failure.
-    [[ "${status}" == "1" ]]
-    grep -Fqx "fixture refused to restore the first file" "${fixture}/restore.log"
-    local backups=("${fixture}"/hugegraph-compose-hubble.*)
-    [[ "${#backups[@]}" == "1" && -d "${backups[0]}" ]]
-    grep -Fqx "Could not restore local Hubble configs. Backups remain at ${backups[0]}" \
-              "${fixture}/restore.log"
-    grep -Fqx "replacement fixture" "${first}"
-    cmp -s "${backups[0]}/hstore.local.properties" "${fixture}/original-first"
-    cmp -s "${second}" "${fixture}/original-second"
-
-    cp "${fixture}/original-first" "${first}"
-    status=0
-    PATH="${fixture}/bin:${PATH}" TMPDIR="${fixture}" FIXTURE_RESTORE_SIGNAL=TERM \
-        FIXTURE_RESTORE_PID_FILE="${fixture}/restore.pid" \
-        FIXTURE_REAL_CP="$(command -v cp)" FIXTURE_RESTORE_TARGET="${first}" \
-        bash "${fixture}/test-compose.sh" render > "${fixture}/signal.log" 2>&1 || status=$?
-    [[ "${status}" == "143" ]]
-    cmp -s "${first}" "${fixture}/original-first"
-    cmp -s "${second}" "${fixture}/original-second"
-    backups=("${fixture}"/hugegraph-compose-hubble.*)
-    [[ "${#backups[@]}" == "1" && -d "${backups[0]}" ]]
-
-    mkdir "${fixture}/backup-cleanup"
-    cat > "${fixture}/bin/rm" <<'EOF'
-#!/usr/bin/env bash
-set -eu
-if [[ $# == 2 && "$1" == -rf && "$2" == "${TMPDIR}/hugegraph-compose-hubble."* ]]; then
-    exit 17
-fi
-exec "${FIXTURE_REAL_RM}" "$@"
-EOF
-    chmod +x "${fixture}/bin/rm"
-    status=0
-    PATH="${fixture}/bin:${PATH}" TMPDIR="${fixture}/backup-cleanup" \
-        FIXTURE_REAL_CP="$(command -v cp)" FIXTURE_RESTORE_TARGET="${first}-unused" \
-        FIXTURE_REAL_RM="$(command -v rm)" \
-        bash "${fixture}/test-compose.sh" render > "${fixture}/backup-cleanup.log" 2>&1 || status=$?
-    [[ "${status}" == "42" ]]
-    cmp -s "${first}" "${fixture}/original-first"
-    backups=("${fixture}/backup-cleanup"/hugegraph-compose-hubble.*)
-    [[ "${#backups[@]}" == "1" && -d "${backups[0]}" ]]
-    grep -Fqx "Could not remove Hubble config backups: ${backups[0]}" \
-              "${fixture}/backup-cleanup.log"
+    [[ "${ready}" == 0 && "${a_status}" == 42 && "${b_status}" == 42 ]]
+    [[ "$(< "${fixture}/a.path")" != "$(< "${fixture}/b.path")" ]]
+    grep -Fqx "developer config fixture" "${config}"
+    mode=$(stat -c '%a' "${config}" 2>/dev/null || stat -f '%Lp' "${config}")
+    [[ "${mode}" == 400 ]]
+    [[ ! -e "${fixture}/conf/hubble/hstore-ha.local.properties" ]]
+    local leftovers=("${fixture}/conf/hubble"/.compose-test.*)
+    [[ ! -e "${leftovers[0]}" ]]
 }
 
 assert_trace_ports() {
@@ -547,8 +466,8 @@ assert_trace_ports() {
 # would mangle, keep the rest of the example, produce a world-readable file
 # for the read-only mount, and refuse an empty secret or unknown topology.
 hubble_password_helper_check() {
-    local f="${DOCKER_DIR}/conf/hubble/hstore.local.properties"
-    "${DOCKER_DIR}/set-hubble-pd-password.sh" hstore 'a&b#c\d' >/dev/null
+    local f="${HUBBLE_CONFIG_DIR}/conf/hubble/hstore.local.properties"
+    "${HUBBLE_CONFIG_DIR}/set-hubble-pd-password.sh" hstore 'a&b#c\d' >/dev/null
     local line mode
     line=$(grep '^operations\.pd\.password=' "${f}")
     mode=$(stat -c '%a' "${f}" 2>/dev/null || stat -f '%Lp' "${f}")
@@ -558,30 +477,31 @@ hubble_password_helper_check() {
         echo "set-hubble-pd-password.sh wrote mode ${mode}, Hubble could not read it" >&2; exit 1; }
     grep -q '^pd.server=pd:8620$' "${f}" || {
         echo "set-hubble-pd-password.sh dropped the example's other properties" >&2; exit 1; }
-    ! "${DOCKER_DIR}/set-hubble-pd-password.sh" hstore '' 2>/dev/null || {
+    ! env -u HG_PD_AUTH_SECRET_KEY \
+        "${HUBBLE_CONFIG_DIR}/set-hubble-pd-password.sh" hstore '' 2>/dev/null || {
         echo "set-hubble-pd-password.sh accepted an empty secret" >&2; exit 1; }
-    ! "${DOCKER_DIR}/set-hubble-pd-password.sh" nope 'x' 2>/dev/null || {
+    ! "${HUBBLE_CONFIG_DIR}/set-hubble-pd-password.sh" nope 'x' 2>/dev/null || {
         echo "set-hubble-pd-password.sh accepted an unknown topology" >&2; exit 1; }
     # Hubble decodes this file as ISO-8859-1 and PD compares UTF-8 bytes, so a
     # non-ASCII secret would be a permanent 401 with nothing in any log.
-    ! "${DOCKER_DIR}/set-hubble-pd-password.sh" hstore 'pässwörd' 2>/dev/null || {
+    ! "${HUBBLE_CONFIG_DIR}/set-hubble-pd-password.sh" hstore 'pässwörd' 2>/dev/null || {
         echo "set-hubble-pd-password.sh accepted a non-ASCII secret" >&2; exit 1; }
     # java.util.Properties drops whitespace after the separator, so a leading
     # space has to survive as an escape or Hubble reads a shortened secret.
-    "${DOCKER_DIR}/set-hubble-pd-password.sh" hstore ' lead' >/dev/null
+    "${HUBBLE_CONFIG_DIR}/set-hubble-pd-password.sh" hstore ' lead' >/dev/null
     line=$(grep '^operations\.pd\.password=' "${f}")
     [[ "${line}" == 'operations.pd.password=\ lead' ]] || {
         echo "set-hubble-pd-password.sh left a leading space unescaped: ${line}" >&2
         exit 1; }
     # put the CI value back for the render/smoke that follows
-    "${DOCKER_DIR}/set-hubble-pd-password.sh" hstore "${PD_SECRET}" >/dev/null
+    "${HUBBLE_CONFIG_DIR}/set-hubble-pd-password.sh" hstore "${PD_SECRET}" >/dev/null
 }
 
 run_render() {
-    RENDER_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hugegraph-compose-render.XXXXXX")"
     install_cleanup_traps
+    RENDER_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hugegraph-compose-render.XXXXXX")"
     prepare_hubble_configs
-    assert_hubble_configs_restored_on_failure
+    assert_hubble_configs_isolated_on_failure
     assert_trace_ports
     render "${RENDER_DIR}/standalone.json" \
            -f "${DOCKER_DIR}/docker-compose.yml"
@@ -598,6 +518,8 @@ run_render() {
     assert_standalone "${RENDER_DIR}/standalone.json"
     assert_hstore "${RENDER_DIR}/hstore.json"
     assert_ha "${RENDER_DIR}/ha.json"
+    assert_hubble_test_bind "${DOCKER_DIR}/docker-compose-hstore.yml" hstore
+    assert_hubble_test_bind "${DOCKER_DIR}/docker-compose-3pd-3store-3server.yml" hstore-ha
     assert_dev_override "${RENDER_DIR}/dev.json" \
                         "${RENDER_DIR}/override.json"
 
@@ -750,7 +672,8 @@ run_smoke() {
     install_cleanup_traps
     prepare_hubble_configs
     smoke standalone false true "${DOCKER_DIR}/docker-compose.yml"
-    smoke hstore true true "${DOCKER_DIR}/docker-compose-hstore.yml"
+    smoke hstore true true "${DOCKER_DIR}/docker-compose-hstore.yml" \
+          "${HUBBLE_CONFIG_DIR}/hstore.json"
 }
 
 run_smoke_auth_off() {
@@ -758,7 +681,8 @@ run_smoke_auth_off() {
     install_cleanup_traps
     prepare_hubble_configs
     smoke standalone-anon false false "${DOCKER_DIR}/docker-compose.yml"
-    smoke hstore-anon true false "${DOCKER_DIR}/docker-compose-hstore.yml"
+    smoke hstore-anon true false "${DOCKER_DIR}/docker-compose-hstore.yml" \
+          "${HUBBLE_CONFIG_DIR}/hstore.json"
 }
 
 case "${1:-}" in
