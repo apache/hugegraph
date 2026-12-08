@@ -40,18 +40,6 @@ component files. CI checks positive-test and startup logs for Java module-access
 errors and unsupported JVM options, including errors printed without failing the
 operation.
 
-### HBase backend initialization
-
-When `hbase.enable_partition` is enabled, `hbase.vertex_partitions` and
-`hbase.edge_partitions` each accept 1 through 32,767. These counts set the
-regions for new graph tables and the range of partition prefixes for row keys.
-With `hbase.enable_partition=false`, row keys have no partition prefix. Positive
-counts still determine the split keys for new tables, and a zero count creates
-that table without split keys. Invalid counts are reported before the store
-connects. Keep row-key partitioning and its counts unchanged for an existing graph.
-Changing the row-key prefix can make vertices and edges unreachable by ID.
-Migrate the data to new tables before using a different prefix configuration.
-
 ### Gremlin and HStore transport reconnection
 
 The Gremlin security manager permits reads of the gRPC shaded Netty boolean property

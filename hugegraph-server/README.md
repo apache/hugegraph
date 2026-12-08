@@ -62,6 +62,46 @@ HUGEGRAPH_VERSION=1.7.0 docker compose -f docker-compose-3pd-3store-3server.yml 
 
 See [docker/README.md](../docker/README.md) for the full setup guide.
 
+## Map Microbenchmarks
+
+Build the local JMH artifact with Java 17 from the repository root. The build skips running tests
+and still compiles the benchmark sources.
+
+```bash
+mvn -pl hugegraph-server/hugegraph-test -am -P microbenchmarks,memory \
+  -DskipTests -Dskip-assembly-hugegraph -Dskip-tar-package package
+java -jar hugegraph-server/hugegraph-test/target/microbenchmarks.jar -l
+```
+
+Run a short smoke with a bounded heap:
+
+```bash
+java -jar hugegraph-server/hugegraph-test/target/microbenchmarks.jar \
+  MapRandomGetPutThroughputTest -p MAP_CAPACITY=1000 -wi 0 -i 1 -r 200ms -f 1 -t 2 \
+  -jvmArgs '-Xms128m -Xmx256m' -foe true
+```
+
+At the start of each JMH iteration, the worker index and iteration number determine the
+seed. All variants draw keys from `0` through `MAP_CAPACITY - 1` and average 90% reads
+and 10% writes. Each write draws a new nonnegative value from that worker's sequence.
+
+Map creation happens once per trial, outside measured operations. The maps retain their
+contents through warmup and measurement and can keep growing during measurement. JMH can
+run operations before the timed portion of each iteration, so timed samples can begin at
+different offsets. Compare mixed-operation throughput with the same capacity, thread count
+and warmup settings.
+
+In the results, `randomGetPutOfIntMapBySegmentsWithInitCap` uses
+`min(MAP_CAPACITY, 8)` segments independently of the worker count. The default segmented
+map selected by `CollectionFactory.newIntMap()` uses a CPU-dependent segment count.
+
+To verify the workload without running JMH, run the focused unit test:
+
+```bash
+mvn -pl hugegraph-server/hugegraph-test -am -P 'memory,!core-test' \
+  -Dtest=MapRandomGetPutWorkloadTest test
+```
+
 ## RISC-V Development and Testing
 
 The [RISC-V Server CI](../.github/workflows/riscv64-ci.yml) validates a RocksDB-only Server build and runtime smoke test on 64-bit Linux RISC-V through QEMU. It is a correctness check,

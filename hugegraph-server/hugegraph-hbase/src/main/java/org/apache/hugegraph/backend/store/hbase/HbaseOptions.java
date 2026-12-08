@@ -22,9 +22,7 @@ import static org.apache.hugegraph.config.OptionChecker.nonNegativeInt;
 import static org.apache.hugegraph.config.OptionChecker.positiveInt;
 import static org.apache.hugegraph.config.OptionChecker.rangeInt;
 
-import org.apache.hugegraph.config.ConfigException;
 import org.apache.hugegraph.config.ConfigOption;
-import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.OptionHolder;
 
 public class HbaseOptions extends OptionHolder {
@@ -150,7 +148,7 @@ public class HbaseOptions extends OptionHolder {
     public static final ConfigOption<Integer> HBASE_VERTEX_PARTITION =
             new ConfigOption<>(
                     "hbase.vertex_partitions",
-                    "The HBase vertex table partition count (1 to 32767, or 0 when disabled)",
+                    "The number of partitions of the HBase vertex table",
                     nonNegativeInt(),
                     10
             );
@@ -158,22 +156,8 @@ public class HbaseOptions extends OptionHolder {
     public static final ConfigOption<Integer> HBASE_EDGE_PARTITION =
             new ConfigOption<>(
                     "hbase.edge_partitions",
-                    "The HBase edge table partition count (1 to 32767, or 0 when disabled)",
+                    "The number of partitions of the HBase edge table",
                     nonNegativeInt(),
                     30
             );
-
-    static short partitionCount(HugeConfig config, ConfigOption<Integer> option) {
-        boolean enabled = config.get(HBASE_ENABLE_PARTITION);
-        int minimum = enabled ? 1 : 0;
-        int count = config.get(option);
-        if (count < minimum || count > Short.MAX_VALUE) {
-            throw new ConfigException(
-                    "Invalid value %s for '%s': expected %s to %s with %s=%s",
-                    count, option.name(), minimum, Short.MAX_VALUE,
-                    HBASE_ENABLE_PARTITION.name(), enabled);
-        }
-        // With unprefixed keys, a zero count creates a table without split keys.
-        return (short) Math.max(1, count);
-    }
 }

@@ -32,7 +32,6 @@ import org.apache.hugegraph.auth.ContextTaskTest;
 import org.apache.hugegraph.auth.StandardAuthManagerV2Test;
 import org.apache.hugegraph.auth.WsAndHttpBasicAuthHandlerTest;
 import org.apache.hugegraph.backend.page.QueryListTest;
-import org.apache.hugegraph.backend.store.hbase.HbasePartitionConfigTest;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBIteratorPoolTest;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBSnapshotRestoreTest;
 import org.apache.hugegraph.backend.tx.GraphIndexTransactionTest;
@@ -47,6 +46,7 @@ import org.apache.hugegraph.job.system.DeleteExpiredJobTest;
 import org.apache.hugegraph.meta.EtcdMetaDriverTest;
 import org.apache.hugegraph.meta.MetaManagerSchemaCacheClearEventTest;
 import org.apache.hugegraph.meta.managers.AuthMetaManagerTest;
+import org.apache.hugegraph.meta.managers.SchemaTemplateMetaManagerTest;
 import org.apache.hugegraph.opencypher.CypherOpProcessorTest;
 import org.apache.hugegraph.store.client.OrderedScanSecurityTest;
 import org.apache.hugegraph.tinkerpop.HugeGraphTestInfrastructureTest;
@@ -198,6 +198,7 @@ import org.junit.runners.Suite;
         StandardTaskAdmissionTest.class,
         DistributedTaskAdmissionTest.class,
         AuthMetaManagerTest.class,
+        SchemaTemplateMetaManagerTest.class,
 
         /* api space */
         GraphSpaceAPITest.class,
@@ -312,9 +313,6 @@ import org.junit.runners.Suite;
         RocksDBStdSessionsLifecycleTest.class,
         RocksDBIteratorPoolTest.class,
         RocksDBIngesterTest.class,
-
-        /* hbase */
-        HbasePartitionConfigTest.class,
 
         /* memory */
         MemoryManageTest.class,

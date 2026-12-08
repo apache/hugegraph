@@ -150,10 +150,8 @@ public abstract class HbaseStore extends AbstractBackendStore<HbaseSessions.Sess
     @Override
     public synchronized void open(HugeConfig config) {
         E.checkNotNull(config, "config");
-        short vertexPartitions = HbaseOptions.partitionCount(config, HbaseOptions.HBASE_VERTEX_PARTITION);
-        short edgePartitions = HbaseOptions.partitionCount(config, HbaseOptions.HBASE_EDGE_PARTITION);
-        this.vertexLogicPartitions = vertexPartitions;
-        this.edgeLogicPartitions = edgePartitions;
+        this.vertexLogicPartitions = config.get(HbaseOptions.HBASE_VERTEX_PARTITION).shortValue();
+        this.edgeLogicPartitions = config.get(HbaseOptions.HBASE_EDGE_PARTITION).shortValue();
 
         if (this.sessions == null) {
             this.sessions = new HbaseSessions(config, this.namespace, this.store);
