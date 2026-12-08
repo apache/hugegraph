@@ -48,7 +48,9 @@ regions for new graph tables and the range of partition prefixes for row keys.
 With `hbase.enable_partition=false`, row keys have no partition prefix. Positive
 counts still determine the split keys for new tables, and a zero count creates
 that table without split keys. Invalid counts are reported before the store
-connects, and existing tables keep their current layout.
+connects. Keep row-key partitioning and its counts unchanged for an existing graph.
+Changing the row-key prefix can make vertices and edges unreachable by ID.
+Migrate the data to new tables before using a different prefix configuration.
 
 ### Gremlin and HStore transport reconnection
 
