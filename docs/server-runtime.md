@@ -355,6 +355,15 @@ paths. Cyclic results and nesting deeper than 32 levels are rejected.
 The default script engine is Gremlin Groovy. Validate application scripts against the
 full TinkerPop 3.5.1 to 3.8.1 upgrade interval before deploying.
 
+## HStore backend metrics
+
+The `GET /metrics/backend` response reports the active HStore node count for
+each HStore graph in the integer `nodes` field. When PD returns an empty store
+list, `nodes` is `0` and there is no `exception` field. If the PD lookup fails,
+`nodes` remains `0` for compatibility and `exception` reports the PD error code
+or gRPC status. Use both response fields to distinguish an empty cluster from a
+failed metrics lookup.
+
 ## YAML configuration safety
 
 Jackson JSON and YAML modules share the root BOM version. Fabric8 kubeconfig extensions

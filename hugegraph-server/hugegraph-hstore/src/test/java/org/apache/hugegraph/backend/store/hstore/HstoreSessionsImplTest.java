@@ -30,6 +30,7 @@ import java.util.NoSuchElementException;
 
 import org.apache.hugegraph.backend.BackendColumn;
 import org.apache.hugegraph.backend.store.BackendEntry.BackendColumnIterator;
+import org.apache.hugegraph.backend.store.BackendMetrics;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.exception.BackendException;
 import org.apache.hugegraph.pd.client.PDClient;
@@ -46,7 +47,54 @@ import org.junit.Assert;
 import org.junit.Test;
 import org.mockito.Mockito;
 
+import io.grpc.Status;
+
 public class HstoreSessionsImplTest {
+
+    @Test
+    public void testBackendMetricsDistinguishEmptyStoresFromPdFailure() throws Exception {
+        PDClient pdClient = Mockito.mock(PDClient.class);
+        Metapb.Store first = Metapb.Store.newBuilder().setId(1L).build();
+        Metapb.Store second = Metapb.Store.newBuilder().setId(2L).build();
+        Mockito.when(pdClient.getActiveStores())
+               .thenReturn(List.of())
+               .thenThrow(new PDException(-1, "PD is unavailable"))
+               .thenThrow(Status.UNAVAILABLE.asRuntimeException())
+               .thenReturn(List.of(first, second));
+
+        HgStoreClient storeClient = Mockito.mock(HgStoreClient.class);
+        Mockito.when(storeClient.getPdClient()).thenReturn(pdClient);
+        Mockito.when(storeClient.openSession(Mockito.anyString()))
+               .thenReturn(Mockito.mock(HgStoreSession.class));
+        Object[] saved = setStoreClients(pdClient, storeClient, Boolean.TRUE);
+        try {
+            String namespace = "hstore-metrics-test-" + System.nanoTime();
+            HstoreStore store = new HstoreStore.HstoreSchemaStore(null, namespace, "m");
+            store.open(new HugeConfig(Map.of()));
+            try {
+                Map<String, Object> empty = store.metadata(null, "metrics", new Object[0]);
+                Assert.assertEquals(Map.of(BackendMetrics.NODES, 0), empty);
+
+                Map<String, Object> failure = store.metadata(null, "metrics", new Object[0]);
+                Assert.assertEquals(0, failure.get(BackendMetrics.NODES));
+                Assert.assertEquals("Failed to query active stores from PD (code -1)",
+                                    failure.get(BackendMetrics.EXCEPTION));
+
+                Map<String, Object> unreachable = store.metadata(null, "metrics", new Object[0]);
+                Assert.assertEquals(0, unreachable.get(BackendMetrics.NODES));
+                Assert.assertEquals("Failed to query active stores from PD (gRPC UNAVAILABLE)",
+                                    unreachable.get(BackendMetrics.EXCEPTION));
+
+                Map<String, Object> recovered = store.metadata(null, "metrics", new Object[0]);
+                Assert.assertEquals(Map.of(BackendMetrics.NODES, 2), recovered);
+                Mockito.verify(pdClient, Mockito.times(4)).getActiveStores();
+            } finally {
+                store.close();
+            }
+        } finally {
+            setStoreClients(saved[0], saved[1], saved[2]);
+        }
+    }
 
     @Test
     public void testProductionClassDoesNotReferenceTestAssert() throws IOException {
