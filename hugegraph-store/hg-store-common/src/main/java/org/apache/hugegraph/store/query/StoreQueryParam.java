@@ -40,9 +40,9 @@ public class StoreQueryParam {
      */
     private final DEDUP_OPTION dedupOption = DEDUP_OPTION.NONE;
     /**
-     * the number of results
+     * Maximum number of results. Zero means there is no result limit.
      */
-    private final Integer limit = 0;
+    private Integer limit = 0;
     /**
      * Offset values are currently hosted and managed by the server, with an expected theoretical value of 0
      */
@@ -183,7 +183,7 @@ public class StoreQueryParam {
             }
         }
 
-        isFalse(limit <= 0, "limit should be greater than 0");
+        isFalse(limit == null || limit < 0, "limit must be zero or positive");
         isFalse(sampleFactor < 0 || sampleFactor > 1, "sample factor out of range [0-1]");
     }
 

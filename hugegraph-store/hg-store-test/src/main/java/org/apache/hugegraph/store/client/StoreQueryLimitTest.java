@@ -1,0 +1,243 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.hugegraph.store.client;
+
+import static org.apache.hugegraph.store.client.NodeTxSessionProxyTest.restoreNodePartitioner;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+
+import org.apache.hugegraph.HugeGraphSupplier;
+import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.pd.common.PDException;
+import org.apache.hugegraph.pd.grpc.Pdpb;
+import org.apache.hugegraph.store.HgKvIterator;
+import org.apache.hugegraph.store.HgStoreSession;
+import org.apache.hugegraph.store.client.query.QueryExecutor;
+import org.apache.hugegraph.store.client.query.QueryV2Client;
+import org.apache.hugegraph.store.grpc.common.Kv;
+import org.apache.hugegraph.store.grpc.query.QueryRequest;
+import org.apache.hugegraph.store.grpc.query.QueryResponse;
+import org.apache.hugegraph.store.grpc.query.QueryServiceGrpc;
+import org.apache.hugegraph.store.query.StoreQueryParam;
+import org.apache.hugegraph.store.query.StoreQueryType;
+import org.apache.hugegraph.structure.BaseElement;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+
+import io.grpc.ManagedChannel;
+import io.grpc.Server;
+import io.grpc.inprocess.InProcessChannelBuilder;
+import io.grpc.inprocess.InProcessServerBuilder;
+import io.grpc.stub.StreamObserver;
+
+public class StoreQueryLimitTest {
+
+    private static final String GRAPH = "query-limit";
+    private final BlockingQueue<Integer> limits = new LinkedBlockingQueue<>();
+    private ManagedChannel channel;
+    private Server server;
+    private HgStoreSession session;
+    private HgStoreNodePartitioner originalPartitioner;
+    private HgStoreNodeManager manager;
+    private HgStoreNodePartitioner partitioner;
+    private String address;
+    private volatile int responseRows = 3;
+
+    @Before
+    public void startQueryService() throws Exception {
+        this.address = InProcessServerBuilder.generateName();
+        this.server = InProcessServerBuilder.forName(this.address)
+                                            .directExecutor()
+                                            .addService(new RecordingQueryService())
+                                            .build()
+                                            .start();
+        this.channel = InProcessChannelBuilder.forName(this.address).directExecutor().build();
+        QueryV2Client.setTestChannel(this.channel);
+
+        this.partitioner = mock(HgStoreNodePartitioner.class);
+        when(this.partitioner.getStores(GRAPH)).thenReturn(List.of(this.address));
+        this.manager = HgStoreNodeManager.getInstance();
+        this.originalPartitioner = this.manager.getNodePartitioner();
+        this.manager.setNodePartitioner(this.partitioner);
+        this.session = new NodeTxSessionProxy(GRAPH, this.manager);
+    }
+
+    @After
+    public void stopQueryService() throws Exception {
+        QueryV2Client.setTestChannel(null);
+        if (this.channel != null) {
+            this.channel.shutdownNow();
+        }
+        if (this.server != null) {
+            this.server.shutdownNow();
+        }
+        if (this.manager != null) {
+            restoreNodePartitioner(this.manager, this.originalPartitioner);
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void testDefaultLimitReachesQueryService() throws Exception {
+        this.assertQueryLimit(query(), 0, List.of(1L, 2L, 3L));
+    }
+
+    @Test(timeout = 5000)
+    public void testDefaultLimitAllowsDirectNext() throws Exception {
+        List<HgKvIterator<BaseElement>> results =
+                this.session.query(query(), mock(HugeGraphSupplier.class));
+        assertEquals(1, results.size());
+        try (HgKvIterator<BaseElement> result = results.get(0)) {
+            assertEquals(1L, result.next().id().asLong());
+            assertEquals(2L, result.next().id().asLong());
+            assertEquals(3L, result.next().id().asLong());
+            assertThrows(NoSuchElementException.class, result::next);
+        }
+        assertEquals(List.of(0), List.copyOf(this.limits));
+    }
+
+    @Test(timeout = 5000)
+    public void testExplicitZeroIsUnlimited() throws Exception {
+        StoreQueryParam query = query();
+        query.setLimit(0);
+
+        this.assertQueryLimit(query, 0, List.of(1L, 2L, 3L));
+    }
+
+    @Test(timeout = 5000)
+    public void testPositiveLimitCapsResults() throws Exception {
+        StoreQueryParam query = query();
+        query.setLimit(2);
+
+        this.assertQueryLimit(query, 2, List.of(1L, 2L));
+    }
+
+    @Test(timeout = 5000)
+    public void testNextStartsAndSwitchesStreamsWithPositiveLimit() throws Exception {
+        when(this.partitioner.getStores(GRAPH)).thenReturn(
+                List.of(this.address, this.address + "-second"));
+        StoreQueryParam query = query();
+        query.setLimit(4);
+        List<HgKvIterator<BaseElement>> results =
+                this.session.query(query, mock(HugeGraphSupplier.class));
+        assertEquals(1, results.size());
+        try (HgKvIterator<BaseElement> result = results.get(0)) {
+            assertEquals(1L, result.next().id().asLong());
+            assertEquals(2L, result.next().id().asLong());
+            assertEquals(3L, result.next().id().asLong());
+            assertEquals(1L, result.next().id().asLong());
+            assertThrows(NoSuchElementException.class, result::next);
+        }
+        assertEquals(List.of(4, 4), List.copyOf(this.limits));
+    }
+
+    @Test
+    public void testSortedQueryWithoutStoresReportsRoutingFailure() throws Exception {
+        when(this.partitioner.getStores(GRAPH)).thenReturn(List.of());
+        StoreQueryParam query = query();
+        query.setLimit(2);
+        query.setOrderBy(List.of(IdGenerator.of(1L)));
+
+        PDException error = assertThrows(PDException.class, () -> this.session.query(query, null));
+        assertEquals(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE, error.getErrorCode());
+        assertTrue(this.limits.isEmpty());
+    }
+
+    @Test(timeout = 5000)
+    public void testStoreReturningNoRowsIsAnEmptyResult() throws Exception {
+        this.responseRows = 0;
+        this.assertQueryLimit(query(), 0, List.of());
+    }
+
+    @Test
+    public void testInvalidLimitsNeverReachStore() {
+        StoreQueryParam query = query();
+        query.setLimit(-1);
+        assertThrows(IllegalArgumentException.class, () -> this.session.query(query, null));
+        query.setLimit(null);
+        assertThrows(IllegalArgumentException.class, () -> this.session.query(query, null));
+        assertTrue(this.limits.isEmpty());
+    }
+
+    private void assertQueryLimit(StoreQueryParam query, int expectedLimit,
+                                  List<Long> expectedIds) throws Exception {
+        HugeGraphSupplier schema = mock(HugeGraphSupplier.class);
+        List<HgKvIterator<BaseElement>> results = this.session.query(query, schema);
+        assertEquals(1, results.size());
+        List<Long> ids = new ArrayList<>();
+        try (HgKvIterator<BaseElement> result = results.get(0)) {
+            result.forEachRemaining(vertex -> ids.add(vertex.id().asLong()));
+            if (expectedLimit > 0) {
+                assertThrows(NoSuchElementException.class, result::next);
+            }
+        }
+        assertEquals(expectedIds, ids);
+        assertEquals(List.of(expectedLimit), List.copyOf(this.limits));
+    }
+
+    private static StoreQueryParam query() {
+        StoreQueryParam query = new StoreQueryParam();
+        query.setQueryId("limit-test");
+        query.setGraph(GRAPH);
+        query.setTable("g+v");
+        query.setQueryType(StoreQueryType.TABLE_SCAN);
+        return query;
+    }
+
+    private class RecordingQueryService extends QueryServiceGrpc.QueryServiceImplBase {
+
+        @Override
+        public StreamObserver<QueryRequest> query(StreamObserver<QueryResponse> response) {
+            return new StreamObserver<>() {
+                @Override
+                public void onNext(QueryRequest request) {
+                    StoreQueryLimitTest.this.limits.add(request.getLimit());
+                    QueryResponse.Builder reply = QueryResponse.newBuilder()
+                                                               .setQueryId(request.getQueryId())
+                                                               .setIsOk(true)
+                                                               .setIsFinished(true);
+                    for (long id = 1; id <= StoreQueryLimitTest.this.responseRows; id++) {
+                        reply.addData(Kv.newBuilder()
+                                        .setKey(QueryExecutor.idToBytes(IdGenerator.of(id))));
+                    }
+                    response.onNext(reply.build());
+                    response.onCompleted();
+                }
+
+                @Override
+                public void onError(Throwable error) {
+                    // The client may close its iterator before it consumes a response.
+                }
+
+                @Override
+                public void onCompleted() {
+                    // The terminal response has already been sent.
+                }
+            };
+        }
+    }
+}

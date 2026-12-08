@@ -34,6 +34,7 @@ import org.apache.hugegraph.backend.BackendColumn;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.common.PartitionUtils;
+import org.apache.hugegraph.pd.grpc.Pdpb;
 import org.apache.hugegraph.serializer.BinaryElementSerializer;
 import org.apache.hugegraph.serializer.BytesBuffer;
 import org.apache.hugegraph.store.HgKvIterator;
@@ -286,10 +287,6 @@ public class QueryExecutor {
         var graph = query.getGraph();
         var stores = this.nodePartitioner.getStores(graph);
 
-        if (stores.isEmpty()) {
-            log.warn("no stores found, query: {}", query);
-        }
-
         Map<String, QueryRequest.Builder> tasks = new HashMap<>();
 
         if (query.getQueryType() == StoreQueryType.PRIMARY_SCAN) {
@@ -315,6 +312,11 @@ public class QueryExecutor {
             for (String addr : stores) {
                 tasks.computeIfAbsent(addr, t -> fromQuery(query));
             }
+        }
+
+        if (stores.isEmpty() && tasks.isEmpty()) {
+            throw new PDException(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE,
+                                  "No active Store targets for query");
         }
 
         if (filterStore.get() != null) {
