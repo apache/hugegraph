@@ -164,13 +164,15 @@ public class PartitionEngineLifecycleTest {
         assertTrue(Files.isDirectory(raftPath));
         String dbName;
         String dbPath;
+        byte[] storedKey = handler.getKeyCreator().getKey(group, graph, code, KEY);
+        handler.closeDB(group);
         try (RocksDBSession session = handler.getSession(group)) {
             dbPath = session.getDbPath();
             dbName = session.getGraphName();
+            assertArrayEquals(VALUE, session.sessionOp().get(VERTEX_TABLE, storedKey));
         }
         assertTrue(Files.isDirectory(Path.of(dbPath)));
         var metadata = store.getPartitionManager().getStoreMetadata();
-        metadata.getPartitionStoreLocation(group, dbName);
         assertNotNull(metadata.getPartitionStore(group));
 
         store.destroyPartitionEngine(group, List.of(graph));
