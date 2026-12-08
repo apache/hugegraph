@@ -412,8 +412,9 @@ older RAM table snapshot contains unused edge slots. Counts include both incomin
 and outgoing adjacency entries.
 
 New exports save the occupied edge entries and use the existing length-prefixed
-format, which older readers can load. The configured vertex and edge capacities
-still apply when loading a snapshot.
+format, which older readers can load. Restore with the same vertex capacity
+used to export the snapshot, so that the two vertex tables still index the same
+IDs. The configured edge capacity must accommodate the stored edge array.
 
 ## Runtime compatibility and upgrades
 

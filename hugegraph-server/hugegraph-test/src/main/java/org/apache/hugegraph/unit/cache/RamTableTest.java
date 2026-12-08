@@ -138,6 +138,30 @@ public class RamTableTest {
         }
     }
 
+    @Test
+    public void testSnapshotRejectsInvalidVertexTableSize() throws Exception {
+        RamTable source = new RamTable(this.graph, 20, 8);
+        int label = (int) this.graph.edgeLabel("el1").id().asLong();
+        source.addEdge(true, 15, 2, Directions.OUT, label);
+        String name = "ramtable-vertex-size-" + UUID.randomUUID() + ".bin";
+        Path path = Path.of(RamTable.EXPORT_PATH, name);
+        try {
+            Assert.assertTrue(Whitebox.invoke(RamTable.class, "exportToFile", source, name));
+            RamTable differentSplit = new RamTable(this.graph, 24, 8);
+            Assert.assertThrows(HugeException.class, () -> differentSplit.reload(true, name));
+            Assert.assertEquals(0L, differentSplit.edgesSize());
+
+            try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "rw")) {
+                file.writeInt(-1);
+            }
+            RamTable sameSplit = new RamTable(this.graph, 20, 8);
+            Assert.assertThrows(HugeException.class, () -> sameSplit.reload(true, name));
+            Assert.assertEquals(0L, sameSplit.edgesSize());
+        } finally {
+            Files.deleteIfExists(path);
+        }
+    }
+
     private static void assertSnapshotContents(RamTable table, int edgeCount, int label) {
         Assert.assertEquals(edgeCount, table.edgesSize());
         for (long owner : List.of(1L, 15L)) {
