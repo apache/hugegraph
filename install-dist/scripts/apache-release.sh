@@ -20,16 +20,11 @@ GROUP="hugegraph"
 # current repository name
 REPO="${GROUP}"
 # release version (input by committer)
-RELEASE_VERSION=${1:-}
-USERNAME=${2:-}
-PASSWORD=${3:-}
+RELEASE_VERSION=${1:?"Please input the release version behind script"}
+USERNAME=$2
+PASSWORD=$3
 # git release branch (check it carefully)
 GIT_BRANCH="release-${RELEASE_VERSION}"
-
-if [[ -z "${RELEASE_VERSION}" ]]; then
-  printf 'Usage: %s RELEASE_VERSION [SVN_USERNAME [SVN_PASSWORD]]\n' "${0##*/}" >&2
-  exit 2
-fi
 
 WORK_DIR=$(
   cd "$(dirname "$0")" || exit

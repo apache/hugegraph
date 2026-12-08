@@ -22,8 +22,8 @@ version=$2
 output="$PWD/target"
 archive="$output/$name.tar.gz"
 
-if [[ -L "$name" || ( -e "$name" && ! -d "$name" ) ]]; then
-    printf 'Checkout distribution path must be a real directory: %s\n' "$PWD/$name" >&2
+if [[ ! -d "$name" && ( -e "$name" || -L "$name" ) ]]; then
+    printf 'Checkout distribution path must resolve to a directory: %s\n' "$PWD/$name" >&2
     exit 1
 fi
 if [[ -d "$archive" ]]; then

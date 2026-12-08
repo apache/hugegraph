@@ -77,14 +77,14 @@ repeat it for release platform/profile variants as needed.
 ASF release policy requires source packages and permits optional convenience binaries.
 See the [ASF Release Policy](https://apache.org/legal/release-policy.html#compiled-packages).
 
-HugeGraph's release helper prepares a matched pair from the `release-<version>` branch
-and `target/apache-hugegraph-<version>.tar.gz`. Build the binary distribution for the
-same version before using the helper to sign and stage the archives in dev SVN.
-See [`apache-release.sh`](../install-dist/scripts/apache-release.sh).
+Build with `mvn clean package -Dmaven.test.skip=true` before preparing a release.
+The clean phase clears existing component distributions. The aggregate package stages
+the resulting Server, PD, and Store outputs and release documents in a fresh directory.
+The checkout's `apache-hugegraph-<version>/` is for local runs.
 
-Maven creates the binary archive from a fresh staging directory each time. The runnable copy
-under `apache-hugegraph-<version>/` in the checkout is for local use. If it already exists,
-it must be a real directory.
+[`apache-release.sh`](../install-dist/scripts/apache-release.sh) uses the
+`release-<version>` Git ref and the matching `target/apache-hugegraph-<version>.tar.gz`
+to sign and stage the release candidate in dev SVN.
 
 ## Submit and review
 

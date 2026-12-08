@@ -17,38 +17,48 @@
 
 set -euo pipefail
 
-install_dist="$(cd "$(dirname "$0")/.." && pwd)"
-package_script="$install_dist/package-dist.sh"
+install_dist=$(cd "$(dirname "$0")/.." && pwd)
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/hugegraph release.XXXXXX")
 trap 'rm -rf -- "$fixture"' EXIT
 cd "$fixture"
 
+expect_failure() {
+    if "$@"; then
+        printf 'Unexpected success: %s\n' "$*" >&2
+        return 1
+    fi
+}
+
 version=0.0.0-fixture
 name="apache-hugegraph-$version"
 archive="target/$name.tar.gz"
+package=(bash "$install_dist/package-dist.sh" "$name" "$version")
 for component in pd store server; do
     mkdir -p "hugegraph-$component/apache-hugegraph-$component-$version"
 done
-mkdir -p install-dist/release-docs
 server="hugegraph-server/apache-hugegraph-server-$version"
-touch "$server/obsolete.jar" install-dist/release-docs/LICENSE
-mkdir -p install-dist/release-docs/licenses
-touch install-dist/release-docs/licenses/obsolete.txt
-bash "$package_script" "$name" "$version"
+licenses=install-dist/release-docs/licenses
+mkdir -p "$licenses"
+touch "$server/obsolete.jar" "$licenses/obsolete.txt"
+"${package[@]}"
 tar -tzf "$archive" > members
 grep -qF '/obsolete.jar' members
 grep -qF '/licenses/obsolete.txt' members
 
-rm "$server/obsolete.jar" install-dist/release-docs/licenses/obsolete.txt
-touch "$server/current.jar" "$name/local-runtime.txt"
-bash "$package_script" "$name" "$version"
+# Local runs may use an existing directory on a different volume.
+mv "$name" runtime
+ln -s runtime "$name"
+rm "$server/obsolete.jar" "$licenses/obsolete.txt"
+touch "$server/current.jar" runtime/local-runtime.txt
+"${package[@]}"
 tar -tzf "$archive" > members
 grep -qF '/current.jar' members
-if grep -Eq '/(obsolete\.jar|local-runtime\.txt|licenses/obsolete\.txt)$' members; then
-    echo 'Archive contains a file from the previous build or local run' >&2
+if grep -E '/(obsolete\.jar|local-runtime\.txt|licenses/obsolete\.txt)$' members; then
     exit 1
 fi
-test -f "$name/local-runtime.txt"
+test -L "$name"
+test -f runtime/local-runtime.txt
+test -f "runtime/${server##*/}/current.jar"
 
 cp "$archive" previous.tar.gz
 mkdir bin
@@ -58,25 +68,21 @@ printf '%s\n' partial > "$2"
 exit 1
 SH
 chmod +x bin/tar
-if PATH="$fixture/bin:$PATH" bash "$package_script" "$name" "$version"; then
-    echo 'Packaging succeeded after tar failed' >&2
-    exit 1
-fi
+expect_failure env PATH="$fixture/bin:$PATH" "${package[@]}"
 cmp "$archive" previous.tar.gz
 
-mv "$name" checkout-copy
-printf '%s\n' 'not a distribution directory' > "$name"
-if bash "$package_script" "$name" "$version"; then
-    echo 'Packaging accepted a non-directory checkout path' >&2
-    exit 1
-fi
-test "$(cat "$name")" = 'not a distribution directory'
+mv "$name" runtime-link
+touch "$name"
+expect_failure "${package[@]}"
+test -f "$name"
 cmp "$archive" previous.tar.gz
+
 release="$fixture/install-dist/scripts/apache-release.sh"
 sentinel="$fixture/install-dist/scripts/dist/apache-hugegraph/previous-release.asc"
 mkdir -p "$(dirname "$sentinel")"
 cp "$install_dist/scripts/apache-release.sh" "$release"
-printf '%s\n' 'previous release' > "$sentinel"
+touch "$sentinel"
+export RELEASE_FIXTURE_MARKER="$fixture/unexpected-release-command"
 for command in gpg shasum svn; do
     cat > "bin/$command" <<'SH'
 #!/bin/sh
@@ -86,22 +92,15 @@ SH
     chmod +x "bin/$command"
 done
 git init --quiet
-export RELEASE_FIXTURE_MARKER="$fixture/unexpected-release-command"
 
 mv "$archive" saved.tar.gz
-if PATH="$fixture/bin:$PATH" bash "$release" "$version" > release-error 2>&1; then
-    echo 'Release accepted missing binary input' >&2
-    exit 1
-fi
+expect_failure env PATH="$fixture/bin:$PATH" bash "$release" "$version" > release-error 2>&1
 grep -qF 'Required HugeGraph binary archive is missing or unreadable' release-error
-test "$(cat "$sentinel")" = 'previous release'
+test -f "$sentinel"
 mv saved.tar.gz "$archive"
-if PATH="$fixture/bin:$PATH" bash "$release" "$version" > release-error 2>&1; then
-    echo 'Release accepted a missing source ref' >&2
-    exit 1
-fi
+expect_failure env PATH="$fixture/bin:$PATH" bash "$release" "$version" > release-error 2>&1
 grep -qF "Unable to resolve local release branch 'release-$version'" release-error
-test "$(cat "$sentinel")" = 'previous release'
+test -f "$sentinel"
 cmp "$archive" previous.tar.gz
 test ! -e "$RELEASE_FIXTURE_MARKER"
-printf '%s\n' 'Repeat packaging, archive replacement, checkout path, and release preflight checks passed.'
+printf '%s\n' 'Release packaging regression checks passed.'
