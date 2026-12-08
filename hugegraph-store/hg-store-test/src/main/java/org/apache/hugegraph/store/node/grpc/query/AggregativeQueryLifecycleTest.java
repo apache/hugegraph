@@ -32,6 +32,7 @@ import static org.mockito.Mockito.when;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -562,15 +563,15 @@ public class AggregativeQueryLifecycleTest extends AggregativeQueryTestSupport {
                 .directExecutor().build();
         org.apache.hugegraph.store.client.query.QueryV2Client.setTestChannel(channel);
         try {
-            org.apache.hugegraph.store.client.query.QueryExecutor executor =
-                    new org.apache.hugegraph.store.client.query.QueryExecutor(null, null, 5000L);
-            java.lang.reflect.Method getIterator = executor.getClass().getDeclaredMethod(
-                    "getIterator", String.class, QueryRequest.class);
-            getIterator.setAccessible(true);
-            org.apache.hugegraph.store.HgKvIterator<?> iterator =
-                    (org.apache.hugegraph.store.HgKvIterator<?>) getIterator.invoke(
-                            executor, "in-process-query-close", QueryRequest.newBuilder()
-                                    .setQueryId("client-close").setTable("test").build());
+            var partitioner = mock(org.apache.hugegraph.store.client.HgStoreNodePartitioner.class);
+            when(partitioner.getStores("client-close")).thenReturn(List.of("in-process-query-close"));
+            var executor = new org.apache.hugegraph.store.client.query.QueryExecutor(partitioner, null, 5000L);
+            var request = new org.apache.hugegraph.store.query.StoreQueryParam();
+            request.setQueryId("client-close");
+            request.setGraph("client-close");
+            request.setTable("test");
+            request.setQueryType(org.apache.hugegraph.store.query.StoreQueryType.TABLE_SCAN);
+            var iterator = executor.getIterators(request).get(0);
             if (early) {
                 assertTrue(reading.await(2, TimeUnit.SECONDS));
                 FutureTask<Void> first = new FutureTask<>(() -> {

@@ -23,6 +23,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.apache.hugegraph.store.HgKvIterator;
+import org.apache.hugegraph.store.client.type.HgStoreClientException;
 import org.apache.hugegraph.store.query.func.AggregationFunction;
 import org.apache.hugegraph.store.query.func.AggregationFunctionParam;
 import org.apache.hugegraph.store.query.func.AggregationFunctions;
@@ -110,7 +111,11 @@ public class StreamFinalAggregationIterator<E> implements HgKvIterator<E> {
 
     private void merge(List<Object> values) {
         for (int i = 0; i < functions.size(); i++) {
-            functions.get(i).merge(values.get(i));
+            try {
+                functions.get(i).merge(values.get(i));
+            } catch (ClassCastException | IllegalArgumentException | NullPointerException failure) {
+                throw new HgStoreClientException("Failed to decode a Store aggregate value", failure);
+            }
         }
     }
 
