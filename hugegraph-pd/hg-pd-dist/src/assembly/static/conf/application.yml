@@ -64,6 +64,9 @@ auth:
   secret-key:
 
 pd:
+  # Development-only REST routes are disabled by default.
+  # debug-rest:
+  #   enabled: false
   # Must match Server rest-server.properties cluster for storage quota enforcement.
   # Keep hg for existing deployments; Server defaults to hg-test.
   server-cluster: hg
