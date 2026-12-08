@@ -15,6 +15,7 @@ This guide covers monitoring, troubleshooting, backup & recovery, and operationa
 - [Monitoring and Metrics](#monitoring-and-metrics)
 - [Common Issues and Troubleshooting](#common-issues-and-troubleshooting)
 - [Backup and Recovery](#backup-and-recovery)
+  - [Graph ID repair](#graph-id-repair)
 - [Capacity Management](#capacity-management)
 - [Rolling Upgrades](#rolling-upgrades)
 
@@ -464,8 +465,14 @@ by the failed entry.
 
 ## Backup and Recovery
 
-Graph ID deletion writes to the local Store. It commits changes to the existing
-data tables in one batch for the selected partition, then returns `OK`.
+### Graph ID repair
+
+Take and verify a [snapshot backup](#strategy-1-snapshot-based-backup) before
+deleting a graph ID. The repair commits changes to existing data tables in one
+batch on the selected local partition. `OK` confirms the local operation completed,
+including when none of those tables exist. The operation bypasses Raft and uses
+RocksDB with its write-ahead log disabled. A successful response carries no
+replica or crash-durability guarantee.
 
 ### Backup Strategies
 
