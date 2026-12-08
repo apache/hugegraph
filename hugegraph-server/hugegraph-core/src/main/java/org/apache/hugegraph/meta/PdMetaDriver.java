@@ -21,6 +21,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import org.apache.hugegraph.exception.HugeException;
@@ -38,14 +42,29 @@ import org.apache.hugegraph.pd.grpc.kv.TTLResponse;
 import org.apache.hugegraph.pd.grpc.kv.WatchEvent;
 import org.apache.hugegraph.pd.grpc.kv.WatchResponse;
 import org.apache.hugegraph.pd.grpc.kv.WatchType;
+import org.apache.hugegraph.util.Log;
+import org.slf4j.Logger;
 
 import com.google.common.base.Strings;
 
 public class PdMetaDriver implements MetaDriver {
 
+    private static final Logger LOG = Log.logger(PdMetaDriver.class);
+    private static final long WATCH_RESTART_DELAY_MS = 30_000L;
+
     private final KvClient<WatchResponse> client;
     private final PDClient pdClient;
     private final PdDistributedLock lock;
+    private ScheduledExecutorService watchRestartScheduler =
+            newWatchRestartScheduler();
+
+    private static ScheduledExecutorService newWatchRestartScheduler() {
+        return Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "pd-meta-watch-restart");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
 
     public PdMetaDriver(String pdPeer) {
         PDConfig pdConfig =
@@ -109,30 +128,57 @@ public class PdMetaDriver implements MetaDriver {
 
     @Override
     public <T> void listen(String key, Consumer<T> consumer) {
-        try {
-            this.client.listen(key, (Consumer<WatchResponse>) consumer);
-        } catch (PDException e) {
-            throw new HugeException("Failed to listen '%s' to pd", e, key);
-        }
+        this.listen(key, consumer, null, false, true);
     }
 
     @Override
     public <T> void listen(String key, Consumer<T> consumer,
                            Runnable onStarted) {
-        try {
-            this.client.listen(key, (Consumer<WatchResponse>) consumer,
-                               throwable -> { }, onStarted);
-        } catch (PDException e) {
-            throw new HugeException("Failed to listen '%s' to pd", e, key);
-        }
+        this.listen(key, consumer, onStarted, false, true);
     }
 
     @Override
     public <T> void listenPrefix(String prefix, Consumer<T> consumer) {
+        this.listen(prefix, consumer, null, true, true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> void listen(String key, Consumer<T> consumer, Runnable onStarted,
+                            boolean prefix, boolean throwOnStart) {
+        Consumer<Throwable> onStopped = throwable -> {
+            LOG.warn("PD watch for '{}' stopped; restarting in {} ms",
+                     key, WATCH_RESTART_DELAY_MS, throwable);
+            this.scheduleWatchRestart(key, consumer, onStarted, prefix);
+        };
         try {
-            this.client.listenPrefix(prefix, (Consumer<WatchResponse>) consumer);
+            if (prefix) {
+                this.client.listenPrefix(key, (Consumer<WatchResponse>) consumer,
+                                         onStopped);
+            } else if (onStarted != null) {
+                this.client.listen(key, (Consumer<WatchResponse>) consumer,
+                                   onStopped, onStarted);
+            } else {
+                this.client.listen(key, (Consumer<WatchResponse>) consumer,
+                                   onStopped);
+            }
         } catch (PDException e) {
-            throw new HugeException("Failed to listenPrefix '%s' to pd", e, prefix);
+            if (throwOnStart) {
+                throw new HugeException("Failed to listen '%s' to pd", e, key);
+            }
+            LOG.warn("Failed to restart PD watch for '{}'; retrying in {} ms",
+                     key, WATCH_RESTART_DELAY_MS, e);
+            this.scheduleWatchRestart(key, consumer, onStarted, prefix);
+        }
+    }
+
+    private <T> void scheduleWatchRestart(String key, Consumer<T> consumer,
+                                          Runnable onStarted, boolean prefix) {
+        try {
+            this.watchRestartScheduler.schedule(
+                    () -> this.listen(key, consumer, onStarted, prefix, false),
+                    WATCH_RESTART_DELAY_MS, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException e) {
+            LOG.warn("Failed to schedule PD watch restart for '{}'", key, e);
         }
     }
 
