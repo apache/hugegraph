@@ -316,6 +316,7 @@ assert_dev_override() {
 cleanup() {
     local cleanup_status="$1"
     # Report an interrupt after cleanup so local configs can still be restored.
+    trap 'cleanup_status=129' HUP
     trap 'cleanup_status=130' INT
     trap 'cleanup_status=143' TERM
     if [[ -n "${ACTIVE_PROJECT}" ]]; then
@@ -328,6 +329,7 @@ cleanup() {
 
 install_cleanup_traps() {
     trap 'cleanup "$?"' EXIT
+    trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
 }
@@ -370,10 +372,16 @@ restore_hubble_configs() {
         backup="${HUBBLE_BACKUP_DIR}/${name}.local.properties"
         if ! check_hubble_config_path "${file}"; then
             status=1
-        elif [[ -f "${backup}" ]]; then
-            cp -p "${backup}" "${file}" || status=1
-        else
-            rm -f "${file}" || status=1
+        elif ! (
+            # Terminal signals reach the whole process group, including cp.
+            trap '' HUP INT TERM
+            if [[ -f "${backup}" ]]; then
+                cp -p "${backup}" "${file}"
+            else
+                rm -f "${file}"
+            fi
+        ); then
+            status=1
         fi
     done
     if (( status != 0 )); then
@@ -394,6 +402,9 @@ assert_hubble_configs_restored_on_failure() {
 #!/usr/bin/env bash
 set -eu
 printf 'replacement fixture\n' > "$(dirname "$0")/conf/hubble/$1.local.properties"
+if [[ -n "${FIXTURE_RESTORE_PID_FILE:-}" ]]; then
+    printf '%s\n' "${PPID}" > "${FIXTURE_RESTORE_PID_FILE}"
+fi
 exit 42
 EOF
     chmod +x "${fixture}/set-hubble-pd-password.sh"
@@ -423,7 +434,7 @@ EOF
 set -eu
 if [[ $# == 3 && "$1" == -p && "$3" == "${FIXTURE_RESTORE_TARGET}" ]]; then
     if [[ "${FIXTURE_RESTORE_SIGNAL:-}" == TERM ]]; then
-        kill -TERM "${PPID}"
+        kill -TERM "$(< "${FIXTURE_RESTORE_PID_FILE}")" "$$"
     else
         echo "fixture refused to restore the first file" >&2
         exit 1
@@ -452,6 +463,7 @@ EOF
     cp "${fixture}/original-first" "${first}"
     status=0
     PATH="${fixture}/bin:${PATH}" TMPDIR="${fixture}" FIXTURE_RESTORE_SIGNAL=TERM \
+        FIXTURE_RESTORE_PID_FILE="${fixture}/restore.pid" \
         FIXTURE_REAL_CP="$(command -v cp)" FIXTURE_RESTORE_TARGET="${first}" \
         bash "${fixture}/test-compose.sh" render > "${fixture}/signal.log" 2>&1 || status=$?
     [[ "${status}" == "143" ]]
