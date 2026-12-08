@@ -24,6 +24,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -241,6 +242,29 @@ public class StoreQueryLimitTest {
 
         assertSame(failure, assertThrows(PDException.class,
                                        () -> this.session.query(primaryQuery(PARTITION_CODE), null)));
+        assertTrue(this.limits.isEmpty());
+    }
+
+    @Test(timeout = 5000)
+    public void testExplicitPartitionPreservesColdCachePdError() throws Exception {
+        PDClient pd = mock(PDClient.class);
+        var cacheField = PDClient.class.getDeclaredField("cache");
+        cacheField.setAccessible(true);
+        cacheField.set(pd, new ClientCache(pd));
+        PDException failure = new PDException(Pdpb.ErrorType.NOT_LEADER_VALUE,
+                                              "PD leadership changed during cache initialization");
+        when(pd.getClientCache()).thenThrow(failure);
+        when(pd.getPartitionByCode(GRAPH, PARTITION_CODE)).thenCallRealMethod();
+        this.manager.setNodePartitioner(new HgStoreNodePartitionerImpl(pd, this.manager));
+        HgStoreSession directSession = new NodeTxSessionProxy(GRAPH, this.manager);
+
+        for (int limit : List.of(0, 1)) {
+            StoreQueryParam query = primaryQuery(PARTITION_CODE);
+            query.setLimit(limit);
+            assertSame(failure, assertThrows(PDException.class,
+                                            () -> directSession.query(query, null)));
+        }
+        verify(pd, times(2)).getClientCache();
         assertTrue(this.limits.isEmpty());
     }
 

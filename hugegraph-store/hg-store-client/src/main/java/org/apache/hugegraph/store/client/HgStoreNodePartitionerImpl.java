@@ -150,7 +150,16 @@ public class HgStoreNodePartitionerImpl implements HgStoreNodePartitioner,
 
     @Override
     public String partition(String graphName, int code) throws PDException {
-        var partition = this.pdClient.getPartitionByCode(graphName, code);
+        KVPair<Metapb.Partition, Metapb.Shard> partition;
+        try {
+            partition = this.pdClient.getPartitionByCode(graphName, code);
+        } catch (RuntimeException e) {
+            // The PD client's cache wraps checked failures during initialization.
+            if (e.getCause() instanceof PDException pdError) {
+                throw pdError;
+            }
+            throw e;
+        }
         var leader = partition == null ? null : partition.getValue();
         if (leader == null || leader.getStoreId() == 0L) {
             throw new PDException(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE,
