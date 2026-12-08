@@ -1084,7 +1084,8 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
                                                          "test-name"));
         cache.commit();
 
-        Assert.assertEquals(0L,
+        // Updating a vertex does not change the edge set
+        Assert.assertEquals(2L,
                             Whitebox.invoke(cache, "edgesCache", "size"));
         String name = cache.queryEdgesByVertex(IdGenerator.of(1)).next().outVertex()
                            .value("name");

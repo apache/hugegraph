@@ -487,7 +487,6 @@ public final class CachedGraphTransaction extends GraphTransaction {
         int vertexOffset = 0;
 
         int edgesInTxSize = this.edgesInTxSize();
-        int updatedVertexCount = updates.size() - this.verticesInTxAddedSize();
 
         try {
             super.commitMutation2Backend(mutations);
@@ -518,12 +517,11 @@ public final class CachedGraphTransaction extends GraphTransaction {
             }
 
             /*
-             * Update edge cache if any existing vertex or edge changed.
-             * Added vertices have no cached edge results yet, so they do not
-             * invalidate the edge cache.
+             * Update edge cache if an edge changed or an existing vertex was
+             * removed. Adding or updating a vertex does not change the edge
+             * query results, so those changes keep the edge cache.
              */
-            boolean invalidEdgesCache = (edgesInTxSize + updatedVertexCount +
-                                         deletions.size()) > 0;
+            boolean invalidEdgesCache = (edgesInTxSize + deletions.size()) > 0;
             if (invalidEdgesCache && this.enableCacheEdge()) {
                 // TODO: Use a more precise strategy to update the edge cache
                 this.edgesCache.clear();
