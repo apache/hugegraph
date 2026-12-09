@@ -44,7 +44,6 @@ import lombok.extern.slf4j.Slf4j;
 //        UnsafeUtilTest.class,
 //        MetricServiceTest.class,
 //        HgStoreEngineTest.class,
-//        PartitionEngineTest.class,
 //        PartitionManagerTest.class,
 //        PartitionMetaStoreWrapperTest.class,
 //        PartitionInstructionProcessorTest.class,

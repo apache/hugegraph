@@ -519,6 +519,7 @@ assert reports_for_option(store_job, "--require-test-report") == {
     "TEST-org.apache.hugegraph.store.core.store.meta.PartitionRangeRaftTest.xml",
     "TEST-org.apache.hugegraph.store.core.store.meta.CleanTaskTest.xml",
     "TEST-org.apache.hugegraph.store.service.ServerSuiteTest.xml",
+    "TEST-org.apache.hugegraph.store.core.store.meta.PartitionEngineLifecycleTest.xml",
     "TEST-org.apache.hugegraph.store.business.StoredRowIngressTest.xml",
     "TEST-org.apache.hugegraph.store.node.controller.ArthasSecurityTest.xml",
 }

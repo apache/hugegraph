@@ -23,11 +23,18 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.util.HashMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
+import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.store.HgStoreEngine;
 import org.apache.hugegraph.store.options.HgStoreEngineOptions;
 import org.apache.hugegraph.store.options.JobOptions;
 import org.apache.hugegraph.store.options.RaftRocksdbOptions;
+import org.apache.hugegraph.testutil.Whitebox;
 import org.junit.rules.TemporaryFolder;
 
 final class IsolatedStoreEngine {
@@ -65,8 +72,73 @@ final class IsolatedStoreEngine {
         RaftRocksdbOptions.initRocksdbGlobalConfig(options.getRocksdbConfig());
 
         HgStoreEngine store = HgStoreEngine.getInstance();
-        assertTrue(store.init(options));
-        return store;
+        try {
+            assertTrue(store.init(options));
+            awaitRegistration(store);
+            return store;
+        } catch (IOException | RuntimeException | Error failure) {
+            try {
+                stop(store);
+            } catch (IOException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+    }
+
+    private static void awaitRegistration(HgStoreEngine store) throws IOException {
+        var heartbeat = store.getHeartbeatService();
+        CompletableFuture<Void> registered = new CompletableFuture<>();
+        startDaemon("test-store-registration", () -> {
+            try {
+                // The engine restores partitions under this monitor before our listener runs.
+                synchronized (Whitebox.getInternalState(heartbeat, "stateChangeLock")) {
+                    if (heartbeat.getStoreInfo().getState() == Metapb.StoreState.Up) {
+                        registered.complete(null);
+                        return;
+                    }
+                    heartbeat.addStateListener((node, previous, current) -> {
+                        if (current == Metapb.StoreState.Up) {
+                            registered.complete(null);
+                        }
+                    });
+                }
+            } catch (RuntimeException | Error e) {
+                registered.completeExceptionally(e);
+            }
+        });
+        try {
+            registered.get(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while waiting for Store registration", e);
+        } catch (TimeoutException e) {
+            throw new IOException("Store registration and recovery did not finish", e);
+        } catch (ExecutionException e) {
+            throw new IOException("Could not observe Store registration", e.getCause());
+        }
+    }
+
+    static void stop(HgStoreEngine store) throws IOException {
+        FutureTask<Void> shutdown = new FutureTask<>(store::shutdown, null);
+        startDaemon("test-store-cleanup", shutdown);
+        // Shutdown can wait for the heartbeat and Raft workers.
+        try {
+            shutdown.get(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while shutting down Store", e);
+        } catch (ExecutionException e) {
+            throw new IOException("Store shutdown failed", e.getCause());
+        } catch (TimeoutException e) {
+            throw new IOException("Store shutdown did not finish", e);
+        }
+    }
+
+    private static void startDaemon(String name, Runnable action) {
+        Thread worker = new Thread(action, name);
+        worker.setDaemon(true);
+        worker.start();
     }
 
     private static ServerSocket reservePort() throws IOException {
