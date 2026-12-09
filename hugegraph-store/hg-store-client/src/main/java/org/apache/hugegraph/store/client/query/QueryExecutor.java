@@ -201,9 +201,10 @@ public class QueryExecutor {
     private StreamKvIterator<BaseElement> getIterator(String address, QueryRequest request,
                                                       QueryResultScope result) {
         var stub = client.getQueryServiceStub(address);
+        int groupKeyCount = request.getGroupBySchemaLabel() ? 1 : request.getGroupByCount();
         var observer = new CommonKvStreamObserver<QueryResponse, BaseElement>(
                 response -> decodeRows(request.getTable(), response, request.getFunctionsCount(),
-                                       !QueryResultFormat.returnsTaggedElements(request),
+                                       groupKeyCount, !QueryResultFormat.returnsTaggedElements(request),
                                        result),
                 QueryExecutor::responseState,
                 QueryExecutor::responseErrorMessage);
@@ -459,7 +460,8 @@ public class QueryExecutor {
     }
 
     private HgKvIterator<BaseElement> decodeRows(String table, QueryResponse response, int aggregates,
-                                                 boolean schemaRow, QueryResultScope result) {
+                                                 int groupKeyCount, boolean schemaRow,
+                                                 QueryResultScope result) {
         Iterator<Kv> rows = response.getDataList().iterator();
         return new HgKvIterator<>() {
             @Override
@@ -477,6 +479,9 @@ public class QueryExecutor {
                 try {
                     decoded = fromKv(table, row, aggregates > 0, schemaRow);
                     if (decoded instanceof KvElement aggregate) {
+                        if (aggregate.getKeys().size() != groupKeyCount) {
+                            throw new IllegalArgumentException("Invalid number of Store grouping keys");
+                        }
                         if (aggregate.getValues() == null || aggregate.getValues().size() != aggregates) {
                             throw new IllegalArgumentException("Invalid number of Store aggregate values");
                         }
@@ -572,7 +577,7 @@ public class QueryExecutor {
                                           throw new RuntimeException(response.getMessage());
                                       }
 
-                                      return decodeRows(query.getTable(), response, 0, true, result);
+                                      return decodeRows(query.getTable(), response, 0, 0, true, result);
                                   })
                                   .collect(Collectors.toList());
     }
@@ -597,7 +602,7 @@ public class QueryExecutor {
                         }
 
                         return decodeRows(query.getTable(), response, query.getFuncList().size(),
-                                          false, result);
+                                          0, false, result);
                     })
                     .collect(Collectors.toList());
     }

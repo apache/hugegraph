@@ -29,6 +29,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.Iterator;
@@ -53,6 +54,7 @@ import org.apache.hugegraph.store.grpc.common.Kv;
 import org.apache.hugegraph.store.grpc.query.QueryRequest;
 import org.apache.hugegraph.store.grpc.query.QueryResponse;
 import org.apache.hugegraph.store.grpc.query.QueryServiceGrpc;
+import org.apache.hugegraph.store.query.KvSerializer;
 import org.apache.hugegraph.store.query.QueryTypeParam;
 import org.apache.hugegraph.store.query.StoreQueryParam;
 import org.apache.hugegraph.store.query.StoreQueryType;
@@ -228,6 +230,17 @@ public class StoreQueryDecodeTest {
     }
 
     @Test
+    public void invalidUnaryCountKeyDoesNotDecodeAsNoGroup() throws Exception {
+        Fixture fixture = new Fixture(List.of(), page(true, aggregate("fffffffe")));
+        QueryExecutor executor = this.executor(fixture, List.of(FIRST_STORE));
+        try (HgKvIterator<BaseElement> rows = executor.getIterators(count()).get(0)) {
+            var failure = assertThrows(HgStoreClientException.class, rows::hasNext);
+            assertDecodeFailure(failure);
+            assertTrue(failure.getCause() instanceof IllegalArgumentException);
+        }
+    }
+
+    @Test
     public void malformedUnaryCountReportsTheDecodeCause() throws Exception {
         Fixture fixture = new Fixture(List.of(), page(true, aggregate(NO_GROUP_KEY, "ffffffff")));
         QueryExecutor executor = this.executor(fixture, List.of(FIRST_STORE));
@@ -243,6 +256,18 @@ public class StoreQueryDecodeTest {
     @Test
     public void groupedDecodeFailureCancelsBothOpenStores() throws Exception {
         this.assertGroupedFailureCancelsBothStores(aggregate("00000001"));
+    }
+
+    @Test
+    public void invalidGroupingKeyCountCancelsBothOpenStores() throws Exception {
+        var failure = this.assertGroupedFailureCancelsBothStores(aggregate("fffffffe"));
+        assertTrue(failure.getCause() instanceof IllegalArgumentException);
+    }
+
+    @Test
+    public void groupedRowWithNoKeyCancelsBothOpenStores() throws Exception {
+        var failure = this.assertGroupedFailureCancelsBothStores(aggregate(NO_GROUP_KEY));
+        assertTrue(failure.getCause() instanceof IllegalArgumentException);
     }
 
     @Test
@@ -405,6 +430,52 @@ public class StoreQueryDecodeTest {
             assertFalse(rows.hasNext());
         }
         assertEquals(2L, fixture.cancelled.getCount());
+    }
+
+    @Test
+    public void schemaLabelGroupingExpectsOnlyTheLabelKey() throws Exception {
+        Kv labelKey = aggregate(HEX.formatHex(KvSerializer.toBytes(List.of(1L))));
+        Fixture fixture = new Fixture(List.of(List.of(page(true, labelKey)),
+                                              List.of(page(true, aggregate(NO_GROUP_KEY)))), page(true));
+        QueryExecutor executor = this.executor(fixture, List.of(FIRST_STORE));
+        StoreQueryParam query = new StoreQueryParam() {
+            @Override
+            public boolean isGroupBySchemaLabel() {
+                return true;
+            }
+        };
+        query.setQueryId("label-group");
+        query.setGraph(GRAPH);
+        query.setTable(VERTEX_TABLE);
+        query.setQueryType(StoreQueryType.TABLE_SCAN);
+        query.setFuncList(List.of(AggregationFunctionParam.ofCount()));
+        query.setGroupBy(List.of(IdGenerator.of(1), IdGenerator.of(2)));
+        try (var rows = executor.getIterators(query).get(0)) {
+            assertTrue(rows.hasNext());
+            assertEquals(List.of(1L), ((KvElement) rows.next()).getKeys());
+            assertFalse(rows.hasNext());
+        }
+        try (var rows = executor.getIterators(query).get(0)) {
+            assertDecodeFailure(assertThrows(HgStoreClientException.class, rows::hasNext));
+        }
+    }
+
+    @Test
+    public void propertyGroupingValidatesWidthAndKeepsNullMembers() throws Exception {
+        Kv nullablePair = aggregate(HEX.formatHex(KvSerializer.toBytes(Arrays.asList(1, null))));
+        Fixture fixture = new Fixture(List.of(List.of(page(true, nullablePair)),
+                                              List.of(page(true, aggregate(GROUP_KEY)))), page(true));
+        QueryExecutor executor = this.executor(fixture, List.of(FIRST_STORE));
+        StoreQueryParam query = groupedCount();
+        query.setGroupBy(List.of(IdGenerator.of(1), IdGenerator.of(2)));
+        try (var rows = executor.getIterators(query).get(0)) {
+            assertTrue(rows.hasNext());
+            assertEquals(Arrays.asList(1, null), ((KvElement) rows.next()).getKeys());
+            assertFalse(rows.hasNext());
+        }
+        try (var rows = executor.getIterators(query).get(0)) {
+            assertDecodeFailure(assertThrows(HgStoreClientException.class, rows::hasNext));
+        }
     }
 
     @Test
