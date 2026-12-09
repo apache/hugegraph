@@ -43,5 +43,6 @@ elif [[ "$1" != /* ]]; then
 fi
 
 cd "$TOP"
-exec "$JAVA" @"$BIN/jvm-module.options" -cp "$TOP/lib/*" \
+exec "$JAVA" @"$BIN/jvm-module.options" \
+    -Dlog4j.configurationFile=classpath:log4j2-dump-conf.xml -cp "$TOP/lib/*" \
     org.apache.hugegraph.cmd.ConfDumper "$1"
