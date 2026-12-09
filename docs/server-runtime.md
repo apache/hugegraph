@@ -35,8 +35,8 @@ removed or the Server restarts.
 
 For values of `1` or above, the record limit is the integer part of the rate, capped at
 `Integer.MAX_VALUE`. For example, `1.9` sets a limit of one record. Once the count
-reaches the limit, recording can resume at the next one-second boundary. A partial
-count carries forward. Requests check the boundary without a separate timer per user.
+reaches the limit, the existing timer clears the count on its next one-second tick.
+A partial count carries forward.
 
 ### Required JVM module options
 
