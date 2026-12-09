@@ -21,6 +21,23 @@ Each new JVM run leaves its own directory for inspection. For repeated runs, set
 `-Djava.io.tmpdir` to a dedicated scratch directory. Inspect or remove the
 `hugegraph-example-*` directories after the JVMs using them have exited.
 
+### Audit log rate
+
+Set `auth.audit_log_rate` in each graph's properties file, such as
+`conf/graphs/<graph-name>.properties`. It limits permission-check records per user
+and per graph. The default rate is `1000.0`. At `0`, the proxy stops recording permission
+checks. Authentication, authorization, and login logging continue to run.
+
+For a positive rate below `1`, the first record can be logged immediately. At `0.5`,
+subsequent records are at least two seconds apart while the user's limiter remains in
+the cache. The limiter state is held in memory and resets when the cache entry is
+removed or the Server restarts.
+
+For values of `1` or above, the record limit is the integer part of the rate, capped at
+`Integer.MAX_VALUE`. For example, `1.9` sets a limit of one record. Once the count
+reaches the limit, the existing timer clears the count on its next one-second tick.
+A partial count carries forward.
+
 ### Required JVM module options
 
 Server, store initialization, store dumping and Gremlin Console always load the

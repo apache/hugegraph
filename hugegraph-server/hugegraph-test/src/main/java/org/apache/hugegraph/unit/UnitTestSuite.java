@@ -149,6 +149,7 @@ import org.apache.hugegraph.unit.traversal.ShortestPathTraverserTest;
 import org.apache.hugegraph.unit.util.AlgorithmConsumersTest;
 import org.apache.hugegraph.unit.util.CompressUtilTest;
 import org.apache.hugegraph.unit.util.ConsumersTest;
+import org.apache.hugegraph.unit.util.FractionalRateLimiterTest;
 import org.apache.hugegraph.unit.util.JsonUtilTest;
 import org.apache.hugegraph.unit.util.MetricsUtilTest;
 import org.apache.hugegraph.unit.util.RateLimiterTest;
@@ -329,6 +330,7 @@ import org.junit.runners.Suite;
         StringEncodingTest.class,
         CompressUtilTest.class,
         MetricsUtilTest.class,
+        FractionalRateLimiterTest.class,
         RateLimiterTest.FixedTimerWindowRateLimiterTest.class,
         RateLimiterTest.FixedWatchWindowRateLimiterTest.class,
 
