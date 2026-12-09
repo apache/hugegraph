@@ -660,6 +660,21 @@ To return to standard RocksDB, stop the component, unset `TOPLINGDB_ROCKSDB_PROV
 and set its business provider back to `rocksdb`. Use the corresponding standard-provider
 data directory; do not test a provider switch by reusing the other provider's database.
 
+## Inspect the packaged Server configuration
+
+From the Server distribution, run `bash bin/dump-conf.sh` to inspect
+`conf/graphs/hugegraph.properties`. Pass an explicit path to inspect another
+properties, YAML, or XML file. Relative paths resolve from the calling directory.
+
+The command writes `<input>.default` beside its input. It lists registered Server
+options in key order and uses their defaults when no value is supplied. The report
+shows effective values, so a URL written without a scheme can appear with `http://`.
+The input file stays unchanged. Known credential fields and URLs containing
+credentials, query strings, or fragments are masked. The report is intended for
+inspection. Each successful run replaces it, and a failed run leaves it intact.
+An input symlink that points to the report path is rejected. A failed export
+prints a generic message to standard error and leaves Server log files untouched.
+
 ## Implementation navigation
 
 Use the current implementation and its tests when reviewing a lifetime change. These
