@@ -478,8 +478,9 @@ only once every Store runs this release: an earlier release can't parse `auto` a
 while it reads `0` as its old heap-sized default. This also applies to a copy that a Store of this
 release uploaded when PD had none, since the shipped file says `auto`. Every running Store watches
 `S:Timestamp`: it reloads PD's copy, writes it over its local file and runs
-`bin/restart-hugegraph-store.sh` within 60 seconds, so all Stores restart within the same minute.
-A stopped Store loads the copy at its next start. That self-restart passes no arguments, so `-j`
+`bin/restart-hugegraph-store.sh` within 60 seconds. If the Store process is still running when the
+script fails, its log records the script's nonzero exit status. A stopped Store loads the copy
+at its next start. That self-restart passes no arguments, so `-j`
 and `-g` from the original start are dropped and the launcher's default heap applies; only JVM
 settings in an exported `JAVA_OPTIONS` carry over. A Docker Store doesn't restart at all: Java is
 the entrypoint's last process, so stopping it ends the container with exit code 143. The container

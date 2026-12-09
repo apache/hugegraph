@@ -247,7 +247,10 @@ public class PdConfigureListener implements
         Thread.sleep(sleepTime * 1000);
         Process process = builder.start();
         log.info("Waiting for the Store restart script to exit");
-        process.waitFor();
+        int exitStatus = process.waitFor();
+        if (exitStatus != 0) {
+            log.error("Store restart script exited with status {}", exitStatus);
+        }
     }
 
     private void writeYml(String yml) throws IOException {
