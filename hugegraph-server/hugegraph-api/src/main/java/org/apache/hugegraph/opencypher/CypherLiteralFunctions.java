@@ -29,6 +29,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Date;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -36,6 +37,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.opencypher.gremlin.translation.CypherAst;
@@ -84,9 +86,6 @@ public final class CypherLiteralFunctions {
     private static final String SIZE = "size";
     private static final String SPLIT = "split";
     private static final String SUBSTRING = "substring";
-    // CypherOpProcessor normalizes a null request parameter to this sentinel
-    // string before the fold runs.
-    private static final String NULL_PARAMETER = "  cypher.null";
     private static final Object NOT_LITERAL = new Object();
 
     // Two leading spaces keep the prefix away from ordinary parameter names;
@@ -107,7 +106,17 @@ public final class CypherLiteralFunctions {
      * are carried over with the statement.
      */
     public static Map<String, Object> fold(CypherAst ast, Map<String, Object> parameters) {
-        LiteralFold fold = new LiteralFold(parameters);
+        return fold(ast, parameters, Collections.emptySet());
+    }
+
+    /**
+     * Folds the supported literal function calls and keeps the original
+     * nullness of request parameters, which normalization replaces with the
+     * translator's sentinel string.
+     */
+    public static Map<String, Object> fold(CypherAst ast, Map<String, Object> parameters,
+                                           Set<String> nullParameters) {
+        LiteralFold fold = new LiteralFold(parameters, nullParameters);
         try {
             Field statementField = CypherAst.class.getDeclaredField("statement");
             Field parametersField = CypherAst.class.getDeclaredField("parameters");
@@ -214,6 +223,7 @@ public final class CypherLiteralFunctions {
     private static final class LiteralFold {
 
         private final Map<String, Object> parameters;
+        private final Set<String> nullParameters;
         private final Map<String, Object> bindings = new LinkedHashMap<>();
         // Identity pairs of every visited expression and its rebuilt copy;
         // the inferred types travel to the copies after the fold.
@@ -225,8 +235,9 @@ public final class CypherLiteralFunctions {
         private boolean inReturnClause = false;
         private int counter = 0;
 
-        private LiteralFold(Map<String, Object> parameters) {
+        private LiteralFold(Map<String, Object> parameters, Set<String> nullParameters) {
             this.parameters = parameters;
+            this.nullParameters = nullParameters;
         }
 
         /**
@@ -426,19 +437,18 @@ public final class CypherLiteralFunctions {
                 !(equals.rhs() instanceof ListLiteral right)) {
                 return null;
             }
-            Seq<?> leftValues = left.expressions();
-            Seq<?> rightValues = right.expressions();
+            List<Object> leftValues = literalValues(left.expressions());
+            List<Object> rightValues = literalValues(right.expressions());
+            if (leftValues == null || rightValues == null) {
+                return null;
+            }
             if (leftValues.size() != rightValues.size()) {
                 return new False(equals.position());
             }
             boolean unknown = false;
             for (int index = 0; index < leftValues.size(); index++) {
-                Object leftValue = literalValue(leftValues.apply(index));
-                Object rightValue = literalValue(rightValues.apply(index));
-                if (leftValue == NOT_LITERAL || rightValue == NOT_LITERAL ||
-                    leftValue instanceof List<?> || rightValue instanceof List<?>) {
-                    return null;
-                }
+                Object leftValue = leftValues.get(index);
+                Object rightValue = rightValues.get(index);
                 if (leftValue == null || rightValue == null) {
                     unknown = true;
                     continue;
@@ -454,6 +464,18 @@ public final class CypherLiteralFunctions {
                 }
             }
             return unknown ? new Null(equals.position()) : new True(equals.position());
+        }
+
+        private List<Object> literalValues(Seq<?> expressions) {
+            List<Object> values = new ArrayList<>(expressions.size());
+            for (int index = 0; index < expressions.size(); index++) {
+                Object value = literalValue(expressions.apply(index));
+                if (value == NOT_LITERAL || value instanceof List<?>) {
+                    return null;
+                }
+                values.add(value);
+            }
+            return values;
         }
 
         private static boolean isSupportedNumber(Object value) {
@@ -479,7 +501,10 @@ public final class CypherLiteralFunctions {
 
         private static BigDecimal toBigDecimal(Number number) {
             if (number instanceof Float || number instanceof Double) {
-                return BigDecimal.valueOf(number.doubleValue());
+                // new BigDecimal(double) keeps the exact binary value; valueOf
+                // uses the shortest decimal spelling and can compare equal to
+                // a different integer for large values.
+                return new BigDecimal(number.doubleValue());
             }
             return BigDecimal.valueOf(number.longValue());
         }
@@ -512,8 +537,7 @@ public final class CypherLiteralFunctions {
             if (argument instanceof Parameter matchedParameter) {
                 String name = matchedParameter.name();
                 if (this.parameters.containsKey(name)) {
-                    Object value = this.parameters.get(name);
-                    return NULL_PARAMETER.equals(value) ? null : value;
+                    return this.nullParameters.contains(name) ? null : this.parameters.get(name);
                 }
             }
             return NOT_LITERAL;

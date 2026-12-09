@@ -30,6 +30,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 
 import org.apache.hugegraph.opencypher.CypherLiteralFunctions;
@@ -359,22 +360,48 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
-    public void testNullParameterSentinelFoldsAsNull() {
+    public void testNullParameterFoldsAsNull() {
         Map<String, Object> parameters = Map.of("a", "  cypher.null");
+        Set<String> nullParameters = Set.of("a");
 
         Map.Entry<String, Map<String, Object>> size = translate(
-                "RETURN size($a) AS v", parameters);
+                "RETURN size($a) AS v", parameters, nullParameters);
         Assert.assertFalse(size.getKey(), size.getKey().contains("cypherSize"));
 
         Map.Entry<String, Map<String, Object>> substring = translate(
-                "RETURN substring($a, 1) AS v", parameters);
+                "RETURN substring($a, 1) AS v", parameters, nullParameters);
         Assert.assertFalse(substring.getKey(), substring.getKey().contains("cypher.fold.substring."));
         Assert.assertTrue(substring.getKey(), substring.getKey().contains("cypherSubstring"));
 
         Map.Entry<String, Map<String, Object>> split = translate(
-                "RETURN split('a,b', $a) AS v", parameters);
+                "RETURN split('a,b', $a) AS v", parameters, nullParameters);
         Assert.assertFalse(split.getKey(), split.getKey().contains("cypher.fold.split."));
         Assert.assertTrue(split.getKey(), split.getKey().contains("cypherSplit"));
+    }
+
+    @Test
+    public void testStringMatchingNullSentinelIsNotTreatedAsNull() {
+        Map.Entry<String, Map<String, Object>> size = translate(
+                "RETURN size($a) AS v", Map.of("a", "  cypher.null"));
+
+        Assert.assertEquals(13L, binding(size.getValue(), "  cypher.fold.size."));
+    }
+
+    @Test
+    public void testListEqualityWithAggregateIsNotFoldedByLength() {
+        Map.Entry<String, Map<String, Object>> result = translate(
+                "MATCH (n) RETURN [count(n)] = [1, 2] AS v", Collections.emptyMap());
+
+        Assert.assertTrue(result.getKey(), result.getKey().contains("count"));
+    }
+
+    @Test
+    public void testListEqualityComparesMixedValuesExactly() {
+        Map.Entry<String, Map<String, Object>> result = translate(
+                "RETURN [1234567890123456800] = [1234567890123456768.0] AS v",
+                Collections.emptyMap());
+
+        Assert.assertTrue(result.getKey(), result.getKey().contains("false"));
     }
 
     @Test
@@ -508,8 +535,14 @@ public class CypherTemporalFunctionTest {
 
     private static Map.Entry<String, Map<String, Object>> translate(String query,
                                                                     Map<String, Object> parameters) {
+        return translate(query, parameters, Collections.emptySet());
+    }
+
+    private static Map.Entry<String, Map<String, Object>> translate(String query,
+                                                                    Map<String, Object> parameters,
+                                                                    Set<String> nullParameters) {
         CypherAst ast = CypherAst.parse(query, parameters);
-        Map<String, Object> effective = CypherLiteralFunctions.fold(ast, parameters);
+        Map<String, Object> effective = CypherLiteralFunctions.fold(ast, parameters, nullParameters);
         String gremlin = ast.buildTranslation(Translator.builder().gremlinGroovy()
                                                         .build("gremlin+cfog_server_extensions" +
                                                                "+inline_parameters"));
