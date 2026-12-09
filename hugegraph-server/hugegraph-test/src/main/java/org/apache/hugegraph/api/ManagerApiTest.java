@@ -84,7 +84,11 @@ public class ManagerApiTest extends BaseApiTest {
             this.deleteFixture(failures, () -> this.client().delete(USER_PATH, user));
         }
         for (RestClient roleClient : this.roleClients) {
-            roleClient.close();
+            try {
+                roleClient.close();
+            } catch (RuntimeException e) {
+                failures.add(e);
+            }
         }
         MultipleFailureException.assertEmpty(failures);
     }
@@ -425,6 +429,7 @@ public class ManagerApiTest extends BaseApiTest {
 
         // Test 1: managerx cannot access spacey's graph
         String pathY = this.graphsPath("spacey") + "/graphy/schema/propertykeys";
+        assertResponseStatus(200, client().get(pathY));
         r = managerXClient.get(pathY);
         // Should get 403 or 404
         Assert.assertTrue(r.getStatus() == 403 || r.getStatus() == 404);
@@ -708,10 +713,10 @@ public class ManagerApiTest extends BaseApiTest {
         this.createUser("deletemember");
         this.createUser("deleteoutsider");
 
-        client().post(managerPath("deletespace"),
-                      this.role("deletemanager", "SPACE"));
-        client().post(managerPath("deletespace"),
-                      this.role("deletemember", "SPACE_MEMBER"));
+        assertResponseStatus(201, client().post(managerPath("deletespace"),
+                                               this.role("deletemanager", "SPACE")));
+        assertResponseStatus(201, client().post(managerPath("deletespace"),
+                                               this.role("deletemember", "SPACE_MEMBER")));
 
         RestClient managerClient = this.roleClient("deletemanager");
         RestClient memberClient = this.roleClient("deletemember");

@@ -95,6 +95,8 @@ class PolicyTest(unittest.TestCase):
                      policy.SERVER_CORE + "task/DistributedTaskScheduler.java", policy.SERVER_CORE + "task/TaskManager.java",
                      policy.SERVER_CORE + "masterelection/GlobalMasterInfo.java",
                      policy.SERVER_API + "core/GraphManager.java",
+                     policy.SERVER_API + "api/auth/ManagerAPI.java",
+                     "hugegraph-server/hugegraph-test/src/main/java/org/apache/hugegraph/api/ManagerApiTest.java",
                      "hugegraph-server/hugegraph-hstore/src/main/A.java"]:
             with self.subTest(path=path):
                 plan = self.plan_for([path])
