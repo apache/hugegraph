@@ -23,9 +23,10 @@ Each new JVM run leaves its own directory for inspection. For repeated runs, set
 
 ### Audit log rate
 
-`auth.audit_log_rate` limits authentication-proxy audit records per user. The default rate
-is `1000.0`. At `0`, the proxy emits no audit records. Authentication and
-authorization continue to run.
+Set `auth.audit_log_rate` in each graph's properties file, such as
+`conf/graphs/<graph-name>.properties`. It limits permission-check records per user
+and per graph. The default rate is `1000.0`. At `0`, the proxy stops recording permission
+checks. Authentication, authorization, and login logging continue to run.
 
 For a positive rate below `1`, the first record can be logged immediately. At `0.5`,
 subsequent records are at least two seconds apart while the user's limiter remains in
