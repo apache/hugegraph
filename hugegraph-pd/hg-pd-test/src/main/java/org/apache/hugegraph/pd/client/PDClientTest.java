@@ -151,11 +151,29 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testQueryPartitions() {
-        try {
-            pdClient.queryPartitions(0L, 0);
-        } catch (PDException e) {
-            e.printStackTrace();
+    public void testQueryPartitionsFiltersById() throws Exception {
+        String graph = "pd-client-query-test/" + UUID.randomUUID() + "/g";
+        Metapb.Partition first = Metapb.Partition.newBuilder()
+                                                .setGraphName(graph)
+                                                .setId(0)
+                                                .setStartKey(0)
+                                                .setEndKey(128)
+                                                .build();
+        Metapb.Partition second = first.toBuilder()
+                                       .setId(1)
+                                       .setStartKey(128)
+                                       .setEndKey(256)
+                                       .build();
+        try (AutoCloseable removeGraph = () -> pdClient.delGraph(graph)) {
+            pdClient.updatePartition(List.of(first, second));
+            Assert.assertEquals(List.of(first), pdClient.queryPartitions(0L, first.getId())
+                                                        .stream()
+                                                        .filter(p -> p.getGraphName().equals(graph))
+                                                        .toList());
+            Assert.assertEquals(List.of(second), pdClient.queryPartitions(0L, second.getId())
+                                                         .stream()
+                                                         .filter(p -> p.getGraphName().equals(graph))
+                                                         .toList());
         }
     }
 
