@@ -18,7 +18,6 @@
 package org.apache.hugegraph.pd.client;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -26,29 +25,12 @@ import org.junit.Assert;
 import org.junit.Test;
 import org.mockito.Mockito;
 
-import org.apache.hugegraph.pd.client.listener.PDEventListener;
 import org.apache.hugegraph.pd.common.KVPair;
 import org.apache.hugegraph.pd.common.PDException;
-import org.apache.hugegraph.pd.grpc.MetaTask;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.pd.grpc.Pdpb;
 
-// TODO: Exceptions should be thrown rather than silenced.
 public class PDClientTest extends BaseClientTest {
-
-    @Test
-    public void testDbCompaction() {
-        System.out.println("testDbCompaction start");
-
-        try {
-            pdClient.dbCompaction("");
-            pdClient.dbCompaction();
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
-
-        System.out.println("pdclienttest testDbCompaction end");
-    }
 
     @Test
     public void testRegisterStoreRejectsUnknownId() {
@@ -195,30 +177,6 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testUpdatePartitionLeader() {
-        System.out.println("updatePartitionLeader start");
-
-        pdClient.updatePartitionLeader("aaa", 0, 0L);
-    }
-
-    @Test
-    public void testInvalidPartitionCache() {
-        pdClient.invalidPartitionCache();
-    }
-
-    @Test
-    public void testInvalidStoreCache() {
-        pdClient.invalidStoreCache(0L);
-    }
-
-    @Test
-    public void testUpdatePartitionCache() {
-        Metapb.Partition partition = Metapb.Partition.newBuilder().build();
-        Metapb.Shard leader = Metapb.Shard.newBuilder().build();
-        pdClient.updatePartitionCache(partition, leader);
-    }
-
-    @Test
     public void testAllocateAndResetIdByKey() throws PDException {
         String key = "pd-client-test-" + UUID.randomUUID();
         try {
@@ -262,14 +220,8 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testAddEventListener() {
-        PDEventListener listener = Mockito.mock(PDEventListener.class);
-        pdClient.addEventListener(listener);
-    }
-
-    @Test
-    public void testGetWatchClient() {
-        pdClient.getWatchClient();
+    public void testGetWatchClientUsesConfiguredPd() {
+        Assert.assertEquals(pdGrpcAddr, pdClient.getWatchClient().getCurrentHost());
     }
 
     @Test
@@ -346,53 +298,16 @@ public class PDClientTest extends BaseClientTest {
 
     @Test
     public void testSplitData() {
-        try {
-            pdClient.splitData();
-            Assert.fail("Expected splitData() to reject an unready cluster");
-        } catch (PDException e) {
-            Assert.assertEquals(
-                    Pdpb.ErrorType.Cluster_State_Forbid_Splitting_VALUE,
-                    e.getErrorCode());
-        }
+        PDException error = Assert.assertThrows(PDException.class, pdClient::splitData);
+        Assert.assertEquals(Pdpb.ErrorType.Cluster_State_Forbid_Splitting_VALUE, error.getErrorCode());
     }
 
     @Test
-    public void testBalancePartition() {
-        try {
-            pdClient.balancePartition();
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
-    }
-
-    @Test
-    public void testMovePartition() {
-        Pdpb.OperationMode mode = Pdpb.OperationMode.Auto;
-        List<Pdpb.MovePartitionParam> params = new ArrayList<>(1);
-        try {
-            pdClient.movePartition(mode, params);
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
-    }
-
-    @Test
-    public void testReportTask() {
-        MetaTask.Task task = MetaTask.Task.newBuilder().build();
-        try {
-            pdClient.reportTask(task);
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
-    }
-
-    @Test
-    public void testBalanceLeaders() {
-        try {
-            pdClient.balanceLeaders();
-        } catch (PDException e) {
-            assert e.getErrorCode() == 1001;
-        }
+    public void testCompactionAndBalancingOnEmptyPd() throws PDException {
+        pdClient.dbCompaction();
+        pdClient.balancePartition();
+        pdClient.balanceLeaders();
+        Assert.assertTrue(pdClient.getActiveStores().isEmpty());
     }
 
     @Test

@@ -19,11 +19,16 @@ package org.apache.hugegraph.pd.client;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.hugegraph.pd.common.KVPair;
+import org.apache.hugegraph.pd.common.PDException;
+import org.apache.hugegraph.pd.grpc.MetaTask;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.pd.grpc.PDGrpc;
 import org.apache.hugegraph.pd.grpc.Pdpb;
@@ -31,6 +36,7 @@ import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.function.ThrowingRunnable;
 import org.mockito.Mockito;
 
 import io.grpc.CallOptions;
@@ -145,6 +151,101 @@ public class PDClientLeaderTest {
         Assert.assertTrue(follower.partitionQueries.isEmpty());
     }
 
+    @Test
+    public void testAdministrativeRequestsReachLeader() throws Exception {
+        TestChannel leader = addPeer("leader");
+        TestChannel follower = addPeer("follower");
+        follower.leaderAddress = leader.address;
+        PDClient client = newClient(follower.address, leader.address);
+        leader.administrativeResponses.put(PDGrpc.getDbCompactionMethod(),
+                                           Pdpb.DbCompactionResponse.getDefaultInstance());
+        leader.administrativeResponses.put(PDGrpc.getMovePartitionMethod(),
+                                           Pdpb.MovePartitionResponse.getDefaultInstance());
+        leader.administrativeResponses.put(PDGrpc.getBalanceLeadersMethod(),
+                                           Pdpb.BalanceLeadersResponse.getDefaultInstance());
+        leader.administrativeResponses.put(PDGrpc.getReportTaskMethod(),
+                                           Pdpb.ReportTaskResponse.getDefaultInstance());
+        follower.administrativeResponses.putAll(leader.administrativeResponses);
+        var move = Pdpb.MovePartitionParam.newBuilder().setPartitionId(3)
+                                          .setSrcStoreId(17).setDstStoreId(18).build();
+        var task = MetaTask.Task.newBuilder().setId(7)
+                           .setType(MetaTask.TaskType.Move_Partition)
+                           .setState(MetaTask.TaskState.Task_Success).build();
+
+        client.dbCompaction();
+        client.dbCompaction("graph+v");
+        client.balancePartition();
+        client.movePartition(Pdpb.OperationMode.Expert, List.of(move));
+        client.balanceLeaders();
+        client.reportTask(task);
+
+        var header = Pdpb.RequestHeader.getDefaultInstance();
+        Assert.assertEquals(List.of(
+                Pdpb.DbCompactionRequest.newBuilder().setHeader(header).build(),
+                Pdpb.DbCompactionRequest.newBuilder().setHeader(header).setTableName("graph+v").build(),
+                Pdpb.MovePartitionRequest.newBuilder().setHeader(header).setMode(Pdpb.OperationMode.Auto).build(),
+                Pdpb.MovePartitionRequest.newBuilder().setHeader(header).setMode(Pdpb.OperationMode.Expert)
+                                         .addParam(move).build(),
+                Pdpb.BalanceLeadersRequest.newBuilder().setHeader(header).build(),
+                Pdpb.ReportTaskRequest.newBuilder().setHeader(header).setTask(task).build()),
+                            leader.administrativeRequests);
+        Assert.assertTrue(follower.administrativeRequests.isEmpty());
+    }
+
+    @Test
+    public void testAdministrativeErrorsReachCaller() throws Exception {
+        TestChannel leader = addPeer("leader");
+        PDClient client = newClient(leader.address, leader.address);
+        var error = Pdpb.ResponseHeader.newBuilder().setError(
+                Pdpb.Error.newBuilder().setType(Pdpb.ErrorType.NO_ACTIVE_STORE)
+                          .setMessage("No active Store")).build();
+        leader.administrativeResponses.put(PDGrpc.getDbCompactionMethod(),
+                                           Pdpb.DbCompactionResponse.newBuilder().setHeader(error).build());
+        leader.administrativeResponses.put(PDGrpc.getMovePartitionMethod(),
+                                           Pdpb.MovePartitionResponse.newBuilder().setHeader(error).build());
+        leader.administrativeResponses.put(PDGrpc.getBalanceLeadersMethod(),
+                                           Pdpb.BalanceLeadersResponse.newBuilder().setHeader(error).build());
+        leader.administrativeResponses.put(PDGrpc.getReportTaskMethod(),
+                                           Pdpb.ReportTaskResponse.newBuilder().setHeader(error).build());
+
+        assertNoActiveStore(client::dbCompaction);
+        assertNoActiveStore(() -> client.dbCompaction("graph+v"));
+        assertNoActiveStore(client::balancePartition);
+        assertNoActiveStore(() -> client.movePartition(Pdpb.OperationMode.Expert, List.of()));
+        assertNoActiveStore(client::balanceLeaders);
+        assertNoActiveStore(() -> client.reportTask(MetaTask.Task.getDefaultInstance()));
+    }
+
+    private static void assertNoActiveStore(ThrowingRunnable call) {
+        PDException error = Assert.assertThrows(PDException.class, call);
+        Assert.assertEquals(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE, error.getErrorCode());
+    }
+
+    @Test
+    public void testPartitionAndStoreCacheOperationsUseRequestedIds() throws Exception {
+        PDClient client = PDClient.create(PDConfig.of("127.0.0.1:1").setEnableCache(true));
+        ClientCache cache = Mockito.mock(ClientCache.class);
+        field("cache").set(client, cache);
+        var partition = Metapb.Partition.newBuilder().setGraphName("graph").setId(3).build();
+        var leader = Metapb.Shard.newBuilder().setStoreId(17).setRole(Metapb.ShardRole.Leader).build();
+        var follower = Metapb.Shard.newBuilder().setStoreId(18)
+                                   .setRole(Metapb.ShardRole.Follower).build();
+        Mockito.when(cache.getPartitionById("graph", 3)).thenReturn(new KVPair<>(partition, leader));
+        Mockito.when(cache.getShardGroup(3)).thenReturn(Metapb.ShardGroup.newBuilder().setId(3)
+                                                            .addShards(leader).addShards(follower).build());
+
+        client.updatePartitionCache(partition, leader);
+        client.updatePartitionLeader("graph", 3, 18);
+        client.invalidPartitionCache();
+        client.invalidStoreCache(17);
+
+        Mockito.verify(cache).update("graph", 3, partition);
+        Mockito.verify(cache).updateLeader(3, leader);
+        Mockito.verify(cache).updateLeader(3, follower);
+        Mockito.verify(cache).removePartitions();
+        Mockito.verify(cache).removeStore(17L);
+    }
+
     private TestChannel addPeer(String name) {
         TestChannel channel = new TestChannel(this.prefix + "-" + name + ":8686");
         Assert.assertNull(this.channels.putIfAbsent(channel.address, channel));
@@ -180,6 +281,8 @@ public class PDClientLeaderTest {
         private List<Pdpb.GetAllStoresResponse> storeStatuses = List.of();
         private final List<Metapb.PartitionQuery> partitionQueries = new ArrayList<>();
         private List<Pdpb.QueryPartitionsResponse> partitionResults = List.of();
+        private final List<Object> administrativeRequests = new ArrayList<>();
+        private final Map<MethodDescriptor<?, ?>, Object> administrativeResponses = new HashMap<>();
 
         TestChannel(String address) {
             this.address = address;
@@ -240,7 +343,7 @@ public class PDClientLeaderTest {
                 @SuppressWarnings("unchecked")
                 @Override
                 public void halfClose() {
-                    Object response;
+                    Object response = administrativeResponses.get(method);
                     if (method.getFullMethodName().equals(PDGrpc.getGetMembersMethod().getFullMethodName())) {
                         discoveryCalls++;
                         if (failDiscovery) {
@@ -255,7 +358,7 @@ public class PDClientLeaderTest {
                         response = storeStatuses.get(offlineFilters.size() - 1);
                     } else if (method == PDGrpc.getQueryPartitionsMethod()) {
                         response = partitionResults.get(partitionQueries.size() - 1);
-                    } else {
+                    } else if (response == null) {
                         Assert.assertEquals(PDGrpc.getRegisterStoreMethod().getFullMethodName(),
                                             method.getFullMethodName());
                         registrationCalls++;
@@ -273,6 +376,8 @@ public class PDClientLeaderTest {
                     } else if (method == PDGrpc.getQueryPartitionsMethod()) {
                         var request = (Pdpb.QueryPartitionsRequest) message;
                         partitionQueries.add(request.getQuery());
+                    } else if (administrativeResponses.containsKey(method)) {
+                        administrativeRequests.add(message);
                     }
                 }
             };
