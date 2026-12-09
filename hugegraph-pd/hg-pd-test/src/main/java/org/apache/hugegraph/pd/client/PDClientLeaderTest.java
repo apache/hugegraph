@@ -124,6 +124,27 @@ public class PDClientLeaderTest {
         Assert.assertTrue(follower.offlineFilters.isEmpty());
     }
 
+    @Test
+    public void testPartitionLookupPreservesStoreIdAtLeader() throws Exception {
+        TestChannel leader = addPeer("leader");
+        TestChannel follower = addPeer("follower");
+        follower.leaderAddress = leader.address;
+        PDClient client = newClient(follower.address, leader.address);
+        var first = Metapb.Partition.newBuilder().setGraphName("graph").setId(0).build();
+        var second = first.toBuilder().setId(1).build();
+        leader.partitionResults = List.of(
+                Pdpb.QueryPartitionsResponse.newBuilder().addPartitions(first)
+                                             .addPartitions(second).build(),
+                Pdpb.QueryPartitionsResponse.getDefaultInstance());
+
+        Assert.assertEquals(List.of(first, second), client.getPartitionsByStore(17L));
+        Assert.assertTrue(client.getPartitionsByStore(18L).isEmpty());
+        Assert.assertEquals(List.of(Metapb.PartitionQuery.newBuilder().setStoreId(17L).build(),
+                                    Metapb.PartitionQuery.newBuilder().setStoreId(18L).build()),
+                            leader.partitionQueries);
+        Assert.assertTrue(follower.partitionQueries.isEmpty());
+    }
+
     private TestChannel addPeer(String name) {
         TestChannel channel = new TestChannel(this.prefix + "-" + name + ":8686");
         Assert.assertNull(this.channels.putIfAbsent(channel.address, channel));
@@ -157,6 +178,8 @@ public class PDClientLeaderTest {
         private int registrationCalls;
         private final List<Boolean> offlineFilters = new ArrayList<>();
         private List<Pdpb.GetAllStoresResponse> storeStatuses = List.of();
+        private final List<Metapb.PartitionQuery> partitionQueries = new ArrayList<>();
+        private List<Pdpb.QueryPartitionsResponse> partitionResults = List.of();
 
         TestChannel(String address) {
             this.address = address;
@@ -230,6 +253,8 @@ public class PDClientLeaderTest {
                                                          .build();
                     } else if (method == PDGrpc.getGetStoreStatusMethod()) {
                         response = storeStatuses.get(offlineFilters.size() - 1);
+                    } else if (method == PDGrpc.getQueryPartitionsMethod()) {
+                        response = partitionResults.get(partitionQueries.size() - 1);
                     } else {
                         Assert.assertEquals(PDGrpc.getRegisterStoreMethod().getFullMethodName(),
                                             method.getFullMethodName());
@@ -245,6 +270,9 @@ public class PDClientLeaderTest {
                     if (method == PDGrpc.getGetStoreStatusMethod()) {
                         var request = (Pdpb.GetAllStoresRequest) message;
                         offlineFilters.add(request.getExcludeOfflineStores());
+                    } else if (method == PDGrpc.getQueryPartitionsMethod()) {
+                        var request = (Pdpb.QueryPartitionsRequest) message;
+                        partitionQueries.add(request.getQuery());
                     }
                 }
             };

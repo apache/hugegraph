@@ -27,6 +27,7 @@ import org.junit.Test;
 import org.mockito.Mockito;
 
 import org.apache.hugegraph.pd.client.listener.PDEventListener;
+import org.apache.hugegraph.pd.common.KVPair;
 import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.grpc.MetaTask;
 import org.apache.hugegraph.pd.grpc.Metapb;
@@ -132,22 +133,40 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testScanPartitions() {
-        try {
-            pdClient.scanPartitions("test", "1".getBytes(StandardCharsets.UTF_8),
-                                    "9".getBytes(StandardCharsets.UTF_8));
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
+    public void testScanIncludesIntermediatePartition() throws PDException {
+        PDClient client = Mockito.spy(PDClient.create(PDConfig.of("127.0.0.1:1", 250)));
+        String graph = "scan";
+        byte[] start = {1};
+        byte[] end = {2};
+        var first = scanPartition(graph, 0, 0, 128, 17L);
+        var middle = scanPartition(graph, 1, 128, 256, 18L);
+        var last = scanPartition(graph, 2, 256, 384, 19L);
+        Mockito.doReturn(first).when(client).getPartition(graph, start);
+        Mockito.doReturn(last).when(client).getPartition(graph, end);
+        Mockito.doReturn(middle).when(client).getPartitionByCode(graph, 128L);
+        Mockito.doReturn(last).when(client).getPartitionByCode(graph, 256L);
+
+        var results = client.scanPartitions(graph, start, end);
+        Assert.assertEquals(List.of(0, 1, 2), results.stream()
+                                                     .map(KVPair::getKey).map(Metapb.Partition::getId)
+                                                     .toList());
+        Assert.assertEquals(List.of(17L, 18L, 19L), results.stream()
+                                                            .map(KVPair::getValue)
+                                                            .map(Metapb.Shard::getStoreId).toList());
+
+        var single = client.scanPartitions(graph, start, start);
+        Assert.assertEquals(1, single.size());
+        Assert.assertEquals(first.getKey(), single.get(0).getKey());
+        Assert.assertEquals(first.getValue(), single.get(0).getValue());
     }
 
-    @Test
-    public void testGetPartitionsByStore() {
-        try {
-            pdClient.getPartitionsByStore(0L);
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
+    private static KVPair<Metapb.Partition, Metapb.Shard> scanPartition(
+            String graph, int id, int start, int end, long store) {
+        var partition = Metapb.Partition.newBuilder().setGraphName(graph).setId(id)
+                                        .setStartKey(start).setEndKey(end).build();
+        var leader = Metapb.Shard.newBuilder().setStoreId(store)
+                                 .setRole(Metapb.ShardRole.Leader).build();
+        return new KVPair<>(partition, leader);
     }
 
     @Test
