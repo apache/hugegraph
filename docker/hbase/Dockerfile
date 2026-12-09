@@ -101,7 +101,8 @@ COPY hbase-site.xml ${HBASE_HOME}/conf/hbase-site.xml
 
 # Entrypoint: start HBase then tail the master log
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+COPY healthcheck.sh /healthcheck.sh
+RUN chmod +x /entrypoint.sh /healthcheck.sh
 
 EXPOSE 2181 16000 16010 16020 16030
 
