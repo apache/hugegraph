@@ -671,8 +671,8 @@ options in key order and uses their defaults when no value is supplied. Known
 credential fields and URLs containing credentials, query strings, or fragments are
 masked. The report is intended for inspection. Each successful run replaces it,
 and a failed run leaves the existing report and original configuration intact.
-An input symlink that points to the report path is rejected. The command sends
-diagnostics to standard error and leaves Server log files untouched.
+An input symlink that points to the report path is rejected. A failed export
+prints a generic message to standard error and leaves Server log files untouched.
 
 ## Implementation navigation
 
