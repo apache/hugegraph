@@ -67,7 +67,8 @@ for message in ['unrelated I/O failed (EAGAIN)', 'Resource temporarily unavailab
 def await_file(path, process):
     deadline = time.monotonic() + 5
     while not path.exists():
-        assert process.poll() is None, 'entrypoint exited before ' + str(path)
+        assert process.poll() is None, (path.name, process.returncode,
+                                        (path.parent / 'output').read_text())
         assert time.monotonic() < deadline, 'fixture did not reach ' + str(path)
         time.sleep(0.02)
 
@@ -92,7 +93,7 @@ with tempfile.TemporaryDirectory(prefix='hugegraph-entrypoint-process-') as dire
         for name in ['bin', 'tools', 'conf/graphs', 'docker', 'logs']:
             (work / name).mkdir(parents=True)
         shutil.copy(entrypoint, work / 'entrypoint.sh')
-        for name in ['start-hugegraph.sh', 'util.sh']:
+        for name in ['start-hugegraph.sh', 'util.sh', 'props.awk', 'yamlscan.awk']:
             shutil.copy(static / name, work / 'bin' / name)
         (work / 'docker/init_complete').touch()
         if mode == 'early42-stale-file':
