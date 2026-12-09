@@ -38,7 +38,10 @@ fi
 
 if [[ "$#" -eq 0 ]]; then
     set -- "$TOP/conf/graphs/hugegraph.properties"
+elif [[ "$1" != /* ]]; then
+    set -- "$PWD/$1"
 fi
 
+cd "$TOP"
 exec "$JAVA" @"$BIN/jvm-module.options" -cp "$TOP/lib/*" \
     org.apache.hugegraph.cmd.ConfDumper "$1"
