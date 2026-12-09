@@ -113,6 +113,16 @@ See [store_stream_meta.proto](../hg-store-grpc/src/main/proto/store_stream_meta.
 | `ScanBatch2` | `ScanStreamBatchReq` | `KvStream` | Bidirectional stream |
 | `ScanBatchOneShot` | `ScanStreamBatchReq` | `KvPageRes` | Unary |
 
+For `ScanBatch2`, the Store returns `DEADLINE_EXCEEDED` if waiting for scan data
+times out or an unfinished stream becomes inactive. It returns `CANCELLED` if
+the wait is interrupted. If a child stream fails,
+the Java client's batch iterator throws `HgStoreClientException` with the gRPC
+status as its cause and cancels its other streams. A client-side timeout also
+fails the iterator with `DEADLINE_EXCEEDED`. Closing a live stream without its
+`over` marker is reported as `DATA_LOSS`. Treat rows already read as a partial
+result until the iterator reaches normal completion. Upgrade both the Store and
+its Java clients to get this behavior for Store-side wait failures.
+
 ### QueryService
 
 See [query.proto](../hg-store-grpc/src/main/proto/query.proto).
