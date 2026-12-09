@@ -67,7 +67,8 @@ services:
       test: ["CMD", "bash", "/healthcheck.sh"]
       interval: 30s
       timeout: 25s
-      retries: 15
+      # Keep the previous steady-state failure window after increasing the interval.
+      retries: 5
       start_period: 12m
     restart: unless-stopped
 
