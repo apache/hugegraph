@@ -54,8 +54,8 @@ public final class StoreMetrics {
         Gauge.builder(PREFIX + ".graphs", StoreMetrics::updateGraphs)
              .description("Number of graphs stored in this node")
              .register(registry);
-        Gauge.builder(PREFIX + ".partitions.recovering",
-                      StoreMetrics::getRecoveringPartitions)
+        Gauge.builder(PREFIX + ".partitions.offline",
+                      StoreMetrics::getOfflinePartitions)
              .description("Number of local partitions that are not in PState_Normal")
              .register(registry);
         Gauge.builder(PREFIX + ".raft.leader.count",
@@ -64,11 +64,11 @@ public final class StoreMetrics {
              .register(registry);
     }
 
-    private static int getRecoveringPartitions() {
-        return countRecoveringPartitions(getGraphPartitions());
+    private static int getOfflinePartitions() {
+        return countOfflinePartitions(getGraphPartitions());
     }
 
-    static int countRecoveringPartitions(Map<String, Map<Integer, Partition>> partitions) {
+    static int countOfflinePartitions(Map<String, Map<Integer, Partition>> partitions) {
         int count = 0;
         for (Map<Integer, Partition> graphPartitions : partitions.values()) {
             for (Partition partition : graphPartitions.values()) {

@@ -27,19 +27,19 @@ import org.junit.jupiter.api.Test;
 public class StoreMetricsTest {
 
     @Test
-    public void testCountRecoveringPartitions() {
+    public void testCountOfflinePartitions() {
         Map<String, Map<Integer, Partition>> partitions = Map.of(
                 "g1", Map.of(1, partition(Metapb.PartitionState.PState_Normal),
                              2, partition(Metapb.PartitionState.PState_Warn)),
                 "g2", Map.of(3, partition(Metapb.PartitionState.PState_Offline),
                              4, partition(Metapb.PartitionState.PState_Fault)));
 
-        Assertions.assertEquals(3, StoreMetrics.countRecoveringPartitions(partitions));
+        Assertions.assertEquals(3, StoreMetrics.countOfflinePartitions(partitions));
     }
 
     @Test
-    public void testCountRecoveringPartitionsWithNoPartitions() {
-        Assertions.assertEquals(0, StoreMetrics.countRecoveringPartitions(Map.of()));
+    public void testCountOfflinePartitionsWithNoPartitions() {
+        Assertions.assertEquals(0, StoreMetrics.countOfflinePartitions(Map.of()));
     }
 
     private static Partition partition(Metapb.PartitionState state) {
