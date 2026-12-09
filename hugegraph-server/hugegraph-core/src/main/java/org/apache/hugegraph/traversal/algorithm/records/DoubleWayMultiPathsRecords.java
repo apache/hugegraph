@@ -20,6 +20,7 @@ package org.apache.hugegraph.traversal.algorithm.records;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Stack;
+import java.util.function.Supplier;
 
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.hugegraph.id.Id;
@@ -27,6 +28,7 @@ import org.apache.hugegraph.perf.PerfUtil.Watched;
 import org.apache.hugegraph.traversal.algorithm.HugeTraverser.Path;
 import org.apache.hugegraph.traversal.algorithm.HugeTraverser.PathSet;
 import org.apache.hugegraph.traversal.algorithm.records.record.Record;
+import org.apache.hugegraph.traversal.algorithm.records.record.RecordFactory;
 import org.apache.hugegraph.traversal.algorithm.records.record.RecordType;
 import org.apache.hugegraph.util.collection.IntIterator;
 
@@ -44,7 +46,14 @@ public abstract class DoubleWayMultiPathsRecords extends AbstractRecords {
 
     public DoubleWayMultiPathsRecords(RecordType type, boolean concurrent,
                                       Id sourceV, Id targetV) {
-        super(type, concurrent);
+        this(() -> RecordFactory.newRecord(type, concurrent), concurrent,
+             sourceV, targetV);
+    }
+
+    protected DoubleWayMultiPathsRecords(Supplier<Record> recordSupplier,
+                                         boolean concurrent, Id sourceV,
+                                         Id targetV) {
+        super(recordSupplier, concurrent);
         int sourceCode = this.code(sourceV);
         int targetCode = this.code(targetV);
         Record firstSourceRecord = this.newRecord();
