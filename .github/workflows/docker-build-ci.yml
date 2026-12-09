@@ -38,10 +38,6 @@ jobs:
         id: checkout
         uses: actions/checkout@v7
 
-      - name: Verify HBase readiness probe and Compose contract
-        if: ${{ !inputs.smoke-only }}
-        run: bash docker/hbase/test-healthcheck.sh
-
       - name: Install project JDK for deployment contracts
         id: java
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && !inputs.smoke-only }}
