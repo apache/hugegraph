@@ -25,12 +25,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import javax.annotation.Nullable;
 
+import org.apache.commons.lang3.concurrent.BasicThreadFactory;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.ExecutorUtil;
 import org.apache.hugegraph.util.Log;
@@ -70,7 +73,7 @@ public class EventHub {
     public static final String ANY_EVENT = "*";
 
     private static final List<EventListener> EMPTY = ImmutableList.of();
-    private static final ThreadLocal<ExecutorService> INLINE_EXECUTOR = new ThreadLocal<>();
+    private static final ThreadLocal<ExecutorService> CALLBACK_EXECUTOR = new ThreadLocal<>();
 
     // Event executor
     private static volatile ExecutorService executor = null;
@@ -107,7 +110,11 @@ public class EventHub {
             return;
         }
         LOG.debug("Init pool(size {}) for EventHub", poolSize);
-        executor = ExecutorUtil.newFixedThreadPool(poolSize, EVENT_WORKER);
+        ThreadFactory factory = new BasicThreadFactory.Builder().namingPattern(EVENT_WORKER).build();
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(poolSize, poolSize, 0L,
+                                                         TimeUnit.MILLISECONDS,
+                                                         new LinkedBlockingQueue<>(), factory);
+        installExecutor(pool);
     }
 
     public static synchronized void init(int corePoolSize, int maximumPoolSize) {
@@ -119,6 +126,12 @@ public class EventHub {
         ThreadPoolExecutor pool = ExecutorUtil.newDynamicThreadExecutor(
                 EVENT_WORKER, corePoolSize, maximumPoolSize);
         pool.setRejectedExecutionHandler(EventHub::runInline);
+        installExecutor(pool);
+    }
+
+    private static void installExecutor(ThreadPoolExecutor pool) {
+        ThreadFactory factory = pool.getThreadFactory();
+        pool.setThreadFactory(task -> factory.newThread(() -> runInExecutor(pool, task)));
         executor = pool;
     }
 
@@ -134,20 +147,27 @@ public class EventHub {
             inlineTasks++;
         }
 
-        ExecutorService enclosing = INLINE_EXECUTOR.get();
-        INLINE_EXECUTOR.set(pool);
         try {
-            task.run();
+            runInExecutor(pool, task);
         } finally {
-            if (enclosing == null) {
-                INLINE_EXECUTOR.remove();
-            } else {
-                INLINE_EXECUTOR.set(enclosing);
-            }
             synchronized (EventHub.class) {
                 if (--inlineTasks == 0) {
                     EventHub.class.notifyAll();
                 }
+            }
+        }
+    }
+
+    private static void runInExecutor(ExecutorService pool, Runnable task) {
+        ExecutorService enclosing = CALLBACK_EXECUTOR.get();
+        CALLBACK_EXECUTOR.set(pool);
+        try {
+            task.run();
+        } finally {
+            if (enclosing == null) {
+                CALLBACK_EXECUTOR.remove();
+            } else {
+                CALLBACK_EXECUTOR.set(enclosing);
             }
         }
     }
@@ -160,7 +180,7 @@ public class EventHub {
             LOG.debug("Destroy pool for EventHub");
             pool.shutdown();
         }
-        if (INLINE_EXECUTOR.get() == pool) {
+        if (CALLBACK_EXECUTOR.get() == pool) {
             // This caller must return before its own callback can finish draining.
             return false;
         }

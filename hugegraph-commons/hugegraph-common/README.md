@@ -46,9 +46,9 @@ while it is running or draining.
 
 `destroy(timeout)` stops accepting asynchronous notifications with listeners and
 waits for submitted work, including callbacks running in the caller thread. The
-pool keeps draining if the wait times out or is interrupted. When the executor
-falls back to running a notification in the submitting thread, a call to
-`destroy` from that callback requests shutdown and returns `false` immediately.
+pool keeps draining if the wait times out or is interrupted. A call to
+`destroy` from an asynchronous notification callback requests shutdown and
+returns `false` immediately so the callback can finish.
 
 A notification with listeners submitted while the pool is stopping or stopped
 throws `RejectedExecutionException`. Notifications without listeners still

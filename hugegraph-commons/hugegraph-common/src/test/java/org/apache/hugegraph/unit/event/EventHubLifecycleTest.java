@@ -64,6 +64,16 @@ public class EventHubLifecycleTest {
     }
 
     @Test
+    public void testFixedWorkerRequestsShutdownWithoutWaitingOnItself() throws Exception {
+        this.assertWorkerCanRequestShutdown(() -> EventHub.init(1));
+    }
+
+    @Test
+    public void testDynamicWorkerRequestsShutdownWithoutWaitingOnItself() throws Exception {
+        this.assertWorkerCanRequestShutdown(() -> EventHub.init(1, 2));
+    }
+
+    @Test
     public void testDefaultPoolRejectsLateNotification() throws Exception {
         EventHub hub = new EventHub("default");
         hub.listen("event", event -> true);
@@ -272,6 +282,34 @@ public class EventHubLifecycleTest {
             beforeGrowth.shutdownNow();
             caller.shutdownNow();
             Assert.assertTrue(caller.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private void assertWorkerCanRequestShutdown(Runnable init) throws Exception {
+        init.run();
+        ExecutorService pool = executor();
+        EventHub hub = new EventHub("worker-self-shutdown");
+        CompletableFuture<Void> entered = new CompletableFuture<>();
+        hub.listen("shutdown", event -> {
+            entered.complete(null);
+            Assert.assertTrue(Thread.currentThread().getName().startsWith("event-worker-"));
+            try {
+                Assert.assertFalse(EventHub.destroy(30));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+            return true;
+        });
+
+        Future<Integer> pending = hub.notify("shutdown");
+        try {
+            entered.get(5, TimeUnit.SECONDS);
+            Assert.assertEquals(Integer.valueOf(1), pending.get(5, TimeUnit.SECONDS));
+            Assert.assertTrue(pool.isShutdown());
+            Assert.assertTrue(EventHub.destroy(5));
+        } finally {
+            pending.cancel(true);
         }
     }
 
