@@ -76,6 +76,7 @@ public class PDClientTest extends BaseClientTest {
         }
         Assert.assertEquals(created, removed);
         assertGraphAbsent(name);
+        Assert.assertEquals(Metapb.Graph.getDefaultInstance(), pdClient.delGraph(name));
     }
 
     private void assertGraphAbsent(String name) {
@@ -392,8 +393,8 @@ public class PDClientTest extends BaseClientTest {
                                                     .build();
         Metapb.Partition neighbor = partition.toBuilder().setGraphName(neighborGraph).build();
 
-        try (AutoCloseable removeNeighbor = () -> deleteGraphIfPresent(neighborGraph)) {
-            try (AutoCloseable removeGraph = () -> deleteGraphIfPresent(graph)) {
+        try (AutoCloseable removeNeighbor = () -> pdClient.delGraph(neighborGraph)) {
+            try (AutoCloseable removeGraph = () -> pdClient.delGraph(graph)) {
                 Assert.assertTrue(pdClient.getPartitions(0L, graph).isEmpty());
                 pdClient.updatePartition(List.of(partition, neighbor));
                 Assert.assertEquals(List.of(partition), pdClient.getPartitions(0L, graph));
@@ -406,18 +407,6 @@ public class PDClientTest extends BaseClientTest {
             Assert.assertTrue(pdClient.getPartitions(0L, graph).isEmpty());
             Assert.assertEquals(List.of(neighbor), pdClient.getPartitions(0L, neighborGraph));
         }
-    }
-
-    private void deleteGraphIfPresent(String graph) throws PDException {
-        try {
-            pdClient.getGraph(graph);
-        } catch (PDException e) {
-            if (e.getErrorCode() == Pdpb.ErrorType.NOT_FOUND_VALUE) {
-                return;
-            }
-            throw e;
-        }
-        pdClient.delGraph(graph);
     }
 
     @Test
