@@ -61,8 +61,10 @@ present, `MIN` returns `-0.0` and `MAX` returns `+0.0`.
 
 The aggregate buffer encoding is compatible with version 1.7.0. During a
 rolling upgrade, `FLOAT SUM` needs the updated Store producers, and text
-extrema need the updated Java client. Upgrade both sides for the corrected
-floating-point extrema.
+extrema need the updated Java client. For corrected floating-point extrema,
+upgrade the Java clients issuing these queries and every Store node that can
+contribute a partial result. An older node or client can still return an
+incorrect extremum even when both versions can read the same encoding.
 
 ### Index Pushdown
 
