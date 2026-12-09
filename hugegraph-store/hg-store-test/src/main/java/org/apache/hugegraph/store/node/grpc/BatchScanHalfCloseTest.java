@@ -19,33 +19,42 @@ package org.apache.hugegraph.store.node.grpc;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
+import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Queue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.hugegraph.pd.common.KVPair;
 import org.apache.hugegraph.rocksdb.access.RocksDBSession;
 import org.apache.hugegraph.rocksdb.access.ScanIterator;
+import org.apache.hugegraph.store.HgKvEntry;
+import org.apache.hugegraph.store.HgKvIterator;
 import org.apache.hugegraph.store.HgScanQuery;
 import org.apache.hugegraph.store.buffer.KVByteBuffer;
 import org.apache.hugegraph.store.client.grpc.KvBatchScanner;
 import org.apache.hugegraph.store.client.grpc.KvBatchScannerMerger;
+import org.apache.hugegraph.store.client.type.HgStoreClientException;
 import org.apache.hugegraph.store.grpc.common.Header;
 import org.apache.hugegraph.store.grpc.common.ScanMethod;
+import org.apache.hugegraph.store.grpc.common.ScanOrderType;
 import org.apache.hugegraph.store.grpc.stream.HgStoreStreamGrpc;
 import org.apache.hugegraph.store.grpc.stream.KvPageRes;
 import org.apache.hugegraph.store.grpc.stream.KvStream;
@@ -228,6 +237,257 @@ public class BatchScanHalfCloseTest {
         } finally {
             channel.shutdownNow();
             server.shutdownNow();
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void testMergedEncodedScanReportsChildErrorAndCancelsOtherStream() throws Exception {
+        for (ScanOrderType order : List.of(ScanOrderType.ORDER_NONE, ScanOrderType.ORDER_STRICT)) {
+            try (MergedScanFixture scan = new MergedScanFixture(order)) {
+                scan.offerRow(0, 1, (byte) 42);
+                if (order == ScanOrderType.ORDER_STRICT) {
+                    scan.offerRow(1, 2, (byte) 43);
+                }
+                assertTrue(scan.merger.hasNext());
+                try (HgKvIterator<HgKvEntry> batch = scan.merger.next()) {
+                    assertTrue(batch.hasNext());
+                    assertEquals((byte) 42, batch.next().key()[0]);
+                    scan.outputs.get(1).onError(
+                            Status.UNAVAILABLE.withDescription("Child stream failed").asRuntimeException());
+                    HgStoreClientException failure;
+                    if (order == ScanOrderType.ORDER_STRICT) {
+                        failure = assertThrows(HgStoreClientException.class, batch::hasNext);
+                    } else {
+                        failure = assertThrows(HgStoreClientException.class, scan.merger::hasNext);
+                    }
+                    assertEquals(Status.Code.UNAVAILABLE, Status.fromThrowable(failure).getCode());
+                    assertEquals("Child stream failed", Status.fromThrowable(failure).getDescription());
+                    assertEquals(1, scan.cancellations.get());
+                    assertEquals(0, scan.merger.getScannerCount());
+                    assertThrows(HgStoreClientException.class, scan.merger::hasNext);
+                }
+            }
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void testMergedEncodedScanKeepsNormalCompletion() throws Exception {
+        for (ScanOrderType order : List.of(ScanOrderType.ORDER_NONE, ScanOrderType.ORDER_STRICT)) {
+            try (MergedScanFixture scan = new MergedScanFixture(order)) {
+                scan.offerRow(0, 1, (byte) 42);
+                scan.outputs.forEach(output -> {
+                    output.onNext(KvStream.newBuilder().setOver(true).build());
+                    output.onCompleted();
+                });
+                int rows = 0;
+                while (scan.merger.hasNext()) {
+                    try (HgKvIterator<HgKvEntry> batch = scan.merger.next()) {
+                        while (batch.hasNext()) {
+                            assertEquals((byte) 42, batch.next().key()[0]);
+                            rows++;
+                        }
+                    }
+                }
+                assertEquals(1, rows);
+                assertEquals(0, scan.cancellations.get());
+            }
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void testMergedEncodedScanReportsFailureBeforeFirstBatch() throws Exception {
+        ManagedChannel channel = InProcessChannelBuilder.forName(InProcessServerBuilder.generateName())
+                                                        .directExecutor().build();
+        channel.shutdownNow().awaitTermination(2, TimeUnit.SECONDS);
+        HgScanQuery query = HgScanQuery.tableOf("t");
+        try (KvBatchScannerMerger merger = (KvBatchScannerMerger) KvBatchScanner.ofMerger(
+                query, (request, result) -> {
+                    KvBatchScanner.scan(HgStoreStreamGrpc.newStub(channel), "g", request, result);
+                    return true;
+                })) {
+            HgStoreClientException failure = assertThrows(HgStoreClientException.class, merger::hasNext);
+            assertEquals(Status.Code.UNAVAILABLE, Status.fromThrowable(failure).getCode());
+            assertEquals(0, merger.getScannerCount());
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void testMergedEncodedScanRejectsCompletionWithoutEndMarker() throws Exception {
+        for (ScanOrderType order : List.of(ScanOrderType.ORDER_NONE, ScanOrderType.ORDER_STRICT)) {
+            try (MergedScanFixture scan = new MergedScanFixture(order)) {
+                scan.outputs.get(1).onCompleted();
+                HgStoreClientException failure = assertThrows(HgStoreClientException.class, scan.merger::hasNext);
+                assertEquals(Status.Code.DATA_LOSS, Status.fromThrowable(failure).getCode());
+                assertEquals(1, scan.cancellations.get());
+                assertEquals(0, scan.merger.getScannerCount());
+            }
+        }
+    }
+
+    @Test(timeout = 10000)
+    public void testMergedEncodedScanReportsClientWaitTimeout() throws Exception {
+        Field waitCount = KvBatchScannerMerger.class.getDeclaredField("maxWaitCount");
+        waitCount.setAccessible(true);
+        int original = waitCount.getInt(null);
+        try {
+            waitCount.setInt(null, 1);
+            for (ScanOrderType order : List.of(ScanOrderType.ORDER_NONE, ScanOrderType.ORDER_STRICT)) {
+                try (MergedScanFixture scan = new MergedScanFixture(order)) {
+                    HgStoreClientException failure;
+                    if (order == ScanOrderType.ORDER_STRICT) {
+                        assertTrue(scan.merger.hasNext());
+                        try (HgKvIterator<HgKvEntry> batch = scan.merger.next()) {
+                            failure = assertThrows(HgStoreClientException.class, batch::hasNext);
+                        }
+                    } else {
+                        failure = assertThrows(HgStoreClientException.class, scan.merger::hasNext);
+                    }
+                    assertEquals(Status.Code.DEADLINE_EXCEEDED, Status.fromThrowable(failure).getCode());
+                    assertEquals(2, scan.cancellations.get());
+                    assertEquals(0, scan.merger.getScannerCount());
+                }
+            }
+        } finally {
+            waitCount.setInt(null, original);
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void testEncodedScanWaitFailuresDoNotSendSuccessfulEnd() throws Exception {
+        for (boolean interrupt : new boolean[]{true, false}) {
+            DeferredExecutor scanners = new DeferredExecutor();
+            DeferredExecutor sender = new DeferredExecutor();
+            Output output = new Output();
+            ScanQueryRequest query = ScanQueryRequest.newBuilder()
+                                                     .setOrderType(ScanOrderType.ORDER_STRICT).build();
+            ParallelScanIterator iterator = ParallelScanIterator.of(
+                    () -> new KVPair<>(null, null), () -> Long.MAX_VALUE, query, scanners);
+            try {
+                BlockingQueue<?> pending = mock(BlockingQueue.class);
+                when(pending.poll(100, TimeUnit.MILLISECONDS))
+                        .thenAnswer(ignored -> {
+                            if (interrupt) {
+                                throw new InterruptedException();
+                            }
+                            return null;
+                        });
+                set(iterator, "queue", pending);
+                ScanBatchResponse response = new ScanBatchResponse(
+                        output.streams(), mock(HgStoreWrapperEx.class), sender);
+                set(response, "iterator", iterator);
+                set(response, "limit", Long.MAX_VALUE);
+                set(response, "queryReceived", true);
+                response.onCompleted();
+                sender.runAll();
+                assertEquals(0, output.rows);
+                assertFalse(output.over);
+                assertEquals(0, output.completions);
+                assertEquals(1, output.errors);
+                assertEquals(interrupt ? Status.Code.CANCELLED : Status.Code.DEADLINE_EXCEEDED,
+                             Status.fromThrowable(output.error).getCode());
+                assertEquals(interrupt, Thread.currentThread().isInterrupted());
+            } finally {
+                Thread.interrupted();
+                iterator.close();
+                sender.shutdownNow();
+                scanners.shutdownNow();
+            }
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void testEncodedScanReportsLiveProducerInterrupt() throws Exception {
+        for (ScanOrderType order : List.of(ScanOrderType.ORDER_NONE, ScanOrderType.ORDER_WITHIN_VERTEX)) {
+            DeferredExecutor scanners = new DeferredExecutor();
+            ScanIterator source = rows(1);
+            AtomicInteger supplied = new AtomicInteger();
+            ScanQueryRequest query = ScanQueryRequest.newBuilder().setOrderType(order).build();
+            try (ParallelScanIterator iterator = ParallelScanIterator.of(
+                    () -> new KVPair<>(null, supplied.getAndIncrement() == 0 ? source : null),
+                    () -> Long.MAX_VALUE, query, scanners)) {
+                BlockingQueue<?> pending = mock(BlockingQueue.class);
+                when(pending.offer(any(), anyLong(), any(TimeUnit.class)))
+                        .thenThrow(InterruptedException.class);
+                set(iterator, "queue", pending);
+                try {
+                    scanners.runAll();
+                    assertTrue(Thread.currentThread().isInterrupted());
+                } finally {
+                    Thread.interrupted();
+                }
+                RuntimeException failure = assertThrows(RuntimeException.class, iterator::hasNext);
+                assertEquals(Status.Code.CANCELLED, Status.fromThrowable(failure).getCode());
+                verify(source).close();
+            } finally {
+                scanners.shutdownNow();
+            }
+        }
+    }
+
+    private static final class MergedScanFixture implements AutoCloseable {
+
+        private final Server server;
+        private final ManagedChannel channel;
+        private final KvBatchScannerMerger merger;
+        private final ScanOrderType order;
+        private final List<StreamObserver<KvStream>> outputs = new ArrayList<>();
+        private final AtomicInteger cancellations = new AtomicInteger();
+
+        MergedScanFixture(ScanOrderType order) throws Exception {
+            this.order = order;
+            String name = InProcessServerBuilder.generateName();
+            this.server = InProcessServerBuilder.forName(name).directExecutor().addService(
+                    new HgStoreStreamGrpc.HgStoreStreamImplBase() {
+                        @Override
+                        public StreamObserver<ScanStreamBatchReq> scanBatch2(StreamObserver<KvStream> output) {
+                            return new StreamObserver<>() {
+                                @Override
+                                public void onNext(ScanStreamBatchReq request) {
+                                    if (request.hasQueryRequest()) {
+                                        outputs.add(output);
+                                    } else if (request.hasCancelRequest()) {
+                                        cancellations.incrementAndGet();
+                                    }
+                                }
+
+                                @Override
+                                public void onError(Throwable error) {
+                                }
+
+                                @Override
+                                public void onCompleted() {
+                                    output.onCompleted();
+                                }
+                            };
+                        }
+                    }).build().start();
+            this.channel = InProcessChannelBuilder.forName(name).directExecutor().build();
+            HgStoreStreamGrpc.HgStoreStreamStub stub = HgStoreStreamGrpc.newStub(this.channel);
+            HgScanQuery query = HgScanQuery.ScanBuilder.tableOf("t").setOrderType(order).build();
+            this.merger = (KvBatchScannerMerger) KvBatchScanner.ofMerger(query, (request, result) -> {
+                KvBatchScanner.scan(stub, "healthy", request, result);
+                KvBatchScanner.scan(stub, "second", request, result);
+                return true;
+            });
+            assertEquals(2, this.outputs.size());
+        }
+
+        void offerRow(int stream, int serialNumber, byte key) {
+            KVByteBuffer buffer = new KVByteBuffer(ByteBuffer.allocate(32));
+            if (this.order == ScanOrderType.ORDER_STRICT) {
+                buffer.putInt(serialNumber);
+            }
+            buffer.put(new byte[]{key});
+            buffer.put(new byte[]{7});
+            this.outputs.get(stream).onNext(KvStream.newBuilder().setSeqNo(1)
+                                                    .setStream(buffer.flip().getBuffer()).build());
+        }
+
+        @Override
+        public void close() throws InterruptedException {
+            this.merger.close();
+            this.channel.shutdownNow().awaitTermination(2, TimeUnit.SECONDS);
+            this.server.shutdownNow().awaitTermination(2, TimeUnit.SECONDS);
         }
     }
 
