@@ -51,13 +51,12 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testRegisterStore() {
-        Metapb.Store store = Metapb.Store.newBuilder().build();
-        try {
-            pdClient.registerStore(store);
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
+    public void testRegisterStoreRejectsUnknownId() {
+        // PD assigns positive IDs to new Stores and requires existing IDs from returning Stores.
+        Metapb.Store store = Metapb.Store.newBuilder().setId(-1L).build();
+        PDException error = Assert.assertThrows(PDException.class,
+                                                () -> pdClient.registerStore(store));
+        Assert.assertEquals(Pdpb.ErrorType.STORE_ID_NOT_EXIST_VALUE, error.getErrorCode());
     }
 
     @Test
@@ -100,21 +99,20 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testGetActiveStores() {
-        try {
-            pdClient.getActiveStores("test");
-        } catch (PDException e) {
-            e.printStackTrace();
+    public void testGraphStoreLookupRequiresActiveStore() throws Exception {
+        String graph = "pd-client-test/" + UUID.randomUUID() + "/g";
+        try (AutoCloseable removeGraph = () -> pdClient.delGraph(graph)) {
+            PDException error = Assert.assertThrows(PDException.class,
+                                                    () -> pdClient.getActiveStores(graph));
+            Assert.assertEquals(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE, error.getErrorCode());
         }
+        assertGraphAbsent(graph);
     }
 
     @Test
-    public void testGetAllStores() {
-        try {
-            pdClient.getAllStores("test");
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
+    public void testListStoresBeforeRegistration() throws PDException {
+        Assert.assertTrue(pdClient.getAllStores("").isEmpty());
+        Assert.assertTrue(pdClient.getActiveStores().isEmpty());
     }
 
 //    @Test
@@ -257,12 +255,10 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testGetClusterStats() {
-        try {
-            pdClient.getClusterStats();
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
+    public void testGetClusterStatsBeforeStoreIsReady() throws PDException {
+        Metapb.ClusterStats stats = pdClient.getClusterStats();
+        Assert.assertEquals(Metapb.ClusterState.Cluster_Not_Ready, stats.getState());
+        Assert.assertTrue(stats.getTimestamp() > 0);
     }
 
     @Test
@@ -277,17 +273,22 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testGetPulseClient() {
-        // pdClient.getPulseClient();
+    public void testGetPulseReusesClient() {
+        PDPulse pulse = pdClient.getPulse();
+        Assert.assertNotNull(pulse);
+        Assert.assertSame(pulse, pdClient.getPulse());
     }
 
     @Test
-    public void testGetPartition() {
-        try {
-            pdClient.getPartition("test", "test".getBytes(StandardCharsets.UTF_8));
-        } catch (PDException e) {
-            e.printStackTrace();
+    public void testPartitionLookupRequiresActiveStore() throws Exception {
+        String graph = "pd-client-test/" + UUID.randomUUID() + "/g";
+        byte[] key = "test".getBytes(StandardCharsets.UTF_8);
+        try (AutoCloseable removeGraph = () -> pdClient.delGraph(graph)) {
+            PDException error = Assert.assertThrows(PDException.class,
+                                                    () -> pdClient.getPartition(graph, key));
+            Assert.assertEquals(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE, error.getErrorCode());
         }
+        assertGraphAbsent(graph);
     }
 
     @Test
@@ -334,12 +335,13 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testChangePeerList() {
-        try {
-            pdClient.changePeerList("");
-        } catch (PDException e) {
-            assert e.getErrorCode() == -1;
-        }
+    public void testChangePeerListRejectsEvenNumberOfPeers() throws PDException {
+        List<Metapb.Member> before = pdClient.getMembers().getMembersList();
+        PDException error = Assert.assertThrows(PDException.class,
+                                                () -> pdClient.changePeerList(
+                                                        "127.0.0.1:8610,127.0.0.1:8611"));
+        Assert.assertEquals(-1, error.getErrorCode());
+        Assert.assertEquals(before, pdClient.getMembers().getMembersList());
     }
 
     @Test
