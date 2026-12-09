@@ -39,10 +39,11 @@ on the mapped iterator's close error.
 
 ## EventHub executor lifecycle
 
-EventHub instances share one executor for asynchronous notifications. The first
-`init(...)` call or EventHub construction after the previous pool terminates and
-its callbacks finish selects the new pool. Further calls reuse the current pool
-while it is running or draining.
+EventHub instances share one executor for asynchronous notifications. Initialization
+reuses a running pool. During shutdown, the first initialization request selects a
+replacement. The next initialization or asynchronous notification with listeners
+can use it once the previous pool and its caller-run callbacks finish. A later
+`destroy` cancels a waiting replacement.
 
 `destroy(timeout)` stops accepting asynchronous notifications with listeners and
 waits for submitted work, including callbacks running in the caller thread. The
@@ -50,8 +51,8 @@ pool keeps draining if the wait times out or is interrupted. A call to
 `destroy` from an asynchronous notification callback requests shutdown and
 returns `false` immediately so the callback can finish.
 
-A notification with listeners submitted while the pool is stopping or stopped
-throws `RejectedExecutionException`. Notifications without listeners still
+A notification with listeners throws `RejectedExecutionException` while the old
+pool drains or when it has stopped without a replacement. Notifications without listeners
 complete with `0`, and `notifySync` runs in the caller thread.
 
 ## Components

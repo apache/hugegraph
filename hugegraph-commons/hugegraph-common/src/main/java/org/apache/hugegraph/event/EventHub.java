@@ -77,6 +77,7 @@ public class EventHub {
     private static volatile ExecutorService executor = null;
     // Guarded by EventHub.class. Only one generation may have pending callbacks.
     private static int inlineTasks;
+    private static ThreadPoolExecutor pendingExecutor;
 
     private String name;
     private Map<String, List<EventListener>> listeners;
@@ -104,7 +105,7 @@ public class EventHub {
     }
 
     public static synchronized void init(int poolSize) {
-        if (executorActive()) {
+        if (reuseExecutor()) {
             return;
         }
         LOG.debug("Init pool(size {}) for EventHub", poolSize);
@@ -114,7 +115,7 @@ public class EventHub {
 
     public static synchronized void init(int corePoolSize, int maximumPoolSize) {
         LOG.debug("Init corePoolSize {}, maximumPoolSize {} for EventHub", corePoolSize, maximumPoolSize);
-        if (executorActive()) {
+        if (reuseExecutor()) {
             LOG.debug("EventHub executor already initialized");
             return;
         }
@@ -127,7 +128,20 @@ public class EventHub {
     private static void installExecutor(ThreadPoolExecutor pool) {
         ThreadFactory factory = pool.getThreadFactory();
         pool.setThreadFactory(task -> factory.newThread(() -> runInExecutor(pool, task)));
-        executor = pool;
+        pendingExecutor = pool;
+        activatePendingExecutor();
+    }
+
+    private static boolean reuseExecutor() {
+        activatePendingExecutor();
+        return pendingExecutor != null || (executor != null && !executor.isShutdown());
+    }
+
+    private static void activatePendingExecutor() {
+        if (pendingExecutor != null && !executorActive()) {
+            executor = pendingExecutor;
+            pendingExecutor = null;
+        }
     }
 
     private static boolean executorActive() {
@@ -173,6 +187,7 @@ public class EventHub {
             pool = executor;
             E.checkState(pool != null, "EventHub has not been initialized");
             LOG.debug("Destroy pool for EventHub");
+            pendingExecutor = null;
             pool.shutdown();
         }
         if (CALLBACK_EXECUTOR.get() == pool) {
@@ -202,6 +217,12 @@ public class EventHub {
     private static ExecutorService executor() {
         ExecutorService e = executor;
         E.checkState(e != null, "The event executor has been destroyed");
+        if (e.isTerminated()) {
+            synchronized (EventHub.class) {
+                activatePendingExecutor();
+                e = executor;
+            }
+        }
         return e;
     }
 

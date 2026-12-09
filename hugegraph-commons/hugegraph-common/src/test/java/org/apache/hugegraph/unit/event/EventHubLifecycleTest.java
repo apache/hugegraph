@@ -35,11 +35,14 @@ import org.junit.Test;
 public class EventHubLifecycleTest {
 
     private ExecutorService previous;
+    private ThreadPoolExecutor previousPending;
 
     @Before
     public void isolateExecutor() {
         this.previous = executor();
+        this.previousPending = Whitebox.getInternalState(EventHub.class, "pendingExecutor");
         Whitebox.setInternalState(EventHub.class, "executor", null);
+        Whitebox.setInternalState(EventHub.class, "pendingExecutor", null);
     }
 
     @After
@@ -50,6 +53,7 @@ public class EventHubLifecycleTest {
             }
         } finally {
             Whitebox.setInternalState(EventHub.class, "executor", this.previous);
+            Whitebox.setInternalState(EventHub.class, "pendingExecutor", this.previousPending);
         }
     }
 
@@ -91,12 +95,17 @@ public class EventHubLifecycleTest {
         ExecutorService firstPool = executor();
         CompletableFuture<Void> entered = new CompletableFuture<>();
         CompletableFuture<Void> release = new CompletableFuture<>();
+        CompletableFuture<EventHub> created = new CompletableFuture<>();
         ExecutorService shutdownCaller = Executors.newSingleThreadExecutor();
         hub.listen("event", event -> {
             entered.complete(null);
             release.join();
-            new EventHub("constructed-by-listener");
+            EventHub next = new EventHub("constructed-by-listener", 2);
+            next.listen("event", ignored -> true);
+            EventHub.init(4);
             Assert.assertSame(firstPool, executor());
+            Assert.assertThrows(RejectedExecutionException.class, () -> next.notify("event"));
+            created.complete(next);
             return true;
         });
 
@@ -113,8 +122,10 @@ public class EventHubLifecycleTest {
 
             Assert.assertEquals(Integer.valueOf(1), pending.get(5, TimeUnit.SECONDS));
             Assert.assertTrue(shutdown.get(5, TimeUnit.SECONDS));
-            EventHub.init(1, 2);
+            EventHub next = created.get(5, TimeUnit.SECONDS);
+            Assert.assertEquals(Integer.valueOf(1), next.notify("event").get(5, TimeUnit.SECONDS));
             Assert.assertNotSame(firstPool, executor());
+            Assert.assertEquals(2, ((ThreadPoolExecutor) executor()).getCorePoolSize());
         } finally {
             release.complete(null);
             shutdownCaller.shutdownNow();
@@ -148,6 +159,7 @@ public class EventHubLifecycleTest {
 
             Assert.assertEquals(Integer.valueOf(1), pending.get(5, TimeUnit.SECONDS));
             Assert.assertTrue(EventHub.destroy(5));
+            Assert.assertThrows(RejectedExecutionException.class, () -> hub.notify("event"));
 
             EventHub.init(1, 2);
             Assert.assertNotSame(firstPool, executor());
@@ -168,6 +180,7 @@ public class EventHubLifecycleTest {
         CompletableFuture<Void> inlineStarted = new CompletableFuture<>();
         CompletableFuture<Void> releaseWorker = new CompletableFuture<>();
         CompletableFuture<Void> releaseInline = new CompletableFuture<>();
+        CompletableFuture<EventHub> created = new CompletableFuture<>();
         hub.listen("worker", event -> {
             workerStarted.complete(null);
             releaseWorker.join();
@@ -176,8 +189,11 @@ public class EventHubLifecycleTest {
         hub.listen("inline", event -> {
             inlineStarted.complete(null);
             releaseInline.join();
-            new EventHub("constructed-inline");
+            EventHub next = new EventHub("constructed-inline");
+            next.listen("event", ignored -> true);
             Assert.assertSame(firstPool, executor());
+            Assert.assertThrows(RejectedExecutionException.class, () -> next.notify("event"));
+            created.complete(next);
             return true;
         });
 
@@ -215,7 +231,8 @@ public class EventHubLifecycleTest {
             Assert.assertEquals(Integer.valueOf(1),
                                 inline.get(5, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS));
             Assert.assertTrue(shutdown.get(5, TimeUnit.SECONDS));
-            EventHub.init(2);
+            EventHub next = created.get(5, TimeUnit.SECONDS);
+            Assert.assertEquals(Integer.valueOf(1), next.notify("event").get(5, TimeUnit.SECONDS));
             Assert.assertNotSame(firstPool, executor());
         } finally {
             releaseWorker.complete(null);
