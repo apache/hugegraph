@@ -159,15 +159,6 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testGetPartitions() {
-        try {
-            pdClient.getPartitions(0L, "test");
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
-    }
-
-    @Test
     public void testUpdatePartitionLeader() {
         System.out.println("updatePartitionLeader start");
 
@@ -389,22 +380,42 @@ public class PDClientTest extends BaseClientTest {
 //    }
 
     @Test
-    public void testUpdatePartition() {
-        List<Metapb.Partition> partitions = new ArrayList<>(1);
+    public void testPartitionMetadataIsScopedToItsGraph() throws PDException {
+        String prefix = "pd-client-partition-test/" + UUID.randomUUID();
+        String graph = prefix + "/first/g";
+        String neighborGraph = prefix + "/neighbor/g";
+        Metapb.Partition partition = Metapb.Partition.newBuilder()
+                                                    .setGraphName(graph)
+                                                    .setId(0)
+                                                    .setStartKey(0)
+                                                    .setEndKey(128)
+                                                    .build();
+        Metapb.Partition neighbor = partition.toBuilder().setGraphName(neighborGraph).build();
+
         try {
-            pdClient.updatePartition(partitions);
-        } catch (PDException e) {
-            e.printStackTrace();
+            try {
+                Assert.assertTrue(pdClient.getPartitions(0L, graph).isEmpty());
+                pdClient.updatePartition(List.of(partition, neighbor));
+                Assert.assertEquals(List.of(partition), pdClient.getPartitions(0L, graph));
+
+                Metapb.Partition updated = partition.toBuilder().setEndKey(256).build();
+                pdClient.updatePartition(List.of(updated));
+                Assert.assertEquals(List.of(updated), pdClient.getPartitions(0L, graph));
+            } finally {
+                pdClient.delGraph(graph);
+            }
+
+            Assert.assertTrue(pdClient.getPartitions(0L, graph).isEmpty());
+            Assert.assertEquals(List.of(neighbor), pdClient.getPartitions(0L, neighborGraph));
+        } finally {
+            pdClient.delGraph(neighborGraph);
         }
     }
 
     @Test
-    public void testDelPartition() {
-        try {
-            pdClient.delPartition("test", 0);
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
+    public void testDeleteMissingPartition() throws PDException {
+        String graph = "pd-client-missing-partition-test/" + UUID.randomUUID() + "/g";
+        Assert.assertEquals(Metapb.Partition.getDefaultInstance(), pdClient.delPartition(graph, 0));
     }
 
 }
