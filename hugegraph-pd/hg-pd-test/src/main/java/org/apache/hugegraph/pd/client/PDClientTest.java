@@ -380,7 +380,7 @@ public class PDClientTest extends BaseClientTest {
 //    }
 
     @Test
-    public void testPartitionMetadataIsScopedToItsGraph() throws PDException {
+    public void testPartitionMetadataIsScopedToItsGraph() throws Exception {
         String prefix = "pd-client-partition-test/" + UUID.randomUUID();
         String graph = prefix + "/first/g";
         String neighborGraph = prefix + "/neighbor/g";
@@ -392,8 +392,8 @@ public class PDClientTest extends BaseClientTest {
                                                     .build();
         Metapb.Partition neighbor = partition.toBuilder().setGraphName(neighborGraph).build();
 
-        try {
-            try {
+        try (AutoCloseable removeNeighbor = () -> deleteGraphIfPresent(neighborGraph)) {
+            try (AutoCloseable removeGraph = () -> deleteGraphIfPresent(graph)) {
                 Assert.assertTrue(pdClient.getPartitions(0L, graph).isEmpty());
                 pdClient.updatePartition(List.of(partition, neighbor));
                 Assert.assertEquals(List.of(partition), pdClient.getPartitions(0L, graph));
@@ -401,15 +401,23 @@ public class PDClientTest extends BaseClientTest {
                 Metapb.Partition updated = partition.toBuilder().setEndKey(256).build();
                 pdClient.updatePartition(List.of(updated));
                 Assert.assertEquals(List.of(updated), pdClient.getPartitions(0L, graph));
-            } finally {
-                pdClient.delGraph(graph);
             }
 
             Assert.assertTrue(pdClient.getPartitions(0L, graph).isEmpty());
             Assert.assertEquals(List.of(neighbor), pdClient.getPartitions(0L, neighborGraph));
-        } finally {
-            pdClient.delGraph(neighborGraph);
         }
+    }
+
+    private void deleteGraphIfPresent(String graph) throws PDException {
+        try {
+            pdClient.getGraph(graph);
+        } catch (PDException e) {
+            if (e.getErrorCode() == Pdpb.ErrorType.NOT_FOUND_VALUE) {
+                return;
+            }
+            throw e;
+        }
+        pdClient.delGraph(graph);
     }
 
     @Test
