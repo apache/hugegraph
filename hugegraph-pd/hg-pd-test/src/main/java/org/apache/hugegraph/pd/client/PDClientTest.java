@@ -91,12 +91,10 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testUpdateStore() {
-        Metapb.Store store = Metapb.Store.newBuilder().build();
-        try {
-            pdClient.updateStore(store);
-        } catch (PDException e) {
-        }
+    public void testUpdateMissingStore() {
+        Metapb.Store store = Metapb.Store.getDefaultInstance();
+        PDException error = Assert.assertThrows(PDException.class, () -> pdClient.updateStore(store));
+        Assert.assertEquals(Pdpb.ErrorType.STORE_ID_NOT_EXIST_VALUE, error.getErrorCode());
     }
 
     @Test
@@ -376,11 +374,9 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testDelStore() {
-        try {
-            pdClient.delStore(0L);
-        } catch (PDException e) {
-        }
+    public void testDeleteMissingStore() {
+        PDException error = Assert.assertThrows(PDException.class, () -> pdClient.delStore(0L));
+        Assert.assertEquals(Pdpb.ErrorType.STORE_ID_NOT_EXIST_VALUE, error.getErrorCode());
     }
 
 //    @Test
