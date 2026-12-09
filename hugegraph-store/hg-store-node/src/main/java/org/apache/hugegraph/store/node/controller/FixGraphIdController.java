@@ -17,8 +17,6 @@
 
 package org.apache.hugegraph.store.node.controller;
 
-import static org.apache.hugegraph.rocksdb.access.SessionOperatorImpl.increaseOne;
-
 import java.io.IOException;
 import java.util.AbstractMap;
 import java.util.ArrayList;
@@ -46,6 +44,7 @@ import org.apache.hugegraph.store.node.grpc.query.QueryUtil;
 import org.apache.hugegraph.structure.BaseElement;
 import org.apache.hugegraph.structure.BaseProperty;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -53,6 +52,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.google.protobuf.Int64Value;
 import com.google.protobuf.InvalidProtocolBufferException;
@@ -94,13 +94,14 @@ public class FixGraphIdController {
     @GetMapping(value = "/next_id/{partition_id}", produces = "application/json")
     public String getNextId(@PathVariable(value = "partition_id") int pid) throws IOException {
         var handler = (BusinessHandlerImpl) nodeService.getStoreEngine().getBusinessHandler();
-        var op = handler.getSession(pid).sessionOp();
-        var next = op.get(GraphIdManager.DEFAULT_CF_NAME,
-                          MetadataKeyHelper.getCidKey(GRAPH_ID_PREFIX));
-        if (next != null) {
-            return String.valueOf(Int64Value.parseFrom(next).getValue());
+        try (var session = handler.getSession(pid)) {
+            var next = session.sessionOp().get(GraphIdManager.DEFAULT_CF_NAME,
+                                               MetadataKeyHelper.getCidKey(GRAPH_ID_PREFIX));
+            if (next != null) {
+                return String.valueOf(Int64Value.parseFrom(next).getValue());
+            }
+            return "NOT_FOUND";
         }
-        return "NOT_FOUND";
     }
 
     @PostMapping(value = "/update_graph_id/{partition_id}", produces = "application/json")
@@ -393,45 +394,50 @@ public class FixGraphIdController {
 
     @GetMapping(value = "/graph_ids/{id}", produces = "application/json")
     public Map<Integer, Map<String, String>> allGraphIds(@PathVariable(value = "id") int id) {
-        var session = nodeService.getStoreEngine().getBusinessHandler().getSession(id);
-        var graphs = getGraphIds(session);
-        var slotIds = getSlotIds(session);
-        Map<Integer, Map<String, String>> result = new HashMap<>();
-        for (int i = 0; i < 65536; i++) {
-            var start = getShortBytes(i);
-            var end = getShortBytes(i + 1);
-            long size = session.getApproximateDataSize(start, end);
-            long count = 0;
-            if (size > 0 && size < 512) {
-                count = session.sessionOp().keyCount(start, end, "g+v");
-                if (count == 0) {
-                    continue;
+        var handler = nodeService.getStoreEngine().getBusinessHandler();
+        try (var session = handler.getSession(id)) {
+            var graphs = getGraphIds(session);
+            var slotIds = getSlotIds(session);
+            Map<Integer, Map<String, String>> result = new HashMap<>();
+            for (int i = 0; i < 65536; i++) {
+                var start = getShortBytes(i);
+                var end = getShortBytes(i + 1);
+                long size = session.getApproximateDataSize(start, end);
+                long count = 0;
+                if (size > 0 && size < 512) {
+                    count = session.sessionOp().keyCount(start, end, "g+v");
+                    if (count == 0) {
+                        continue;
+                    }
+                }
+                if (size > 0 || graphs.containsKey(i)) {
+                    Map<String, String> tmp = new HashMap<>();
+                    tmp.put("size", String.valueOf(size));
+                    tmp.put("graph", graphs.getOrDefault(i, "not found"));
+                    if (count > 0) {
+                        tmp.put("count", String.valueOf(count));
+                    }
+                    if (slotIds.contains(i)) {
+                        tmp.put("has_slot_id", "true");
+                    }
+                    result.put(i, tmp);
                 }
             }
-            if (size > 0 || graphs.containsKey(i)) {
-                Map<String, String> tmp = new HashMap<>();
-                tmp.put("size", String.valueOf(size));
-                tmp.put("graph", graphs.getOrDefault(i, "not found"));
-                if (count > 0) {
-                    tmp.put("count", String.valueOf(count));
-                }
-                if (slotIds.contains(i)) {
-                    tmp.put("has_slot_id", "true");
-                }
-                result.put(i, tmp);
-            }
+            return result;
         }
-        return result;
     }
 
     @GetMapping(value = "/check/{id}", produces = "application/json")
     public Map<Integer, Map<String, String>> checkGraphId(@PathVariable(value = "id") int id) {
         var businessHandler = nodeService.getStoreEngine().getBusinessHandler();
-        var session = businessHandler.getSession(id);
-        Map<Integer, String> graphs = getGraphIds(session);
+        Map<Integer, String> graphs;
+        Map<Integer, Map<String, Object>> samples;
+        try (var session = businessHandler.getSession(id)) {
+            graphs = getGraphIds(session);
+            samples = scanAndSample(session);
+        }
 
         var result = new HashMap<Integer, Map<String, String>>();
-        var samples = scanAndSample(session);
 
         for (var entry : samples.entrySet()) {
             var graphId = entry.getKey();
@@ -459,17 +465,41 @@ public class FixGraphIdController {
     @GetMapping(value = "/delete_graph_id/{partition}/{graph_id}", produces = "application/json")
     public String deleteGraphId(@PathVariable(value = "partition") int pid,
                                 @PathVariable("graph_id") int gid) {
-        byte[] start = getShortBytes(gid);
-        byte[] end = Arrays.copyOf(start, start.length);
-        increaseOne(end);
-        var businessHandler = nodeService.getStoreEngine().getBusinessHandler();
-
-        var op = businessHandler.getSession(pid).sessionOp();
-        var tables = List.of("g+v", "g+ie", "g+oe", "g+index", "g+olap");
-        for (var table : tables) {
-            op.deleteRange(table, start, end);
+        // Keep the historical repairable ID 65534. The all-ones prefix has no upper bound.
+        if (gid < 0 || gid >= 0xffff) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                                              "Graph ID must be in [0, 65535)");
         }
-        op.commit();
+        byte[] prefix = getShortBytes(gid);
+        var businessHandler = nodeService.getStoreEngine().getBusinessHandler();
+        var tables = List.of("g+v", "g+ie", "g+oe", "g+index", "g+olap");
+        try (var session = businessHandler.getSession(pid)) {
+            var op = session.sessionOp();
+            op.prepare();
+            try {
+                boolean changed = false;
+                for (String table : tables) {
+                    if (session.tableIsExist(table)) {
+                        op.deletePrefix(table, prefix);
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    op.commit();
+                    return "OK";
+                }
+            } catch (RuntimeException | Error failure) {
+                try {
+                    op.rollback();
+                } catch (RuntimeException | Error rollbackFailure) {
+                    if (rollbackFailure != failure) {
+                        failure.addSuppressed(rollbackFailure);
+                    }
+                }
+                throw failure;
+            }
+            op.rollback();
+        }
         return "OK";
     }
 
