@@ -467,10 +467,11 @@ by the failed entry.
 
 ### Graph ID repair
 
-Take and verify a [snapshot backup](#strategy-1-snapshot-based-backup) before
-deleting a graph ID. The delete endpoint accepts graph IDs from `0` through
-`65534` and returns HTTP `400` for values outside that range before borrowing
-a Store session. The repair commits changes to existing data tables in one
+Take a [full cold backup of the Store member](#full-store-member-backup)
+and verify that an isolated restore can read known data in the affected
+partition before deleting a graph ID. The delete endpoint accepts graph IDs
+from `0` through `65534`. It returns HTTP `400` for values outside that range
+before borrowing a Store session. The repair commits changes to existing data tables in one
 batch on the selected local partition. `OK` confirms the local operation completed,
 including when none of those tables exist. The operation bypasses Raft and uses
 RocksDB with its write-ahead log disabled. A successful response carries no
@@ -478,34 +479,28 @@ replica or crash-durability guarantee.
 
 ### Backup Strategies
 
-#### Strategy 1: Snapshot-Based Backup
+#### Full Store member backup
 
-**Frequency**: Daily or weekly
+Use this procedure for a Store that will return as the same member. Keep the
+configuration, Store ID, gRPC and Raft addresses, and configured storage paths
+and order. PD must still recognize the original Store ID and partition
+assignments.
 
-**Process**:
-```bash
-# On each Store node
-cd storage
+1. Stop writes to the affected graph and gracefully stop the Store. Wait until
+   the process exits before copying files.
+2. Save the Store configuration and copy the complete contents of every
+   configured `app.data-path` and `app.raft-path` directory. If `app.raft-path`
+   is unset, Raft uses the data paths. The first data path also contains the
+   Store identity and local partition metadata.
+3. Rehearse recovery in an isolated deployment with matching PD metadata.
+   Restore the files into empty directories at the original configured paths
+   and start the Store with its saved configuration. Read known graph data in
+   the affected partition and compare it with the expected values.
 
-# Create snapshot (Raft snapshots)
-# Snapshots are automatically created by Raft every `snapshotInterval` seconds
-# Locate latest snapshot:
-find raft/partition-*/snapshot -name "snapshot_*" -type d | sort | tail -5
-
-# Copy to backup location
-tar -czf backup-store1-$(date +%Y%m%d).tar.gz raft/partition-*/snapshot/*
-
-# Upload to remote storage
-scp backup-store1-*.tar.gz backup-server:/backups/
-```
-
-**Pros**:
-- Fast backup (no downtime)
-- Point-in-time recovery
-
-**Cons**:
-- Requires all Store nodes to be backed up
-- May miss recent writes (since last snapshot)
+For same-member recovery, keep the original instance stopped while its
+replacement is running. A local Raft snapshot archive is insufficient for this
+procedure. The snapshot loader skips the RocksDB checkpoint while the
+`should_not_load` marker is present.
 
 ### Disaster Recovery Procedures
 
@@ -551,25 +546,12 @@ scp backup-store1-*.tar.gz backup-server:/backups/
 **Impact**: All data inaccessible
 
 **Action**:
-1. **Restore PD Cluster** (if also failed):
-   - Deploy 3 new PD nodes
-   - Restore PD metadata from backup
-   - Start PD nodes
-
-2. **Restore Store Cluster**:
-   - Deploy 3 new Store nodes
-   - Extract backup on each node:
-     ```bash
-     cd storage
-     tar -xzf /backups/backup-store1-20250129.tar.gz
-     ```
-
-3. **Start Store Nodes**:
-   ```bash
-   bin/start-hugegraph-store.sh
-   ```
-
-4. **Verify Data**:
+1. Use a rehearsed cluster recovery plan with coordinated PD and full Store
+   member backups. Restore matching PD metadata if PD was lost.
+2. Restore each member's complete data and Raft paths and start the Stores
+   with their saved configurations. Check that the expected partitions have
+   elected leaders.
+3. **Verify Data**:
    ```bash
    # Check via Server
    curl http://192.168.1.30:8080/graphspaces/{graphspaces_name}/graphs/{graph_name}/vertices?limit=10
