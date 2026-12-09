@@ -20,6 +20,7 @@
 package org.apache.hugegraph.api;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -45,11 +46,10 @@ import jakarta.ws.rs.core.Response;
 public class ManagerApiTest extends BaseApiTest {
 
     private static final String USER_PATH = "graphspaces/DEFAULT/auth/users";
-    private static final String TEST_PASSWORD = "password1";
 
     private final String prefix = "mgr" + UUID.randomUUID().toString().replace("-", "").substring(0, 16) + "_";
     private final Set<String> spaces = new LinkedHashSet<>();
-    private final Set<String> users = new LinkedHashSet<>();
+    private final Map<String, String> userPasswords = new LinkedHashMap<>();
     private final Set<String> admins = new LinkedHashSet<>();
     private final List<RestClient> roleClients = new ArrayList<>();
 
@@ -80,7 +80,7 @@ public class ManagerApiTest extends BaseApiTest {
         for (String space : this.spaces) {
             this.deleteFixture(failures, () -> this.client().delete("graphspaces", space));
         }
-        for (String user : this.users) {
+        for (String user : this.userPasswords.keySet()) {
             this.deleteFixture(failures, () -> this.client().delete(USER_PATH, user));
         }
         for (RestClient roleClient : this.roleClients) {
@@ -129,7 +129,10 @@ public class ManagerApiTest extends BaseApiTest {
     }
 
     private RestClient roleClient(String alias) {
-        RestClient roleClient = new RestClient(baseUrl(), this.fixtureName(alias), TEST_PASSWORD);
+        String user = this.fixtureName(alias);
+        String password = this.userPasswords.get(user);
+        Assert.assertNotNull("Fixture user must be created by this test", password);
+        RestClient roleClient = new RestClient(baseUrl(), user, password);
         this.roleClients.add(roleClient);
         return roleClient;
     }
@@ -230,9 +233,7 @@ public class ManagerApiTest extends BaseApiTest {
         RestClient spaceManagerClient = this.roleClient("perm_manager");
 
         String userPath = "graphspaces/" + this.fixtureName("testspace") + "/auth/users";
-        String user = this.userBody("test_perm_user");
-        r = spaceManagerClient.post(userPath, user);
-        this.recordUser("test_perm_user", r);
+        r = this.postFixtureUser(spaceManagerClient, userPath, "test_perm_user");
         assertResponseStatus(201, r);
 
         String s = this.role("test_perm_user", "SPACE");
@@ -299,21 +300,21 @@ public class ManagerApiTest extends BaseApiTest {
     }
 
     private void createUser(String alias) {
-        try (Response response = this.client().post(USER_PATH, this.userBody(alias))) {
-            this.recordUser(alias, response);
+        try (Response response = this.postFixtureUser(this.client(), USER_PATH, alias)) {
             assertResponseStatus(201, response);
         }
     }
 
-    private String userBody(String alias) {
-        return JsonUtil.toJson(ImmutableMap.of("user_name", this.fixtureName(alias),
-                                              "user_password", TEST_PASSWORD));
-    }
-
-    private void recordUser(String alias, Response response) {
+    private Response postFixtureUser(RestClient creator, String path, String alias) {
+        String user = this.fixtureName(alias);
+        String password = UUID.randomUUID().toString();
+        String body = JsonUtil.toJson(ImmutableMap.of("user_name", user,
+                                                     "user_password", password));
+        Response response = creator.post(path, body);
         if (response.getStatus() == 201) {
-            this.users.add(this.fixtureName(alias));
+            this.userPasswords.put(user, password);
         }
+        return response;
     }
 
     /**
