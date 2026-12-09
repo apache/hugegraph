@@ -46,6 +46,7 @@ import org.apache.hugegraph.job.system.DeleteExpiredJobTest;
 import org.apache.hugegraph.meta.EtcdMetaDriverTest;
 import org.apache.hugegraph.meta.MetaManagerSchemaCacheClearEventTest;
 import org.apache.hugegraph.meta.managers.AuthMetaManagerTest;
+import org.apache.hugegraph.meta.managers.SchemaTemplateMetaManagerTest;
 import org.apache.hugegraph.opencypher.CypherOpProcessorTest;
 import org.apache.hugegraph.store.client.OrderedScanSecurityTest;
 import org.apache.hugegraph.tinkerpop.HugeGraphTestInfrastructureTest;
@@ -197,6 +198,7 @@ import org.junit.runners.Suite;
         StandardTaskAdmissionTest.class,
         DistributedTaskAdmissionTest.class,
         AuthMetaManagerTest.class,
+        SchemaTemplateMetaManagerTest.class,
 
         /* api space */
         GraphSpaceAPITest.class,
