@@ -36,6 +36,9 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 @SpringBootApplication
 public class CliApplication {
 
+    private static final String USAGE =
+            "Usage: java -jar <jar-file> <pd-address> <command> <parameters> [separator]";
+
     public static void main(String[] args) {
         System.exit(run(args));
     }
@@ -43,8 +46,7 @@ public class CliApplication {
     static int run(String[] args) {
         if (args.length == 0 ||
             (args.length == 1 && ("-h".equals(args[0]) || "--help".equals(args[0])))) {
-            System.out.println("Usage: java -jar <jar-file> <pd-address> <command> " +
-                               "<parameters> [separator]");
+            System.out.println(USAGE);
             System.out.println("Pass multiple parameters as one quoted argument, followed by " +
                                "the separator, as in '<graph>|<table>' '|'.");
             System.out.println("Commands: load, change_raft, check_peers, query, scan, shard, " +
@@ -53,6 +55,11 @@ public class CliApplication {
         }
 
         Logger log = LoggerFactory.getLogger(CliApplication.class);
+        if (args.length < 3 || args.length > 4) {
+            log.error(USAGE);
+            return 1;
+        }
+
         Parameter parameter;
         try {
             parameter = Command.toParameter(args);

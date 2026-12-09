@@ -55,7 +55,7 @@ public class Load extends Command {
 
     @Override
     public void action(String[] params) throws InterruptedException {
-        if (params == null || params.length < 3 ||
+        if (params == null || params.length != 3 ||
             params[0].isBlank() || params[1].isBlank() || params[2].isBlank()) {
             throw new IllegalArgumentException("Usage: load <graph> <file1[,file2...]> <table>");
         }

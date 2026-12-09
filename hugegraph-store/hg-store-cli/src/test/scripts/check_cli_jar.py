@@ -28,6 +28,7 @@ import zipfile
 
 
 START_CLASS = 'org.apache.hugegraph.store.cli.CliApplication'
+USAGE = 'Usage: java -jar <jar-file> <pd-address> <command> <parameters> [separator]'
 
 
 def check_archive(jar):
@@ -56,9 +57,8 @@ def check_help(java, jar, args):
                          if line not in notices)
         if result.returncode or stderr:
             raise ValueError(f'{label} exited with {result.returncode}, stderr: {stderr!r}')
-        usage = 'Usage: java -jar <jar-file> <pd-address> <command> <parameters> [separator]'
         example = "'<graph>|<table>' '|'"
-        if not result.stdout.startswith(usage + '\n') or example not in result.stdout:
+        if not result.stdout.startswith(USAGE + '\n') or example not in result.stdout:
             raise ValueError(f'{label} printed unexpected usage: {result.stdout!r}')
         side_effects = sorted(path.name for path in Path(work_dir).iterdir())
         if side_effects:
@@ -84,9 +84,12 @@ def check_load(java, jar):
         (work_dir / 'invalid.tsv').write_text('missing separator\nkey\t\n', encoding='utf-8')
         cases = [
             ('empty file', 'g|empty.tsv|g+v', 0, '0 acknowledged entries, 0 skipped lines'),
+            ('trailing separator', 'g|empty.tsv|g+v|', 0,
+             '0 acknowledged entries, 0 skipped lines'),
             ('malformed rows', 'g|invalid.tsv|g+v', 0, '0 acknowledged entries, 2 skipped lines'),
             ('missing file', 'g|missing.tsv|g+v', 1, 'Failed to read missing.tsv'),
             ('invalid arguments', 'g', 1, 'Usage: load'),
+            ('extra load field', 'g|empty.tsv|g+v|forgotten.tsv', 1, 'Usage: load'),
             ('invalid table', 'g|empty.tsv|not-a-table', 1,
              'Unknown Store table: not-a-table'),
         ]
@@ -99,6 +102,13 @@ def check_load(java, jar):
             result = subprocess.run(command, cwd=work_dir, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True, timeout=20)
             check_load_result(label, result.returncode, result.stdout, code, expected)
+
+        command = load_command(java, jar, work_dir, 'g|empty.tsv|g+v')
+        for label, args in (('missing command parameters', command[:-2]),
+                            ('extra shell argument', command + ['forgotten.tsv'])):
+            result = subprocess.run(args, cwd=work_dir, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True, timeout=20)
+            check_load_result(label, result.returncode, result.stdout, 1, USAGE)
 
         if hasattr(os, 'mkfifo'):
             check_slow_load(java, jar, work_dir, False)

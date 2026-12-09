@@ -151,7 +151,8 @@ java -jar hugegraph-store/hg-store-cli/target/hg-store-cli-1.8.0.jar \
 Use keys and values prepared for the target Store table. The CLI recognizes
 `g+v`, `g+oe`, `g+ie`, `g+index`, `g+task`, `g+olap`, `g+server`, and
 `unknown`, as defined in the [Store table mapping](hg-store-common/src/main/java/org/apache/hugegraph/store/constant/HugeServerTables.java).
-An unrecognized name fails before any input is read.
+The load command checks the graph, file list, and table arguments before reading
+any input. Extra shell arguments and unrecognized table names return an error.
 
 Each record is split at the first tab. The CLI skips lines without a key or
 value and reports the number skipped. The count includes each input record in
