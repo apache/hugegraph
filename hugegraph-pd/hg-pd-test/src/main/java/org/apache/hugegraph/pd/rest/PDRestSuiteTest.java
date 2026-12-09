@@ -26,6 +26,7 @@ import lombok.extern.slf4j.Slf4j;
 @RunWith(Suite.class)
 @Suite.SuiteClasses({
         RestApiTest.class,
+        TestAPIRegistrationTest.class,
         StoreRestAddressUtilTest.class,
 })
 @Slf4j
