@@ -26,7 +26,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -53,8 +52,8 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
             new LinkedBlockingQueue<>();
     private final KvBatchScanner.TaskSplitter taskSplitter;
     private final List<KvBatchScanner> scanners = new CopyOnWriteArrayList<>();
-    private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicReference<Throwable> failure = new AtomicReference<>();
+    private volatile boolean closed;
     private Supplier<HgKvIterator<HgKvEntry>> current = null;
 
     public KvBatchScannerMerger(KvBatchScanner.TaskSplitter splitter) {
@@ -72,7 +71,7 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
     }
 
     void recordFailure(Throwable cause) {
-        if (!this.closed.get() && this.failure.compareAndSet(null, cause)) {
+        if (!this.closed && this.failure.compareAndSet(null, cause)) {
             // Wake the consumer and cancel siblings outside gRPC callback and sender locks.
             this.queue.offer(KvBatchScanner.NO_DATA);
             ForkJoinPool.commonPool().execute(this::close);
@@ -141,8 +140,9 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
     }
 
     @Override
-    public void close() {
-        if (this.closed.compareAndSet(false, true)) {
+    public synchronized void close() {
+        if (!this.closed) {
+            this.closed = true;
             taskSplitter.close();
             scanners.forEach(c -> c.close());
         }

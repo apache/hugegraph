@@ -37,9 +37,14 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -194,6 +199,99 @@ public class BatchScanHalfCloseTest {
             } finally {
                 executor.shutdownNow();
             }
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void testInactivityPreservesAnEndMarkerAlreadyBeingSent() throws Exception {
+        var threads = Executors.newFixedThreadPool(2);
+        var markerEntered = new CountDownLatch(1);
+        var releaseMarker = new CountDownLatch(1);
+        DeferredExecutor executor = new DeferredExecutor();
+        Output output = new Output();
+        StreamObserver<KvStream> delegate = output.streams();
+        ScanBatchResponse response = new ScanBatchResponse(new StreamObserver<>() {
+            @Override
+            public void onNext(KvStream value) {
+                if (value.getOver()) {
+                    markerEntered.countDown();
+                    await(releaseMarker);
+                }
+                delegate.onNext(value);
+            }
+
+            @Override
+            public void onError(Throwable failure) {
+                delegate.onError(failure);
+            }
+
+            @Override
+            public void onCompleted() {
+                delegate.onCompleted();
+            }
+        }, wrapper(rows(1)), executor);
+        Field cancellation = ScanBatchResponse.class.getDeclaredField("cancelled");
+        cancellation.setAccessible(true);
+        try {
+            response.onNext(request(1));
+            var sending = threads.submit(executor::runAll);
+            await(markerEntered);
+            set(response, "activeTime", 0L);
+            var timeout = threads.submit(response::checkActiveTimeout);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            AtomicBoolean claimed = (AtomicBoolean) cancellation.get(response);
+            while (!claimed.get() && System.nanoTime() < deadline) {
+                Thread.sleep(5);
+            }
+            assertTrue(claimed.get());
+            releaseMarker.countDown();
+            sending.get(2, TimeUnit.SECONDS);
+            timeout.get(2, TimeUnit.SECONDS);
+            assertTrue(output.over);
+            assertEquals(1, output.completions);
+            assertEquals(0, output.errors);
+        } finally {
+            releaseMarker.countDown();
+            executor.shutdownNow();
+            threads.shutdownNow();
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void testInactivityRechecksNewActivityBeforeClosing() throws Exception {
+        var thread = Executors.newSingleThreadExecutor();
+        DeferredExecutor executor = new DeferredExecutor();
+        Output output = new Output();
+        ScanBatchResponse response = new ScanBatchResponse(output.streams(), mock(HgStoreWrapperEx.class),
+                                                           executor);
+        Field stateLock = ScanBatchResponse.class.getDeclaredField("stateLock");
+        stateLock.setAccessible(true);
+        var checking = new AtomicReference<Thread>();
+        var started = new CountDownLatch(1);
+        try {
+            Future<?> check;
+            synchronized (stateLock.get(response)) {
+                set(response, "activeTime", 0L);
+                check = thread.submit(() -> {
+                    checking.set(Thread.currentThread());
+                    started.countDown();
+                    response.checkActiveTimeout();
+                });
+                await(started);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (checking.get().getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+                    Thread.sleep(5);
+                }
+                assertEquals(Thread.State.BLOCKED, checking.get().getState());
+                set(response, "activeTime", System.currentTimeMillis());
+            }
+            check.get(2, TimeUnit.SECONDS);
+            assertEquals(0, output.completions);
+            assertEquals(0, output.errors);
+        } finally {
+            response.onCompleted();
+            executor.shutdownNow();
+            thread.shutdownNow();
         }
     }
 
@@ -390,6 +488,38 @@ public class BatchScanHalfCloseTest {
     }
 
     @Test(timeout = 5000)
+    public void testConsumerFailureWaitsForScheduledStreamCleanup() throws Exception {
+        var thread = Executors.newSingleThreadExecutor();
+        var cancelEntered = new CountDownLatch(1);
+        var releaseCancel = new CountDownLatch(1);
+        try (MergedScanFixture scan = new MergedScanFixture(ScanOrderType.ORDER_NONE)) {
+            scan.onCancel.set(() -> {
+                cancelEntered.countDown();
+                await(releaseCancel);
+            });
+            try {
+                scan.outputs.get(1).onError(Status.UNAVAILABLE.asRuntimeException());
+                await(cancelEntered);
+                var consuming = new CountDownLatch(1);
+                var read = thread.submit(() -> {
+                    consuming.countDown();
+                    return assertThrows(HgStoreClientException.class, scan.merger::hasNext);
+                });
+                await(consuming);
+                assertThrows(TimeoutException.class, () -> read.get(150, TimeUnit.MILLISECONDS));
+                releaseCancel.countDown();
+                assertEquals(Status.Code.UNAVAILABLE,
+                             Status.fromThrowable(read.get(2, TimeUnit.SECONDS)).getCode());
+                scan.awaitCancellation(1);
+            } finally {
+                releaseCancel.countDown();
+            }
+        } finally {
+            thread.shutdownNow();
+        }
+    }
+
+    @Test(timeout = 5000)
     public void testReceiptRetryCanDeliverDataBeforeClientTimeout() throws Exception {
         Field waitCount = KvBatchScannerMerger.class.getDeclaredField("maxWaitCount");
         waitCount.setAccessible(true);
@@ -514,6 +644,7 @@ public class BatchScanHalfCloseTest {
         private final ScanOrderType order;
         private final List<StreamObserver<KvStream>> outputs = new ArrayList<>();
         private final AtomicInteger cancellations = new AtomicInteger();
+        private final AtomicReference<Runnable> onCancel = new AtomicReference<>();
         private final AtomicReference<Runnable> onReceipt = new AtomicReference<>();
 
         MergedScanFixture(ScanOrderType order) throws Exception {
@@ -529,6 +660,10 @@ public class BatchScanHalfCloseTest {
                                     if (request.hasQueryRequest()) {
                                         outputs.add(output);
                                     } else if (request.hasCancelRequest()) {
+                                        Runnable cancel = onCancel.getAndSet(null);
+                                        if (cancel != null) {
+                                            cancel.run();
+                                        }
                                         cancellations.incrementAndGet();
                                     } else if (request.hasReceiptRequest()) {
                                         Runnable receipt = onReceipt.getAndSet(null);
@@ -586,6 +721,15 @@ public class BatchScanHalfCloseTest {
             this.merger.close();
             this.channel.shutdownNow().awaitTermination(2, TimeUnit.SECONDS);
             this.server.shutdownNow().awaitTermination(2, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(2, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
         }
     }
 
