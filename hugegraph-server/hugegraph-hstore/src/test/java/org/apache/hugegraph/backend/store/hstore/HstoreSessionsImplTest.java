@@ -60,6 +60,10 @@ public class HstoreSessionsImplTest {
                .thenReturn(List.of())
                .thenThrow(new PDException(-1, "PD is unavailable"))
                .thenThrow(Status.UNAVAILABLE.asRuntimeException())
+               .thenThrow(new PDException(-1, "PD request failed",
+                                          Status.DEADLINE_EXCEEDED.asRuntimeException()))
+               .thenReturn(List.of(first, second))
+               .thenThrow(new PDException(-1, "PD is unavailable again"))
                .thenReturn(List.of(first, second));
 
         HgStoreClient storeClient = Mockito.mock(HgStoreClient.class);
@@ -85,15 +89,30 @@ public class HstoreSessionsImplTest {
                 Assert.assertEquals("Failed to query active stores from PD (gRPC UNAVAILABLE)",
                                     unreachable.get(BackendMetrics.EXCEPTION));
 
+                Map<String, Object> wrapped = store.metadata(null, "metrics", new Object[0]);
+                Assert.assertEquals(failure, wrapped);
+
                 Map<String, Object> recovered = store.metadata(null, "metrics", new Object[0]);
                 Assert.assertEquals(Map.of(BackendMetrics.NODES, 2), recovered);
-                Mockito.verify(pdClient, Mockito.times(4)).getActiveStores();
+
+                Assert.assertEquals(0, store.session(null).getActiveStoreSize());
+                Assert.assertEquals(2, store.session(null).getActiveStoreSize());
+                Mockito.verify(pdClient, Mockito.times(7)).getActiveStores();
             } finally {
                 store.close();
             }
         } finally {
             setStoreClients(saved[0], saved[1], saved[2]);
         }
+    }
+
+    @Test
+    public void testBackendMetricsAcceptLegacySession() {
+        HstoreSessions.Session session = Mockito.mock(HstoreSessions.Session.class,
+                                                      Mockito.CALLS_REAL_METHODS);
+        Mockito.when(session.getActiveStoreSize()).thenReturn(3);
+        Assert.assertEquals(Map.of(BackendMetrics.NODES, 3),
+                            new HstoreMetrics(List.of(), session).metrics());
     }
 
     @Test
