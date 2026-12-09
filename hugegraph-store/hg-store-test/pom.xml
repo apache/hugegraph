@@ -252,6 +252,7 @@
                                 <include>**/PartitionEngineMembershipTest.java</include>
                                 <include>**/PartitionRecoveryMembershipTest.java</include>
                                 <include>**/RecoveryPdLookupTest.java</include>
+                                <include>**/StoreMetadataPlacementTest.java</include>
                                 <include>**/BatchGraphIsolationTest.java</include>
                                 <include>**/GraphIDManagerTest.java</include>
                                 <include>**/SchemaDriverTest.java</include>

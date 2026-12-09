@@ -374,6 +374,18 @@ Segment files may be sparse: compare allocated filesystem blocks with apparent
 file sizes when investigating disk consumption, and allow space for RocksDB WAL,
 snapshots, compaction and container images as well.
 
+When `app.data-path` lists multiple data directories, Store evaluates placement
+for each new partition. By default it picks the writable directory with the
+fewest assigned partitions. If the total logical size of files under any
+eligible data directory reaches 20% of that directory's filesystem capacity,
+Store ranks candidates by usable space, allowing each existing partition
+directory to grow to the size of the largest one at that path. Files outside
+the data directory can reduce usable space and do not count toward the 20%
+threshold. Existing partitions retain their saved locations. The first
+configured directory also stores the partition metadata and must remain
+available. Store reports an allocation failure if none of the configured
+directories has writable space.
+
 The `job.uninterruptibleThreadPool` settings in the Store configuration size the
 pool used for jobs such as Raft snapshot saves.
 
