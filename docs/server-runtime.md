@@ -559,6 +559,31 @@ its compatibility implementation at startup and retains TinkerPop's WebSocket ha
 Custom channelizer classes keep their configured behavior. Unknown aliases still require
 the caller to use a graph or traversal-source name exposed by the server.
 
+## REST request metrics
+
+REST counters and histograms use `<route>/<method>/<metric>` keys. The route comes
+from the matched resource templates, with parameter names in place of request
+values. For example, a vertex lookup uses
+`graphspaces/graphspace/graphs/graph/graph/vertices/id/GET/TOTAL_COUNTER` for its
+total counter. Equivalent requests share that key even when a parameter matches
+a fixed path segment. Requests matched to a resource method retain the HTTP
+method, including resource-defined extensions. Requests without a matched
+resource method use `_unmatched`.
+Their `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS` methods
+retain their names. Other methods share `_other`.
+
+Slow-query log entries use the same matched route for the `path` field. If
+no resource method matches, the log keeps the request path for diagnosis.
+
+## REST request admission
+
+The REST worker-load counter increases when a request enters worker-load
+admission. The response filter releases that request's count, including when
+admission rejects it. Requests on the allowlist and requests stopped before
+admission leave the counter unchanged. The
+`restserver.max_worker_threads` and `restserver.min_free_memory` settings continue
+to control admission rejections with HTTP 503.
+
 ## Cypher HTTP contracts
 
 ### Request forms
