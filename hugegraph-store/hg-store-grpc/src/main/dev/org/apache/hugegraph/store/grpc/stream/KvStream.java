@@ -23,6 +23,8 @@ package org.apache.hugegraph.store.grpc.stream;
 import java.nio.ByteBuffer;
 import java.util.function.Consumer;
 
+import com.google.protobuf.ByteString;
+
 /**
  * In order to improve performance, reuse memory, and reduce gc recycling, the KvStream.writeTo method needs to be rewritten.
  */
@@ -107,6 +109,10 @@ public final class KvStream extends
                     case 42: {
 
                         stream_ = input.readByteBuffer();
+                        break;
+                    }
+                    case 48: {
+                        type_ = input.readEnum();
                         break;
                     }
                     default: {
@@ -300,6 +306,22 @@ public final class KvStream extends
         return stream_;
     }
 
+    // Used by protobuf reflection. The ordinary Store path uses getStream().
+    public ByteString getStreamBytes() {
+        return streamBytes(stream_);
+    }
+
+    private static ByteString streamBytes(ByteBuffer stream) {
+        return ByteString.copyFrom(payloadView(stream));
+    }
+
+    // Store encodes the entire region up to limit, independently of the reader's position.
+    private static ByteBuffer payloadView(ByteBuffer stream) {
+        ByteBuffer view = stream.duplicate();
+        view.position(0);
+        return view;
+    }
+
     /**
      * <code>.KvStreamType type = 6;</code>
      *
@@ -347,7 +369,12 @@ public final class KvStream extends
             output.writeUInt32(4, version_);
         }
         if (stream_.limit() > 0) {
-            output.writeByteArray(5, stream_.array(), 0, stream_.limit());
+            if (stream_.hasArray()) {
+                output.writeByteArray(5, stream_.array(), stream_.arrayOffset(), stream_.limit());
+            } else {
+                // writeByteBuffer uses capacity. Slice to keep the payload bounded by limit.
+                output.writeByteBuffer(5, payloadView(stream_).slice());
+            }
         }
         if (type_ !=
             org.apache.hugegraph.store.grpc.stream.KvStreamType.STREAM_TYPE_NONE.getNumber()) {
@@ -416,11 +443,10 @@ public final class KvStream extends
             != other.getVersion()) {
             return false;
         }
-        if (!getStream()
-                .equals(other.getStream())) {
+        if (!payloadView(stream_).equals(payloadView(other.stream_))) {
             return false;
         }
-        return unknownFields.equals(other.unknownFields);
+        return type_ == other.type_ && unknownFields.equals(other.unknownFields);
     }
 
     @java.lang.Override
@@ -438,7 +464,9 @@ public final class KvStream extends
         hash = (37 * hash) + VERSION_FIELD_NUMBER;
         hash = (53 * hash) + getVersion();
         hash = (37 * hash) + STREAM_FIELD_NUMBER;
-        hash = (53 * hash) + getStream().hashCode();
+        hash = (53 * hash) + payloadView(stream_).hashCode();
+        hash = (37 * hash) + TYPE_FIELD_NUMBER;
+        hash = (53 * hash) + type_;
         hash = (29 * hash) + unknownFields.hashCode();
         memoizedHashCode = hash;
         return hash;
@@ -527,6 +555,8 @@ public final class KvStream extends
 
             stream_ = ByteBuffer.allocate(0);
 
+            type_ = 0;
+
             complete_ = null;
 
             return this;
@@ -559,6 +589,7 @@ public final class KvStream extends
             result.over_ = over_;
             result.version_ = version_;
             result.stream_ = stream_;
+            result.type_ = type_;
             result.complete_ = complete_;
             onBuilt();
             // d���
@@ -624,8 +655,11 @@ public final class KvStream extends
             if (other.getVersion() != 0) {
                 setVersion(other.getVersion());
             }
-            if (other.getStream() != ByteBuffer.allocate(0)) {
+            if (other.getStream().limit() > 0) {
                 setStream(other.getStream());
+            }
+            if (other.getTypeValue() != 0) {
+                setTypeValue(other.getTypeValue());
             }
             this.mergeUnknownFields(other.unknownFields);
             onChanged();
@@ -793,6 +827,18 @@ public final class KvStream extends
         @java.lang.Override
         public ByteBuffer getStream() {
             return stream_;
+        }
+
+        public ByteString getStreamBytes() {
+            return streamBytes(stream_);
+        }
+
+        public Builder setStreamBytes(ByteString value) {
+            return setStream(ByteBuffer.wrap(value.toByteArray()));
+        }
+
+        public Builder clearStreamBytes() {
+            return clearStream();
         }
 
         /**
