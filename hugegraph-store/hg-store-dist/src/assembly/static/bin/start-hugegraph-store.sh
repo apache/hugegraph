@@ -29,13 +29,8 @@ function abs_path() {
 
 BIN=$(abs_path)
 TOP="$(cd "$BIN"/../ && pwd)"
-CONF="$TOP/conf"
 LIB="$TOP/lib"
-PLUGINS="$TOP/plugins"
-LOGS="$TOP/logs"
-OUTPUT=${LOGS}/hugegraph-store-server.log
 GITHUB="https://github.com"
-PID_FILE="$BIN/pid"
 JVM_MODULE_OPTIONS="$BIN/jvm-module.options"
 
 if [[ ! -f "$JVM_MODULE_OPTIONS" || ! -r "$JVM_MODULE_OPTIONS" ]]; then
@@ -122,19 +117,26 @@ if [ -z "$DAEMON" ]; then
     DAEMON="true"
 fi
 
-while getopts "d:g:j:y:" arg; do
+while getopts "d:c:g:i:j:l:o:y:" arg; do
     case ${arg} in
+        c) CONF_OVERRIDE="$OPTARG" ;;
         g) GC_OPTION="$OPTARG" ;;
+        i) PID_FILE_OVERRIDE="$OPTARG" ;;
         j) USER_OPTION="$OPTARG" ;;
+        l) LOGS_OVERRIDE="$OPTARG" ;;
+        o) PLUGINS_OVERRIDE="$OPTARG" ;;
         # Telemetry is used to collect metrics, traces and logs
         y) OPEN_TELEMETRY="$OPTARG" ;;
         d) DAEMON="$OPTARG" ;;
-        ?) echo "USAGE: $0 [-d true|false] [-g g1|ZGC] [-j xxx] [-y true|false]" && exit 1 ;;
+        ?) echo "USAGE: $0 [-d true|false] [-c conf_dir] [-g g1|ZGC] [-i pid_file] [-j xxx] [-l logs_dir] [-o plugins_dir] [-y true|false]" && exit 1 ;;
     esac
 done
 
-ensure_path_writable "$LOGS"
-ensure_path_writable "$PLUGINS"
+# Validates/resolves -c/-l/-o/-i, including the data-path and GC log checks.
+validate_store_launch_paths "$CONF_OVERRIDE" "$LOGS_OVERRIDE" "$PLUGINS_OVERRIDE" "$PID_FILE_OVERRIDE" || exit 1
+OUTPUT="${LOGS}/hugegraph-store-server.log"
+
+export CONF_OVERRIDE LOGS_OVERRIDE PLUGINS_OVERRIDE PID_FILE_OVERRIDE
 
 # The maximum and minimum heap memory that service can use (for production env set it 36GB)
 MAX_MEM=$((2 * 1024))
@@ -142,7 +144,7 @@ MIN_MEM=$((1 * 512))
 EXPECT_JDK_VERSION=17
 
 # Change to $BIN's parent
-cd ${TOP} || exit
+cd "${TOP}" || exit
 
 # Find Java
 if [ "$JAVA_HOME" = "" ]; then
@@ -152,21 +154,29 @@ else
 fi
 
 # check jdk version
-JAVA_VERSION=$($JAVA -version 2>&1 |
+JAVA_VERSION=$("$JAVA" -version 2>&1 |
                awk -F'"' '/^(java|openjdk) version "/ {print $2; exit}' |
                sed 's/^1\.//' | cut -d'.' -f1)
 JAVA_VERSION="${JAVA_VERSION%%[!0-9]*}"
 if [[ -z $JAVA_VERSION || $JAVA_VERSION -lt $EXPECT_JDK_VERSION ]]; then
-    echo "Please make sure that the JDK is installed and the version >= $EXPECT_JDK_VERSION"  >> ${OUTPUT}
+    echo "Please make sure that the JDK is installed and the version >= $EXPECT_JDK_VERSION"  >> "${OUTPUT}"
     exit 1
 fi
 
-# Set Java options
-if [ "$JAVA_OPTIONS" = "" ]; then
+# Set Java options.
+# Script-generated options are kept in arrays so that paths containing spaces
+# (overridden CONF/LOGS/PLUGINS) stay a single argument when passed to java.
+# User-supplied strings ($JAVA_OPTIONS / $USER_OPTION) keep the historical
+# word-splitting contract. Built in JAVA_OPTIONS_ARR (not JAVA_OPTIONS) so the
+# exported scalar JAVA_OPTIONS stays intact for any child inheriting this
+# environment (e.g. a later no-arg restart) -- Bash arrays cannot be exported.
+JAVA_OPTIONS_ENV="${JAVA_OPTIONS}"
+JAVA_OPTIONS_ARR=()
+if [ "$JAVA_OPTIONS_ENV" = "" ]; then
     XMX=$(calc_xmx $MIN_MEM $MAX_MEM)
     if [ $? -ne 0 ]; then
         echo "Failed to start HugeGraphStoreServer, requires at least ${MIN_MEM}m free memory" \
-             >> ${OUTPUT}
+             >> "${OUTPUT}"
         exit 1
     fi
     # Cap direct memory at the heap size picked here, the JVM's own unset default, so the
@@ -190,11 +200,31 @@ if [ "$JAVA_OPTIONS" = "" ]; then
     case "${ENV_JVM_OPTIONS//[$'\t\r\n']/ }" in
         *" -XX:MaxDirectMemorySize="*) DIRECT_MEMORY_OPTION="" ;;
     esac
-     JAVA_OPTIONS="-Xms${MIN_MEM}m -Xmx${XMX}m ${DIRECT_MEMORY_OPTION} -XX:MetaspaceSize=256M -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=${LOGS} ${USER_OPTION} "
-    # JAVA_OPTIONS="-Xms${MIN_MEM}m -Xmx${XMX}m -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=${LOGS} ${USER_OPTION}"
+    JAVA_OPTIONS_ARR=("-Xms${MIN_MEM}m" "-Xmx${XMX}m")
+    # Only add the cap when it survived the suppression checks above; an empty
+    # element here would reach the JVM as a literal "" argv entry.
+    [ -n "$DIRECT_MEMORY_OPTION" ] && JAVA_OPTIONS_ARR+=("$DIRECT_MEMORY_OPTION")
+    JAVA_OPTIONS_ARR+=("-XX:MetaspaceSize=256M"
+                  "-XX:+HeapDumpOnOutOfMemoryError" "-XX:HeapDumpPath=${LOGS}")
 
-    # Rolling out detailed GC logs
-    JAVA_OPTIONS="${JAVA_OPTIONS} -Xlog:gc=info:file=./logs/gc.log:time,uptime,level,tags:filecount=3,filesize=100m"
+    # Split user-supplied options on whitespace (legacy behaviour).
+    # Use NUL (not newline) as the read delimiter so multi-line values
+    # (e.g. Helm javaOpts/Compose `|` blocks) are not silently truncated
+    # at the first line.
+    USER_OPTIONS=()
+    read -r -d '' -a USER_OPTIONS <<< "${USER_OPTION}"$'\0' || true
+    JAVA_OPTIONS_ARR+=(${USER_OPTIONS[@]+"${USER_OPTIONS[@]}"})
+
+    # Rolling out detailed GC logs. Keep this relative (cwd=$TOP) unless -l
+    # is set, so an install path containing ':' doesn't break a plain start.
+    if [ -n "$LOGS_OVERRIDE" ]; then
+        GC_LOG_FILE="${LOGS}/gc.log"
+    else
+        GC_LOG_FILE="logs/gc.log"
+    fi
+    JAVA_OPTIONS_ARR+=("-Xlog:gc=info:file=${GC_LOG_FILE}:time,uptime,level,tags:filecount=3,filesize=100m")
+else
+    read -r -d '' -a JAVA_OPTIONS_ARR <<< "${JAVA_OPTIONS_ENV}"$'\0' || true
 fi
 
 # Keep JVM/caller GC selection by default; explicitly select G1 when requested.
@@ -202,26 +232,33 @@ case "$GC_OPTION" in
     ""|g1|G1)
         if [[ "$GC_OPTION" == g1 || "$GC_OPTION" == G1 ]]; then
             echo "Using G1GC"
-            JAVA_OPTIONS="${JAVA_OPTIONS} -XX:+UseG1GC"
+            JAVA_OPTIONS_ARR+=("-XX:+UseG1GC")
         else
             echo "Using JVM garbage collector configuration"
         fi
-        JAVA_OPTIONS="-XX:+ParallelRefProcEnabled -XX:InitiatingHeapOccupancyPercent=50 \
-                      -XX:G1RSetUpdatingPauseTimePercent=5 ${JAVA_OPTIONS}"
+        JAVA_OPTIONS_ARR=("-XX:+ParallelRefProcEnabled" "-XX:InitiatingHeapOccupancyPercent=50"
+                      "-XX:G1RSetUpdatingPauseTimePercent=5"
+                      ${JAVA_OPTIONS_ARR[@]+"${JAVA_OPTIONS_ARR[@]}"})
         ;;
     zgc|ZGC)
         echo "Using ZGC as the default garbage collector (requires Java 17 or later)"
-        JAVA_OPTIONS="${JAVA_OPTIONS} -XX:+UseZGC -XX:+UnlockExperimentalVMOptions \
-                                      -XX:ConcGCThreads=2 -XX:ParallelGCThreads=6 \
-                                      -XX:ZCollectionInterval=120 -XX:ZAllocationSpikeTolerance=5 \
-                                      -XX:+UnlockDiagnosticVMOptions -XX:-ZProactive"
+        JAVA_OPTIONS_ARR+=("-XX:+UseZGC" "-XX:+UnlockExperimentalVMOptions"
+                       "-XX:ConcGCThreads=2" "-XX:ParallelGCThreads=6"
+                       "-XX:ZCollectionInterval=120" "-XX:ZAllocationSpikeTolerance=5"
+                       "-XX:+UnlockDiagnosticVMOptions" "-XX:-ZProactive")
         ;;
     *)
-        echo "Unrecognized gc option: '$GC_OPTION', supported options: g1, ZGC" >> ${OUTPUT}
+        echo "Unrecognized gc option: '$GC_OPTION', supported options: g1, ZGC" >> "${OUTPUT}"
         exit 1
 esac
 
-JVM_OPTIONS="-Dlog4j.configurationFile=${CONF}/log4j2.xml -Dfastjson.parser.safeMode=true -Djava.util.logging.manager=org.apache.logging.log4j.jul.LogManager"
+JVM_OPTIONS=("-Dlog4j.configurationFile=${CONF}/log4j2.xml"
+             "-Dfastjson.parser.safeMode=true"
+             "-Dlogging.config=${CONF}/log4j2.xml"
+             "-DLOG_PATH=${LOGS}"
+             "-Dbolt.log.path=${LOGS}"
+             "-Dlogging.path=${LOGS}"
+             "-Djava.util.logging.manager=org.apache.logging.log4j.jul.LogManager")
 
 if [ "${OPEN_TELEMETRY}" == "true" ]; then
     OT_JAR="opentelemetry-javaagent.jar"
@@ -233,7 +270,7 @@ if [ "${OPEN_TELEMETRY}" == "true" ]; then
             "${GITHUB}/open-telemetry/opentelemetry-java-instrumentation/releases/download/v2.1.0/${OT_JAR}"
 
         if [[ ! -e "${OT_JAR_PATH}" ]]; then
-            echo "## Error: Failed to download ${OT_JAR}." >>${OUTPUT}
+            echo "## Error: Failed to download ${OT_JAR}." >>"${OUTPUT}"
             exit 1
         fi
     fi
@@ -243,13 +280,24 @@ if [ "${OPEN_TELEMETRY}" == "true" ]; then
     actual_md5=$(md5sum "${OT_JAR_PATH}" | awk '{print $1}')
 
     if [[ "${expected_md5}" != "${actual_md5}" ]]; then
-        echo "## Error: MD5 checksum verification failed for ${OT_JAR_PATH}." >>${OUTPUT}
-        echo "## Tips: Remove the file and try again." >>${OUTPUT}
+        echo "## Error: MD5 checksum verification failed for ${OT_JAR_PATH}." >>"${OUTPUT}"
+        echo "## Tips: Remove the file and try again." >>"${OUTPUT}"
         exit 1
     fi
 
     # Note: check carefully if multi "javeagent" params are set
-    export JAVA_TOOL_OPTIONS="-javaagent:${PLUGINS}/${OT_JAR}"
+    # The JVM splits JAVA_TOOL_OPTIONS on whitespace, so an overridden $PLUGINS
+    # containing a space would turn the agent option into two arguments. The JVM
+    # honours quoted options, so wrap it in a quote the path does not contain.
+    if [[ ${OT_JAR_PATH} != *"'"* ]]; then
+        AGENT_QUOTE="'"
+    elif [[ ${OT_JAR_PATH} != *\"* ]]; then
+        AGENT_QUOTE='"'
+    else
+        echo "## Error: ${OT_JAR_PATH} contains both quote characters, which JAVA_TOOL_OPTIONS cannot carry." >>"${OUTPUT}"
+        exit 1
+    fi
+    export JAVA_TOOL_OPTIONS="${AGENT_QUOTE}-javaagent:${OT_JAR_PATH}${AGENT_QUOTE}"
     export OTEL_TRACES_EXPORTER=otlp
     export OTEL_METRICS_EXPORTER=none
     export OTEL_LOGS_EXPORTER=none
@@ -265,7 +313,7 @@ fi
 #  JAVA_OPTIONS="${JAVA_OPTIONS} -javaagent:${LIB}/jmx_prometheus_javaagent-0.16.1.jar=${JMX_EXPORT_PORT}:${CONF}/jmx_exporter.yml"
 #fi
 
-if [ "$(ps -ef | grep -v grep | grep java | grep -cE "${CONF}")" -ne 0 ]; then
+if [ "$(ps -ef | grep -v grep | grep java | grep -cF -- "-Dspring.config.location=${CONF}/application.yml")" -ne 0 ]; then
    echo "HugeGraphStoreServer is already running..."
    exit 0
 fi
@@ -284,16 +332,22 @@ if [ -n "${TOPLING_RUNTIME_CLASSPATH:-}" ]; then
 fi
 
 # Turn on security check
+# NOTE: "$JVM_MODULE_OPTIONS" and "$OUTPUT" are passed/redirected as single
+# quoted arguments, and JVM_OPTIONS/JAVA_OPTIONS_ARR are expanded as arrays
+# ("${JVM_OPTIONS[@]}"), so an overridden CONF/LOGS/PLUGINS path containing a
+# space stays one argument instead of being split by word-splitting.
 if [[ $DAEMON == "true" ]]; then
     echo "Starting HugeGraphStoreServer in daemon mode..."
     if [[ "${STDOUT_MODE:-false}" == "true" ]]; then
-        exec ${JAVA} "@$JVM_MODULE_OPTIONS" -Dname="HugeGraphStore" ${JVM_OPTIONS} ${JAVA_OPTIONS} \
-            -Dspring.config.location=${CONF}/application.yml \
+        exec "${JAVA}" "@${JVM_MODULE_OPTIONS}" -Dname="HugeGraphStore" \
+            "${JVM_OPTIONS[@]}" "${JAVA_OPTIONS_ARR[@]}" \
+            -Dspring.config.location="${CONF}/application.yml" \
             "${JAVA_MAIN[@]}" "$@" &
     else
-        exec ${JAVA} "@$JVM_MODULE_OPTIONS" -Dname="HugeGraphStore" ${JVM_OPTIONS} ${JAVA_OPTIONS} \
-            -Dspring.config.location=${CONF}/application.yml \
-            "${JAVA_MAIN[@]}" "$@" >> ${OUTPUT} 2>&1 &
+        exec "${JAVA}" "@${JVM_MODULE_OPTIONS}" -Dname="HugeGraphStore" \
+            "${JVM_OPTIONS[@]}" "${JAVA_OPTIONS_ARR[@]}" \
+            -Dspring.config.location="${CONF}/application.yml" \
+            "${JAVA_MAIN[@]}" "$@" >> "${OUTPUT}" 2>&1 &
     fi
     PID="$!"
     # Write pid to file
@@ -305,12 +359,14 @@ else
     echo "$$" > "$PID_FILE"
     echo "[+pid] $$"
     if [[ "${STDOUT_MODE:-false}" == "true" ]]; then
-        exec ${JAVA} "@$JVM_MODULE_OPTIONS" -Dname="HugeGraphStore" ${JVM_OPTIONS} ${JAVA_OPTIONS} \
-            -Dspring.config.location=${CONF}/application.yml \
+        exec "${JAVA}" "@${JVM_MODULE_OPTIONS}" -Dname="HugeGraphStore" \
+            "${JVM_OPTIONS[@]}" "${JAVA_OPTIONS_ARR[@]}" \
+            -Dspring.config.location="${CONF}/application.yml" \
             "${JAVA_MAIN[@]}" "$@"
     else
-        exec ${JAVA} "@$JVM_MODULE_OPTIONS" -Dname="HugeGraphStore" ${JVM_OPTIONS} ${JAVA_OPTIONS} \
-            -Dspring.config.location=${CONF}/application.yml \
-            "${JAVA_MAIN[@]}" "$@" >> ${OUTPUT} 2>&1
+        exec "${JAVA}" "@${JVM_MODULE_OPTIONS}" -Dname="HugeGraphStore" \
+            "${JVM_OPTIONS[@]}" "${JAVA_OPTIONS_ARR[@]}" \
+            -Dspring.config.location="${CONF}/application.yml" \
+            "${JAVA_MAIN[@]}" "$@" >> "${OUTPUT}" 2>&1
     fi
 fi
