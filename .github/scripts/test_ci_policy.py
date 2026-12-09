@@ -724,6 +724,25 @@ class PolicyTest(unittest.TestCase):
                     self.assertRaises(policy.StaleInputError):
                 policy.verify_target(plan, live)
 
+    def test_verify_target_ignores_stale_recorded_base_sha(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "remote").mkdir()
+            (root / "local").mkdir()
+            remote = GitFixture(root / "remote")
+            remote.git("symbolic-ref", "HEAD", "refs/heads/master")
+            base = remote.commit("README.md", "base", "base")
+            advanced = remote.commit("README.md", "advanced", "target advanced")
+            local = GitFixture(root / "local")
+            local.git("remote", "add", "origin", str(root / "remote"))
+            local.git("fetch", "--quiet", "origin", "master")
+
+            # The API keeps the PR's recorded base, which can be older than the tested tip.
+            plan = {"base": advanced, "base_ref": "master", "pr": 7}
+            live = {"base": {"sha": base, "ref": "master"}}
+            with patch.object(policy, "git", side_effect=local.git):
+                policy.verify_target(plan, live)
+
     def test_is_ancestor_does_not_report_a_git_error_as_rewrite(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = GitFixture(Path(directory))

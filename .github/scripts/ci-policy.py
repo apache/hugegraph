@@ -299,27 +299,20 @@ def has_commit(ref):
         return False
 
 
-def ensure_commit(ref, branch=None):
-    """Make sure the local object database holds the commit at ref."""
-    if has_commit(ref):
-        return
-    if branch:
-        try:
-            git("fetch", "--no-tags", "--quiet", "origin",
-                f"+refs/heads/{branch}:refs/ci/target")
-        except subprocess.CalledProcessError:
-            pass
-        if has_commit(ref):
-            return
+def target_tip(base_ref, live_sha):
+    """Fetch the live target branch and return its current tip."""
     try:
-        git("fetch", "--no-tags", "--quiet", "origin", ref)
-    except subprocess.CalledProcessError as error:
-        raise StaleInputError("PR target commit is no longer available") from error
+        git("fetch", "--no-tags", "--quiet", "origin",
+            f"+refs/heads/{base_ref}:refs/ci/target")
+        return git("rev-parse", "refs/ci/target^{commit}")
+    except subprocess.CalledProcessError:
+        if has_commit(live_sha):
+            return live_sha
+        raise StaleInputError("PR target branch is no longer available")
 
 
 def verify_target(plan, live):
-    target = live["base"]["sha"]
-    ensure_commit(target, live["base"].get("ref"))
+    target = target_tip(live["base"]["ref"], live["base"]["sha"])
     try:
         rewritten = not is_ancestor(plan["base"], target)
     except subprocess.CalledProcessError as error:
