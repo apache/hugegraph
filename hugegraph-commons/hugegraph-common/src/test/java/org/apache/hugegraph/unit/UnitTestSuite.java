@@ -25,6 +25,7 @@ import org.apache.hugegraph.unit.config.HugeConfigValidationTest;
 import org.apache.hugegraph.unit.config.OptionSpaceTest;
 import org.apache.hugegraph.unit.config.TypedOptionTest;
 import org.apache.hugegraph.unit.event.EventHubTest;
+import org.apache.hugegraph.unit.event.EventHubLifecycleTest;
 import org.apache.hugegraph.unit.rest.AbstractRestClientTest;
 import org.apache.hugegraph.unit.version.VersionTest;
 import org.apache.hugegraph.unit.util.RocksDBRuntimeTest;
@@ -92,6 +93,7 @@ import org.apache.hugegraph.unit.util.VersionUtilTest;
     SafeDateFormatTest.class,
     BarrierEventTest.class,
     EventHubTest.class,
+    EventHubLifecycleTest.class,
     PerfUtilTest.class,
     StopwatchTest.class,
     AbstractRestClientTest.class,

@@ -18,6 +18,7 @@
 package org.apache.hugegraph;
 
 import java.io.File;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.lang.reflect.Constructor;
@@ -30,6 +31,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -44,6 +46,7 @@ import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.dist.RegisterUtil;
 import org.apache.hugegraph.dist.HugeGraphServer;
 import org.apache.hugegraph.dist.MemoryMonitor;
+import org.apache.hugegraph.event.EventHub;
 import org.apache.hugegraph.job.SysJob;
 import org.apache.hugegraph.server.RestServer;
 import org.apache.hugegraph.exception.HugeException;
@@ -364,6 +367,11 @@ public class HugeFactoryTest {
     }
 
     @Test
+    public void testGraphCloseCompletesWhenEventHubStopsBeforeStoreNotification() throws Exception {
+        runChild(StoreCloseAfterEventShutdownFixture.class, "hugegraph-store-close-");
+    }
+
+    @Test
     public void testIncompleteSchedulerCloseDoesNotQueueOwnerCleanup() {
         HugeGraphParams params = Mockito.mock(HugeGraphParams.class);
         TaskScheduler scheduler = Mockito.mock(TaskScheduler.class);
@@ -388,17 +396,102 @@ public class HugeFactoryTest {
     @Test
     public void testServerStopClosesGraphAfterPendingTaskDrains() throws Exception {
         // Server stop terminates process-wide executors; isolate it from the suite.
-        String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
-        File output = File.createTempFile("hugegraph-server-stop-", ".log");
-        Process child = new ProcessBuilder(new File(System.getProperty("java.home"), "bin/java").toString(),
-                                           "-cp", classpath, ServerStopFixture.class.getName())
-                        .redirectErrorStream(true).redirectOutput(output).start();
+        runChild(ServerStopFixture.class, "hugegraph-server-stop-");
+    }
+
+    private static void runChild(Class<?> fixture, String logPrefix) throws Exception {
+        String classpath = System.getProperty("surefire.test.class.path",
+                                              System.getProperty("java.class.path"));
+        List<String> command = new ArrayList<>();
+        command.add(new File(System.getProperty("java.home"), "bin/java").toString());
+        command.add("-ea");
+        // Keep the module options and include child JVMs in the coverage report.
+        for (String argument : ManagementFactory.getRuntimeMXBean().getInputArguments()) {
+            if (argument.startsWith("--add-") || usesAppendableCoverageFile(argument)) {
+                command.add(argument);
+            }
+        }
+        command.add("-cp");
+        command.add(classpath);
+        command.add(fixture.getName());
+
+        File output = File.createTempFile(logPrefix, ".log");
+        Process child = null;
         try {
-            Assert.assertTrue("Server stop child timed out: " + output, child.waitFor(45L, TimeUnit.SECONDS));
-            Assert.assertEquals(Files.readString(output.toPath()), 0, child.exitValue());
+            child = new ProcessBuilder(command).redirectErrorStream(true)
+                                               .redirectOutput(output).start();
+            boolean exited = child.waitFor(45L, TimeUnit.SECONDS);
+            String diagnostics = Files.readString(output.toPath());
+            Assert.assertTrue(fixture.getSimpleName() + " timed out:\n" + diagnostics, exited);
+            Assert.assertEquals(diagnostics, 0, child.exitValue());
         } finally {
-            child.destroyForcibly();
+            if (child != null && child.isAlive()) {
+                child.destroyForcibly();
+                child.waitFor(5L, TimeUnit.SECONDS);
+            }
             Files.deleteIfExists(output.toPath());
+        }
+    }
+
+    private static boolean usesAppendableCoverageFile(String argument) {
+        String[] agent = argument.split("=", 2);
+        if (!agent[0].startsWith("-javaagent:") || !agent[0].contains("org.jacoco.agent-")) {
+            return false;
+        }
+        // JaCoCo defaults to file output and appending when these options are omitted.
+        return agent.length == 1 ||
+               Arrays.stream(agent[1].split(",")).noneMatch(option ->
+                       "append=false".equalsIgnoreCase(option) ||
+                       (option.startsWith("output=") && !"output=file".equals(option)));
+    }
+
+    public static final class StoreCloseAfterEventShutdownFixture {
+
+        public static void main(String[] args) throws Exception {
+            EventHub.init(1, 2);
+            RegisterUtil.registerBackends();
+            HugeConfig config = FakeObjects.newConfig();
+            config.setProperty("backend", "memory");
+            config.setProperty("serializer", "text");
+            config.setProperty("store", "graph_close_event_hub_stops_first");
+            HugeGraph graph = HugeFactory.open(config);
+            try {
+                graph.initBackend();
+                graph.serverStarted(GlobalMasterInfo.master("store-close-event"));
+                HugeGraphParams params = Whitebox.getInternalState(graph, "params");
+
+                BackendStoreProvider provider = Mockito.spy(graph.storeProvider());
+                AtomicInteger notifications = new AtomicInteger();
+                provider.listen(event -> {
+                    if (Events.STORE_CLOSE.equals(event.name())) {
+                        notifications.incrementAndGet();
+                    }
+                    return null;
+                });
+                Whitebox.setInternalState(graph, "storeProvider", provider);
+                Mockito.doAnswer(invocation -> {
+                    Assert.assertNull(TaskManager.instance().getScheduler(params));
+                    Assert.assertTrue(EventHub.destroy(5));
+                    return invocation.callRealMethod();
+                }).doCallRealMethod().when(provider).close();
+
+                graph.close();
+                graph.close();
+
+                Assert.assertTrue(graph.closed());
+                Assert.assertEquals(0, notifications.get());
+                Mockito.verify(provider).close();
+                Assert.assertThrows(RejectedExecutionException.class,
+                                    () -> provider.storeEventHub().notify(Events.STORE_CLOSE, provider));
+            } finally {
+                try {
+                    EventHub.init(1, 2);
+                    graph.close();
+                } finally {
+                    HugeFactory.remove(graph);
+                    HugeFactory.shutdown(10L, true);
+                }
+            }
         }
     }
 

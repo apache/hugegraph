@@ -20,6 +20,7 @@ package org.apache.hugegraph.backend.store;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 
 import org.apache.hugegraph.exception.BackendException;
 import org.apache.hugegraph.backend.store.raft.StoreSnapshotFile;
@@ -107,7 +108,12 @@ public abstract class AbstractBackendStoreProvider
     public void close() throws BackendException {
         LOG.debug("Graph '{}' close StoreProvider", this.graph);
         this.checkOpened();
-        this.storeEventHub.notify(Events.STORE_CLOSE, this);
+        try {
+            this.storeEventHub.notify(Events.STORE_CLOSE, this);
+        } catch (RejectedExecutionException e) {
+            // Global event shutdown can win the race with this best-effort notification.
+            LOG.debug("Store-close notification rejected for graph '{}'", this.graph, e);
+        }
     }
 
     @Override

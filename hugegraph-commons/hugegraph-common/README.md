@@ -37,6 +37,24 @@ Closing a flat-map iterator attempts to close both its active mapped iterator
 and the input iterator. If both closes fail, the input close error is suppressed
 on the mapped iterator's close error.
 
+## EventHub executor lifecycle
+
+EventHub instances share one executor for asynchronous notifications. Initialization
+reuses a running pool. During shutdown, the first initialization request selects a
+replacement. The next initialization or asynchronous notification with listeners
+can use it once the previous pool and its caller-run callbacks finish. A later
+`destroy` cancels a waiting replacement.
+
+`destroy(timeout)` stops accepting asynchronous notifications with listeners and
+waits for submitted work, including callbacks running in the caller thread. The
+pool keeps draining if the wait times out or is interrupted. A call to
+`destroy` from an asynchronous notification callback requests shutdown and
+returns `false` immediately so the callback can finish.
+
+A notification with listeners throws `RejectedExecutionException` while the old
+pool drains or when it has stopped without a replacement. Notifications without listeners
+complete with `0`, and `notifySync` runs in the caller thread.
+
 ## Components
 
 - Lock: atomic lock, key lock, lock group and lock manager
