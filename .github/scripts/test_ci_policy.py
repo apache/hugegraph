@@ -125,7 +125,8 @@ class PolicyTest(unittest.TestCase):
         for path in [".github/scripts/dependency-snapshot.py", ".github/scripts/dependency-inventory.py",
                      ".github/workflows/submit-dependencies.yml"]:
             self.assertEqual({"dependency_license"}, set(self.plan_for([path])["selected"]))
-            self.assertEqual({"dependency_license"}, self.coordinator_jobs(self.plan_for([path])))
+            self.assertEqual({"dependency_license", "result"},
+                             self.coordinator_jobs(self.plan_for([path])))
         fixture = ".github/scripts/test_dependency_snapshot.py"
         self.assertEqual([], self.plan_for([fixture])["expected"])
         runtime = "hugegraph-server/hugegraph-core/src/main/A.java"
@@ -346,16 +347,17 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual("check-license", re.search(r"^    name: (.+)$", preflight, re.M).group(1))
         full = self.plan_for([], "workflow_dispatch", {"inputs": {"test-set": "full"}})
         expected = {"build-server", "server-rocksdb", "commons", "pd_store", "cluster", "docker",
-                    "dependency_license", "compatibility", "codeql"}
+                    "dependency_license", "compatibility", "codeql", "result"}
         self.assertEqual(expected, self.coordinator_jobs(full))
-        self.assertEqual(expected, self.coordinator_jobs(full, result="failure"))
+        self.assertEqual(expected - {"result"}, self.coordinator_jobs(full, result="failure"))
         docs = self.plan_for(["hugegraph-pd/docs/guide.txt", "docker/README.md"])
         self.assertEqual(set(), self.coordinator_jobs(docs, result="failure"))
         source = self.plan_for(["hugegraph-server/hugegraph-core/src/main/A.java"])
-        self.assertEqual({"build-server", "server-rocksdb", "compatibility"}, self.coordinator_jobs(source))
+        self.assertEqual({"build-server", "server-rocksdb", "compatibility", "result"},
+                         self.coordinator_jobs(source))
         master = self.plan_for(["hugegraph-server/hugegraph-core/src/main/A.java"], "push",
                                {"before": "base", "ref": "refs/heads/master"})
-        self.assertEqual({"docker", "compatibility"}, self.coordinator_jobs(master))
+        self.assertEqual({"docker", "compatibility", "result"}, self.coordinator_jobs(master))
 
     def test_real_coordinator_blocks_selection_runtime_failure_and_cancellation(self):
         full = self.plan_for([], "schedule")
@@ -383,7 +385,7 @@ class PolicyTest(unittest.TestCase):
                 self.assertEqual(suites, set(plan["selected"]))
                 callers = self.coordinator_jobs(plan)
                 if "struct" in suites or "store" in suites:
-                    self.assertEqual({"pd_store"}, callers)
+                    self.assertEqual({"pd_store", "result"}, callers)
                     root = (workflows / "server-ci.yml").read_text()
                     caller = re.search(r"^  pd_store:\n(.*?)(?=^  [\w-]+:|\Z)", root, re.M | re.S).group(1)
                     inputs = {}
@@ -422,7 +424,8 @@ class PolicyTest(unittest.TestCase):
         mixed = self.plan_for([policy.TRAVIS + "test-stop-hugegraph-store.sh", "hugegraph-pd/src/A.java"])
         self.assertTrue({"struct", "pd", "store", "hstore", "cluster"}.issubset(mixed["selected"]))
         checker = self.plan_for([policy.TRAVIS + "check-java-runtime-logs.sh"])
-        self.assertEqual({"build-server", "server-rocksdb", "commons", "pd_store", "cluster", "compatibility"},
+        self.assertEqual({"build-server", "server-rocksdb", "commons", "pd_store", "cluster",
+                          "compatibility", "result"},
                          self.coordinator_jobs(checker))
         self.assertTrue(checker["hbase"] and checker["riscv64"] and checker["macos_full"])
         master = {"ref": "refs/heads/master"}
@@ -494,7 +497,8 @@ class PolicyTest(unittest.TestCase):
             "github.event_name": "workflow_dispatch", "inputs.test-set": "dependencies"})))
         plan = self.plan_for(["README.md"], "push", {"ref": "refs/heads/master"})
         plan["dependency_baseline"] = True
-        self.assertEqual({"dependency_license", "dependency_baseline"}, self.coordinator_jobs(plan))
+        self.assertEqual({"dependency_license", "dependency_baseline", "result"},
+                         self.coordinator_jobs(plan))
         self.assertEqual(set(), self.coordinator_jobs(plan, result="failure"))
 
     def test_new_master_push_replaces_queued_work_without_cancelling_manual_or_weekly_runs(self):
@@ -690,6 +694,56 @@ class PolicyTest(unittest.TestCase):
             fixture.git("checkout", "--detach", "-q", head)
             with self.assertRaises(policy.StaleInputError):
                 fixture.plan({"pull_request": live}, fetch)
+
+    def test_verify_target_fetches_advanced_target_and_rejects_rewrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "remote").mkdir()
+            (root / "local").mkdir()
+            remote = GitFixture(root / "remote")
+            remote.git("symbolic-ref", "HEAD", "refs/heads/master")
+            base = remote.commit("README.md", "base", "base")
+            local = GitFixture(root / "local")
+            local.git("remote", "add", "origin", str(root / "remote"))
+            local.git("fetch", "--quiet", "origin", "master")
+
+            advanced = remote.commit("README.md", "advanced", "target advanced")
+            plan = {"base": base, "base_ref": "master", "pr": 7}
+            live = {"base": {"sha": advanced, "ref": "master"}}
+            with patch.object(policy, "git", side_effect=local.git):
+                self.assertFalse(policy.has_commit(advanced))
+                policy.verify_target(plan, live)
+                self.assertTrue(policy.is_ancestor(base, advanced))
+
+            rewritten = remote.git("commit-tree",
+                                   remote.git("rev-parse", "master^{tree}"),
+                                   "-m", "target rewritten")
+            remote.git("update-ref", "refs/heads/master", rewritten)
+            live = {"base": {"sha": rewritten, "ref": "master"}}
+            with patch.object(policy, "git", side_effect=local.git), \
+                    self.assertRaises(policy.StaleInputError):
+                policy.verify_target(plan, live)
+
+    def test_is_ancestor_does_not_report_a_git_error_as_rewrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = GitFixture(Path(directory))
+            base = fixture.commit("README.md", "base", "base")
+            with patch.object(policy, "git", side_effect=fixture.git), \
+                    self.assertRaises(subprocess.CalledProcessError):
+                policy.is_ancestor(base, "0" * 40)
+
+    def test_verify_current_rejects_changed_target_ref(self):
+        plan = {"pr": 7, "repository": "apache/server", "source": "alice/server",
+                "branch": "feature", "base_ref": "master", "base": "base", "head": "head"}
+        live = {"state": "open", "head": {"sha": "head", "ref": "feature",
+                "repo": {"full_name": "alice/server"}},
+                "base": {"sha": "base", "ref": "master",
+                         "repo": {"full_name": "apache/server"}}}
+        with patch.object(policy, "git", return_value=""):
+            self.assertEqual(plan, policy.verify_current(plan, lambda _: live))
+            changed = dict(live, base=dict(live["base"], ref="other"))
+            with self.assertRaises(policy.StaleInputError):
+                policy.verify_current(plan, lambda _: changed)
 
     def test_queued_merge_uses_actual_target_parent_and_api_outage_keeps_pr_identity(self):
         live = {"number": 7, "state": "open", "head": {"sha": "head", "ref": "feature",

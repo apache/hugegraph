@@ -286,8 +286,46 @@ def is_ancestor(ancestor, descendant):
     try:
         git("merge-base", "--is-ancestor", ancestor, descendant)
         return True
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            return False
+        raise
+
+
+def has_commit(ref):
+    try:
+        return bool(git("rev-parse", "--verify", "--quiet", ref + "^{commit}"))
     except subprocess.CalledProcessError:
         return False
+
+
+def ensure_commit(ref, branch=None):
+    """Make sure the local object database holds the commit at ref."""
+    if has_commit(ref):
+        return
+    if branch:
+        try:
+            git("fetch", "--no-tags", "--quiet", "origin",
+                f"+refs/heads/{branch}:refs/ci/target")
+        except subprocess.CalledProcessError:
+            pass
+        if has_commit(ref):
+            return
+    try:
+        git("fetch", "--no-tags", "--quiet", "origin", ref)
+    except subprocess.CalledProcessError as error:
+        raise StaleInputError("PR target commit is no longer available") from error
+
+
+def verify_target(plan, live):
+    target = live["base"]["sha"]
+    ensure_commit(target, live["base"].get("ref"))
+    try:
+        rewritten = not is_ancestor(plan["base"], target)
+    except subprocess.CalledProcessError as error:
+        raise StaleInputError("PR target history could not be verified") from error
+    if rewritten:
+        raise StaleInputError("PR target history was rewritten; restart the PR run")
 
 
 def require_current_pr(plan, fetch):
@@ -300,8 +338,7 @@ def require_current_pr(plan, fetch):
             or live["base"]["ref"] != plan["base_ref"]
             or live["base"]["repo"]["full_name"] != plan["repository"]):
         raise StaleInputError("PR inputs changed; refresh the branch and start a new PR run")
-    if not is_ancestor(plan["base"], live["base"]["sha"]):
-        raise StaleInputError("PR target history was rewritten; restart the PR run")
+    verify_target(plan, live)
 
 
 def create_plan(project, event, repository, fetch=api, event_name=None):
@@ -438,6 +475,12 @@ def gate(plan, results, fetch=None):
     return report
 
 
+def verify_current(plan, fetch=None):
+    """Fail when the plan still describes an obsolete PR target."""
+    require_current_pr(plan, fetch or api)
+    return plan
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -452,6 +495,8 @@ def main():
     p.add_argument("--results", required=True)
     p.add_argument("--mode", choices=["all"], default="all")
     p.add_argument("--output", required=True)
+    p = sub.add_parser("verify")
+    p.add_argument("--plan", required=True)
     args = parser.parse_args()
     if args.command == "plan":
         value = create_plan(args.project, json.loads(Path(args.event_path).read_text()), args.repository,
@@ -462,13 +507,16 @@ def main():
                     if isinstance(item, bool):
                         output.write(f"{key}={str(item).lower()}\n")
                 output.write(f"security_languages={value['security_languages']}\nplan_file={args.output}\n")
-    else:
+        Path(args.output).write_text(json.dumps(value, indent=2) + "\n")
+    elif args.command == "gate":
         try:
             value = gate(json.loads(Path(args.plan).read_text()), json.loads(Path(args.results).read_text()))
         except GateFailure as error:
             Path(args.output).write_text(json.dumps(error.report, indent=2) + "\n")
             raise
-    Path(args.output).write_text(json.dumps(value, indent=2) + "\n")
+        Path(args.output).write_text(json.dumps(value, indent=2) + "\n")
+    else:
+        verify_current(json.loads(Path(args.plan).read_text()))
 
 
 if __name__ == "__main__":
