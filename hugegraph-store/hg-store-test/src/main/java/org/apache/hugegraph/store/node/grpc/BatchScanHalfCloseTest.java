@@ -35,6 +35,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -258,6 +259,59 @@ public class BatchScanHalfCloseTest {
     }
 
     @Test(timeout = 5000)
+    public void testSlowBatchSendRefreshesInactivityAfterDelivery() throws Exception {
+        var threads = Executors.newFixedThreadPool(2);
+        var dataEntered = new CountDownLatch(1);
+        var releaseData = new CountDownLatch(1);
+        DeferredExecutor executor = new DeferredExecutor();
+        Output output = new Output();
+        StreamObserver<KvStream> delegate = output.streams();
+        ScanBatchResponse response = new ScanBatchResponse(new StreamObserver<>() {
+            @Override
+            public void onNext(KvStream value) {
+                if (!value.getOver()) {
+                    dataEntered.countDown();
+                    await(releaseData);
+                }
+                delegate.onNext(value);
+            }
+
+            @Override
+            public void onError(Throwable failure) {
+                delegate.onError(failure);
+            }
+
+            @Override
+            public void onCompleted() {
+                delegate.onCompleted();
+            }
+        }, wrapper(rows(1)), executor);
+        Field activity = ScanBatchResponse.class.getDeclaredField("activeTime");
+        activity.setAccessible(true);
+        try {
+            response.onNext(request(1));
+            var sending = threads.submit(executor::runAll);
+            await(dataEntered);
+            activity.setLong(response, 0L);
+            threads.submit(response::checkActiveTimeout).get(1, TimeUnit.SECONDS);
+            releaseData.countDown();
+            sending.get(2, TimeUnit.SECONDS);
+            assertTrue(activity.getLong(response) > 0);
+            response.checkActiveTimeout();
+            assertEquals(1, output.rows);
+            assertTrue(output.over);
+            assertEquals(0, output.errors);
+            assertEquals(0, output.completions);
+        } finally {
+            releaseData.countDown();
+            response.onCompleted();
+            executor.shutdownNow();
+            threads.shutdownNow();
+        }
+        assertEquals(1, output.completions);
+    }
+
+    @Test(timeout = 5000)
     public void testInactivityRechecksNewActivityBeforeClosing() throws Exception {
         var thread = Executors.newSingleThreadExecutor();
         DeferredExecutor executor = new DeferredExecutor();
@@ -450,6 +504,31 @@ public class BatchScanHalfCloseTest {
     }
 
     @Test(timeout = 5000)
+    public void testStrictMergerDoesNotRecreateRetiredScannerQueues() throws Exception {
+        try (MergedScanFixture scan = new MergedScanFixture(ScanOrderType.ORDER_STRICT)) {
+            Field field = scan.merger.getClass().getDeclaredField("scannerQueues");
+            field.setAccessible(true);
+            Map<?, ?> queues = (Map<?, ?>) field.get(scan.merger);
+            List<?> scanners = new ArrayList<>(queues.keySet());
+            assertEquals(2, scanners.size());
+            scan.outputs.forEach(output -> {
+                output.onNext(KvStream.newBuilder().setOver(true).build());
+                output.onCompleted();
+            });
+            assertTrue(scan.merger.hasNext());
+            try (HgKvIterator<HgKvEntry> batch = scan.merger.next()) {
+                assertFalse(batch.hasNext());
+            }
+            assertTrue(queues.isEmpty());
+            for (Object scanner : scanners) {
+                ((KvBatchScanner) scanner).dataComplete();
+            }
+            assertTrue(queues.isEmpty());
+            assertFalse(scan.merger.hasNext());
+        }
+    }
+
+    @Test(timeout = 5000)
     public void testMergedEncodedScanReportsFailureBeforeFirstBatch() throws Exception {
         ManagedChannel channel = InProcessChannelBuilder.forName(InProcessServerBuilder.generateName())
                                                         .directExecutor().build();
@@ -524,15 +603,18 @@ public class BatchScanHalfCloseTest {
         Field waitCount = KvBatchScannerMerger.class.getDeclaredField("maxWaitCount");
         waitCount.setAccessible(true);
         int original = waitCount.getInt(null);
+        var delivery = Executors.newSingleThreadScheduledExecutor();
         try (MergedScanFixture scan = new MergedScanFixture(ScanOrderType.ORDER_NONE)) {
             waitCount.setInt(null, 0);
-            scan.onReceipt.set(() -> scan.offerRow(0, 1, (byte) 42));
+            scan.onReceipt.set(() -> delivery.schedule(() -> scan.offerRow(0, 1, (byte) 42),
+                                                       50, TimeUnit.MILLISECONDS));
             assertTrue(scan.merger.hasNext());
             try (HgKvIterator<HgKvEntry> batch = scan.merger.next()) {
                 assertTrue(batch.hasNext());
                 assertEquals((byte) 42, batch.next().key()[0]);
             }
         } finally {
+            delivery.shutdownNow();
             waitCount.setInt(null, original);
         }
     }

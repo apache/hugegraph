@@ -75,6 +75,7 @@ public class ScanBatchResponse implements StreamObserver<ScanStreamBatchReq> {
     private volatile long activeTime;
     private volatile State state;
     private volatile boolean endSent;
+    private boolean sendingBatch;
     private final AtomicBoolean cancelled = new AtomicBoolean();
     private final ScanLifecycle lifecycle;
     private boolean iteratorClosed;
@@ -294,11 +295,8 @@ public class ScanBatchResponse implements StreamObserver<ScanStreamBatchReq> {
             KvStream.Builder dataBuilder = KvStream.newBuilder().setVersion(1);
             while (state != State.DONE && this.count < limit && iterator.hasNext()
                    && (seqNo - clientSeqNo < maxInFlightCount)) {
-                synchronized (this.stateLock) {
-                    if (this.cancelled.get()) {
-                        return;
-                    }
-                    this.activeTime = System.currentTimeMillis();
+                if (this.cancelled.get()) {
+                    return;
                 }
                 KVByteBuffer buffer = new KVByteBuffer(alloc.get());
                 List<ParallelScanIterator.KV> dataList = iterator.next();
@@ -309,7 +307,21 @@ public class ScanBatchResponse implements StreamObserver<ScanStreamBatchReq> {
                 dataBuilder.setStream(buffer.flip().getBuffer());
                 dataBuilder.setSeqNo(seqNo++);
                 dataBuilder.complete(e -> alloc.release(buffer.getBuffer()));
-                this.sender.onNext(dataBuilder.build());
+                synchronized (this.stateLock) {
+                    if (this.cancelled.get()) {
+                        alloc.release(buffer.getBuffer());
+                        return;
+                    }
+                    this.sendingBatch = true;
+                }
+                try {
+                    this.sender.onNext(dataBuilder.build());
+                } finally {
+                    synchronized (this.stateLock) {
+                        this.activeTime = System.currentTimeMillis();
+                        this.sendingBatch = false;
+                    }
+                }
             }
             if (this.cancelled.get()) {
                 return;
@@ -396,7 +408,8 @@ public class ScanBatchResponse implements StreamObserver<ScanStreamBatchReq> {
             return this.cancelled.compareAndSet(false, true);
         }
         synchronized (this.stateLock) {
-            return this.inactivityExpired() && this.cancelled.compareAndSet(false, true);
+            return !this.sendingBatch && this.inactivityExpired() &&
+                   this.cancelled.compareAndSet(false, true);
         }
     }
 

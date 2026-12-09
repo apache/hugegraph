@@ -103,7 +103,7 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
             this.checkFailure();
             try {
                 // Queue has data, and there are active queryers, tasks not yet allocated.
-                if (queue.size() != 0 || scanners.size() > 0 || !taskSplitter.isFinished()) {
+                if (!queue.isEmpty() || this.hasPendingWork()) {
                     current = queue.poll(1,
                                          TimeUnit.SECONDS);  // Regularly check if the client has
                     // been closed.
@@ -113,10 +113,13 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
                 if (current == null) {
                     // Timeout retry
                     sendTimeout();
-                    if (++waitTime > maxWaitCount && queue.isEmpty() &&
-                        (scanners.size() > 0 || !taskSplitter.isFinished())) {
-                        this.failWait();
-                        break; // The iterator may have been explicitly closed.
+                    if (++waitTime > maxWaitCount && this.hasPendingWork()) {
+                        // The last receipt can resume delivery on a remote executor.
+                        current = queue.poll(1, TimeUnit.SECONDS);
+                        if (current == null && queue.isEmpty() && this.hasPendingWork()) {
+                            this.failWait();
+                            break; // The iterator may have been explicitly closed.
+                        }
                     }
                 }
             } catch (InterruptedException e) {
@@ -126,6 +129,10 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
         }
         this.checkFailure();
         return current != null && current != KvBatchScanner.NO_DATA;
+    }
+
+    private boolean hasPendingWork() {
+        return !this.scanners.isEmpty() || !this.taskSplitter.isFinished();
     }
 
     @Override
@@ -189,23 +196,19 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
      */
     class ScannerDataQueue {
 
-        private BlockingQueue<Supplier<HgKvIterator<HgKvEntry>>> queue;
+        private final BlockingQueue<Supplier<HgKvIterator<HgKvEntry>>> queue =
+                new LinkedBlockingQueue<>();
+        private boolean ended;
         private HgKvOrderedIterator<HgKvEntry> iterator = null;
         private int currentSN = 0;
         private HgKvEntry entry;
-
-        public ScannerDataQueue() {
-            queue = new LinkedBlockingQueue<>();
-        }
 
         public int sn() {
             return currentSN;
         }
 
         public void add(Supplier<HgKvIterator<HgKvEntry>> supplier) {
-            if (queue != null) {
-                queue.add(supplier);
-            }
+            queue.add(supplier);
         }
 
         /**
@@ -215,7 +218,7 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
          */
         public boolean hasNext() {
             int waitTime = 0;
-            while (entry == null && queue != null) {
+            while (entry == null && !this.ended) {
                 checkFailure();
                 try {
                     Supplier<HgKvIterator<HgKvEntry>> current;
@@ -228,7 +231,7 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
                             break;
                         }
                     } else if (current == KvBatchScanner.NO_DATA) {
-                        queue = null;
+                        this.ended = true;
                         break;
                     } else {
                         waitTime = 0;
@@ -359,8 +362,8 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
 
         @Override
         public void registerScanner(KvBatchScanner scanner) {
-            super.registerScanner(scanner);
             scannerQueues.putIfAbsent(scanner, new ScannerDataQueue());
+            super.registerScanner(scanner);
         }
 
         @Override
@@ -372,8 +375,10 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
         @Override
         public void dataArrived(KvBatchScanner scanner,
                                 Supplier<HgKvIterator<HgKvEntry>> supplier) {
-            scannerQueues.putIfAbsent(scanner, new ScannerDataQueue());
-            scannerQueues.get(scanner).add(supplier);
+            ScannerDataQueue queue = scannerQueues.get(scanner);
+            if (queue != null) {
+                queue.add(supplier);
+            }
         }
     }
 }
