@@ -353,29 +353,31 @@ public class StoreServiceTest extends PDCoreTestBase {
     }
 
     @Test
-    public void testGetStoreStatus() throws Exception {
-        // Setup
-        final List<Metapb.Store> expectedResult = List.of(
-                Metapb.Store.newBuilder().setId(0L).setAddress("address")
-                            .setRaftAddress("raftAddress")
-                            .addLabels(Metapb.StoreLabel.newBuilder().build())
-                            .setVersion("version")
-                            .setState(Metapb.StoreState.Unknown)
-                            .setStartTimestamp(0L).setDeployPath("deployPath")
-                            .setLastHeartbeat(0L).setStats(
-                              Metapb.StoreStats.newBuilder().setStoreId(0L)
-                                               .setPartitionCount(0).addGraphStats(
-                                            Metapb.GraphStats.newBuilder()
-                                                             .setGraphName("value")
-                                                             .setApproximateSize(0L)
-                                                             .setRole(Metapb.ShardRole.None)
-                                                             .build()).build())
-                            .setDataVersion(0).setCores(0)
-                            .setDataPath("dataPath").build());
+    public void testGetStoreStatusFiltersInactiveStores() throws Exception {
+        Metapb.Store active = Metapb.Store.newBuilder()
+                                         .setId(Long.MAX_VALUE)
+                                         .setState(Metapb.StoreState.Up)
+                                         .build();
+        Metapb.Store previouslyActive = active.toBuilder().setId(Long.MAX_VALUE - 1).build();
+        Metapb.Store offline = previouslyActive.toBuilder()
+                                               .setState(Metapb.StoreState.Offline)
+                                               .build();
+        var metadata = this.service.getStoreInfoMeta();
+        try (AutoCloseable removeActive = () -> metadata.removeStore(active.getId());
+             AutoCloseable removeOffline = () -> metadata.removeStore(offline.getId());
+             AutoCloseable removeActiveLease = () -> metadata.removeActiveStore(active);
+             AutoCloseable removeOfflineLease = () -> metadata.removeActiveStore(offline)) {
+            metadata.updateStore(active);
+            metadata.updateStore(previouslyActive);
+            metadata.keepStoreAlive(active);
+            metadata.keepStoreAlive(previouslyActive);
+            metadata.updateStore(offline);
 
-        // Run the test
-        final List<Metapb.Store> result = this.service.getStoreStatus(false);
-
+            assertThat(this.service.getStoreStatus(false)).contains(active, offline);
+            assertThat(this.service.getStoreStatus(true)).contains(active)
+                                                        .extracting(Metapb.Store::getId)
+                                                        .doesNotContain(offline.getId());
+        }
     }
 
     @Test
