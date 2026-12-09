@@ -116,11 +116,8 @@ public class QueryExecutor {
             iterators = getCountIterator(query, result);
         } else {
             try {
-                var tasks = getNodeTasks(query);
-                boolean multipleStoreStreams = tasks.size() > 1;
-                iterators = tasks.parallelStream()
-                        .map(tuple -> getIterator(tuple.getV1(), tuple.getV2().build(),
-                                                  multipleStoreStreams, result))
+                iterators = getNodeTasks(query).parallelStream()
+                        .map(tuple -> getIterator(tuple.getV1(), tuple.getV2().build(), result))
                         .collect(Collectors.toList());
             } catch (RuntimeException | Error failure) {
                 result.fail(failure);
@@ -198,17 +195,16 @@ public class QueryExecutor {
      *
      * @param address store node addr
      * @param request initial request
-     * @param multipleStoreStreams whether the query opens more than one Store stream
      * @param result lifecycle shared by the Store streams for this query
      * @return iterator result
      */
     private StreamKvIterator<BaseElement> getIterator(String address, QueryRequest request,
-                                                      boolean multipleStoreStreams, QueryResultScope result) {
+                                                      QueryResultScope result) {
         var stub = client.getQueryServiceStub(address);
         var observer = new CommonKvStreamObserver<QueryResponse, BaseElement>(
                 response -> decodeRows(request.getTable(), response, request.getFunctionsCount(),
                                        !QueryResultFormat.returnsTaggedElements(request),
-                                       multipleStoreStreams, result),
+                                       result),
                 QueryExecutor::responseState,
                 QueryExecutor::responseErrorMessage);
 
@@ -463,8 +459,7 @@ public class QueryExecutor {
     }
 
     private HgKvIterator<BaseElement> decodeRows(String table, QueryResponse response, int aggregates,
-                                                 boolean schemaRow, boolean multipleStoreStreams,
-                                                 QueryResultScope result) {
+                                                 boolean schemaRow, QueryResultScope result) {
         Iterator<Kv> rows = response.getDataList().iterator();
         return new HgKvIterator<>() {
             @Override
@@ -482,10 +477,6 @@ public class QueryExecutor {
                 try {
                     decoded = fromKv(table, row, aggregates > 0, schemaRow);
                     if (decoded instanceof KvElement aggregate) {
-                        if (multipleStoreStreams && aggregate.getKeys().contains(null)) {
-                            // Store and client ordering of null keys can differ during a streaming merge.
-                            throw new IllegalArgumentException("Store returned a null grouping key");
-                        }
                         if (aggregate.getValues() == null || aggregate.getValues().size() != aggregates) {
                             throw new IllegalArgumentException("Invalid number of Store aggregate values");
                         }
@@ -581,7 +572,7 @@ public class QueryExecutor {
                                           throw new RuntimeException(response.getMessage());
                                       }
 
-                                      return decodeRows(query.getTable(), response, 0, true, false, result);
+                                      return decodeRows(query.getTable(), response, 0, true, result);
                                   })
                                   .collect(Collectors.toList());
     }
@@ -596,9 +587,7 @@ public class QueryExecutor {
     private List<HgKvIterator<BaseElement>> getCountIterator(StoreQueryParam query,
                                                              QueryResultScope result) throws PDException {
 
-        var tasks = getNodeTasks(query);
-        boolean multipleStoreStreams = tasks.size() > 1;
-        return tasks.parallelStream()
+        return getNodeTasks(query).parallelStream()
                     .map(entry -> {
                         var stub = client.getQueryServiceBlockingStub(entry.getV1())
                                          .withDeadlineAfter(3600, TimeUnit.SECONDS);
@@ -608,7 +597,7 @@ public class QueryExecutor {
                         }
 
                         return decodeRows(query.getTable(), response, query.getFuncList().size(),
-                                          false, multipleStoreStreams, result);
+                                          false, result);
                     })
                     .collect(Collectors.toList());
     }

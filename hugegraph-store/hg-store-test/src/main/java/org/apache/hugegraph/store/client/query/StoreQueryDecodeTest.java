@@ -431,16 +431,17 @@ public class StoreQueryDecodeTest {
     }
 
     @Test
-    public void nullableGroupingKeyCannotSplitAcrossStores() throws Exception {
-        Kv known = aggregate(GROUP_KEY);
+    public void nullableGroupingKeyWorksWhenTheOtherStoreIsEmpty() throws Exception {
         Kv missing = aggregate("000000017f");
-        Fixture fixture = new Fixture(List.of(List.of(page(true, known, missing)),
-                                              List.of(page(true, known, missing))), page(true));
+        Fixture fixture = new Fixture(List.of(List.of(page(true)), List.of(page(true, missing))),
+                                      page(true));
         QueryExecutor executor = this.executor(fixture, List.of(FIRST_STORE, SECOND_STORE));
         try (var rows = executor.getIterators(groupedCount()).get(0)) {
-            var failure = assertThrows(HgStoreClientException.class, rows::hasNext);
-            assertDecodeFailure(failure);
-            assertTrue(failure.getCause().getMessage().contains("null grouping key"));
+            assertEquals(2, fixture.opened.get());
+            assertTrue(rows.hasNext());
+            KvElement result = (KvElement) rows.next();
+            assertEquals(Collections.singletonList(null), result.getKeys());
+            assertEquals(List.of(2L), result.getValues());
             assertFalse(rows.hasNext());
         }
     }
