@@ -33,6 +33,16 @@ public class HstoreProvider extends AbstractBackendStoreProvider {
     }
 
     @Override
+    public String serializerName() {
+        return "binary";
+    }
+
+    @Override
+    public boolean acceptsOtherSerializer() {
+        return false;
+    }
+
+    @Override
     public String driverVersion() {
         return "1.13";
     }
