@@ -18,6 +18,7 @@
 
 package org.apache.hugegraph.store.client.query;
 
+import static org.apache.hugegraph.store.grpc.query.AggregationType.AVG;
 import static org.apache.hugegraph.store.grpc.query.AggregationType.MAX;
 import static org.apache.hugegraph.store.grpc.query.AggregationType.MIN;
 import static org.apache.hugegraph.store.grpc.query.AggregationType.SUM;
@@ -105,6 +106,24 @@ public class AggregationTypesTest {
         assertArrayEquals(HEX.parseHex("000000010a4004000000000000"), next);
         assertEquals(3.75d, queryResult(AggregationFunctionParam.ofSum(FLOAT, FIELD), previous, next));
         assertEquals(3.75d, queryResult(AggregationFunctionParam.ofSum(FLOAT, FIELD), next, previous));
+    }
+
+    @Test
+    public void floatAverageCombinesUnequalPartitionCounts() {
+        byte[] left = aggregatePartition(AVG, FLOAT, 1.5f, 2.5f);
+        byte[] right = aggregatePartition(AVG, FLOAT, 5.0f);
+        assertEquals(3.0d, queryResult(AggregationFunctionParam.ofAvg(FLOAT, FIELD), left, right));
+    }
+
+    @Test
+    public void floatAverageSkipsMissingValuesAcrossPartitions() {
+        var average = AggregationFunctionParam.ofAvg(FLOAT, FIELD);
+        byte[] left = aggregatePartition(AVG, FLOAT, 1.5f, null, 2.5f);
+        byte[] right = aggregatePartition(AVG, FLOAT, 5.0f);
+        byte[] missing = aggregatePartition(AVG, FLOAT, (Object) null);
+        assertEquals(2.0d, queryResult(average, left));
+        assertEquals(Double.NaN, queryResult(average, missing));
+        assertEquals(3.0d, queryResult(average, left, missing, right));
     }
 
     @Test

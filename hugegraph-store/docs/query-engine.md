@@ -50,7 +50,9 @@ rows or aggregation results in the same response message.
 
 For `SUM`, `MIN` and `MAX`, Store combines partial results using double-precision
 accumulators for both `FLOAT` and `DOUBLE` properties. `MAX` handles groups
-containing only negative floating-point values, and `SUM` accepts `FLOAT` inputs.
+containing only negative floating-point values. `SUM` and `AVG` accept
+`FLOAT` inputs in their existing double-precision accumulators. `AVG` skips
+missing values and returns `NaN` when all values in a group are missing.
 For text, `MIN` and `MAX` compare values lexicographically. A partition with only
 missing text values contributes no value to either operation, and a group with no
 present text values returns `null`.
@@ -60,11 +62,12 @@ containing only `NaN` or missing values returns `NaN`. When both signed zeros ar
 present, `MIN` returns `-0.0` and `MAX` returns `+0.0`.
 
 The aggregate buffer encoding is compatible with version 1.7.0. During a
-rolling upgrade, `FLOAT SUM` needs the updated Store producers, and text
-extrema need the updated Java client. For corrected floating-point extrema,
-upgrade the Java clients issuing these queries and every Store node that can
-contribute a partial result. An older node or client can still return an
-incorrect extremum even when both versions can read the same encoding.
+rolling upgrade, `FLOAT SUM` and `FLOAT AVG` need updated Store producers.
+For corrected text and floating-point extrema, upgrade the Java clients
+issuing these queries and every Store node that can contribute a partial
+result. An older Store can lose a valid extremum when partition workers
+update the same group. An older Java client can still merge partial results
+incorrectly. Both versions can read the same encoding.
 
 ### Index Pushdown
 
