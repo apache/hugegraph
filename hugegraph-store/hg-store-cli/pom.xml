@@ -80,7 +80,7 @@
                         </goals>
                         <configuration>
                             <mainClass>
-                                org.apache.hugegraph.store.cli.StoreConsoleApplication
+                                org.apache.hugegraph.store.cli.CliApplication
                             </mainClass>
                         </configuration>
                     </execution>

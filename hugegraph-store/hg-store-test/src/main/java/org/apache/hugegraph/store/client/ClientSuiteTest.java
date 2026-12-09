@@ -33,6 +33,7 @@ import org.junit.runners.Suite;
 @Suite.SuiteClasses({
         AbstractGrpcClientTest.class,
         AbstractGrpcClientErrorTest.class,
+        HgStoreNodeManagerTest.class,
         NodeTxExecutorTest.class,
         KvPageScannerTest.class,
         NodeTxSessionProxyTest.class,

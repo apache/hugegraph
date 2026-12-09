@@ -126,6 +126,50 @@ unchanged. To run the Store server tests through the package phase:
 mvn clean package -pl hugegraph-store/hg-store-test -am -Pstore-server-test
 ```
 
+### Store CLI
+
+Build and inspect the Store CLI from the repository root with Java 17.
+
+```bash
+mvn package -pl hugegraph-store/hg-store-cli -am -DskipTests -Dassembly.skipAssembly=true
+java -jar hugegraph-store/hg-store-cli/target/hg-store-cli-1.8.0.jar --help
+```
+
+Use the JAR for your checkout's Maven version. Running with no arguments, `-h`,
+or `--help` prints usage without connecting to a cluster. For an operation, pass
+the PD address first, then the command and its parameters. Quote multiple
+parameters as a single shell argument and pass the separator separately, as in
+`scan '<graph>|<table>' '|'`.
+
+For example, import one or more comma-separated UTF-8 files into a raw Store table:
+
+```bash
+java -jar hugegraph-store/hg-store-cli/target/hg-store-cli-1.8.0.jar \
+  localhost:8686 load 'sandbox_graph|first.tsv,second.tsv|g+v' '|'
+```
+
+Use keys and values prepared for the target Store table. The CLI recognizes
+`g+v`, `g+oe`, `g+ie`, `g+index`, `g+task`, `g+olap`, `g+server`, and
+`unknown`, as defined in the [Store table mapping](hg-store-common/src/main/java/org/apache/hugegraph/store/constant/HugeServerTables.java).
+The load command checks the graph, file list, and table arguments before reading
+any input. Extra shell arguments and unrecognized table names return an error.
+
+Each record is split at the first tab. The CLI skips lines without a key or
+value and reports the number skipped. The count includes each input record in
+a batch for which the connected Store returned success. Repeated keys count
+separately. An empty input finishes with zero entries. On a read or write
+failure, the CLI skips batches that have not started, waits for active writes,
+and exits with a nonzero code. Earlier writes may already be visible, including
+writes from a batch reported as failed.
+
+To check the packaged entry point, help commands, and completion on local inputs
+without a cluster, run the smoke test with Python 3.
+
+```bash
+python3 hugegraph-store/hg-store-cli/src/test/scripts/check_cli_jar.py \
+    hugegraph-store/hg-store-cli/target/hg-store-cli-1.8.0.jar
+```
+
 ### Configuration
 
 Extract the distribution package and edit `conf/application.yml`:
