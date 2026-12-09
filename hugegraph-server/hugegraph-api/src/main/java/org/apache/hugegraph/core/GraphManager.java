@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.io.StringWriter;
 import java.text.ParseException;
 import java.util.AbstractMap;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -185,6 +186,7 @@ public final class GraphManager {
     private final Set<HugeGraph> failedPeerRemovals;
     private final Map<String, HugeGraph> clearedGraphs;
     private final Set<String> creatingGraphs;
+    private final Object metaReconcileLock = new Object();
     private final HugeAuthenticator authenticator;
     private final AuthManager authManager;
     private final MetaManager metaManager = MetaManager.instance();
@@ -2232,13 +2234,91 @@ public final class GraphManager {
     }
 
     private void listenMetaChanges() {
-        this.metaManager.listenGraphSpaceAdd(ConsumerWrapper.wrap(this::graphSpaceRefreshHandler));
-        this.metaManager.listenGraphSpaceUpdate(ConsumerWrapper.wrap(this::graphSpaceRefreshHandler));
-        this.metaManager.listenGraphSpaceRemove(ConsumerWrapper.wrap(this::graphSpaceRemoveHandler));
-        this.metaManager.listenGraphAdd(ConsumerWrapper.wrap(this::graphAddHandler));
-        this.metaManager.listenGraphRemove(ConsumerWrapper.wrap(this::graphRemoveHandler));
-        this.metaManager.listenGraphUpdate(ConsumerWrapper.wrap(this::graphUpdateHandler));
-        this.metaManager.listenGraphClear(ConsumerWrapper.wrap(this::graphClearHandler));
+        Runnable reconcile = this::handleMetaWatchStarted;
+        this.metaManager.listenGraphSpaceAdd(
+                ConsumerWrapper.wrap(this::graphSpaceRefreshHandler), reconcile);
+        this.metaManager.listenGraphSpaceUpdate(
+                ConsumerWrapper.wrap(this::graphSpaceRefreshHandler), reconcile);
+        this.metaManager.listenGraphSpaceRemove(
+                ConsumerWrapper.wrap(this::graphSpaceRemoveHandler), reconcile);
+        this.metaManager.listenGraphAdd(
+                ConsumerWrapper.wrap(this::graphAddHandler), reconcile);
+        this.metaManager.listenGraphRemove(
+                ConsumerWrapper.wrap(this::graphRemoveHandler), reconcile);
+        this.metaManager.listenGraphUpdate(
+                ConsumerWrapper.wrap(this::graphUpdateHandler), reconcile);
+        this.metaManager.listenGraphClear(
+                ConsumerWrapper.wrap(this::graphClearHandler), reconcile);
+    }
+
+    /**
+     * Rebuild the local registry after a watch (re)starts, because events
+     * published while it was down are not replayed. Adds, updates and removals
+     * are all read from metadata so a missed event cannot leave this server
+     * serving an old graph space or graph.
+     */
+    private void handleMetaWatchStarted() {
+        try {
+            HugeGraphAuthProxy.runAsAdmin(this::reconcileMetaState);
+        } catch (Throwable e) {
+            LOG.error("Failed to reconcile metadata after a watch restart", e);
+        }
+    }
+
+    private void reconcileMetaState() {
+        synchronized (this.metaReconcileLock) {
+            Map<String, GraphSpace> spaces = this.metaManager.graphSpaceConfigs();
+            for (String name : new ArrayList<>(this.graphSpaces.keySet())) {
+                if (!spaces.containsKey(name)) {
+                    this.publishGraphSpace(name, null);
+                    this.services.keySet().removeIf(
+                            key -> key.startsWith(name + DELIMITER));
+                }
+            }
+            spaces.forEach(this::publishGraphSpace);
+
+            Map<String, Map<String, Object>> configs = this.graphConfigs();
+            for (String graphName : configs.keySet()) {
+                if (!this.isServiceGraph(graphName)) {
+                    continue;
+                }
+                if (!this.graphs.containsKey(graphName)) {
+                    try {
+                        this.loadAddedGraph(graphName);
+                    } catch (HugeException e) {
+                        if (!this.startIgnoreSingleGraphError) {
+                            throw e;
+                        }
+                        LOG.error("Failed to add graph '{}' while reconciling metadata",
+                                  graphName, e);
+                    }
+                } else {
+                    this.applyGraphUpdate(graphName);
+                }
+            }
+            for (String graphName : new ArrayList<>(this.graphs.keySet())) {
+                if (configs.containsKey(graphName)) {
+                    continue;
+                }
+                String[] parts = graphName.split(DELIMITER);
+                if (parts.length < 2 || this.localGraphs.contains(parts[1])) {
+                    continue;
+                }
+                HugeGraph owner = (HugeGraph) this.graphs.get(graphName);
+                try {
+                    this.dropGraph(parts[0], parts[1], false, owner, true);
+                } catch (HugeException e) {
+                    LOG.error("Failed to drop graph '{}' while reconciling metadata",
+                              graphName, e);
+                }
+            }
+        }
+    }
+
+    private boolean isServiceGraph(String graphName) {
+        String[] parts = graphName.split(DELIMITER);
+        return "DEFAULT".equals(this.serviceGraphSpace) ||
+               (parts.length >= 2 && this.serviceGraphSpace.equals(parts[0]));
     }
 
     /**
@@ -3091,31 +3171,41 @@ public final class GraphManager {
         List<String> graphNames = this.metaManager
                 .extractGraphsFromResponse(response);
         for (String graphName : graphNames) {
-            if (this.graphs.containsKey(graphName)) {
-                Graph graph = this.graphs.get(graphName);
-                if (graph instanceof HugeGraph hugeGraph) {
-                    String[] values =
-                            graphName.split(MetaManager.META_PATH_JOIN);
-                    if (values.length < 2) {
-                        LOG.error("The graph name format is incorrect: {}", graphName);
-                        continue;
-                    }
-                    String graphSpace = values[0];
-                    String graphNameInSpace = values[1];
-                    Map<String, Object> configs =
-                            this.metaManager.getGraphConfig(graphSpace,
-                                                            graphNameInSpace);
-                    String readMode = configs.getOrDefault(
-                            CoreOptions.GRAPH_READ_MODE.name(),
-                            CoreOptions.GRAPH_READ_MODE.defaultValue()).toString();
-                    hugeGraph.readMode(GraphReadMode.valueOf(readMode));
-                    // TODO: Implement alias graph update logic after
-                    // alias graph feature is fully designed and implemented
-                    // this.updateAliasGraph(hugeGraph, configs);
-                    LOG.info("Update graph space:{} graph:{}", values[0], values[1]);
-                }
-            }
+            this.applyGraphUpdate(graphName);
         }
+    }
+
+    private void applyGraphUpdate(String graphName) {
+        if (!this.graphs.containsKey(graphName)) {
+            return;
+        }
+        Graph graph = this.graphs.get(graphName);
+        if (!(graph instanceof HugeGraph hugeGraph)) {
+            return;
+        }
+        String[] values =
+                graphName.split(MetaManager.META_PATH_JOIN);
+        if (values.length < 2) {
+            LOG.error("The graph name format is incorrect: {}", graphName);
+            return;
+        }
+        String graphSpace = values[0];
+        String graphNameInSpace = values[1];
+        Map<String, Object> configs =
+                this.metaManager.getGraphConfig(graphSpace,
+                                                graphNameInSpace);
+        if (configs == null) {
+            LOG.error("The graph config not exist: {}", graphName);
+            return;
+        }
+        String readMode = configs.getOrDefault(
+                CoreOptions.GRAPH_READ_MODE.name(),
+                CoreOptions.GRAPH_READ_MODE.defaultValue()).toString();
+        hugeGraph.readMode(GraphReadMode.valueOf(readMode));
+        // TODO: Implement alias graph update logic after
+        // alias graph feature is fully designed and implemented
+        // this.updateAliasGraph(hugeGraph, configs);
+        LOG.info("Update graph space:{} graph:{}", values[0], values[1]);
     }
 
     private <T> void graphClearHandler(T response) {

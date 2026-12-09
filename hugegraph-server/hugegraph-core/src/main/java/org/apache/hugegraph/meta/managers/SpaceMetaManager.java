@@ -114,12 +114,27 @@ public class SpaceMetaManager extends AbstractMetaManager {
         this.listen(this.graphSpaceAddKey(), consumer);
     }
 
+    public <T> void listenGraphSpaceAdd(Consumer<T> consumer,
+                                        Runnable onStarted) {
+        this.listen(this.graphSpaceAddKey(), consumer, onStarted);
+    }
+
     public <T> void listenGraphSpaceRemove(Consumer<T> consumer) {
         this.listen(this.graphSpaceRemoveKey(), consumer);
     }
 
+    public <T> void listenGraphSpaceRemove(Consumer<T> consumer,
+                                           Runnable onStarted) {
+        this.listen(this.graphSpaceRemoveKey(), consumer, onStarted);
+    }
+
     public <T> void listenGraphSpaceUpdate(Consumer<T> consumer) {
         this.listen(this.graphSpaceUpdateKey(), consumer);
+    }
+
+    public <T> void listenGraphSpaceUpdate(Consumer<T> consumer,
+                                           Runnable onStarted) {
+        this.listen(this.graphSpaceUpdateKey(), consumer, onStarted);
     }
 
     public void notifyGraphSpaceAdd(String graphSpace) {

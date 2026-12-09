@@ -176,7 +176,8 @@ public class GraphManagerClearGraphSpaceTest {
                 services.put("gs2-s", Mockito.mock(Service.class));
                 Whitebox.invoke(GraphManager.class, "listenMetaChanges", manager);
                 ArgumentCaptor<Consumer> listener = ArgumentCaptor.forClass(Consumer.class);
-                Mockito.verify(meta, Mockito.atLeastOnce()).listenGraphSpaceRemove(listener.capture());
+                Mockito.verify(meta, Mockito.atLeastOnce())
+                       .listenGraphSpaceRemove(listener.capture(), Mockito.any());
                 listener.getValue().accept(response);
                 listener.getValue().accept(response);
                 Assert.assertFalse(manager.graphSpaces().contains("gs"));
@@ -189,6 +190,35 @@ public class GraphManagerClearGraphSpaceTest {
         }
         Mockito.verify(meta, Mockito.never()).removeGraphSpaceConfig(Mockito.anyString());
         Mockito.verify(meta, Mockito.never()).notifyGraphSpaceRemove(Mockito.anyString());
+    }
+
+    @Test
+    public void testReconcileAppliesMissedGraphSpaceChanges() {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Mockito.when(meta.graphSpaceConfigs())
+               .thenReturn(Map.of("kept", new GraphSpace("kept")));
+        Mockito.when(meta.graphConfigs(Mockito.anyString())).thenReturn(Map.of());
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, GraphSpace> spaces = Whitebox.getInternalState(manager, "graphSpaces");
+            spaces.put("kept", new GraphSpace("kept"));
+            spaces.put("removed", new GraphSpace("removed"));
+            Map<String, Service> services = Whitebox.getInternalState(manager, "services");
+            services.put("removed-s", Mockito.mock(Service.class));
+            services.put("kept-s", Mockito.mock(Service.class));
+
+            Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
+
+            Assert.assertTrue(spaces.containsKey("kept"));
+            Assert.assertFalse(spaces.containsKey("removed"));
+            Assert.assertTrue(services.containsKey("kept-s"));
+            Assert.assertFalse(services.containsKey("removed-s"));
+        } finally {
+            manager.close();
+        }
     }
 
     @Test
@@ -247,8 +277,8 @@ public class GraphManagerClearGraphSpaceTest {
             }
             ArgumentCaptor<Consumer> added = ArgumentCaptor.forClass(Consumer.class);
             ArgumentCaptor<Consumer> updated = ArgumentCaptor.forClass(Consumer.class);
-            Mockito.verify(meta, Mockito.times(2)).listenGraphSpaceAdd(added.capture());
-            Mockito.verify(meta, Mockito.times(2)).listenGraphSpaceUpdate(updated.capture());
+            Mockito.verify(meta, Mockito.times(2)).listenGraphSpaceAdd(added.capture(), Mockito.any());
+            Mockito.verify(meta, Mockito.times(2)).listenGraphSpaceUpdate(updated.capture(), Mockito.any());
             GraphSpace current = new GraphSpace("gs");
             current.storageLimit = 10;
             metadata.set(current);

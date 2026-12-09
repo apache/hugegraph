@@ -62,6 +62,11 @@ public class AbstractMetaManager {
         this.metaDriver.listen(key, consumer);
     }
 
+    protected <T> void listen(String key, Consumer<T> consumer,
+                              Runnable onStarted) {
+        this.metaDriver.listen(key, consumer, onStarted);
+    }
+
     protected <T> void listenPrefix(String prefix, Consumer<T> consumer) {
         this.metaDriver.listenPrefix(prefix, consumer);
     }
