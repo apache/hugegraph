@@ -193,6 +193,25 @@ public class GraphManagerClearGraphSpaceTest {
     }
 
     @Test
+    public void testWatchRestartSkipsInitialRegistration() {
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            AtomicInteger reconciles = new AtomicInteger();
+            Runnable callback = Whitebox.invoke(
+                    GraphManager.class, new Class<?>[]{Runnable.class},
+                    "watchRestart", manager,
+                    (Runnable) reconciles::incrementAndGet);
+            callback.run();
+            Assert.assertEquals(0, reconciles.get());
+            callback.run();
+            Assert.assertEquals(1, reconciles.get());
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
     public void testReconcileAppliesMissedGraphSpaceChanges() {
         MetaManager meta = Mockito.mock(MetaManager.class);
         Mockito.when(meta.graphSpaceConfigs())

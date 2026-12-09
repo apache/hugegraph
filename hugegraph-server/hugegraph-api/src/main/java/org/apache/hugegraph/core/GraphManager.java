@@ -40,6 +40,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -2234,25 +2235,45 @@ public final class GraphManager {
     }
 
     private void listenMetaChanges() {
-        Runnable reconcile = this::handleMetaWatchStarted;
         this.metaManager.listenGraphSpaceAdd(
-                ConsumerWrapper.wrap(this::graphSpaceRefreshHandler), reconcile);
+                ConsumerWrapper.wrap(this::graphSpaceRefreshHandler),
+                this.watchRestart(this::handleMetaWatchStarted));
         this.metaManager.listenGraphSpaceUpdate(
-                ConsumerWrapper.wrap(this::graphSpaceRefreshHandler), reconcile);
+                ConsumerWrapper.wrap(this::graphSpaceRefreshHandler),
+                this.watchRestart(this::handleMetaWatchStarted));
         this.metaManager.listenGraphSpaceRemove(
-                ConsumerWrapper.wrap(this::graphSpaceRemoveHandler), reconcile);
+                ConsumerWrapper.wrap(this::graphSpaceRemoveHandler),
+                this.watchRestart(this::handleMetaWatchStarted));
         this.metaManager.listenGraphAdd(
-                ConsumerWrapper.wrap(this::graphAddHandler), reconcile);
+                ConsumerWrapper.wrap(this::graphAddHandler),
+                this.watchRestart(this::handleMetaWatchStarted));
         this.metaManager.listenGraphRemove(
-                ConsumerWrapper.wrap(this::graphRemoveHandler), reconcile);
+                ConsumerWrapper.wrap(this::graphRemoveHandler),
+                this.watchRestart(this::handleMetaWatchStarted));
         this.metaManager.listenGraphUpdate(
-                ConsumerWrapper.wrap(this::graphUpdateHandler), reconcile);
+                ConsumerWrapper.wrap(this::graphUpdateHandler),
+                this.watchRestart(this::handleMetaWatchStarted));
         this.metaManager.listenGraphClear(
-                ConsumerWrapper.wrap(this::graphClearHandler), reconcile);
+                ConsumerWrapper.wrap(this::graphClearHandler),
+                this.watchRestart(this::handleMetaWatchStarted));
     }
 
     /**
-     * Rebuild the local registry after a watch (re)starts, because events
+     * Skip the callback of the initial registration, because startup already
+     * loads the current metadata. Later starts mean a watch was down, so
+     * events were lost and the local registry must be rebuilt.
+     */
+    private Runnable watchRestart(Runnable reconcile) {
+        AtomicBoolean initial = new AtomicBoolean(true);
+        return () -> {
+            if (!initial.getAndSet(false)) {
+                reconcile.run();
+            }
+        };
+    }
+
+    /**
+     * Rebuild the local registry after a watch restarts, because events
      * published while it was down are not replayed. Adds, updates and removals
      * are all read from metadata so a missed event cannot leave this server
      * serving an old graph space or graph.
