@@ -468,7 +468,9 @@ by the failed entry.
 ### Graph ID repair
 
 Take and verify a [snapshot backup](#strategy-1-snapshot-based-backup) before
-deleting a graph ID. The repair commits changes to existing data tables in one
+deleting a graph ID. The delete endpoint accepts graph IDs from `0` through
+`65534` and returns HTTP `400` for values outside that range before borrowing
+a Store session. The repair commits changes to existing data tables in one
 batch on the selected local partition. `OK` confirms the local operation completed,
 including when none of those tables exist. The operation bypasses Raft and uses
 RocksDB with its write-ahead log disabled. A successful response carries no

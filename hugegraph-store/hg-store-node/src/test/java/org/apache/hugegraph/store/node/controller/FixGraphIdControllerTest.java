@@ -25,6 +25,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -56,6 +58,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.rocksdb.RocksDB;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import com.google.protobuf.Int64Value;
 import com.google.protobuf.InvalidProtocolBufferException;
@@ -152,9 +156,11 @@ public class FixGraphIdControllerTest {
 
     @ParameterizedTest
     @ValueSource(ints = {-1, 65535, 65536})
-    public void testDeleteGraphIdRejectsUnboundedOrTruncatedPrefixes(int id) {
-        Assertions.assertThrows(IllegalArgumentException.class,
-                                () -> this.controller.deleteGraphId(PARTITION_ID, id));
+    public void testDeleteGraphIdRejectsUnboundedOrTruncatedPrefixes(int id) throws Exception {
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(this.controller).build();
+
+        mvc.perform(get("/fix/delete_graph_id/{partition}/{graph_id}", PARTITION_ID, id))
+           .andExpect(status().isBadRequest());
         verify(this.handler, never()).getSession(PARTITION_ID);
     }
 

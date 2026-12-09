@@ -44,6 +44,7 @@ import org.apache.hugegraph.store.node.grpc.query.QueryUtil;
 import org.apache.hugegraph.structure.BaseElement;
 import org.apache.hugegraph.structure.BaseProperty;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -51,6 +52,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.google.protobuf.Int64Value;
 import com.google.protobuf.InvalidProtocolBufferException;
@@ -465,7 +467,8 @@ public class FixGraphIdController {
                                 @PathVariable("graph_id") int gid) {
         // Keep the historical repairable ID 65534. The all-ones prefix has no upper bound.
         if (gid < 0 || gid >= 0xffff) {
-            throw new IllegalArgumentException("Graph ID must be in [0, 65535)");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                                              "Graph ID must be in [0, 65535)");
         }
         byte[] prefix = getShortBytes(gid);
         var businessHandler = nodeService.getStoreEngine().getBusinessHandler();
