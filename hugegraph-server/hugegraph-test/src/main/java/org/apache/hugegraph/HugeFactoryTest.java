@@ -405,9 +405,12 @@ public class HugeFactoryTest {
         List<String> command = new ArrayList<>();
         command.add(new File(System.getProperty("java.home"), "bin/java").toString());
         command.add("-ea");
-        // Keep the test JVM's module options when launching the child.
+        // Keep the module options and include child JVMs in the coverage report.
         for (String argument : ManagementFactory.getRuntimeMXBean().getInputArguments()) {
-            if (argument.startsWith("--add-")) {
+            boolean coverage = argument.startsWith("-javaagent:") &&
+                               argument.contains("org.jacoco.agent-") &&
+                               !argument.contains("append=false");
+            if (argument.startsWith("--add-") || coverage) {
                 command.add(argument);
             }
         }
