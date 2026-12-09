@@ -46,7 +46,10 @@ The unary `count` RPC scans the requested graph and table on the Store.
 Include a `COUNT` function in `QueryRequest.functions`. The encoded count
 is in the `Kv.value` returned in `QueryResponse.data`. The RPC ignores request
 fields such as `condition` and `check_ttl`. The streaming `query` RPC carries
-rows or aggregation results in the same response message.
+rows or aggregation results in the same response message. A streamed `COUNT`
+can check expiration when the plan reads element rows or eligible raw index rows.
+See [TTL in direct Store counts](../../docs/storage-lifecycle.md#ttl-in-direct-store-counts)
+for scan coverage and failure behavior.
 
 ### Index Pushdown
 
@@ -62,6 +65,17 @@ when planning ordinary graph queries.
 The client obtains partition and Store information from PD. Point operations can
 route by owner key. A range or batch scan can touch several partitions according to
 the request and the current placement.
+
+Java `StoreQueryParam` defaults to an unlimited result count (`limit = 0`).
+Use a positive `setLimit(n)` to cap the total returned by `HgStoreSession.query()`.
+The client rejects negative and null limits before sending the request. For ordered
+queries the limit applies across response batches after sorting.
+
+Primary scans with explicit partition codes use their direct Store routes. A scan
+that broadcasts requires a nonempty list of valid Store addresses. An unresolved
+direct route or an unusable broadcast list returns `NO_ACTIVE_STORE`. When PD
+reports an error while loading a direct route, the client keeps PD's error code. A
+successful query can return no rows.
 
 ### Multi-Partition Iterator
 

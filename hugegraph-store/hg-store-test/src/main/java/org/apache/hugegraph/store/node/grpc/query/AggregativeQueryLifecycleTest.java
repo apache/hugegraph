@@ -43,10 +43,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.hugegraph.rocksdb.access.RocksDBSession;
 import org.apache.hugegraph.rocksdb.access.ScanIterator;
 import org.apache.hugegraph.store.business.MultiPartitionIterator;
+import org.apache.hugegraph.store.business.itrv2.TypeTransIterator;
 import org.apache.hugegraph.store.grpc.query.QueryRequest;
 import org.apache.hugegraph.store.grpc.query.QueryResponse;
 import org.apache.hugegraph.store.node.grpc.query.model.PipelineResult;
 import org.apache.hugegraph.store.node.grpc.query.model.QueryPlan;
+import org.apache.hugegraph.store.node.grpc.query.stages.LimitStage;
 import org.junit.Test;
 
 public class AggregativeQueryLifecycleTest extends AggregativeQueryTestSupport {
@@ -661,17 +663,52 @@ public class AggregativeQueryLifecycleTest extends AggregativeQueryTestSupport {
     }
 
     @Test(timeout = 5000)
+    public void testFinalLimitClosesUnexhaustedStageCursor() throws Exception {
+        ThreadPoolExecutor pool = pool(2);
+        ScanIterator cursor = mock(ScanIterator.class);
+        when(cursor.hasNext()).thenReturn(true);
+        PipelineResult row = new PipelineResult(RocksDBSession.BackendColumn.of(
+                                                new byte[]{1}, new byte[]{2}));
+        when(cursor.<PipelineResult>next()).thenReturn(row);
+        QueryStage stage = mock(QueryStage.class);
+        when(stage.isIterator()).thenReturn(true);
+        when(stage.handleIterator(PipelineResult.EMPTY))
+                .thenReturn(new TypeTransIterator<PipelineResult, PipelineResult>(cursor,
+                                                                                 value -> value)
+                                    .toIterator());
+        LimitStage limit = new LimitStage();
+        limit.init(1);
+        QueryPlan plan = new QueryPlan();
+        plan.addStage(stage);
+        plan.addStage(limit);
+        MultiPartitionIterator iterator = mock(MultiPartitionIterator.class);
+        when(iterator.getIterators()).thenReturn(Arrays.asList(mock(ScanIterator.class)));
+        ResponseRecorder response = new ResponseRecorder();
+        AggregativeQueryService service = service(pool, iterator, plan, 500);
+        try {
+            service.query(response).onNext(QueryRequest.newBuilder().setQueryId("limited-query")
+                                                      .build());
+            assertTrue(response.finished.await(1, TimeUnit.SECONDS));
+            assertEquals(1, response.responses.size());
+            assertTrue(response.responses.get(0).getIsOk());
+            assertTrue(response.responses.get(0).getIsFinished());
+            assertEquals(1, response.responses.get(0).getDataCount());
+            verify(cursor).close();
+        } finally {
+            service.shutdownQueries();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test(timeout = 5000)
     public void testFinalSuccessIsSentOnlyAfterPlanAndIteratorCleanup() throws Exception {
         ThreadPoolExecutor pool = pool(2);
         ScanIterator child = mock(ScanIterator.class);
         MultiPartitionIterator iterator = mock(MultiPartitionIterator.class);
         when(iterator.getIterators()).thenReturn(Arrays.asList(child));
-        ScanIterator result = mock(ScanIterator.class);
-        when(result.hasNext()).thenReturn(true, false);
-        when(result.next()).thenReturn(PipelineResult.EMPTY);
         QueryPlan plan = mock(QueryPlan.class);
         when(plan.hasIteratorResult()).thenReturn(true);
-        when(plan.execute(PipelineResult.EMPTY)).thenReturn(result);
+        when(plan.finishResults()).thenReturn(Arrays.asList(PipelineResult.EMPTY).iterator());
         AtomicBoolean cleared = new AtomicBoolean();
         AtomicBoolean closed = new AtomicBoolean();
         doAnswer(invocation -> {

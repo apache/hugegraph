@@ -87,4 +87,9 @@ public class QueryStages {
     public static QueryStage ofTtlCheckStage() {
         return new TtlCheckStage();
     }
+
+    public static QueryStage ofCountTtlCheckStage(boolean rawIndex) {
+        return new TtlCheckStage(rawIndex ? TtlCheckStage.Mode.RAW_INDEX_COUNT :
+                                           TtlCheckStage.Mode.ELEMENT_COUNT);
+    }
 }

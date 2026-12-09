@@ -24,6 +24,7 @@ import org.apache.hugegraph.store.HgKvIterator;
 import org.apache.hugegraph.store.client.type.HgStoreClientException;
 
 import java.util.Iterator;
+import java.util.NoSuchElementException;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -99,6 +100,9 @@ public class StreamKvIterator<E> implements HgKvIterator<E> {
 
     @Override
     public E next() {
+        if (!this.hasNext()) {
+            throw new NoSuchElementException();
+        }
         return this.iterator.next();
     }
 }
