@@ -59,6 +59,7 @@ import org.rocksdb.Checkpoint;
 import org.rocksdb.Options;
 import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
+import org.rocksdb.RocksObject;
 import org.rocksdb.Status;
 import org.junit.rules.TemporaryFolder;
 
@@ -67,6 +68,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -2328,14 +2330,60 @@ public class RocksDBSnapshotRestoreTest {
             assertEquals(1, rocksdb.disposals);
             RuntimeException primary = new IllegalStateException("marker completion failed");
             Whitebox.invokeStatic(RocksDBStdSessions.class,
-                                 new Class<?>[]{OpenedRocksDB.class, RecoveryLock.class, Throwable.class},
-                                 "closeFailedOpen", opened, owner, primary);
+                                 new Class<?>[]{OpenedRocksDB.class, RecoveryLock.class, List.class,
+                                                Throwable.class},
+                                 "closeFailedOpen", opened, owner, List.of(), primary);
             assertSame(failure, primary.getSuppressed()[0]);
             assertTrue(owner.isOpen());
         } finally {
             rocksdb.finishDisposal();
             owner.close();
         }
+    }
+
+    @Test
+    public void testOptionDisposalFailureReleasesLeaseAfterNativeClose() throws Exception {
+        String data = this.temporary.newFolder().toString();
+        RuntimeException failure = new IllegalStateException("injected option disposal failure");
+        try (RecoveryLock lease = RocksDBSnapshotRestore.lock(data)) {
+            ClosingRocksDB rocksdb = new ClosingRocksDB(data, null, false);
+            OpenedRocksDB opened = new OpenedRocksDB(rocksdb, new HashMap<>(), null, lease,
+                                                    List.of(failingOpenResource(failure)));
+            assertSame(failure, assertThrows(IllegalStateException.class, opened::close));
+            assertEquals(1, rocksdb.disposals);
+            assertFalse(lease.isOpen());
+            assertExternalLock(data, 0);
+            opened.close();
+            assertEquals(1, rocksdb.disposals);
+        }
+    }
+
+    @Test
+    public void testOptionDisposalFailureRetainsLeaseForRestoreRetry() throws Exception {
+        String data = this.temporary.newFolder().toString();
+        RuntimeException failure = new IllegalStateException("injected option disposal failure");
+        try (RecoveryLock lease = RocksDBSnapshotRestore.lock(data)) {
+            ClosingRocksDB rocksdb = new ClosingRocksDB(data, null, false);
+            OpenedRocksDB opened = new OpenedRocksDB(rocksdb, new HashMap<>(), null, lease,
+                                                    List.of(failingOpenResource(failure)));
+            assertSame(failure, assertThrows(IllegalStateException.class, opened::closeForRestore));
+            assertEquals(1, rocksdb.disposals);
+            assertTrue(lease.isOpen());
+            assertSameJvmContended(data);
+            assertSame(lease, opened.closeForRestore());
+            opened.close();
+            assertTrue(lease.isOpen());
+            assertEquals(1, rocksdb.disposals);
+        }
+    }
+
+    private static RocksObject failingOpenResource(RuntimeException failure) {
+        return new RocksObject(1L) {
+            @Override
+            protected void disposeInternal(long handle) {
+                throw failure;
+            }
+        };
     }
 
     private static void awaitClose(CountDownLatch release) throws IOException {
