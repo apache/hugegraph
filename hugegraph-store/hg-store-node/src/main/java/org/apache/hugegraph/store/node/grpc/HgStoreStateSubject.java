@@ -17,14 +17,16 @@
 
 package org.apache.hugegraph.store.node.grpc;
 
-import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.hugegraph.store.grpc.state.NodeStateRes;
 import org.apache.hugegraph.store.grpc.state.NodeStateType;
 import org.apache.hugegraph.store.node.util.HgAssert;
 
+import io.grpc.Status;
+import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
 import lombok.extern.slf4j.Slf4j;
 
@@ -39,35 +41,78 @@ public final class HgStoreStateSubject {
 
     public static void addObserver(String subId, StreamObserver<NodeStateRes> observer) {
         HgAssert.isArgumentValid(subId, "subId");
-        HgAssert.isArgumentNotNull(observer == null, "observer");
+        HgAssert.isArgumentNotNull(observer, "observer");
 
-        subObserverHolder.put(subId, observer);
+        var call = observer instanceof ServerCallStreamObserver<?> serverCall ? serverCall : null;
+        if (call != null) {
+            call.setOnCancelHandler(() -> subObserverHolder.remove(subId, observer));
+        }
+        var replaced = new AtomicReference<StreamObserver<NodeStateRes>>();
+        subObserverHolder.compute(subId, (id, registered) -> {
+            if (call != null && call.isCancelled()) {
+                return registered;
+            }
+            replaced.set(registered);
+            return observer;
+        });
+        var previous = replaced.get();
+        if (previous != null && previous != observer) {
+            completeObserver(subId, previous);
+        }
     }
 
     public static void removeObserver(String subId) {
         HgAssert.isArgumentValid(subId, "subId");
-        subObserverHolder.remove(subId);
+        var observer = subObserverHolder.remove(subId);
+        if (observer != null) {
+            completeObserver(subId, observer);
+        }
     }
 
     public static void notifyAll(NodeStateType nodeState) {
 
-        HgAssert.isArgumentNotNull(nodeState == null, "nodeState");
-        NodeStateRes res = NodeStateRes.newBuilder().setState(nodeState).build();
-        Iterator<Map.Entry<String, StreamObserver<NodeStateRes>>> iter =
-                subObserverHolder.entrySet().iterator();
+        HgAssert.isArgumentNotNull(nodeState, "nodeState");
+        NodeStateRes response = NodeStateRes.newBuilder().setState(nodeState).build();
+        subObserverHolder.forEach((subId, observer) -> publish(subId, observer, response));
+    }
 
-        while (iter.hasNext()) {
-            Map.Entry<String, StreamObserver<NodeStateRes>> entry = iter.next();
-
-            try {
-                entry.getValue().onNext(res);
-            } catch (Throwable e) {
-                log.error("Failed to send node-state[" + nodeState + "] to subscriber[" +
-                          entry.getKey() + "].", e);
-                iter.remove();
-                log.error("Removed the subscriber[" + entry.getKey() + "].", e);
+    private static void publish(String subId, StreamObserver<NodeStateRes> observer,
+                                NodeStateRes response) {
+        // StreamObserver callbacks must not overlap with other publishers or stream completion.
+        synchronized (observer) {
+            if (subObserverHolder.get(subId) != observer) {
+                return;
             }
+            if (observer instanceof ServerCallStreamObserver<?> call && call.isCancelled()) {
+                subObserverHolder.remove(subId, observer);
+                return;
+            }
+            try {
+                observer.onNext(response);
+            } catch (RuntimeException e) {
+                log.warn("Failed to publish Store node state to subscriber {}", subId, e);
+                if (subObserverHolder.remove(subId, observer)) {
+                    try {
+                        observer.onError(Status.INTERNAL.withDescription(
+                                "Failed to publish Store node state").asRuntimeException());
+                    } catch (RuntimeException closeFailure) {
+                        log.debug("Failed to close Store state subscription {}", subId, closeFailure);
+                    }
+                }
+            }
+        }
+    }
 
+    private static void completeObserver(String subId, StreamObserver<NodeStateRes> observer) {
+        synchronized (observer) {
+            if (observer instanceof ServerCallStreamObserver<?> call && call.isCancelled()) {
+                return;
+            }
+            try {
+                observer.onCompleted();
+            } catch (RuntimeException e) {
+                log.debug("Failed to close Store state subscription {}", subId, e);
+            }
         }
     }
 }
