@@ -103,6 +103,27 @@ public class PDClientLeaderTest {
         Assert.assertEquals(1, leader.registrationCalls);
     }
 
+    @Test
+    public void testStoreStatusPreservesOfflineFilterAtLeader() throws Exception {
+        TestChannel leader = addPeer("leader");
+        TestChannel follower = addPeer("follower");
+        follower.leaderAddress = leader.address;
+        PDClient client = newClient(follower.address, leader.address);
+        Metapb.Store active = Metapb.Store.newBuilder().setId(17).setState(Metapb.StoreState.Up)
+                                         .build();
+        Metapb.Store offline = active.toBuilder().setId(18).setState(Metapb.StoreState.Offline)
+                                     .build();
+        leader.storeStatuses = List.of(
+                Pdpb.GetAllStoresResponse.newBuilder().addStores(active).addStores(offline)
+                                         .build(),
+                Pdpb.GetAllStoresResponse.newBuilder().addStores(active).build());
+
+        Assert.assertEquals(List.of(active, offline), client.getStoreStatus(false));
+        Assert.assertEquals(List.of(active), client.getStoreStatus(true));
+        Assert.assertEquals(List.of(false, true), leader.offlineFilters);
+        Assert.assertTrue(follower.offlineFilters.isEmpty());
+    }
+
     private TestChannel addPeer(String name) {
         TestChannel channel = new TestChannel(this.prefix + "-" + name + ":8686");
         Assert.assertNull(this.channels.putIfAbsent(channel.address, channel));
@@ -134,6 +155,8 @@ public class PDClientLeaderTest {
         private boolean shutdown;
         private int discoveryCalls;
         private int registrationCalls;
+        private final List<Boolean> offlineFilters = new ArrayList<>();
+        private List<Pdpb.GetAllStoresResponse> storeStatuses = List.of();
 
         TestChannel(String address) {
             this.address = address;
@@ -205,6 +228,8 @@ public class PDClientLeaderTest {
                                                          .setLeader(Metapb.Member.newBuilder()
                                                                                 .setGrpcUrl(leaderAddress))
                                                          .build();
+                    } else if (method == PDGrpc.getGetStoreStatusMethod()) {
+                        response = storeStatuses.get(offlineFilters.size() - 1);
                     } else {
                         Assert.assertEquals(PDGrpc.getRegisterStoreMethod().getFullMethodName(),
                                             method.getFullMethodName());
@@ -217,6 +242,10 @@ public class PDClientLeaderTest {
 
                 @Override
                 public void sendMessage(ReqT message) {
+                    if (method == PDGrpc.getGetStoreStatusMethod()) {
+                        var request = (Pdpb.GetAllStoresRequest) message;
+                        offlineFilters.add(request.getExcludeOfflineStores());
+                    }
                 }
             };
         }

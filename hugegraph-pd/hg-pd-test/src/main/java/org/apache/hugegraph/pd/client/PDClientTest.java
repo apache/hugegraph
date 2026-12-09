@@ -263,15 +263,6 @@ public class PDClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testGetStoreStatus() {
-        try {
-            pdClient.getStoreStatus(true);
-        } catch (PDException e) {
-            e.printStackTrace();
-        }
-    }
-
-    @Test
     public void testGetPartition() {
         try {
             pdClient.getPartition("test", "test".getBytes(StandardCharsets.UTF_8));
