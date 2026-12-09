@@ -38,6 +38,7 @@ import org.apache.hugegraph.pd.model.PeerRestRequest;
 import org.apache.hugegraph.pd.model.RestApiResponse;
 import org.apache.hugegraph.pd.raft.RaftEngine;
 import org.apache.hugegraph.pd.service.PDService;
+import org.apache.hugegraph.pd.service.ServiceGrpc;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -148,8 +149,13 @@ public class MemberAPI extends API {
                         }
                     };
             pdService.changePeerList(rpcRequest, observer);
-            latch.await();
+            if (!latch.await(ServiceGrpc.deadline, TimeUnit.SECONDS)) {
+                return toJSON(new TimeoutException("Timed out waiting for the PD peer change"));
+            }
             return toJSON(responseHeader[0], "changeResult");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return toJSON(e);
         } catch (Exception e) {
             return toJSON(e);
         }

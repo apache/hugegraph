@@ -26,6 +26,13 @@ HugeGraph PD exposes multiple gRPC services for cluster management and coordinat
 
 **Generated Stubs**: `hugegraph-pd/hg-pd-grpc/src/main/java/org/apache/hugegraph/pd/grpc/`
 
+If a follower cannot set up forwarding to the PD leader, it completes the gRPC
+call with `UNAVAILABLE`. An interrupted setup completes with `CANCELLED`.
+Forwarded unary calls use a 60-second deadline, subject to a shorter caller deadline.
+The REST peer-change handler also bounds its wait for the RPC response to 60 seconds.
+A request can time out after dispatch, so check the cluster state before retrying a
+peer change with an unknown outcome.
+
 ## Protocol Buffers Definitions
 
 ### Proto Files Structure
