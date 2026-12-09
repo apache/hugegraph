@@ -66,7 +66,7 @@ public class CleanTaskTest {
     @AfterClass
     public static void stopStore() throws Exception {
         if (store != null) {
-            store.shutdown();
+            IsolatedStoreEngine.stop(store);
         }
     }
 
