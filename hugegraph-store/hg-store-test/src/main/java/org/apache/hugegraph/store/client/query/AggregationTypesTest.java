@@ -18,7 +18,9 @@
 
 package org.apache.hugegraph.store.client.query;
 
+import static org.apache.hugegraph.store.constant.HugeServerTables.VERTEX_TABLE;
 import static org.apache.hugegraph.store.grpc.query.AggregationType.AVG;
+import static org.apache.hugegraph.store.grpc.query.AggregationType.COUNT;
 import static org.apache.hugegraph.store.grpc.query.AggregationType.MAX;
 import static org.apache.hugegraph.store.grpc.query.AggregationType.MIN;
 import static org.apache.hugegraph.store.grpc.query.AggregationType.SUM;
@@ -30,6 +32,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
@@ -37,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HexFormat;
+import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
@@ -44,9 +48,14 @@ import java.util.concurrent.TimeUnit;
 
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.rocksdb.access.RocksDBSession.BackendColumn;
+import org.apache.hugegraph.serializer.BytesBuffer;
 import org.apache.hugegraph.store.HgKvIterator;
+import org.apache.hugegraph.store.grpc.query.AggregateFunc;
 import org.apache.hugegraph.store.grpc.query.AggregationType;
+import org.apache.hugegraph.store.grpc.query.QueryRequest;
 import org.apache.hugegraph.store.node.grpc.query.QueryStages;
+import org.apache.hugegraph.store.node.grpc.query.QueryUtil;
 import org.apache.hugegraph.store.node.grpc.query.model.PipelineResult;
 import org.apache.hugegraph.store.query.KvSerializer;
 import org.apache.hugegraph.store.query.Tuple2;
@@ -61,6 +70,8 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+
+import com.google.protobuf.ByteString;
 
 public class AggregationTypesTest {
 
@@ -124,6 +135,34 @@ public class AggregationTypesTest {
         assertEquals(2.0d, queryResult(average, left));
         assertEquals(Double.NaN, queryResult(average, missing));
         assertEquals(3.0d, queryResult(average, left, missing, right));
+    }
+
+    @Test
+    public void schemaLabelGroupingRejectsPropertyAverageAndKeepsCount() throws Exception {
+        var request = QueryRequest.newBuilder().setSampleFactor(1.0).setTable(VERTEX_TABLE)
+                                  .setGroupBySchemaLabel(true);
+        var average = AggregateFunc.newBuilder().setFuncType(AVG).setType(FLOAT.getGenericType())
+                                   .setField(ByteString.copyFrom(new BytesBuffer().writeId(FIELD).bytes()));
+        var failure = assertThrows(IllegalArgumentException.class,
+                                   () -> QueryUtil.buildPlan(request.clone().addFunctions(average).build()));
+        assertEquals("Schema-label grouping requires a single COUNT", failure.getMessage());
+        var count = AggregateFunc.newBuilder().setFuncType(COUNT);
+        assertThrows(IllegalArgumentException.class,
+                     () -> QueryUtil.buildPlan(request.clone().addFunctions(count).addFunctions(count).build()));
+
+        var plan = QueryUtil.buildPlan(request.addFunctions(count).build());
+        try {
+            var column = BackendColumn.of(new byte[]{1}, new BytesBuffer().writeId(IdGenerator.of(7L)).bytes());
+            plan.execute(new PipelineResult(column));
+            plan.execute(new PipelineResult(column));
+            var rows = (Iterator<?>) plan.execute(PipelineResult.EMPTY);
+            var group = ((PipelineResult) rows.next()).getKv();
+            assertEquals(List.of(7L), group.getKeys());
+            assertEquals(2L, queryResult(AggregationFunctionParam.ofCount(),
+                                         KvSerializer.toBytes(group.getValues())));
+        } finally {
+            plan.clear();
+        }
     }
 
     @Test

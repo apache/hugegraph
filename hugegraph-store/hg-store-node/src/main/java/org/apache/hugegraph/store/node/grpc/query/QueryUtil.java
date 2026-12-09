@@ -79,6 +79,11 @@ public class QueryUtil {
      * @return query plan
      */
     public static QueryPlan buildPlan(QueryRequest request) {
+        int functions = request.getFunctionsCount();
+        if (request.getGroupBySchemaLabel() && functions > 0 &&
+            (functions != 1 || request.getFunctions(0).getFuncType() != AggregationType.COUNT)) {
+            throw new IllegalArgumentException("Schema-label grouping requires a single COUNT");
+        }
         QueryPlan plan = new QueryPlan();
 
         if (request.getSampleFactor() == 0.0) {
