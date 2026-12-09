@@ -50,9 +50,24 @@ mv "$name" runtime
 ln -s runtime "$name"
 rm "$server/obsolete.jar" "$licenses/obsolete.txt"
 touch "$server/current.jar" runtime/local-runtime.txt
+if [[ "$(uname -s)" == Darwin ]]; then
+    xattr -w com.example.packaging-fixture metadata "$server/current.jar"
+fi
 "${package[@]}"
 tar -tzf "$archive" > members
 grep -qF '/current.jar' members
+if [[ "$(uname -s)" == Darwin ]]; then
+    # The macOS tar listing hides AppleDouble members from the archive listing.
+    python3 - "$archive" <<'PY'
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1]) as archive:
+    for member in archive:
+        if member.name.endswith("/._current.jar"):
+            raise SystemExit(f"Unexpected AppleDouble archive member: {member.name}")
+PY
+fi
 if grep -E '/(obsolete\.jar|local-runtime\.txt|licenses/obsolete\.txt)$' members; then
     exit 1
 fi
