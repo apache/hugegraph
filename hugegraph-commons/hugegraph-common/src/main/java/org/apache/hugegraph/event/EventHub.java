@@ -25,7 +25,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -33,7 +32,6 @@ import java.util.concurrent.TimeUnit;
 
 import javax.annotation.Nullable;
 
-import org.apache.commons.lang3.concurrent.BasicThreadFactory;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.ExecutorUtil;
 import org.apache.hugegraph.util.Log;
@@ -110,10 +108,7 @@ public class EventHub {
             return;
         }
         LOG.debug("Init pool(size {}) for EventHub", poolSize);
-        ThreadFactory factory = new BasicThreadFactory.Builder().namingPattern(EVENT_WORKER).build();
-        ThreadPoolExecutor pool = new ThreadPoolExecutor(poolSize, poolSize, 0L,
-                                                         TimeUnit.MILLISECONDS,
-                                                         new LinkedBlockingQueue<>(), factory);
+        ThreadPoolExecutor pool = ExecutorUtil.newFixedThreadPoolExecutor(poolSize, EVENT_WORKER);
         installExecutor(pool);
     }
 

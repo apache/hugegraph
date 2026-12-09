@@ -19,11 +19,11 @@ package org.apache.hugegraph.util;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.LinkedBlockingQueue;
 
 import org.apache.commons.lang3.concurrent.BasicThreadFactory;
 import org.apache.hugegraph.concurrent.PausableScheduledThreadPool;
@@ -78,10 +78,18 @@ public final class ExecutorUtil {
     }
 
     public static ExecutorService newFixedThreadPool(int size, String name) {
+        return newFixedThreadPoolExecutor(size, name);
+    }
+
+    /**
+     * Create a fixed pool that callers can configure before submitting work.
+     */
+    public static ThreadPoolExecutor newFixedThreadPoolExecutor(int size, String name) {
         ThreadFactory factory = new BasicThreadFactory.Builder()
                                                       .namingPattern(name)
                                                       .build();
-        return Executors.newFixedThreadPool(size, factory);
+        return new ThreadPoolExecutor(size, size, 0L, TimeUnit.MILLISECONDS,
+                                      new LinkedBlockingQueue<>(), factory);
     }
 
     public static ScheduledExecutorService newScheduledThreadPool(String name) {
