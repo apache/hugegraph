@@ -3685,8 +3685,11 @@ public class VertexCoreTest extends BaseCoreTest {
         List<Vertex> vertices = graph.traversal().V().hasLabel("person").has("age", 21).toList();
         Assert.assertEquals(1, vertices.size());
 
+        vertices = graph.traversal().V().hasLabel("person").has("age", 21.0).toList();
+        Assert.assertEquals(1, vertices.size());
+
         Assert.assertThrows(IllegalArgumentException.class, () -> {
-            graph.traversal().V().hasLabel("person").has("age", 21.0).toList();
+            graph.traversal().V().hasLabel("person").has("age", 21.5).toList();
         });
 
         Assert.assertThrows(IllegalArgumentException.class, () -> {
