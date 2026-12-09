@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -134,6 +135,63 @@ public class BatchScanHalfCloseTest {
             } finally {
                 input.onError(Status.CANCELLED.asRuntimeException());
                 executor.runAll();
+                executor.shutdownNow();
+            }
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void testSatisfiedLimitDoesNotWaitForAnotherEncodedBatch() throws Exception {
+        DeferredExecutor executor = new DeferredExecutor();
+        Output output = new Output();
+        ScanIterator iterator = batches(1);
+        when(iterator.hasNext()).thenReturn(true)
+                                .thenThrow(Status.DEADLINE_EXCEEDED.asRuntimeException());
+        ScanBatchResponse response = new ScanBatchResponse(
+                output.streams(), mock(HgStoreWrapperEx.class), executor);
+        set(response, "iterator", iterator);
+        set(response, "limit", 1L);
+        set(response, "queryReceived", true);
+        try {
+            response.onCompleted();
+            executor.runAll();
+            assertEquals(1, output.rows);
+            assertTrue(output.over);
+            assertEquals(1, output.completions);
+            assertEquals(0, output.errors);
+            verify(iterator, times(1)).hasNext();
+            verify(iterator).close();
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void testEncodedStreamInactivityDistinguishesActiveAndFinishedScans() throws Exception {
+        for (boolean completed : new boolean[]{false, true}) {
+            DeferredExecutor executor = new DeferredExecutor();
+            Output output = new Output();
+            ScanBatchResponse response = new ScanBatchResponse(output.streams(), wrapper(rows(1)), executor);
+            try {
+                response.onNext(request(1));
+                if (completed) {
+                    executor.runAll();
+                    assertTrue(output.over);
+                    assertEquals(0, output.completions);
+                }
+                set(response, "activeTime", 0L);
+                response.checkActiveTimeout();
+                executor.runAll();
+                if (completed) {
+                    assertEquals(1, output.completions);
+                    assertEquals(0, output.errors);
+                } else {
+                    assertFalse(output.over);
+                    assertEquals(0, output.completions);
+                    assertEquals(1, output.errors);
+                    assertEquals(Status.Code.DEADLINE_EXCEEDED, Status.fromThrowable(output.error).getCode());
+                }
+            } finally {
                 executor.shutdownNow();
             }
         }
@@ -262,8 +320,7 @@ public class BatchScanHalfCloseTest {
                     }
                     assertEquals(Status.Code.UNAVAILABLE, Status.fromThrowable(failure).getCode());
                     assertEquals("Child stream failed", Status.fromThrowable(failure).getDescription());
-                    assertEquals(1, scan.cancellations.get());
-                    assertEquals(0, scan.merger.getScannerCount());
+                    scan.awaitCancellation(1);
                     assertThrows(HgStoreClientException.class, scan.merger::hasNext);
                 }
             }
@@ -318,9 +375,35 @@ public class BatchScanHalfCloseTest {
                 scan.outputs.get(1).onCompleted();
                 HgStoreClientException failure = assertThrows(HgStoreClientException.class, scan.merger::hasNext);
                 assertEquals(Status.Code.DATA_LOSS, Status.fromThrowable(failure).getCode());
-                assertEquals(1, scan.cancellations.get());
-                assertEquals(0, scan.merger.getScannerCount());
+                scan.awaitCancellation(1);
             }
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void testChildFailureCancelsSiblingBeforeNextConsumerRead() throws Exception {
+        try (MergedScanFixture scan = new MergedScanFixture(ScanOrderType.ORDER_NONE)) {
+            scan.outputs.get(1).onError(Status.UNAVAILABLE.asRuntimeException());
+            scan.awaitCancellation(1);
+            assertThrows(HgStoreClientException.class, scan.merger::hasNext);
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void testReceiptRetryCanDeliverDataBeforeClientTimeout() throws Exception {
+        Field waitCount = KvBatchScannerMerger.class.getDeclaredField("maxWaitCount");
+        waitCount.setAccessible(true);
+        int original = waitCount.getInt(null);
+        try (MergedScanFixture scan = new MergedScanFixture(ScanOrderType.ORDER_NONE)) {
+            waitCount.setInt(null, 0);
+            scan.onReceipt.set(() -> scan.offerRow(0, 1, (byte) 42));
+            assertTrue(scan.merger.hasNext());
+            try (HgKvIterator<HgKvEntry> batch = scan.merger.next()) {
+                assertTrue(batch.hasNext());
+                assertEquals((byte) 42, batch.next().key()[0]);
+            }
+        } finally {
+            waitCount.setInt(null, original);
         }
     }
 
@@ -343,8 +426,7 @@ public class BatchScanHalfCloseTest {
                         failure = assertThrows(HgStoreClientException.class, scan.merger::hasNext);
                     }
                     assertEquals(Status.Code.DEADLINE_EXCEEDED, Status.fromThrowable(failure).getCode());
-                    assertEquals(2, scan.cancellations.get());
-                    assertEquals(0, scan.merger.getScannerCount());
+                    scan.awaitCancellation(2);
                 }
             }
         } finally {
@@ -432,6 +514,7 @@ public class BatchScanHalfCloseTest {
         private final ScanOrderType order;
         private final List<StreamObserver<KvStream>> outputs = new ArrayList<>();
         private final AtomicInteger cancellations = new AtomicInteger();
+        private final AtomicReference<Runnable> onReceipt = new AtomicReference<>();
 
         MergedScanFixture(ScanOrderType order) throws Exception {
             this.order = order;
@@ -447,6 +530,11 @@ public class BatchScanHalfCloseTest {
                                         outputs.add(output);
                                     } else if (request.hasCancelRequest()) {
                                         cancellations.incrementAndGet();
+                                    } else if (request.hasReceiptRequest()) {
+                                        Runnable receipt = onReceipt.getAndSet(null);
+                                        if (receipt != null) {
+                                            receipt.run();
+                                        }
                                     }
                                 }
 
@@ -481,6 +569,16 @@ public class BatchScanHalfCloseTest {
             buffer.put(new byte[]{7});
             this.outputs.get(stream).onNext(KvStream.newBuilder().setSeqNo(1)
                                                     .setStream(buffer.flip().getBuffer()).build());
+        }
+
+        void awaitCancellation(int expected) throws InterruptedException {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while ((this.cancellations.get() < expected || this.merger.getScannerCount() != 0) &&
+                   System.nanoTime() < deadline) {
+                Thread.sleep(5);
+            }
+            assertEquals(expected, this.cancellations.get());
+            assertEquals(0, this.merger.getScannerCount());
         }
 
         @Override

@@ -72,7 +72,7 @@ public class ScanBatchResponse implements StreamObserver<ScanStreamBatchReq> {
     private volatile long limit;
     private ScanQueryRequest query;
     // Last read data time
-    private long activeTime;
+    private volatile long activeTime;
     private volatile State state;
     private final AtomicBoolean cancelled = new AtomicBoolean();
     private final ScanLifecycle lifecycle;
@@ -283,9 +283,8 @@ public class ScanBatchResponse implements StreamObserver<ScanStreamBatchReq> {
                 return;
             }
             KvStream.Builder dataBuilder = KvStream.newBuilder().setVersion(1);
-            while (state != State.DONE && iterator.hasNext()
-                   && (seqNo - clientSeqNo < maxInFlightCount)
-                   && this.count < limit) {
+            while (state != State.DONE && this.count < limit && iterator.hasNext()
+                   && (seqNo - clientSeqNo < maxInFlightCount)) {
                 KVByteBuffer buffer = new KVByteBuffer(alloc.get());
                 List<ParallelScanIterator.KV> dataList = iterator.next();
                 dataList.forEach(kv -> {
@@ -370,7 +369,10 @@ public class ScanBatchResponse implements StreamObserver<ScanStreamBatchReq> {
     public void checkActiveTimeout() {
         if ((System.currentTimeMillis() - activeTime) > activeTimeout * 1000L) {
             log.warn("The stream is not closed, and the timeout is forced to close");
-            closeQuery();
+            Throwable error = this.state == State.DONE ? null :
+                              Status.DEADLINE_EXCEEDED.withDescription("Batch scan stream inactive")
+                                                      .asRuntimeException();
+            closeQuery(error);
         }
     }
 

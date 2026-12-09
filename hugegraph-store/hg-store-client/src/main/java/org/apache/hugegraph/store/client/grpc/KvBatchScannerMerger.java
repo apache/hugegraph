@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -72,8 +73,9 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
 
     void recordFailure(Throwable cause) {
         if (!this.closed.get() && this.failure.compareAndSet(null, cause)) {
-            // Wake an unordered consumer so it can observe the failure and close its streams.
+            // Wake the consumer and cancel siblings outside gRPC callback and sender locks.
             this.queue.offer(KvBatchScanner.NO_DATA);
+            ForkJoinPool.commonPool().execute(this::close);
         }
     }
 
@@ -112,7 +114,7 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
                 if (current == null) {
                     // Timeout retry
                     sendTimeout();
-                    if (++waitTime > maxWaitCount &&
+                    if (++waitTime > maxWaitCount && queue.isEmpty() &&
                         (scanners.size() > 0 || !taskSplitter.isFinished())) {
                         this.failWait();
                         break; // The iterator may have been explicitly closed.
