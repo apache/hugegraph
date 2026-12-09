@@ -667,10 +667,11 @@ From the Server distribution, run `bash bin/dump-conf.sh` to inspect
 properties, YAML, or XML file. Relative paths resolve from the calling directory.
 
 The command writes `<input>.default` beside its input. It lists registered Server
-options in key order and uses their defaults when no value is supplied. Known
-credential fields and URLs containing credentials, query strings, or fragments are
-masked. The report is intended for inspection. Each successful run replaces it,
-and a failed run leaves the existing report and original configuration intact.
+options in key order and uses their defaults when no value is supplied. The report
+shows effective values, so a URL written without a scheme can appear with `http://`.
+The input file stays unchanged. Known credential fields and URLs containing
+credentials, query strings, or fragments are masked. The report is intended for
+inspection. Each successful run replaces it, and a failed run leaves it intact.
 An input symlink that points to the report path is rejected. A failed export
 prints a generic message to standard error and leaves Server log files untouched.
 
