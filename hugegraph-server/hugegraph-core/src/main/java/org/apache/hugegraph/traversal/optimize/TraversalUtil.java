@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.traversal.optimize;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -2061,7 +2062,7 @@ public final class TraversalUtil {
             Collection<?> collection = (Collection<?>) value;
             Collection<Object> validValues = new ArrayList<>();
             for (Object element : collection) {
-                Object validValue = pkey.validValue(element);
+                Object validValue = pkey.validValue(integralValue(element, pkey));
                 if (validValue == null) {
                     validValues = null;
                     break;
@@ -2084,14 +2085,16 @@ public final class TraversalUtil {
             return validValue;
         }
 
+        @SuppressWarnings("unchecked")
+        V operand = (V) integralValue(value, pkey);
         V validValue;
         if (pkey.cardinality().multiple() && !(value instanceof Collection)) {
             // Expect non-single but got single, like P.contains(value)
-            List<V> values = CollectionUtil.toList(value);
+            List<V> values = CollectionUtil.toList(operand);
             values = pkey.validValue(values);
             validValue = values != null ? values.get(0) : null;
         } else {
-            validValue = pkey.validValue(value);
+            validValue = pkey.validValue(operand);
         }
 
         if (validValue == null) {
@@ -2102,6 +2105,31 @@ public final class TraversalUtil {
                             value == null ? null : value.getClass());
         }
         return validValue;
+    }
+
+    private static Object integralValue(Object value, PropertyKey pkey) {
+        DataType type = pkey.dataType();
+        if (type != DataType.BYTE && type != DataType.INT && type != DataType.LONG) {
+            return value;
+        }
+        BigDecimal decimal;
+        if (value instanceof BigDecimal) {
+            decimal = (BigDecimal) value;
+        } else if ((value instanceof Double || value instanceof Float) &&
+                   Double.isFinite(((Number) value).doubleValue())) {
+            decimal = new BigDecimal(value.toString());
+        } else {
+            return value;
+        }
+        if (decimal.precision() - decimal.scale() > 19) {
+            return value;
+        }
+        // Only exact integers like 1.0 are converted, others are kept as is
+        try {
+            return decimal.toBigIntegerExact();
+        } catch (ArithmeticException e) {
+            return value;
+        }
     }
 
     public static void retrieveSysprop(List<HasContainer> hasContainers,
