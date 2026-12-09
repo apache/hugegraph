@@ -407,10 +407,7 @@ public class HugeFactoryTest {
         command.add("-ea");
         // Keep the module options and include child JVMs in the coverage report.
         for (String argument : ManagementFactory.getRuntimeMXBean().getInputArguments()) {
-            boolean coverage = argument.startsWith("-javaagent:") &&
-                               argument.contains("org.jacoco.agent-") &&
-                               !argument.contains("append=false");
-            if (argument.startsWith("--add-") || coverage) {
+            if (argument.startsWith("--add-") || usesAppendableCoverageFile(argument)) {
                 command.add(argument);
             }
         }
@@ -434,6 +431,18 @@ public class HugeFactoryTest {
             }
             Files.deleteIfExists(output.toPath());
         }
+    }
+
+    private static boolean usesAppendableCoverageFile(String argument) {
+        String[] agent = argument.split("=", 2);
+        if (!agent[0].startsWith("-javaagent:") || !agent[0].contains("org.jacoco.agent-")) {
+            return false;
+        }
+        // JaCoCo defaults to file output and appending when these options are omitted.
+        return agent.length == 1 ||
+               Arrays.stream(agent[1].split(",")).noneMatch(option ->
+                       "append=false".equalsIgnoreCase(option) ||
+                       (option.startsWith("output=") && !"output=file".equals(option)));
     }
 
     public static final class StoreCloseAfterEventShutdownFixture {
