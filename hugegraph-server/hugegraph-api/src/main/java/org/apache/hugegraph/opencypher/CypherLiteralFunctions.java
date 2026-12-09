@@ -84,6 +84,9 @@ public final class CypherLiteralFunctions {
     private static final String SIZE = "size";
     private static final String SPLIT = "split";
     private static final String SUBSTRING = "substring";
+    // CypherOpProcessor normalizes a null request parameter to this sentinel
+    // string before the fold runs.
+    private static final String NULL_PARAMETER = "  cypher.null";
     private static final Object NOT_LITERAL = new Object();
 
     // Two leading spaces keep the prefix away from ordinary parameter names;
@@ -509,7 +512,8 @@ public final class CypherLiteralFunctions {
             if (argument instanceof Parameter matchedParameter) {
                 String name = matchedParameter.name();
                 if (this.parameters.containsKey(name)) {
-                    return this.parameters.get(name);
+                    Object value = this.parameters.get(name);
+                    return NULL_PARAMETER.equals(value) ? null : value;
                 }
             }
             return NOT_LITERAL;

@@ -359,6 +359,25 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
+    public void testNullParameterSentinelFoldsAsNull() {
+        Map<String, Object> parameters = Map.of("a", "  cypher.null");
+
+        Map.Entry<String, Map<String, Object>> size = translate(
+                "RETURN size($a) AS v", parameters);
+        Assert.assertFalse(size.getKey(), size.getKey().contains("cypherSize"));
+
+        Map.Entry<String, Map<String, Object>> substring = translate(
+                "RETURN substring($a, 1) AS v", parameters);
+        Assert.assertFalse(substring.getKey(), substring.getKey().contains("cypher.fold.substring."));
+        Assert.assertTrue(substring.getKey(), substring.getKey().contains("cypherSubstring"));
+
+        Map.Entry<String, Map<String, Object>> split = translate(
+                "RETURN split('a,b', $a) AS v", parameters);
+        Assert.assertFalse(split.getKey(), split.getKey().contains("cypher.fold.split."));
+        Assert.assertTrue(split.getKey(), split.getKey().contains("cypherSplit"));
+    }
+
+    @Test
     public void testListEqualityWithUnknownInWhereIsLeftToTranslator() {
         Map.Entry<String, Map<String, Object>> equality = translate(
                 "MATCH (n) WHERE [$a] = [1] RETURN n", Collections.singletonMap("a", null));
