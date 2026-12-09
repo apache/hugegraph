@@ -32,6 +32,7 @@ public class AggregationFunctions {
         return switch (genericType) {
             case "java.lang.Long" -> () -> 0L;
             case "java.lang.Integer" -> () -> 0;
+            // Store nodes and clients share the double wire accumulator for both field types.
             case "java.lang.Float", "java.lang.Double" -> () -> 0.0;
             case "java.lang.String" -> () -> "";
             default -> throw new RuntimeException("unsupported generic type of buffer: " + genericType);
@@ -66,7 +67,7 @@ public class AggregationFunctions {
                         ((AtomicInteger) buffer).getAndAdd((Integer) record);
                         break;
                     case "com.google.common.util.concurrent.AtomicDouble":
-                        ((AtomicDouble) buffer).getAndAdd((Double) record);
+                        ((AtomicDouble) buffer).getAndAdd(record.doubleValue());
                         break;
                     case "org.apache.hugegraph.store.query.concurrent.AtomicFloat":
                         ((AtomicFloat) buffer).getAndAdd((Float) record);
@@ -154,12 +155,13 @@ public class AggregationFunctions {
         protected U initBuffer() {
             return getInitValue(() -> new AtomicLong(Long.MIN_VALUE),
                     () -> new AtomicInteger(Integer.MIN_VALUE),
-                    () -> new AtomicDouble(Double.MIN_VALUE),
-                    () -> new AtomicFloat(Float.MIN_VALUE));
+                    () -> new AtomicDouble(Double.NaN),
+                    () -> new AtomicFloat(Float.NaN));
         }
 
+        // The same group accumulator can receive rows from several Store partition workers.
         @Override
-        public void iterate(T record) {
+        public synchronized void iterate(T record) {
             if (record != null) {
                 // string case
                 if (this.buffer == null && record != null) {
@@ -179,13 +181,15 @@ public class AggregationFunctions {
                         }
                         break;
                     case "com.google.common.util.concurrent.AtomicDouble":
-                        if (((AtomicDouble) buffer).get() < (double) record) {
-                            ((AtomicDouble) buffer).set((double) record);
+                        double doubleValue = ((Number) record).doubleValue();
+                        if (shouldReplace(((AtomicDouble) buffer).get(), doubleValue)) {
+                            ((AtomicDouble) buffer).set(doubleValue);
                         }
                         break;
                     case "org.apache.hugegraph.store.query.concurrent.AtomicFloat":
-                        if (((AtomicFloat) buffer).get() < (float) record) {
-                            ((AtomicFloat) buffer).set((float) record);
+                        float floatValue = (float) record;
+                        if (shouldReplace(((AtomicFloat) buffer).get(), floatValue)) {
+                            ((AtomicFloat) buffer).set(floatValue);
                         }
                         break;
 
@@ -202,7 +206,7 @@ public class AggregationFunctions {
 
         @Override
         public void merge(U other) {
-            if (this.buffer == null && other != null) {
+            if (this.buffer == null) {
                 this.buffer = other;
                 return;
             }
@@ -219,13 +223,15 @@ public class AggregationFunctions {
                     }
                     break;
                 case "com.google.common.util.concurrent.AtomicDouble":
-                    if (((AtomicDouble) buffer).get() < ((AtomicDouble) other).get()) {
-                        ((AtomicDouble) buffer).set(((AtomicDouble) other).get());
+                    double doubleValue = ((AtomicDouble) other).get();
+                    if (shouldReplace(((AtomicDouble) buffer).get(), doubleValue)) {
+                        ((AtomicDouble) buffer).set(doubleValue);
                     }
                     break;
                 case "org.apache.hugegraph.store.query.concurrent.AtomicFloat":
-                    if (((AtomicFloat) buffer).compareTo(((AtomicFloat) other)) < 0) {
-                        ((AtomicFloat) buffer).set(((AtomicFloat) other).get());
+                    float floatValue = ((AtomicFloat) other).get();
+                    if (shouldReplace(((AtomicFloat) buffer).get(), floatValue)) {
+                        ((AtomicFloat) buffer).set(floatValue);
                     }
                     break;
                 case "java.lang.String":
@@ -237,12 +243,17 @@ public class AggregationFunctions {
             }
         }
 
+        private static boolean shouldReplace(double current, double next) {
+            // Match graph aggregation: ignore NaN once a numeric value is present.
+            return Double.isNaN(current) || (!Double.isNaN(next) && Double.compare(current, next) < 0);
+        }
+
         /**
-         * return the longer string of two
+         * Return the lexicographically greater string.
          *
          * @param s1 First String
          * @param s2 Second String
-         * @return The longer String
+         * @return The lexicographically greater string
          */
         private String maxString(String s1, String s2) {
             if (s1 == null || s2 == null) {
@@ -253,6 +264,9 @@ public class AggregationFunctions {
 
         @Override
         public T reduce() {
+            if (this.buffer == null) {
+                return null;
+            }
             return switch (buffer.getClass().getName()) {
                 case "java.util.concurrent.atomic.AtomicLong" -> (T) Long.valueOf(((AtomicLong) this.buffer).get());
                 case "java.util.concurrent.atomic.AtomicInteger" ->
@@ -284,12 +298,13 @@ public class AggregationFunctions {
         protected U initBuffer() {
             return getInitValue(() -> new AtomicLong(Long.MAX_VALUE),
                     () -> new AtomicInteger(Integer.MAX_VALUE),
-                    () -> new AtomicDouble(Double.MAX_VALUE),
-                    () -> new AtomicFloat(Float.MAX_VALUE));
+                    () -> new AtomicDouble(Double.NaN),
+                    () -> new AtomicFloat(Float.NaN));
         }
 
+        // The same group accumulator can receive rows from several Store partition workers.
         @Override
-        public void iterate(T record) {
+        public synchronized void iterate(T record) {
             if (record != null) {
                 // string case
                 if (this.buffer == null && record != null) {
@@ -309,13 +324,15 @@ public class AggregationFunctions {
                         }
                         break;
                     case "com.google.common.util.concurrent.AtomicDouble":
-                        if (((AtomicDouble) buffer).get() > (double) record) {
-                            ((AtomicDouble) buffer).set((double) record);
+                        double doubleValue = ((Number) record).doubleValue();
+                        if (shouldReplace(((AtomicDouble) buffer).get(), doubleValue)) {
+                            ((AtomicDouble) buffer).set(doubleValue);
                         }
                         break;
                     case "org.apache.hugegraph.store.query.concurrent.AtomicFloat":
-                        if (((AtomicFloat) buffer).get() > (float) record) {
-                            ((AtomicFloat) buffer).set((float) record);
+                        float floatValue = (float) record;
+                        if (shouldReplace(((AtomicFloat) buffer).get(), floatValue)) {
+                            ((AtomicFloat) buffer).set(floatValue);
                         }
                         break;
 
@@ -331,7 +348,7 @@ public class AggregationFunctions {
 
         @Override
         public void merge(U other) {
-            if (this.buffer == null && other != null) {
+            if (this.buffer == null) {
                 this.buffer = other;
                 return;
             }
@@ -348,13 +365,15 @@ public class AggregationFunctions {
                     }
                     break;
                 case "com.google.common.util.concurrent.AtomicDouble":
-                    if (((AtomicDouble) buffer).get() > ((AtomicDouble) other).get()) {
-                        ((AtomicDouble) buffer).set(((AtomicDouble) other).get());
+                    double doubleValue = ((AtomicDouble) other).get();
+                    if (shouldReplace(((AtomicDouble) buffer).get(), doubleValue)) {
+                        ((AtomicDouble) buffer).set(doubleValue);
                     }
                     break;
                 case "org.apache.hugegraph.store.query.concurrent.AtomicFloat":
-                    if (((AtomicFloat) buffer).compareTo(((AtomicFloat) other)) > 0) {
-                        ((AtomicFloat) buffer).set(((AtomicFloat) other).get());
+                    float floatValue = ((AtomicFloat) other).get();
+                    if (shouldReplace(((AtomicFloat) buffer).get(), floatValue)) {
+                        ((AtomicFloat) buffer).set(floatValue);
                     }
                     break;
                 case "java.lang.String":
@@ -366,12 +385,17 @@ public class AggregationFunctions {
             }
         }
 
+        private static boolean shouldReplace(double current, double next) {
+            // Match graph aggregation: ignore NaN once a numeric value is present.
+            return Double.isNaN(current) || (!Double.isNaN(next) && Double.compare(current, next) > 0);
+        }
+
         /**
-         * Return the shorter string of two
+         * Return the lexicographically smaller string.
          *
          * @param s1 First string
          * @param s2 Second string
-         * @return Shorter String
+         * @return The lexicographically smaller string
          */
         private String minString(String s1, String s2) {
             if (s1 == null || s2 == null) {
@@ -382,13 +406,16 @@ public class AggregationFunctions {
 
         @Override
         public T reduce() {
+            if (this.buffer == null) {
+                return null;
+            }
             return switch (buffer.getClass().getName()) {
                 case "java.util.concurrent.atomic.AtomicLong" -> (T) Long.valueOf(((AtomicLong) this.buffer).get());
                 case "java.util.concurrent.atomic.AtomicInteger" ->
                         (T) Integer.valueOf(((AtomicInteger) this.buffer).get());
                 case "com.google.common.util.concurrent.AtomicDouble" ->
                         (T) Double.valueOf(((AtomicDouble) this.buffer).get());
-                case "java.lang.Float" -> (T) this.buffer;
+                case "java.lang.String" -> (T) this.buffer;
                 case "org.apache.hugegraph.store.query.concurrent.AtomicFloat" ->
                         (T) Float.valueOf(((AtomicFloat) this.buffer).get());
                 // throw new Exception ?

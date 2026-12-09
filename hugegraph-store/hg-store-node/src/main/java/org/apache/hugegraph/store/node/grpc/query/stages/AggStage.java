@@ -136,6 +136,9 @@ public class AggStage implements QueryStage {
      * @return Double value
      */
     private Double transValue(Class clz, Object value) {
+        if (value == null) {
+            return null;
+        }
         Double retValue = null;
 
         if (clz.equals(Integer.class)) {
@@ -143,7 +146,7 @@ public class AggStage implements QueryStage {
         } else if (clz.equals(Long.class)) {
             retValue = (double) (long) value;
         } else if (clz.equals(Double.class)) {
-            retValue = (double) value;
+            retValue = ((Number) value).doubleValue();
         } else if (clz.equals(Float.class)) {
             retValue = (double) (float) value;
         } else if (clz.equals(String.class)) {

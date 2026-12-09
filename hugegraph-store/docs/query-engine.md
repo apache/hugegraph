@@ -46,7 +46,34 @@ The unary `count` RPC scans the requested graph and table on the Store.
 Include a `COUNT` function in `QueryRequest.functions`. The encoded count
 is in the `Kv.value` returned in `QueryResponse.data`. The RPC ignores request
 fields such as `condition` and `check_ttl`. The streaming `query` RPC carries
-rows or aggregation results in the same response message.
+rows or aggregation results in the same response message. Streaming aggregate
+requests with `group_by_schema_label` support a single `COUNT` function.
+
+For `SUM`, `MIN` and `MAX`, Store combines partial results using double-precision
+accumulators for both `FLOAT` and `DOUBLE` properties. `MAX` handles groups
+containing only negative floating-point values. `SUM` and `AVG` accept
+`FLOAT` inputs in their existing double-precision accumulators. `AVG` skips
+missing values and returns `NaN` when all values in a group are missing.
+For text, `MIN` and `MAX` compare values lexicographically. A partition with only
+missing text values contributes no value to either operation, and a group with no
+present text values returns `null`.
+
+Floating-point extrema skip `NaN` when a numeric value is present. A group
+containing only `NaN` or missing values returns `NaN`. When both signed zeros are
+present, `MIN` returns `-0.0` and `MAX` returns `+0.0`.
+
+The aggregate buffer encoding is compatible with version 1.7.0. During a
+rolling upgrade, `FLOAT SUM` and `FLOAT AVG` need updated Store producers.
+Skipping missing values in `AVG` also requires updating every contributing
+Store, regardless of the numeric property type. For corrected text and
+floating-point extrema, upgrade the Java clients
+issuing these queries and every Store node that can contribute a partial
+result. An older Store can lose a valid extremum when partition workers
+update the same group. An older Java client can still merge partial results
+incorrectly. Both versions can read the same encoding.
+
+Grouped aggregation can still fail when a Store spills its partial results
+to disk after exceeding 10,000 in-memory groups.
 
 ### Index Pushdown
 
