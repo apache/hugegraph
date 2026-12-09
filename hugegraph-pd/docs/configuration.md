@@ -180,7 +180,6 @@ Controls PD-specific behavior.
 ```yaml
 pd:
   data-path: ./pd_data              # Metadata storage path
-  patrol-interval: 1800             # Partition rebalancing interval (seconds)
   initial-store-count: 1            # Bootstrap gate while no shard groups exist
   min-store-count: 0                # First-bootstrap seed for the persisted placement floor
   initial-store-list: 127.0.0.1:8500  # Auto-activated stores
@@ -189,7 +188,7 @@ pd:
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `pd.data-path` | String | `./pd_data` | Directory for RocksDB metadata storage and Raft logs. Ensure sufficient disk space and fast I/O (SSD recommended). |
-| `pd.patrol-interval` | Integer | `1800` | Interval (in seconds) for partition health patrol and automatic rebalancing. Lower values = more frequent checks. |
+| `pd.patrol-interval` | Integer | `1800` (distribution), `300` (Java fallback) | Accepted configuration value with no runtime consumer. Store health checks run on a fixed 60-second schedule. |
 | `pd.initial-store-count` | Integer | `1` | Required live Store count while no shard groups exist. It does not disable existing voting majorities after bootstrap. |
 | `pd.min-store-count` | Integer | `0` | First-bootstrap seed for persisted `PDConfig.min_store_count`, an extra eligible-Store floor for new placement and drain preflight. Existing persisted configuration takes precedence. Zero means no extra floor beyond the desired replica count. |
 | `pd.initial-store-list` | String | `127.0.0.1:8500` | Comma-separated list of Store gRPC addresses to auto-activate on startup. Useful for bootstrapping. |
@@ -198,10 +197,6 @@ pd:
 - `pd.data-path`: Use dedicated SSD with at least 50GB free space
   - PD opens its metadata RocksDB at `<pd.data-path>/rocksdb`. If its `LOCK` is still held, usually by a previous PD process that is still stopping, PD retries for up to 30 seconds and then fails startup. Run PD in the foreground (`-d false`) under a supervisor so that a failed start exits and is restarted.
   - Never delete the `LOCK` files in `<pd.data-path>/rocksdb/` or `<pd.data-path>/pd_raft/log/` to get past this: while the previous process is alive, two processes then write the same database. Stop or kill the old process instead.
-- `pd.patrol-interval`:
-  - Development: `300` (5 minutes) for fast testing
-  - Production: `1800` (30 minutes) to reduce overhead
-  - Large clusters: `3600` (1 hour)
 - `pd.initial-store-count`: Set to expected initial store count (e.g., `3` for 3 stores)
 
 #### Store bootstrap, placement and runtime quorum
@@ -279,6 +274,10 @@ store:
 | `store.monitor_data_interval` | Duration | `1 minute` | Interval for collecting Store metrics. Format: `<value> <unit>` (second, minute, hour). |
 | `store.monitor_data_retention` | Duration | `1 day` | Retention period for historical metrics. Format: `<value> <unit>` (day, month, year). |
 
+PD registers the cleanup task only on a node that is leader when the scheduler starts with
+monitoring enabled. A follower promoted later can collect metrics, but promotion alone does not
+register cleanup. Check that cleanup is running if historical samples continue to accumulate.
+
 **Production Recommendations**:
 - `store.max-down-time`:
   - Development: `300` (5 minutes) for fast failover testing
@@ -329,6 +328,19 @@ initial_partitions = (store_count * store_max_shard_count) / default_shard_count
   - Large deployment: `200-500`
   - Limit based on Store disk capacity and expected data volume
 
+#### Read or update the runtime replica count with the PD CLI
+
+The `config` command in the `hg-pd-cli` assembly JAR supports `shardCount`. Use the PD gRPC
+address as the first argument. To read the current value:
+
+```bash
+java -jar "hg-pd-cli-<version>-jar-with-dependencies.jar" 127.0.0.1:8686 config shardCount
+```
+
+To request an update, append an integer with `=`, for example `shardCount=3`. The CLI rejects
+unknown keys and invalid integer values before contacting PD. PD requires an odd replica count
+that fits the available stores and resources.
+
 ### Management and Metrics
 
 Controls Spring Boot Actuator endpoints for monitoring.
@@ -370,7 +382,6 @@ raft:
 
 pd:
   data-path: ./pd_data
-  patrol-interval: 300              # Fast rebalancing for testing
   initial-store-count: 1
   initial-store-list: 127.0.0.1:8500
 
@@ -388,7 +399,6 @@ partition:
 **Characteristics**:
 - Single PD node (no HA)
 - No replication (`default-shard-count=1`)
-- Fast rebalancing for quick testing
 - Suitable for development, not for production
 
 ### 3-Node Cluster Deployment (Production Standard)
@@ -411,7 +421,6 @@ raft:
 
 pd:
   data-path: /data/pd/metadata
-  patrol-interval: 1800
   initial-store-count: 3
   initial-store-list: 192.168.1.20:8500,192.168.1.21:8500,192.168.1.22:8500
 
@@ -442,7 +451,6 @@ raft:
 
 pd:
   data-path: /data/pd/metadata
-  patrol-interval: 1800
   initial-store-count: 3
   initial-store-list: 192.168.1.20:8500,192.168.1.21:8500,192.168.1.22:8500
 
@@ -473,7 +481,6 @@ raft:
 
 pd:
   data-path: /data/pd/metadata
-  patrol-interval: 1800
   initial-store-count: 3
   initial-store-list: 192.168.1.20:8500,192.168.1.21:8500,192.168.1.22:8500
 
@@ -515,7 +522,6 @@ raft:
 
 pd:
   data-path: /data/pd/metadata
-  patrol-interval: 3600             # Lower frequency for large clusters
   initial-store-count: 5
   initial-store-list: 192.168.1.20:8500,192.168.1.21:8500,192.168.1.22:8500,192.168.1.23:8500,192.168.1.24:8500
 
@@ -534,7 +540,6 @@ partition:
 - 5 PD nodes for maximum HA
 - Tolerates 2 PD node failures
 - 5 Store nodes for data distribution
-- Lower patrol frequency to reduce overhead
 - Long-term metrics retention (30 days)
 
 ## Production Tuning
@@ -703,9 +708,9 @@ sysctl -w net.ipv4.tcp_fin_timeout=30
 | PD Leader Changes | >2 per hour | Investigate network stability, increase election timeout |
 | Raft Log Lag | >1000 entries | Check follower disk I/O, network latency |
 | Store Heartbeat Failures | >5% | Check Store node health, network connectivity |
-| Partition Imbalance | >20% deviation | Reduce `patrol-interval`, check rebalancing logic |
+| Partition Imbalance | >20% deviation | Check replica counts and [request a shard balance](../../hugegraph-store/docs/operations-guide.md#issue-2-partition-imbalance) when appropriate |
 | GC Pause Time | >500ms | Tune GC settings, increase heap size |
-| Disk Usage (`pd.data-path`) | >80% | Clean up old snapshots, expand disk, increase `monitor_data_retention` |
+| Disk Usage (`pd.data-path`) | >80% | Check snapshot usage and monitor-data cleanup, shorten `monitor_data_retention` if metrics consume too much space, or expand disk |
 
 #### Prometheus Scrape Configuration
 
