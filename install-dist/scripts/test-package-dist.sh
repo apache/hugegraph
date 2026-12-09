@@ -60,6 +60,14 @@ test -L "$name"
 test -f runtime/local-runtime.txt
 test -f "runtime/${server##*/}/current.jar"
 
+mkdir -p clean-run/install-dist
+cp "$install_dist/../pom.xml" clean-run/
+cp "$install_dist/pom.xml" clean-run/install-dist/
+ln -s ../runtime "clean-run/$name"
+mvn -B -ntp -f clean-run/install-dist/pom.xml -Drevision="$version" clean
+test ! -L "clean-run/$name"
+test -f runtime/local-runtime.txt
+
 cp "$archive" previous.tar.gz
 mkdir bin
 cat > bin/tar <<'SH'
