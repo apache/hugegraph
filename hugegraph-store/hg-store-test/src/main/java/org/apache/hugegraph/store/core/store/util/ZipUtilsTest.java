@@ -17,37 +17,34 @@
 
 package org.apache.hugegraph.store.core.store.util;
 
-import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertEquals;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.Paths;
+import java.nio.file.Path;
 import java.util.zip.CRC32;
 
 import org.apache.hugegraph.rocksdb.access.util.ZipUtils;
-import org.apache.hugegraph.store.UnitTestBase;
-import org.apache.logging.log4j.core.util.FileUtils;
-import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 public class ZipUtilsTest {
 
-    private static final String ZIP_TEST_PATH = "/tmp/zip_util_test";
-
-    @Before
-    public void init() throws IOException {
-        UnitTestBase.deleteDir(new File(ZIP_TEST_PATH));
-        FileUtils.mkdir(new File(ZIP_TEST_PATH), true);
-        FileUtils.mkdir(new File(ZIP_TEST_PATH + "/input"), true);
-        FileUtils.mkdir(new File(ZIP_TEST_PATH + "/output"), true);
-        Files.createFile(Paths.get(ZIP_TEST_PATH + "/input/foo.txt"));
-    }
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
 
     @Test
     public void testZip() throws IOException {
-        ZipUtils.compress(ZIP_TEST_PATH, "input", ZIP_TEST_PATH + "/foo.zip", new CRC32());
-        ZipUtils.decompress(ZIP_TEST_PATH + "/foo.zip", ZIP_TEST_PATH + "/output", new CRC32());
-        assertTrue(Files.exists(Paths.get(ZIP_TEST_PATH + "/output/input/foo.txt")));
+        Path input = this.folder.newFolder("input").toPath();
+        Path output = this.folder.newFolder("output").toPath();
+        Path archive = this.folder.getRoot().toPath().resolve("foo.zip");
+        String contents = "HugeGraph";
+        Files.writeString(input.resolve("foo.txt"), contents);
+
+        ZipUtils.compress(this.folder.getRoot().getPath(), "input", archive.toString(), new CRC32());
+        ZipUtils.decompress(archive.toString(), output.toString(), new CRC32());
+
+        assertEquals(contents, Files.readString(output.resolve("input").resolve("foo.txt")));
     }
 }

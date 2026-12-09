@@ -65,7 +65,7 @@ public class PartitionEngineLifecycleTest {
 
     @BeforeClass
     public static void startStore() throws IOException {
-        store = IsolatedStoreEngine.start(storage, 4);
+        store = IsolatedStoreEngine.start(storage, 6);
     }
 
     @AfterClass
@@ -97,6 +97,11 @@ public class PartitionEngineLifecycleTest {
         assertEquals(List.of(Metapb.Shard.newBuilder().setStoreId(localStore)
                                          .setRole(Metapb.ShardRole.Leader).build()),
                      engine.getShardGroup().getMetaPbShard());
+
+        var reportedStore = store.getHgCmdClient().getStoreInfo(engine.getLeader().toString());
+        assertNotNull(reportedStore);
+        assertEquals(localStore, reportedStore.getId());
+        assertEquals(engine.getOptions().getRaftAddress(), reportedStore.getRaftAddress());
     }
 
     @Test(timeout = 20000)
@@ -209,6 +214,52 @@ public class PartitionEngineLifecycleTest {
         store.destroyPartitionEngine(group, List.of(graph));
         assertNull(store.getPartitionEngine(group));
         assertNull(metadata.getPartitionStore(group));
+    }
+
+    @Test(timeout = 20000)
+    public void restoresBothGraphsWithoutChangingTheNeighboringPartition() throws Exception {
+        int group = 4;
+        int neighborGroup = 5;
+        String first = "checkpoint-first";
+        String second = "checkpoint-second";
+        PartitionEngine engine = create(first, group);
+        assertSame(engine, create(second, group));
+        PartitionEngine neighbor = create(first, neighborGroup);
+        var handler = store.getBusinessHandler();
+        int code = Math.toIntExact(engine.getPartition(first).getStartKey()) + 1;
+        int neighborCode = Math.toIntExact(neighbor.getPartition(first).getStartKey()) + 1;
+        byte[] secondValue = {5, 6};
+        byte[] replacement = {7, 8};
+        byte[] laterKey = {9, 10};
+        handler.createTable(first, group, VERTEX_TABLE);
+        handler.createTable(second, group, VERTEX_TABLE);
+        handler.createTable(first, neighborGroup, VERTEX_TABLE);
+        handler.doPut(first, code, VERTEX_TABLE, KEY, VALUE);
+        handler.doPut(second, code, VERTEX_TABLE, KEY, secondValue);
+        handler.doPut(first, neighborCode, VERTEX_TABLE, KEY, VALUE);
+
+        Path snapshot = storage.newFolder().toPath().resolve("checkpoint");
+        handler.saveSnapshot(snapshot.toString(), first, group);
+        assertTrue(Files.isRegularFile(snapshot.resolve("CURRENT")));
+
+        handler.doPut(first, code, VERTEX_TABLE, KEY, replacement);
+        handler.doPut(second, code, VERTEX_TABLE, KEY, replacement);
+        handler.doPut(second, code, VERTEX_TABLE, laterKey, replacement);
+        handler.doPut(first, neighborCode, VERTEX_TABLE, KEY, replacement);
+        assertArrayEquals(replacement, handler.doGet(first, code, VERTEX_TABLE, KEY));
+        assertArrayEquals(replacement, handler.doGet(second, code, VERTEX_TABLE, KEY));
+        assertArrayEquals(replacement, handler.doGet(second, code, VERTEX_TABLE, laterKey));
+
+        var node = engine.getRaftNode();
+        long before = node.getLastAppliedLogIndex();
+        engine.addBlankRaftTask();
+        await(() -> node.getLastAppliedLogIndex() > before, "Raft index did not advance");
+        handler.loadSnapshot(snapshot.toString(), first, group, node.getLastAppliedLogIndex());
+
+        assertArrayEquals(VALUE, handler.doGet(first, code, VERTEX_TABLE, KEY));
+        assertArrayEquals(secondValue, handler.doGet(second, code, VERTEX_TABLE, KEY));
+        assertNull(handler.doGet(second, code, VERTEX_TABLE, laterKey));
+        assertArrayEquals(replacement, handler.doGet(first, neighborCode, VERTEX_TABLE, KEY));
     }
 
     private static PartitionEngine create(String graph, int group) throws Exception {

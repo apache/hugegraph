@@ -41,18 +41,11 @@ import lombok.extern.slf4j.Slf4j;
 // TODO: uncomment the rest of these classes once they can run free of each other.
 //        HgCmdClientTest.class,
 //        RaftUtilsTest.class,
-//        RaftOperationTest.class,
 //        UnsafeUtilTest.class,
-//        CopyOnWriteCacheTest.class,
 //        MetricServiceTest.class,
-//        TaskManagerTest.class,
-//        CleanTaskTest.class,
-//        MetadataKeyHelperTest.class,
 //        HgStoreEngineTest.class,
 //        PartitionManagerTest.class,
 //        PartitionMetaStoreWrapperTest.class,
-//        ZipUtilsTest.class,
-//        MiscUtilClassTest.class,
 //        PartitionInstructionProcessorTest.class,
 //        // Try to put it last
 //        HgBusinessImplTest.class

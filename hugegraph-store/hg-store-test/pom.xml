@@ -245,8 +245,11 @@
                                 <include>**/PartitionEngineLifecycleTest.java</include>
                                 <include>**/CoreSuiteTest.java</include>
                                 <include>**/JRaftMetricsTest.java</include>
+                                <include>**/MetadataKeyHelperTest.java</include>
                                 <include>**/IpUtilTest.java</include>
                                 <include>**/PartitionStateMachineTest.java</include>
+                                <include>**/PartitionRangeRaftTest.java</include>
+                                <include>**/PartitionMetaStoreWrapperIsolationTest.java</include>
                                 <include>**/PartitionEngineErrorTest.java</include>
                                 <include>**/PartitionLogStorageTest.java</include>
                                 <include>**/PartitionEngineMembershipTest.java</include>
@@ -255,6 +258,13 @@
                                 <include>**/BatchGraphIsolationTest.java</include>
                                 <include>**/GraphIDManagerTest.java</include>
                                 <include>**/SchemaDriverTest.java</include>
+                                <include>**/CopyOnWriteCacheTest.java</include>
+                                <include>**/MiscUtilClassTest.java</include>
+                                <include>**/RaftOperationTest.java</include>
+                                <include>**/RaftUtilsConfigurationTest.java</include>
+                                <include>**/TaskManagerTest.java</include>
+                                <include>**/CleanTaskTest.java</include>
+                                <include>**/ZipUtilsTest.java</include>
                             </includes>
                         </configuration>
                     </execution>

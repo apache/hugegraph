@@ -505,6 +505,10 @@ jobs:
             --require-test-report \
             "$TEST_REPORT_DIR/TEST-org.apache.hugegraph.store.core.CoreSuiteTest.xml" \
             --require-test-report \
+            "$TEST_REPORT_DIR/TEST-org.apache.hugegraph.store.core.store.meta.PartitionRangeRaftTest.xml" \
+            --require-test-report \
+            "$TEST_REPORT_DIR/TEST-org.apache.hugegraph.store.core.store.meta.CleanTaskTest.xml" \
+            --require-test-report \
             "$TEST_REPORT_DIR/TEST-org.apache.hugegraph.store.service.ServerSuiteTest.xml" \
             --require-test-report \
             "$TEST_REPORT_DIR/TEST-org.apache.hugegraph.store.core.store.meta.PartitionEngineLifecycleTest.xml" \
