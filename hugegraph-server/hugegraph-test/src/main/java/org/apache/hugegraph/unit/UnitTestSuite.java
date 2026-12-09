@@ -41,6 +41,7 @@ import org.apache.hugegraph.job.EphemeralJobBuilderTest;
 import org.apache.hugegraph.job.algorithm.AlgorithmConsumerLifecycleTest;
 import org.apache.hugegraph.job.algorithm.AlgorithmExecutionTest;
 import org.apache.hugegraph.job.algorithm.AlgorithmJsonMapTest;
+import org.apache.hugegraph.job.algorithm.AlgorithmPoolTest;
 import org.apache.hugegraph.job.algorithm.CountAlgorithmTest;
 import org.apache.hugegraph.job.system.DeleteExpiredJobTest;
 import org.apache.hugegraph.meta.EtcdMetaDriverTest;
@@ -323,6 +324,7 @@ import org.junit.runners.Suite;
         AlgorithmConsumerLifecycleTest.class,
         AlgorithmExecutionTest.class,
         AlgorithmJsonMapTest.class,
+        AlgorithmPoolTest.class,
         CountAlgorithmTest.class,
         VersionTest.class,
         JsonUtilTest.class,
