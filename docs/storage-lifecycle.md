@@ -14,6 +14,8 @@ atomic restore across all databases in a graph.
   cancellation, iterator cleanup and callback dispatch.
 - [PD client and snapshot I/O](#pd-client-and-snapshot-io): interrupted waits and
   complete snapshot archives.
+- [RAM table snapshots](#ram-table-snapshots): edge counts and compatibility with
+  existing exports.
 - [Shutdown coordination](#shutdown-coordination): admission, worker drain, TTL cleanup
   and [Store node shutdown](#store-node-shutdown).
 - [Standalone snapshot recovery](#standalone-snapshot-recovery): pending records,
@@ -402,6 +404,17 @@ use a stable external WAL directory before restoring. Rejection happens before w
 new pending metadata or deleting data. If marker existence cannot be determined, opening
 fails with the recovery material preserved rather than bypassing a possible pending
 restore.
+
+## RAM table snapshots
+
+Server restores the edge count from the saved adjacency offsets, including when an
+older RAM table snapshot contains unused edge slots. Counts include both incoming
+and outgoing adjacency entries.
+
+New exports save the occupied edge entries and use the existing length-prefixed
+format, which older readers can load. Restore with the same vertex capacity
+used to export the snapshot, so that the two vertex tables still index the same
+IDs. The configured edge capacity must accommodate the stored edge array.
 
 ## Runtime compatibility and upgrades
 

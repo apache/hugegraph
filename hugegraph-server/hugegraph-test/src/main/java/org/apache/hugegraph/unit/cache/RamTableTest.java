@@ -17,10 +17,14 @@
 
 package org.apache.hugegraph.unit.cache;
 
+import java.io.RandomAccessFile;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.UUID;
 
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
@@ -89,6 +93,87 @@ public class RamTableTest {
 
     private HugeGraph graph() {
         return this.graph;
+    }
+
+    @Test
+    public void testSnapshotRestoresActualEdgeCount() throws Exception {
+        int edgeCapacity = 8;
+        int label = (int) this.graph.edgeLabel("el1").id().asLong();
+        for (int edgeCount : List.of(0, 3, edgeCapacity)) {
+            RamTable source = new RamTable(this.graph, 20, edgeCapacity);
+            for (int i = 0; i < edgeCount; i++) {
+                long owner = i < 2 ? 1 : 15;
+                source.addEdge(i == 0 || i == 2, owner, i + 2, Directions.OUT, label);
+            }
+            String name = "ramtable-count-" + UUID.randomUUID() + ".bin";
+            Path path = Path.of(RamTable.EXPORT_PATH, name);
+            try {
+                Assert.assertTrue(Whitebox.invoke(RamTable.class, "exportToFile", source, name));
+                RamTable restored = new RamTable(this.graph, 20, edgeCapacity);
+                restored.reload(true, name);
+                assertSnapshotContents(restored, edgeCount, label);
+
+                // Older writers recorded the allocated length and wrote zero padding.
+                try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "rw")) {
+                    for (int i = 0; i < 2; i++) {
+                        file.skipBytes(file.readInt() * Integer.BYTES);
+                    }
+                    long header = file.getFilePointer();
+                    Assert.assertEquals(edgeCount + 1, file.readInt());
+                    file.seek(header);
+                    file.writeInt(edgeCapacity + 1);
+                    file.setLength(file.length() + (edgeCapacity - edgeCount) * Long.BYTES);
+                }
+                restored.reload(true, name);
+                assertSnapshotContents(restored, edgeCount, label);
+
+                try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "rw")) {
+                    file.setLength(file.length() - 1L);
+                }
+                Assert.assertThrows(HugeException.class, () -> restored.reload(true, name));
+                Assert.assertEquals(0L, restored.edgesSize());
+            } finally {
+                Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    @Test
+    public void testSnapshotRejectsInvalidVertexTableSize() throws Exception {
+        RamTable source = new RamTable(this.graph, 20, 8);
+        int label = (int) this.graph.edgeLabel("el1").id().asLong();
+        source.addEdge(true, 15, 2, Directions.OUT, label);
+        String name = "ramtable-vertex-size-" + UUID.randomUUID() + ".bin";
+        Path path = Path.of(RamTable.EXPORT_PATH, name);
+        try {
+            Assert.assertTrue(Whitebox.invoke(RamTable.class, "exportToFile", source, name));
+            RamTable differentSplit = new RamTable(this.graph, 24, 8);
+            Assert.assertThrows(HugeException.class, () -> differentSplit.reload(true, name));
+            Assert.assertEquals(0L, differentSplit.edgesSize());
+
+            try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "rw")) {
+                file.writeInt(-1);
+            }
+            RamTable sameSplit = new RamTable(this.graph, 20, 8);
+            Assert.assertThrows(HugeException.class, () -> sameSplit.reload(true, name));
+            Assert.assertEquals(0L, sameSplit.edgesSize());
+        } finally {
+            Files.deleteIfExists(path);
+        }
+    }
+
+    private static void assertSnapshotContents(RamTable table, int edgeCount, int label) {
+        Assert.assertEquals(edgeCount, table.edgesSize());
+        for (long owner : List.of(1L, 15L)) {
+            Iterator<HugeEdge> edges = table.query(owner, Directions.OUT, label);
+            int start = owner == 1 ? 0 : 2;
+            int end = owner == 1 ? Math.min(edgeCount, 2) : edgeCount;
+            for (int i = start; i < end; i++) {
+                Assert.assertTrue(edges.hasNext());
+                Assert.assertEquals(IdGenerator.of(i + 2L), edges.next().id().otherVertexId());
+            }
+            Assert.assertFalse(edges.hasNext());
+        }
     }
 
     @Test

@@ -63,14 +63,30 @@ public final class IntIntMap implements RamMap {
 
     @Override
     public void readFrom(DataInputStream buffer) throws IOException {
+        this.readOffsets(buffer, false);
+    }
+
+    long readFromAndGetMaxOffset(DataInputStream buffer) throws IOException {
+        return this.readOffsets(buffer, true);
+    }
+
+    private long readOffsets(DataInputStream buffer, boolean matchCapacity) throws IOException {
         int size = buffer.readInt();
-        if (size > this.array.length) {
-            throw new HugeException("Invalid size %s, expect < %s",
+        if (size < 0 || size > this.array.length) {
+            throw new HugeException("Invalid size %s, expected 0 to %s",
                                     size, this.array.length);
         }
+        // Changing the vertex split would reinterpret IDs in the upper half.
+        if (matchCapacity && size != this.array.length) {
+            throw new HugeException("Invalid snapshot vertex half size %s, expected %s",
+                                    size, this.array.length);
+        }
+        long maxOffset = 0L;
         for (int i = 0; i < size; i++) {
             int value = buffer.readInt();
             this.array[i] = value;
+            maxOffset = Math.max(maxOffset, Math.abs((long) value));
         }
+        return maxOffset;
     }
 }
