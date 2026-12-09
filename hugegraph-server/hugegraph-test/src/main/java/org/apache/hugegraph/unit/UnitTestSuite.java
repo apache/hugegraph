@@ -45,6 +45,7 @@ import org.apache.hugegraph.job.algorithm.CountAlgorithmTest;
 import org.apache.hugegraph.job.system.DeleteExpiredJobTest;
 import org.apache.hugegraph.meta.EtcdMetaDriverTest;
 import org.apache.hugegraph.meta.MetaManagerSchemaCacheClearEventTest;
+import org.apache.hugegraph.meta.PdMetaDriverTest;
 import org.apache.hugegraph.meta.managers.AuthMetaManagerTest;
 import org.apache.hugegraph.meta.managers.SchemaTemplateMetaManagerTest;
 import org.apache.hugegraph.opencypher.CypherOpProcessorTest;
@@ -212,6 +213,7 @@ import org.junit.runners.Suite;
         CachedSchemaTransactionV2Test.class,
         MetaManagerSchemaCacheClearEventTest.class,
         EtcdMetaDriverTest.class,
+        PdMetaDriverTest.class,
         CachedGraphTransactionTest.class,
         RequestCacheLifetimeTest.class,
         CacheManagerTest.class,
