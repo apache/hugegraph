@@ -20,7 +20,7 @@ package org.apache.hugegraph.unit.perf.testclass;
 import org.apache.hugegraph.perf.PerfUtil;
 import org.apache.hugegraph.perf.PerfUtil.Watched;
 
-public class TestClass {
+public class ProfileFixture {
 
     @Watched
     public void test() {

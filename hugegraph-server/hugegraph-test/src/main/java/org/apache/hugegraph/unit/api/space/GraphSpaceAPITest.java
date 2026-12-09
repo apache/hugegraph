@@ -297,6 +297,46 @@ public class GraphSpaceAPITest extends BaseUnitTest {
     }
 
     @Test
+    public void testAuthDisabledLoadingOwnerIgnoresStaleThreadLocalPrincipal() throws Exception {
+        HugeConfig config = FakeObjects.newConfig();
+        config.setProperty("backend", "memory");
+        config.setProperty("serializer", "text");
+        config.setProperty("store", "auth_disabled_loading_owner");
+        HugeGraph graph = HugeFactory.open(config);
+        try {
+            Assert.assertFalse(graph instanceof HugeGraphAuthProxy);
+            GraphManager manager = Mockito.mock(GraphManager.class);
+            Mockito.when(manager.requireAuthentication()).thenReturn(false);
+            Mockito.when(manager.graph("DEFAULT", "hugegraph")).thenReturn(graph);
+            UriInfo uri = Mockito.mock(UriInfo.class);
+            Mockito.when(uri.getPathParameters()).thenReturn(new MultivaluedHashMap<>());
+            Authorizer authorizer = new Authorizer(manager, HugeAuthenticator.User.ANONYMOUS, uri);
+            URI endpoint = URI.create("http://localhost/graphspaces/DEFAULT/graphs/hugegraph/mode/owners");
+            ContainerRequest context = new ContainerRequest(endpoint, endpoint, "PUT", authorizer,
+                                                             new MapPropertiesDelegate());
+            GraphsAPI api = new GraphsAPI();
+            GraphsAPI.JsonLoadingOwner request = new GraphsAPI.JsonLoadingOwner();
+            request.instance = (String) graph.loadingMode().get("instance");
+            request.epoch = 0L;
+            request.token = java.util.UUID.randomUUID().toString();
+            request.action = "acquire";
+            setContext("admin");
+            Assert.assertEquals("admin", HugeGraphAuthProxy.username());
+            Assert.assertEquals("active", api.loadingMode(manager, "DEFAULT", "hugegraph",
+                                                          request, context).get("state"));
+            request.action = "release";
+            HugeGraphAuthProxy.resetContext();
+            Assert.assertEquals("anonymous", HugeGraphAuthProxy.username());
+            Assert.assertEquals("released", api.loadingMode(manager, "DEFAULT", "hugegraph",
+                                                            request, context).get("state"));
+            Assert.assertEquals(GraphMode.NONE, graph.mode());
+        } finally {
+            graph.close();
+            HugeFactory.remove(graph);
+        }
+    }
+
+    @Test
     public void testLoadingOwnerRoutesAllowScopedStatusWriter() throws Exception {
         RolePermission role = RolePermission.role(GRAPHSPACE, GRAPH, HugePermission.WRITE);
         role.roles().get(GRAPHSPACE).get(GRAPH).put(HugePermission.WRITE,

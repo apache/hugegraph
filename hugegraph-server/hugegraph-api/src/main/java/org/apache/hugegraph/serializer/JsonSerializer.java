@@ -103,10 +103,21 @@ public class JsonSerializer implements Serializer {
 
     private String writeIterator(String label, Iterator<?> iter,
                                  boolean paging) {
-        // Early throw if needed
-        iter.hasNext();
+        try (IteratorCleanup cleanup = () -> {
+            try {
+                CloseableIterator.closeIterator(iter);
+            } catch (RuntimeException e) {
+                throw new HugeException("Failed to close for %s", e, label);
+            }
+        }) {
+            // Keep the original query error for the REST exception mapper.
+            iter.hasNext();
+            return this.serializeIterator(label, iter, paging);
+        }
+    }
 
-        // Serialize Iterator
+    private String serializeIterator(String label, Iterator<?> iter,
+                                     boolean paging) {
         try (ByteArrayOutputStream out = new ByteArrayOutputStream(LBUF_SIZE)) {
             out.write("{".getBytes(API.CHARSET));
 
@@ -154,13 +165,14 @@ public class JsonSerializer implements Serializer {
             throw e;
         } catch (Exception e) {
             throw new HugeException("Failed to serialize %s", e, label);
-        } finally {
-            try {
-                CloseableIterator.closeIterator(iter);
-            } catch (Exception e) {
-                throw new HugeException("Failed to close for %s", e, label);
-            }
         }
+    }
+
+    @FunctionalInterface
+    private interface IteratorCleanup extends AutoCloseable {
+
+        @Override
+        void close();
     }
 
     @Override

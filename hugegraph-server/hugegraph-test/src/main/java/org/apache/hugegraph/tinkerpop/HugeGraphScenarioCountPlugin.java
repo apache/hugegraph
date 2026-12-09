@@ -44,10 +44,8 @@ public final class HugeGraphScenarioCountPlugin
     }
 
     private void finishRun() {
-        try {
+        try (ProviderCleanup cleanup = HugeGraphWorld::clearProvider) {
             assertScenariosExecuted(this.scenarioCount.get());
-        } finally {
-            HugeGraphWorld.clearProvider();
         }
     }
 
@@ -59,5 +57,12 @@ public final class HugeGraphScenarioCountPlugin
                     " (check the TAGS/NAMES filters and update the expected " +
                     "count for intentional changes)");
         }
+    }
+
+    @FunctionalInterface
+    private interface ProviderCleanup extends AutoCloseable {
+
+        @Override
+        void close();
     }
 }

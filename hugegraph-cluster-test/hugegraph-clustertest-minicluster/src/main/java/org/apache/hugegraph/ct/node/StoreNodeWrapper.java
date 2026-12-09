@@ -31,28 +31,29 @@ import static org.apache.hugegraph.ct.base.ClusterConstant.isJava17OrHigher;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Paths;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
 public class StoreNodeWrapper extends AbstractNodeWrapper {
 
-    public StoreNodeWrapper() {
-        super();
+    private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(1);
+
+    private final int restPort;
+
+    public StoreNodeWrapper(int clusterId, int index, int restPort) {
+        super(clusterId, index);
+        this.restPort = restPort;
         this.fileNames = new ArrayList<>(List.of(LOG4J_FILE));
         this.workPath = STORE_LIB_PATH;
-        this.startLine = "o.a.h.s.n.StoreNodeApplication - Starting StoreNodeApplication";
         createNodeDir(Paths.get(STORE_TEMPLATE_PATH), getNodePath() + CONF_DIR + File.separator);
         createLogDir();
     }
 
-    public StoreNodeWrapper(int clusterId, int index) {
-        super(clusterId, index);
-        this.fileNames = new ArrayList<>(List.of(LOG4J_FILE));
-        this.workPath = STORE_LIB_PATH;
-        this.startLine = "o.a.h.s.n.StoreNodeApplication - Starting StoreNodeApplication";
-        createNodeDir(Paths.get(STORE_TEMPLATE_PATH), getNodePath() + CONF_DIR + File.separator);
-        createLogDir();
+    @Override
+    public boolean isStarted() {
+        return this.isAlive() && StoreLifecycleProbe.isStarted(this.restPort, PROBE_TIMEOUT);
     }
 
     @Override
