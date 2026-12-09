@@ -254,11 +254,14 @@ public class RaftEngineLeaderAddressTest {
     public void testMemberRestReceivesNoLeaderFailure() {
         when(mockConfig.getRpcTimeout()).thenReturn(0);
         when(mockNode.getLeaderId()).thenReturn(null);
-        MemberAPI api = new MemberAPI();
-        Whitebox.setInternalState(api, "pdService", new PDService());
+        MemberAPI api = new MemberAPI(new PDService());
         PeerRestRequest request = new PeerRestRequest();
         request.setPeerList("");
-        Assert.assertTrue(api.changePeerList(request, null).contains("Unable to forward to PD leader"));
+        try {
+            Assert.assertTrue(api.changePeerList(request, null).contains("Unable to forward to PD leader"));
+        } finally {
+            api.stopPeerChanges();
+        }
     }
 
     @Test

@@ -29,7 +29,10 @@ HugeGraph PD exposes multiple gRPC services for cluster management and coordinat
 If a follower cannot set up forwarding to the PD leader, it completes the gRPC
 call with `UNAVAILABLE`. An interrupted setup completes with `CANCELLED`.
 Forwarded unary calls use a 60-second deadline, subject to a shorter caller deadline.
-The REST peer-change handler also bounds its wait for the RPC response to 60 seconds.
+The REST peer-change handler allows 60 seconds for dispatch and the RPC response
+combined, including synchronous Raft work and follower leader discovery.
+One REST peer change can wait for the current one, within its own 60-second
+budget. Further requests receive a busy error in the existing JSON format.
 A request can time out after dispatch, so check the cluster state before retrying a
 peer change with an unknown outcome.
 
