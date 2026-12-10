@@ -26,6 +26,8 @@ backend=hstore
 serializer=binary
 # The process-wide max capacity of one serialization buffer in bytes
 #serializer.buffer_max_capacity=134217728
+# The default maximum number of records a query can return
+#query.default_capacity=800000
 
 store=hugegraph
 
