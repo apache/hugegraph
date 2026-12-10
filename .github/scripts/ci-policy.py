@@ -304,17 +304,21 @@ def target_tip(base_ref, live_sha):
     try:
         git("fetch", "--no-tags", "--quiet", "origin",
             f"+refs/heads/{base_ref}:refs/ci/target")
-        return git("rev-parse", "refs/ci/target^{commit}")
+        return git("rev-parse", "refs/ci/target^{commit}"), True
     except subprocess.CalledProcessError:
         if has_commit(live_sha):
-            return live_sha
+            return live_sha, False
         raise StaleInputError("PR target branch is no longer available")
 
 
 def verify_target(plan, live):
-    target = target_tip(live["base"]["ref"], live["base"]["sha"])
+    target, fetched = target_tip(live["base"]["ref"], live["base"]["sha"])
     try:
         rewritten = not is_ancestor(plan["base"], target)
+        if rewritten and not fetched:
+            # A failed fetch falls back to the PR's recorded base SHA, which
+            # can predate the tested base; that is not a history rewrite.
+            rewritten = not is_ancestor(target, plan["base"])
     except subprocess.CalledProcessError as error:
         raise StaleInputError("PR target history could not be verified") from error
     if rewritten:

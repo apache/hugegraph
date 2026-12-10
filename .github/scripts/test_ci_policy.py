@@ -506,9 +506,10 @@ class PolicyTest(unittest.TestCase):
         template = re.search(r"^  group: (.+)$", workflow, re.M).group(1)
         cancellation = re.search(r"^  cancel-in-progress: (.+)$", workflow, re.M).group(1)
 
-        def context(event, run, ref="refs/heads/master"):
+        def context(event, run, ref="refs/heads/master", action=""):
             return {"github.workflow": "HugeGraph-Server CI", "github.event_name": event,
                     "github.ref": ref, "github.run_id": run, "github.run_attempt": 1,
+                    "github.event.action": action,
                     "github.event.pull_request.number": 42 if event == "pull_request" else ""}
 
         def group(values):
@@ -526,6 +527,22 @@ class PolicyTest(unittest.TestCase):
         release = context("push", 100, "refs/heads/release-1.7")
         self.assertFalse(self.workflow_expression(cancellation, release))
         self.assertNotEqual(group(release), group(context("push", 101, "refs/heads/release-1.7")))
+        edited = context("pull_request", 100, action="edited")
+        self.assertNotEqual(group(edited), group(context("pull_request", 101, action="edited")))
+        self.assertFalse(self.workflow_expression(cancellation, edited))
+
+    def test_retarget_reruns_preflight_without_starting_body_edits(self):
+        workflow = (Path(__file__).resolve().parents[1] / "workflows/server-ci.yml").read_text()
+        preflight = re.search(r"^  preflight:\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S).group(1)
+        condition = re.search(r"^    if: \$\{\{ (.+) \}\}$", preflight, re.M).group(1)
+        edited = {"github.event_name": "pull_request", "github.event.action": "edited"}
+        self.assertFalse(self.workflow_expression(condition, edited))
+        self.assertTrue(self.workflow_expression(condition, dict(
+            edited, **{"github.event.changes.base": {"ref": {"from": "master", "to": "release-1.7"}}})))
+        self.assertTrue(self.workflow_expression(condition, {
+            "github.event_name": "pull_request", "github.event.action": "synchronize"}))
+        self.assertTrue(self.workflow_expression(condition, {
+            "github.event_name": "push", "github.event.action": ""}))
 
     def test_distributed_checks_keep_exactly_one_host_and_preserve_struct_fallback(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/pd-store-ci.yml").read_text()
@@ -741,6 +758,30 @@ class PolicyTest(unittest.TestCase):
             plan = {"base": advanced, "base_ref": "master", "pr": 7}
             live = {"base": {"sha": base, "ref": "master"}}
             with patch.object(policy, "git", side_effect=local.git):
+                policy.verify_target(plan, live)
+
+    def test_verify_target_fetch_failure_does_not_report_an_older_base_as_rewrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = GitFixture(Path(directory))
+            base = fixture.commit("README.md", "base", "base")
+            advanced = fixture.commit("README.md", "advanced", "target advanced")
+
+            def git(*args):
+                if args[0] == "fetch":
+                    raise subprocess.CalledProcessError(1, args)
+                return fixture.git(*args)
+
+            # The recorded base can predate the tested base when the fetch fails.
+            plan = {"base": advanced, "base_ref": "master", "pr": 7}
+            live = {"base": {"sha": base, "ref": "master"}}
+            with patch.object(policy, "git", side_effect=git):
+                policy.verify_target(plan, live)
+
+            rewritten = fixture.git("commit-tree", fixture.git("rev-parse", "HEAD^{tree}"),
+                                    "-m", "target rewritten")
+            live = {"base": {"sha": rewritten, "ref": "master"}}
+            with patch.object(policy, "git", side_effect=git), \
+                    self.assertRaises(policy.StaleInputError):
                 policy.verify_target(plan, live)
 
     def test_is_ancestor_does_not_report_a_git_error_as_rewrite(self):
