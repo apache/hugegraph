@@ -517,11 +517,11 @@ public final class CachedGraphTransaction extends GraphTransaction {
             }
 
             /*
-             * Update edge cache if any vertex or edge changed
-             * For vertex change, the edges linked with should also be updated
-             * Before we find a more precise strategy, just clear all the edge cache now
+             * Update edge cache if an edge changed or an existing vertex was
+             * removed. Adding or updating a vertex does not change the edge
+             * query results, so those changes keep the edge cache.
              */
-            boolean invalidEdgesCache = (edgesInTxSize + updates.size() + deletions.size()) > 0;
+            boolean invalidEdgesCache = (edgesInTxSize + deletions.size()) > 0;
             if (invalidEdgesCache && this.enableCacheEdge()) {
                 // TODO: Use a more precise strategy to update the edge cache
                 this.edgesCache.clear();
