@@ -1,0 +1,61 @@
+name: "HugeGraph PR Target Guard"
+
+# A pull_request edit does not start HugeGraph-Server CI, so a retarget after an
+# earlier run leaves that run's check runs, `server-result` included, describing
+# the old base. This guard revalidates the plan recorded by the latest Server CI
+# run on the head and fails when it no longer matches the live PR. It owns its
+# own check name, so title and body edits never re-create the Server CI check
+# names as skipped runs that hide an earlier result.
+on:
+  pull_request:
+    types: [edited]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  target:
+    name: check-pr-target
+    if: ${{ github.event.pull_request.state == 'open' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Revalidate the recorded Server CI plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          run_ids=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/server-ci.yml/runs?head_sha=$HEAD_SHA&per_page=100" \
+            --jq '[.workflow_runs[] | select(.event == "pull_request")] | sort_by(.created_at) | reverse | .[0:10][].id')
+          plan=""
+          for run_id in $run_ids; do
+            dir="$RUNNER_TEMP/plan-$run_id"
+            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+                --name ci-plan --dir "$dir" 2>/dev/null; then
+              plan="$dir/ci-plan.json"
+              break
+            fi
+          done
+          if [ -z "$plan" ]; then
+            echo "No HugeGraph-Server CI plan is recorded for $HEAD_SHA; nothing to invalidate."
+            exit 0
+          fi
+          status=0
+          python3 .github/scripts/ci-policy.py verify --plan "$plan" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::error::The recorded CI plan no longer matches the live PR target. Push a commit (or reopen the PR) so HugeGraph-Server CI runs against the new base."
+            exit "$status"
+          fi

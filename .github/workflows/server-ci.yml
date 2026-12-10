@@ -4,7 +4,7 @@ on:
   push:
     branches: [master, 'release-*', 'test-*', 'tinkerpop-*']
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
   schedule:
     - cron: '0 6 * * 1'
       timezone: Asia/Singapore
@@ -16,10 +16,11 @@ on:
         default: mainline
         options: [mainline, dependencies, distributed, macos-arm, hbase, riscv64, codeql, full]
 
-# New PR heads and master pushes replace their old runs; scheduled, manual and retarget runs stay independent.
+# New PR heads and master pushes replace their old runs; scheduled and manual runs stay independent.
+# Retargets are validated by pr-target-guard.yml instead, so edits never re-create these checks as skipped runs.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.action == 'edited' && format('edited-{0}', github.run_id) || github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/master' && github.ref) || github.run_id }}-${{ github.run_attempt == 1 && 'head' || format('rerun-{0}', github.run_id) }}
-  cancel-in-progress: ${{ (github.event_name == 'pull_request' && github.event.action != 'edited') || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/master' && github.ref) || github.run_id }}-${{ github.run_attempt == 1 && 'head' || format('rerun-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
 
 permissions:
   contents: read
@@ -30,7 +31,6 @@ jobs:
     name: check-license
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base }}
     env:
       PYTHONDONTWRITEBYTECODE: '1'
     outputs:

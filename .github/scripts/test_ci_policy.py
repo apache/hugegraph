@@ -527,22 +527,29 @@ class PolicyTest(unittest.TestCase):
         release = context("push", 100, "refs/heads/release-1.7")
         self.assertFalse(self.workflow_expression(cancellation, release))
         self.assertNotEqual(group(release), group(context("push", 101, "refs/heads/release-1.7")))
-        edited = context("pull_request", 100, action="edited")
-        self.assertNotEqual(group(edited), group(context("pull_request", 101, action="edited")))
-        self.assertFalse(self.workflow_expression(cancellation, edited))
 
-    def test_retarget_reruns_preflight_without_starting_body_edits(self):
+    def test_pr_edits_stay_out_of_the_server_workflow(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/server-ci.yml").read_text()
+        types = re.search(r"^  pull_request:\n    types: \[(.+)\]$", workflow, re.M).group(1)
+        self.assertEqual({"opened", "synchronize", "reopened"},
+                         {value.strip() for value in types.split(",")})
         preflight = re.search(r"^  preflight:\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S).group(1)
-        condition = re.search(r"^    if: \$\{\{ (.+) \}\}$", preflight, re.M).group(1)
-        edited = {"github.event_name": "pull_request", "github.event.action": "edited"}
-        self.assertFalse(self.workflow_expression(condition, edited))
-        self.assertTrue(self.workflow_expression(condition, dict(
-            edited, **{"github.event.changes.base": {"ref": {"from": "master", "to": "release-1.7"}}})))
-        self.assertTrue(self.workflow_expression(condition, {
-            "github.event_name": "pull_request", "github.event.action": "synchronize"}))
-        self.assertTrue(self.workflow_expression(condition, {
-            "github.event_name": "push", "github.event.action": ""}))
+        # Skipping preflight on an edit would re-create every Server check as skipped.
+        self.assertNotRegex(preflight, r"(?m)^    if:")
+
+    def test_target_guard_revalidates_retargets_under_its_own_check_name(self):
+        workflows = Path(__file__).resolve().parents[1] / "workflows"
+        guard = (workflows / "pr-target-guard.yml").read_text()
+        types = re.search(r"^on:\n  pull_request:\n    types: \[(.+)\]$", guard, re.M).group(1)
+        self.assertEqual(["edited"], [value.strip() for value in types.split(",")])
+        self.assertIn("name: check-pr-target", guard)
+        self.assertIn("actions: read", guard)
+        self.assertIn("ci-policy.py verify", guard)
+        self.assertIn('--name ci-plan', guard)
+        self.assertIn("workflows/server-ci.yml/runs", guard)
+        # The guard must not borrow the Server CI check names, or an edit would shadow them.
+        self.assertNotRegex(guard, r"(?m)^    name: (check-license|server-result|preflight)$")
+        self.assertEqual(set(), policy.select("server", [".github/workflows/pr-target-guard.yml"]))
 
     def test_distributed_checks_keep_exactly_one_host_and_preserve_struct_fallback(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/pd-store-ci.yml").read_text()
