@@ -23,6 +23,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -2111,6 +2112,16 @@ public final class TraversalUtil {
         DataType type = pkey.dataType();
         if (type != DataType.BYTE && type != DataType.INT && type != DataType.LONG) {
             return value;
+        }
+        if (value instanceof Collection<?> values) {
+            // Collection operand of a list or set key, like P.within(1.0, 2.0)
+            Collection<Object> results = values instanceof Set ?
+                                         new LinkedHashSet<>(values.size()) :
+                                         new ArrayList<>(values.size());
+            for (Object element : values) {
+                results.add(integralValue(element, pkey));
+            }
+            return results;
         }
         BigDecimal decimal;
         if (value instanceof BigDecimal) {

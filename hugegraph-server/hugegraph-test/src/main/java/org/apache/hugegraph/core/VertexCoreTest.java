@@ -3698,6 +3698,41 @@ public class VertexCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testQueryByIntCollectionPropWithDifferentDataType() {
+        SchemaManager schema = graph().schema();
+        schema.propertyKey("scores").asInt().valueList().create();
+        schema.propertyKey("ranks").asInt().valueSet().create();
+        schema.vertexLabel("player").properties("name", "scores", "ranks")
+              .primaryKeys("name").create();
+
+        HugeGraph graph = graph();
+        Vertex vertex = graph.addVertex(T.label, "player", "name", "Tom",
+                                        "scores", ImmutableList.of(1, 2),
+                                        "ranks", ImmutableSet.of(3, 4));
+        this.mayCommitTx();
+
+        GraphTraversalSource g = graph.traversal();
+        List<Vertex> vertices = g.V(vertex.id())
+                                 .has("scores", ImmutableList.of(1.0, 2.0))
+                                 .toList();
+        Assert.assertEquals(1, vertices.size());
+
+        vertices = g.V(vertex.id()).has("ranks", ImmutableSet.of(3.0, 4.0))
+                    .toList();
+        Assert.assertEquals(1, vertices.size());
+
+        Assert.assertEquals(g.V(vertex.id()).has("scores", P.within(1, 2))
+                             .toList(),
+                            g.V(vertex.id()).has("scores", P.within(1.0, 2.0))
+                             .toList());
+
+        Assert.assertThrows(IllegalArgumentException.class, () -> {
+            g.V(vertex.id()).has("scores", ImmutableList.of(1.5, 2.0))
+             .toList();
+        });
+    }
+
+    @Test
     public void testQueryByIntPropWithNegativeNumber() {
         HugeGraph graph = graph();
         initPersonIndex(false);
