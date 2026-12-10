@@ -396,6 +396,15 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
+    public void testListEqualityWithMapParametersIsLeftToTranslator() {
+        Map.Entry<String, Map<String, Object>> result = translate(
+                "RETURN [$m] = [$m2] AS v",
+                Map.of("m", Map.of("k", 1), "m2", Map.of("k", 1.0)));
+
+        Assert.assertTrue(result.getKey(), result.getKey().contains("cypher.null"));
+    }
+
+    @Test
     public void testListEqualityComparesMixedValuesExactly() {
         Map.Entry<String, Map<String, Object>> result = translate(
                 "RETURN [1234567890123456800] = [1234567890123456768.0] AS v",

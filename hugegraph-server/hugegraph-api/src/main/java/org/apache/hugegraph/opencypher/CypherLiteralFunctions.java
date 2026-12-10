@@ -470,7 +470,12 @@ public final class CypherLiteralFunctions {
             List<Object> values = new ArrayList<>(expressions.size());
             for (int index = 0; index < expressions.size(); index++) {
                 Object value = literalValue(expressions.apply(index));
-                if (value == NOT_LITERAL || value instanceof List<?>) {
+                // Only simple values can be compared here.  Map and list
+                // values have Cypher numeric/structural equality that
+                // Objects.equals does not model, so leave them to the
+                // translator.
+                if (value != null && !(value instanceof String) &&
+                    !(value instanceof Boolean) && !(value instanceof Number)) {
                     return null;
                 }
                 values.add(value);
