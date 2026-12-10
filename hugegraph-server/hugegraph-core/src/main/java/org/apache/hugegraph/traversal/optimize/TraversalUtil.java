@@ -2128,7 +2128,8 @@ public final class TraversalUtil {
             decimal = (BigDecimal) value;
         } else if ((value instanceof Double || value instanceof Float) &&
                    Double.isFinite(((Number) value).doubleValue())) {
-            decimal = new BigDecimal(value.toString());
+            // The exact binary value, toString() may round a large float
+            decimal = new BigDecimal(((Number) value).doubleValue());
         } else {
             return value;
         }

@@ -3733,6 +3733,38 @@ public class VertexCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testQueryByIntPropWithLargeFloatValue() {
+        SchemaManager schema = graph().schema();
+        schema.propertyKey("int_value").asInt().create();
+        schema.propertyKey("long_value").asLong().create();
+        schema.vertexLabel("counter")
+              .properties("name", "int_value", "long_value")
+              .primaryKeys("name").create();
+
+        HugeGraph graph = graph();
+        Vertex exact = graph.addVertex(T.label, "counter", "name", "exact",
+                                       "int_value", 1000000064,
+                                       "long_value", 1000000000000000128L);
+        Vertex rounded = graph.addVertex(T.label, "counter", "name", "rounded",
+                                         "int_value", 1000000060,
+                                         "long_value", 1000000000000000130L);
+        this.mayCommitTx();
+
+        GraphTraversalSource g = graph.traversal();
+        // Exactly 1000000064, but its Float.toString() reads 1000000060
+        List<Vertex> vertices = g.V(exact.id(), rounded.id())
+                                 .has("int_value", Math.nextUp(1000000000f))
+                                 .toList();
+        Assert.assertEquals(ImmutableList.of(exact), vertices);
+
+        // Exactly 1000000000000000128, but its Double.toString() reads ...130
+        vertices = g.V(exact.id(), rounded.id())
+                    .has("long_value", Math.nextUp(1e18))
+                    .toList();
+        Assert.assertEquals(ImmutableList.of(exact), vertices);
+    }
+
+    @Test
     public void testQueryByIntPropWithNegativeNumber() {
         HugeGraph graph = graph();
         initPersonIndex(false);
