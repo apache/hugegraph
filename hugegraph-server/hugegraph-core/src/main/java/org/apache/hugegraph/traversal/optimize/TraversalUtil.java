@@ -17,11 +17,13 @@
 
 package org.apache.hugegraph.traversal.optimize;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -2061,7 +2063,7 @@ public final class TraversalUtil {
             Collection<?> collection = (Collection<?>) value;
             Collection<Object> validValues = new ArrayList<>();
             for (Object element : collection) {
-                Object validValue = pkey.validValue(element);
+                Object validValue = pkey.validValue(integralValue(element, pkey));
                 if (validValue == null) {
                     validValues = null;
                     break;
@@ -2084,14 +2086,16 @@ public final class TraversalUtil {
             return validValue;
         }
 
+        @SuppressWarnings("unchecked")
+        V operand = (V) integralValue(value, pkey);
         V validValue;
         if (pkey.cardinality().multiple() && !(value instanceof Collection)) {
             // Expect non-single but got single, like P.contains(value)
-            List<V> values = CollectionUtil.toList(value);
+            List<V> values = CollectionUtil.toList(operand);
             values = pkey.validValue(values);
             validValue = values != null ? values.get(0) : null;
         } else {
-            validValue = pkey.validValue(value);
+            validValue = pkey.validValue(operand);
         }
 
         if (validValue == null) {
@@ -2102,6 +2106,42 @@ public final class TraversalUtil {
                             value == null ? null : value.getClass());
         }
         return validValue;
+    }
+
+    private static Object integralValue(Object value, PropertyKey pkey) {
+        DataType type = pkey.dataType();
+        if (type != DataType.BYTE && type != DataType.INT && type != DataType.LONG) {
+            return value;
+        }
+        if (value instanceof Collection<?> values) {
+            // Collection operand of a list or set key, like P.within(1.0, 2.0)
+            Collection<Object> results = values instanceof Set ?
+                                         new LinkedHashSet<>(values.size()) :
+                                         new ArrayList<>(values.size());
+            for (Object element : values) {
+                results.add(integralValue(element, pkey));
+            }
+            return results;
+        }
+        BigDecimal decimal;
+        if (value instanceof BigDecimal) {
+            decimal = (BigDecimal) value;
+        } else if ((value instanceof Double || value instanceof Float) &&
+                   Double.isFinite(((Number) value).doubleValue())) {
+            // The exact binary value, toString() may round a large float
+            decimal = new BigDecimal(((Number) value).doubleValue());
+        } else {
+            return value;
+        }
+        if (decimal.precision() - decimal.scale() > 19) {
+            return value;
+        }
+        // Only exact integers like 1.0 are converted, others are kept as is
+        try {
+            return decimal.toBigIntegerExact();
+        } catch (ArithmeticException e) {
+            return value;
+        }
     }
 
     public static void retrieveSysprop(List<HasContainer> hasContainers,

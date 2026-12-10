@@ -109,6 +109,29 @@ public class TraversalUtilTest {
     }
 
     @Test
+    public void testParsePredicateWithFloatValueForIntProperty() {
+        PropertyKey k = new PropertyKey(null, IdGenerator.of(1L), "k");
+        k.dataType(DataType.INT);
+
+        Condition condition = TraversalUtil.parsePredicate(k, "P.eq(1.0)");
+        Assert.assertEquals(Condition.eq(k.id(), 1), condition);
+        Assert.assertTrue(condition.test(1));
+        Assert.assertFalse(condition.test(2));
+
+        Assert.assertEquals(Condition.gt(k.id(), 1),
+                            TraversalUtil.parsePredicate(k, "P.gt(1.0)"));
+        Assert.assertEquals(Condition.lte(k.id(), -3),
+                            TraversalUtil.parsePredicate(k, "P.lte(-3.0)"));
+
+        // A fractional value is never truncated to match an integer
+        Assert.assertThrows(IllegalArgumentException.class, () -> {
+            TraversalUtil.parsePredicate(k, "P.eq(1.5)");
+        }, e -> {
+            Assert.assertContains("Can't read '1.5' as int", e.getMessage());
+        });
+    }
+
+    @Test
     public void testParsePredicateWithTime() {
         Assert.assertEquals(P.eq(DateUtil.parse("2018-8-8").getTime()),
                             TraversalUtil.parsePredicate("P.eq(\"2018-8-8\")"));
