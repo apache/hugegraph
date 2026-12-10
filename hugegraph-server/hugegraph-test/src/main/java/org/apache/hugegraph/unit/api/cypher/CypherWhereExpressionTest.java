@@ -102,6 +102,46 @@ public class CypherWhereExpressionTest {
         Assert.assertFalse(gremlin, gremlin.contains("is(neq('  cypher.null'))"));
     }
 
+    @Test
+    public void testSelfComparisonUnderNotIsNotRewritten() {
+        assertUnchangedByRewrite("MATCH (n:P) WHERE NOT n.k = n.k RETURN count(*) AS n");
+    }
+
+    @Test
+    public void testSelfMembershipUnderNotIsNotRewritten() {
+        // The base translator rejects a property inside an IN list; a rewrite
+        // under NOT would make it translatable, so the exception proves the
+        // expression was left alone.
+        Assert.assertThrows(UnsupportedOperationException.class, () -> translate(
+                "MATCH (n:P) WHERE NOT (n.k IN [n.k, 3]) RETURN count(*) AS n"));
+    }
+
+    @Test
+    public void testCaseComparedWithFalseIsNotWrapped() {
+        assertUnchangedByRewrite("MATCH (n:P) WHERE CASE WHEN n.k > 1 THEN true ELSE false END " +
+                                 "= false RETURN count(*) AS n");
+    }
+
+    @Test
+    public void testCaseUnderNotIsWrapped() {
+        String gremlin = translate("MATCH (n:P) WHERE NOT CASE WHEN n.k > 1 THEN true " +
+                                   "ELSE false END RETURN count(*) AS n");
+
+        Assert.assertTrue(gremlin, gremlin.contains(".is(eq(true))"));
+    }
+
+    private static void assertUnchangedByRewrite(String query) {
+        Assert.assertEquals(query, translateBase(query), translate(query));
+    }
+
+    private static String translateBase(String query) {
+        Map<String, Object> parameters = Collections.emptyMap();
+        CypherAst ast = CypherAst.parse(query, parameters);
+        CypherTemporalFunctions.fold(ast, parameters);
+        return ast.buildTranslation(Translator.builder().gremlinGroovy()
+                                              .build(TRANSLATOR));
+    }
+
     private static String translate(String query) {
         Map<String, Object> parameters = Collections.emptyMap();
         CypherAst ast = CypherAst.parse(query, parameters);

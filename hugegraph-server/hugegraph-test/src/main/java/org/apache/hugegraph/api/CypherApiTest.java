@@ -399,6 +399,23 @@ public class CypherApiTest extends BaseApiTest {
     }
 
     @Test
+    public void testNotAndCaseComparisonKeepThreeValuedLogic() {
+        // A self comparison under NOT must stay null for a null operand;
+        // rewriting it to IS NOT NULL would keep those rows.
+        Map<?, ?> row = assertSingleMapRow(query(
+                "MATCH (n:cypher_person) WHERE NOT n.birthday = n.birthday " +
+                "RETURN count(*) AS n"));
+        Assert.assertEquals(0L, ((Number) row.get("n")).longValue());
+
+        // A CASE used as a comparison operand keeps its value; it is not a
+        // predicate and must not be wrapped in CASE = true.
+        row = assertSingleMapRow(query(
+                "MATCH (n:cypher_person) WHERE CASE WHEN n.age > 25 THEN true " +
+                "ELSE false END = false RETURN count(*) AS n"));
+        Assert.assertEquals(1L, ((Number) row.get("n")).longValue());
+    }
+
+    @Test
     public void testCreateSetAndDeleteWithNativeReadback() {
         assertColumn(query("CREATE (n:cypher_person {name:'created', age:50, city:'Paris'}) " +
                            "RETURN n.name AS name"), "name", "created");

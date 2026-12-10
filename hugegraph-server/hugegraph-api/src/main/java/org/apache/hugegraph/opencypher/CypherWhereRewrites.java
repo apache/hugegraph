@@ -26,6 +26,7 @@ import java.util.List;
 
 import org.opencypher.gremlin.translation.CypherAst;
 import org.opencypher.v9_0.ast.Where;
+import org.opencypher.v9_0.expressions.Ands;
 import org.opencypher.v9_0.expressions.CaseExpression;
 import org.opencypher.v9_0.expressions.Equals;
 import org.opencypher.v9_0.expressions.Expression;
@@ -33,6 +34,7 @@ import org.opencypher.v9_0.expressions.In;
 import org.opencypher.v9_0.expressions.IsNotNull;
 import org.opencypher.v9_0.expressions.ListLiteral;
 import org.opencypher.v9_0.expressions.Literal;
+import org.opencypher.v9_0.expressions.Not;
 import org.opencypher.v9_0.expressions.Ors;
 import org.opencypher.v9_0.expressions.Parameter;
 import org.opencypher.v9_0.expressions.True;
@@ -109,8 +111,15 @@ public final class CypherWhereRewrites {
         // Nodes created by this rewrite get a BOOLEAN type entry; the
         // translator looks the predicate type up while building the traversal.
         private final List<Expression> synthetic = new ArrayList<>();
+        // True while inside a WHERE clause.  predicatePosition marks boolean
+        // contexts where wrapping a CASE in "= true" keeps the value; it
+        // propagates through AND/OR and NOT operands.  rejectPosition marks
+        // contexts where null and false both reject the row (the WHERE root
+        // and AND/OR operands, but not a NOT operand or a comparison operand);
+        // only there may a self reference become IS NOT NULL.
         private boolean inWhere;
-        private boolean skipCaseWrap;
+        private boolean predicatePosition;
+        private boolean rejectPosition;
 
         private Rewrite(scala.collection.immutable.Map<Expression, CypherType> types) {
             this.types = types;
@@ -122,55 +131,51 @@ public final class CypherWhereRewrites {
                 return node;
             }
             if (node instanceof Where where) {
-                boolean previous = this.inWhere;
+                boolean previousWhere = this.inWhere;
+                boolean previousPredicate = this.predicatePosition;
+                boolean previousReject = this.rejectPosition;
                 this.inWhere = true;
+                this.predicatePosition = true;
+                this.rejectPosition = true;
                 try {
                     return rebuild(where);
                 } finally {
-                    this.inWhere = previous;
+                    this.inWhere = previousWhere;
+                    this.predicatePosition = previousPredicate;
+                    this.rejectPosition = previousReject;
                 }
             }
-            if (this.inWhere && !this.skipCaseWrap &&
+            if (this.inWhere && this.predicatePosition &&
                 node instanceof CaseExpression caseExpression && isBoolean(caseExpression)) {
-                Expression expression = (Expression) rebuild(caseExpression);
+                Expression expression = (Expression) rebuildValue(caseExpression);
                 Expression wrapped = new Equals(expression,
                                                 new True(caseExpression.position()),
                                                 caseExpression.position());
                 this.synthetic.add(wrapped);
                 return wrapped;
             }
-            if (this.inWhere && node instanceof Equals equals) {
+            if (this.inWhere && this.rejectPosition && node instanceof Equals equals) {
                 if (same(equals.lhs(), equals.rhs())) {
                     Expression wrapped = new IsNotNull(equals.lhs(), equals.position());
                     this.synthetic.add(wrapped);
                     return wrapped;
                 }
-                // An explicit "CASE ... = true" already takes the translator's
-                // boolean path; don't wrap the CASE a second time.
-                boolean previous = this.skipCaseWrap;
-                this.skipCaseWrap = equals.rhs() instanceof True;
-                try {
-                    return rebuild(equals);
-                } finally {
-                    this.skipCaseWrap = previous;
-                }
             }
-            if (this.inWhere && node instanceof In in && in.rhs() instanceof ListLiteral list) {
+            if (this.inWhere && this.rejectPosition &&
+                node instanceof In in && in.rhs() instanceof ListLiteral list) {
                 Expression rewritten = rewriteMembership(in, list);
                 if (rewritten != null) {
                     return rewritten;
                 }
             }
-            if (node instanceof Option<?> option) {
-                if (!option.isEmpty()) {
-                    Object value = option.get();
-                    Object copied = copy(value);
-                    if (copied != value) {
-                        return new Some<>(copied);
-                    }
-                }
-                return node;
+            if (node instanceof Ands || node instanceof Ors) {
+                return rebuildJunction(node);
             }
+            if (node instanceof Not) {
+                return rebuildNot(node);
+            }
+            // Collections keep the current position because a junction's
+            // operand set carries its operands; value nodes reset it below.
             if (node instanceof scala.collection.immutable.Set<?> set) {
                 return copySet(set);
             }
@@ -180,10 +185,74 @@ public final class CypherWhereRewrites {
             if (node instanceof Seq<?> seq) {
                 return copySeq(seq);
             }
-            if (node instanceof Product product) {
-                return rebuild(product);
+            return copyValue(node);
+        }
+
+        private Object rebuildJunction(Object node) throws Exception {
+            boolean previousPredicate = this.predicatePosition;
+            boolean previousReject = this.rejectPosition;
+            this.predicatePosition = this.inWhere && previousPredicate;
+            this.rejectPosition = this.inWhere && previousReject;
+            try {
+                return rebuild((Product) node);
+            } finally {
+                this.predicatePosition = previousPredicate;
+                this.rejectPosition = previousReject;
             }
-            return node;
+        }
+
+        private Object rebuildNot(Object node) throws Exception {
+            boolean previousPredicate = this.predicatePosition;
+            boolean previousReject = this.rejectPosition;
+            // NOT null is null, so a self rewrite is not safe here; a CASE
+            // wrapped in "= true" keeps its value through NOT.
+            this.predicatePosition = this.inWhere && previousPredicate;
+            this.rejectPosition = false;
+            try {
+                return rebuild((Product) node);
+            } finally {
+                this.predicatePosition = previousPredicate;
+                this.rejectPosition = previousReject;
+            }
+        }
+
+        private Object rebuildValue(Object node) throws Exception {
+            boolean previousPredicate = this.predicatePosition;
+            boolean previousReject = this.rejectPosition;
+            this.predicatePosition = false;
+            this.rejectPosition = false;
+            try {
+                return rebuild((Product) node);
+            } finally {
+                this.predicatePosition = previousPredicate;
+                this.rejectPosition = previousReject;
+            }
+        }
+
+        private Object copyValue(Object node) throws Exception {
+            boolean previousPredicate = this.predicatePosition;
+            boolean previousReject = this.rejectPosition;
+            this.predicatePosition = false;
+            this.rejectPosition = false;
+            try {
+                if (node instanceof Option<?> option) {
+                    if (!option.isEmpty()) {
+                        Object value = option.get();
+                        Object copied = copy(value);
+                        if (copied != value) {
+                            return new Some<>(copied);
+                        }
+                    }
+                    return node;
+                }
+                if (node instanceof Product product) {
+                    return rebuild(product);
+                }
+                return node;
+            } finally {
+                this.predicatePosition = previousPredicate;
+                this.rejectPosition = previousReject;
+            }
         }
 
         private Expression rewriteMembership(In in, ListLiteral list) {
