@@ -187,6 +187,9 @@ public final class GraphManager {
     private final Set<HugeGraph> failedPeerRemovals;
     private final Map<String, HugeGraph> clearedGraphs;
     private final Set<String> creatingGraphs;
+    // A local drop owns the graph until it leaves `graphs`; metadata is already
+    // gone before the backend clear finishes, so reconciliation must skip it.
+    private final Set<String> droppingGraphs;
     private final Object metaReconcileLock = new Object();
     private final HugeAuthenticator authenticator;
     private final AuthManager authManager;
@@ -240,6 +243,7 @@ public final class GraphManager {
         this.failedPeerRemovals = Collections.newSetFromMap(new IdentityHashMap<>());
         this.clearedGraphs = new ConcurrentHashMap<>();
         this.creatingGraphs = ConcurrentHashMap.newKeySet();
+        this.droppingGraphs = ConcurrentHashMap.newKeySet();
         this.authenticator = HugeAuthenticator.loadAuthenticator(conf);
         this.serviceGraphSpace = conf.get(ServerOptions.SERVICE_GRAPH_SPACE);
         this.serviceID = conf.get(ServerOptions.SERVICE_ID);
@@ -1706,6 +1710,14 @@ public final class GraphManager {
         String graphName = spaceGraphName(graphSpace, name);
 
         /*
+         * Mark the graph as being created before it is published: its config is
+         * written after the publish, so reconciliation cannot yet tell whether the
+         * graph is a live local creation or an orphan that should be dropped.
+         */
+        if (init) {
+            this.creatingGraphs.add(graphName);
+        }
+        /*
          * Let gremlin server and rest server context add graph before the
          * graph is published, so that a failed local binding can't leave the
          * graph behind in meta for the other servers to converge on
@@ -1714,13 +1726,18 @@ public final class GraphManager {
             this.publishGraph(graph);
             this.notifyEvent(Events.GRAPH_CREATE, graph);
         } catch (Throwable e) {
+            this.creatingGraphs.remove(graphName);
             this.rollbackGraph(graphName, graph, e);
             throw e;
         }
 
         if (init) {
-            this.creatingGraphs.add(graphName);
-            this.metaManager.addGraphConfig(graphSpace, name, configs);
+            try {
+                this.metaManager.addGraphConfig(graphSpace, name, configs);
+            } catch (Throwable e) {
+                this.creatingGraphs.remove(graphName);
+                throw e;
+            }
             this.metaManager.notifyGraphAdd(graphSpace, name);
         }
         if (!grpcThread) {
@@ -2327,6 +2344,14 @@ public final class GraphManager {
                 if (parts.length < 2 || this.localGraphs.contains(parts[1])) {
                     continue;
                 }
+                // A local create publishes the graph before writing its config, and a
+                // local drop removes the config before the backend clear finishes. In
+                // both windows metadata cannot prove the graph is gone, and closing it
+                // here would break the create or the clear.
+                if (this.creatingGraphs.contains(graphName) ||
+                    this.droppingGraphs.contains(graphName)) {
+                    continue;
+                }
                 // The snapshot may predate a graph created by a peer or locally
                 // while this reconciliation was running.
                 if (this.metaManager.getGraphConfig(parts[0], parts[1]) != null) {
@@ -2627,6 +2652,25 @@ public final class GraphManager {
     }
 
     private void dropGraph(String graphSpace, String name, boolean clear, HugeGraph g, boolean replayPendingAdd) {
+        String graphName = spaceGraphName(graphSpace, name);
+        synchronized (this) {
+            // Serialize with reconciliation and event handlers: metadata removal
+            // starts before the backend clear finishes, so a second drop would
+            // clear a graph that is still being closed or double-recycle capacity.
+            if (g == null || this.graphs.get(graphName) != g ||
+                !this.droppingGraphs.add(graphName)) {
+                return;
+            }
+        }
+        try {
+            this.dropGraphOwned(graphSpace, name, clear, g, replayPendingAdd);
+        } finally {
+            this.droppingGraphs.remove(graphName);
+        }
+    }
+
+    private void dropGraphOwned(String graphSpace, String name, boolean clear, HugeGraph g,
+                                boolean replayPendingAdd) {
         synchronized (this) {
             if (g == null || this.graphs.get(spaceGraphName(graphSpace, name)) != g) {
                 return;

@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -293,6 +294,89 @@ public class GraphManagerClearGraphSpaceTest {
 
             Assert.assertTrue(graphs.containsKey("DEFAULT-g"));
             Mockito.verify(graph, Mockito.never()).close();
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testReconcileKeepsGraphWithLocalCreateInFlight() throws Exception {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Mockito.when(meta.graphSpaceConfigs())
+               .thenReturn(Map.of("DEFAULT", new GraphSpace("DEFAULT")));
+        Mockito.when(meta.graphConfigs("DEFAULT")).thenReturn(Map.of());
+        // A local create has published the graph but not written its config yet.
+        Mockito.when(meta.getGraphConfig("DEFAULT", "g")).thenReturn(null);
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, Graph> graphs = Whitebox.getInternalState(manager, "graphs");
+            graphs.put("DEFAULT-g", graph);
+            Set<String> creating = Whitebox.getInternalState(manager, "creatingGraphs");
+            creating.add("DEFAULT-g");
+
+            Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
+
+            Assert.assertTrue(graphs.containsKey("DEFAULT-g"));
+            Mockito.verify(graph, Mockito.never()).close();
+            Mockito.verify(meta, Mockito.never()).removeGraphConfig("DEFAULT", "g");
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testReconcileKeepsGraphWithLocalDropInFlight() throws Exception {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Mockito.when(meta.graphSpaceConfigs())
+               .thenReturn(Map.of("DEFAULT", new GraphSpace("DEFAULT")));
+        Mockito.when(meta.graphConfigs("DEFAULT")).thenReturn(Map.of());
+        // A local drop has removed the config but not finished clearing the backend.
+        Mockito.when(meta.getGraphConfig("DEFAULT", "g")).thenReturn(null);
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, Graph> graphs = Whitebox.getInternalState(manager, "graphs");
+            graphs.put("DEFAULT-g", graph);
+            Set<String> dropping = Whitebox.getInternalState(manager, "droppingGraphs");
+            dropping.add("DEFAULT-g");
+
+            Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
+
+            Assert.assertTrue(graphs.containsKey("DEFAULT-g"));
+            Mockito.verify(graph, Mockito.never()).close();
+            Mockito.verify(graph, Mockito.never()).clearBackend();
+            Mockito.verify(meta, Mockito.never()).removeGraphConfig("DEFAULT", "g");
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testSecondDropDoesNotCloseInFlightOwner() {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        HugeGraph graph = mockGraph("DEFAULT-g");
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, Graph> graphs = Whitebox.getInternalState(manager, "graphs");
+            graphs.put("DEFAULT-g", graph);
+            Set<String> dropping = Whitebox.getInternalState(manager, "droppingGraphs");
+            dropping.add("DEFAULT-g");
+
+            manager.dropGraph("DEFAULT", "g", false);
+
+            Assert.assertSame(graph, graphs.get("DEFAULT-g"));
+            Mockito.verify(graph, Mockito.never()).clearBackend();
+            Mockito.verify(meta, Mockito.never()).removeGraphConfig("DEFAULT", "g");
         } finally {
             manager.close();
         }
