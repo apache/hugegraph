@@ -62,6 +62,7 @@ MAINTENANCE_INPUTS = {
     ".github/actions/rocksdb-compatibility/action.yml": {"pd", "store", "hstore"},
     ".asf.yaml": set(), ".editorconfig": set(), ".licenserc.yaml": set(),
     ".github/PULL_REQUEST_TEMPLATE.md": set(), ".github/dependabot.yml": set(),
+    ".github/workflows/pr-target-guard.yml": set(),
     ".github/workflows/.java-version": MAINLINE | {"macos_full", "hbase", "riscv64"},
     ".github/scripts/dependency-snapshot.py": {"dependency_license"},
     ".github/scripts/dependency-inventory.py": {"dependency_license"},
