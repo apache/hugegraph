@@ -2288,15 +2288,17 @@ public final class GraphManager {
 
     private void reconcileMetaState() {
         synchronized (this.metaReconcileLock) {
-            Map<String, GraphSpace> spaces = this.metaManager.graphSpaceConfigs();
-            for (String name : new ArrayList<>(this.graphSpaces.keySet())) {
-                if (!spaces.containsKey(name)) {
-                    this.publishGraphSpace(name, null);
+            Set<String> spaceNames = new HashSet<>(this.graphSpaces.keySet());
+            spaceNames.addAll(this.metaManager.graphSpaceConfigs().keySet());
+            for (String name : spaceNames) {
+                // Reread with the cache version check so a concurrent local
+                // mutation is not replaced by this snapshot.
+                GraphSpace current = this.readGraphSpace(name, true);
+                if (current == null) {
                     this.services.keySet().removeIf(
                             key -> key.startsWith(name + DELIMITER));
                 }
             }
-            spaces.forEach(this::publishGraphSpace);
 
             Map<String, Map<String, Object>> configs = this.graphConfigs();
             for (String graphName : configs.keySet()) {
@@ -2323,6 +2325,11 @@ public final class GraphManager {
                 }
                 String[] parts = graphName.split(DELIMITER);
                 if (parts.length < 2 || this.localGraphs.contains(parts[1])) {
+                    continue;
+                }
+                // The snapshot may predate a graph created by a peer or locally
+                // while this reconciliation was running.
+                if (this.metaManager.getGraphConfig(parts[0], parts[1]) != null) {
                     continue;
                 }
                 HugeGraph owner = (HugeGraph) this.graphs.get(graphName);

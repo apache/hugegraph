@@ -216,8 +216,9 @@ public class GraphManagerClearGraphSpaceTest {
     @Test
     public void testReconcileAppliesMissedGraphSpaceChanges() {
         MetaManager meta = Mockito.mock(MetaManager.class);
-        Mockito.when(meta.graphSpaceConfigs())
-               .thenReturn(Map.of("kept", new GraphSpace("kept")));
+        GraphSpace kept = new GraphSpace("kept");
+        Mockito.when(meta.graphSpaceConfigs()).thenReturn(Map.of("kept", kept));
+        Mockito.when(meta.graphSpace("kept")).thenReturn(kept);
         Mockito.when(meta.graphConfigs(Mockito.anyString())).thenReturn(Map.of());
         GraphManager manager = new GraphManager(
                 new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
@@ -243,6 +244,61 @@ public class GraphManagerClearGraphSpaceTest {
     }
 
     @Test
+    public void testReconcileRefreshesGraphSpaceUpdatedDuringScan() {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        GraphSpace stale = new GraphSpace("gs");
+        stale.storageLimit = 1;
+        GraphSpace current = new GraphSpace("gs");
+        current.storageLimit = 10;
+        Mockito.when(meta.graphSpaceConfigs()).thenReturn(Map.of("gs", stale));
+        Mockito.when(meta.graphSpace("gs")).thenReturn(current);
+        Mockito.when(meta.graphConfigs(Mockito.anyString())).thenReturn(Map.of());
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, GraphSpace> spaces = Whitebox.getInternalState(manager, "graphSpaces");
+            spaces.put("gs", stale);
+
+            Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
+
+            Assert.assertSame(current, spaces.get("gs"));
+            Assert.assertEquals(10, spaces.get("gs").storageLimit);
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testReconcileKeepsGraphCreatedAfterSnapshot() throws Exception {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Map<String, Object> config = Map.of(
+                CoreOptions.GRAPH_READ_MODE.name(),
+                GraphReadMode.ALL.name());
+        Mockito.when(meta.graphSpaceConfigs())
+               .thenReturn(Map.of("DEFAULT", new GraphSpace("DEFAULT")));
+        Mockito.when(meta.graphConfigs("DEFAULT")).thenReturn(Map.of());
+        Mockito.when(meta.getGraphConfig("DEFAULT", "g")).thenReturn(config);
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, Graph> graphs = Whitebox.getInternalState(manager, "graphs");
+            graphs.put("DEFAULT-g", graph);
+
+            Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
+
+            Assert.assertTrue(graphs.containsKey("DEFAULT-g"));
+            Mockito.verify(graph, Mockito.never()).close();
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
     public void testReconcileAppliesGraphReadMode() {
         MetaManager meta = Mockito.mock(MetaManager.class);
         Map<String, Object> config = Map.of(
@@ -250,6 +306,7 @@ public class GraphManagerClearGraphSpaceTest {
                 GraphReadMode.ALL.name());
         Mockito.when(meta.graphSpaceConfigs())
                .thenReturn(Map.of("DEFAULT", new GraphSpace("DEFAULT")));
+        Mockito.when(meta.graphSpace("DEFAULT")).thenReturn(new GraphSpace("DEFAULT"));
         Mockito.when(meta.graphConfigs("DEFAULT"))
                .thenReturn(Map.of("DEFAULT-g", config));
         Mockito.when(meta.getGraphConfig("DEFAULT", "g")).thenReturn(config);
