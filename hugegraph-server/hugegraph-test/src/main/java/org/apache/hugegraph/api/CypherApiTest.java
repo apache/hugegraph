@@ -57,7 +57,8 @@ public class CypherApiTest extends BaseApiTest {
         String schema = URL_PREFIX + "/schema/";
         for (String[] property : new String[][]{{"name", "TEXT"}, {"age", "INT"},
                                                 {"city", "TEXT"}, {"active", "BOOLEAN"},
-                                                {"note", "TEXT"}, {"birthday", "DATE"}}) {
+                                                {"note", "TEXT"}, {"birthday", "DATE"},
+                                                {"score", "INT"}}) {
             createAndAssert(schema + "propertykeys", JsonUtil.toJson(ImmutableMap.of(
                     "name", property[0], "data_type", property[1],
                     "cardinality", "SINGLE")), 202);
@@ -65,7 +66,8 @@ public class CypherApiTest extends BaseApiTest {
         createAndAssert(schema + "vertexlabels", "{\"name\":\"cypher_person\", " +
                         "\"id_strategy\":\"PRIMARY_KEY\",\"primary_keys\":[\"name\"], " +
                         "\"properties\":[\"name\",\"age\",\"city\",\"active\",\"note\"," +
-                        "\"birthday\"],\"nullable_keys\":[\"active\",\"note\",\"birthday\"]}");
+                        "\"birthday\",\"score\"],\"nullable_keys\":[\"active\",\"note\"," +
+                        "\"birthday\",\"score\"]}");
         createAndAssert(schema + "edgelabels", "{\"name\":\"cypher_knows\", " +
                         "\"source_label\":\"cypher_person\",\"target_label\":\"cypher_person\"," +
                         "\"frequency\":\"SINGLE\",\"properties\":[],\"nullable_keys\":[]}");
@@ -280,6 +282,37 @@ public class CypherApiTest extends BaseApiTest {
         Assert.assertEquals(20L, ((Number) row.get("min")).longValue());
         Assert.assertEquals(40L, ((Number) row.get("max")).longValue());
         Assert.assertEquals(30.0D, ((Number) row.get("avg")).doubleValue(), 0.0D);
+    }
+
+    @Test
+    public void testOrderByNullableIntegerProperty() {
+        // #3500: ordering an INT-or-null property once crashed with a
+        // ClassCastException when the translator null marker met ordered values
+        createAndAssert(URL_PREFIX + "/graph/vertices", JsonUtil.toJson(ImmutableMap.of(
+                "label", "cypher_person",
+                "properties", ImmutableMap.of("name", "scored", "age", 60,
+                                              "city", "Beijing", "score", 5))));
+
+        String cypher = "MATCH (n:cypher_person) " +
+                        "WHERE n.name IN ['marko', 'scored'] " +
+                        "RETURN n.name AS name ORDER BY n.score";
+        assertColumn(query(cypher), "name", "scored", "marko");
+        assertColumn(query(cypher + " DESC"), "name", "marko", "scored");
+
+        query("MATCH (n:cypher_person {name: 'scored'}) DETACH DELETE n");
+        Assert.assertEquals(4, nativeVertices().size());
+    }
+
+    @Test
+    public void testCountStarWithDisconnectedPatterns() {
+        // #3503: the only count(*) projection over two disconnected patterns
+        // returned the projected vertices instead of their cartesian count
+        for (String cypher : Arrays.asList(
+                "MATCH (n:cypher_person) MATCH (a:cypher_person) RETURN count(*) AS n",
+                "MATCH (n:cypher_person), (a:cypher_person) RETURN count(*) AS n")) {
+            Map<?, ?> row = assertSingleMapRow(query(cypher));
+            Assert.assertEquals(cypher, 16L, ((Number) row.get("n")).longValue());
+        }
     }
 
     @Test
