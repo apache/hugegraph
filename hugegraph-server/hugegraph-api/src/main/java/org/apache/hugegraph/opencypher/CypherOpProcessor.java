@@ -202,6 +202,10 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
         // The translator has no temporal functions; fold the supported
         // constructors into bound values before it rejects them.
         parameters = CypherTemporalFunctions.fold(ast, parameters);
+        // The translator evaluates WHERE predicates as truthiness checks: a
+        // boolean CASE that returns false and a self-referential expression
+        // either keep the row or fail. Rewrite those shapes before translation.
+        CypherWhereRewrites.rewrite(ast);
 
         String translatorDefinition = getTranslatorDefinition(context);
 

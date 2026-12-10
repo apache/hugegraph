@@ -369,6 +369,36 @@ public class CypherApiTest extends BaseApiTest {
     }
 
     @Test
+    public void testCaseReturningFalseRejectsEveryRow() {
+        // #3490: the translator kept a row when a boolean CASE returned false.
+        for (String condition : Arrays.asList("n.age >= 0", "n.note IS NULL",
+                                              "n.birthday IS NULL")) {
+            Map<?, ?> row = assertSingleMapRow(query(
+                    "MATCH (n:cypher_person) WHERE CASE WHEN " + condition +
+                    " THEN false ELSE false END RETURN count(*) AS n"));
+            Assert.assertEquals(0L, ((Number) row.get("n")).longValue());
+        }
+    }
+
+    @Test
+    public void testSelfReferentialWherePredicates() {
+        // #3504: an alias inside its own IN list, an alias compared with
+        // itself, and a property inside its own IN list.
+        for (String cypher : Arrays.asList(
+                "MATCH (n:cypher_person) WITH n.age AS a WHERE a IN [a, 100] " +
+                "RETURN count(*) AS n",
+                "MATCH (n:cypher_person) WITH n.age AS a WHERE a = a RETURN count(*) AS n",
+                "MATCH (n:cypher_person) WHERE n.age IN [n.age, 100] RETURN count(*) AS n")) {
+            Map<?, ?> row = assertSingleMapRow(query(cypher));
+            Assert.assertEquals(cypher, 4L, ((Number) row.get("n")).longValue());
+        }
+        // A null value is not equal to itself, so all nullable notes are filtered.
+        Map<?, ?> row = assertSingleMapRow(query(
+                "MATCH (n:cypher_person) WITH n.note AS a WHERE a = a RETURN count(*) AS n"));
+        Assert.assertEquals(0L, ((Number) row.get("n")).longValue());
+    }
+
+    @Test
     public void testCreateSetAndDeleteWithNativeReadback() {
         assertColumn(query("CREATE (n:cypher_person {name:'created', age:50, city:'Paris'}) " +
                            "RETURN n.name AS name"), "name", "created");
