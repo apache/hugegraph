@@ -215,6 +215,27 @@ public class GraphManagerClearGraphSpaceTest {
     }
 
     @Test
+    public void testReconcileRetiresLostCreationAcknowledgement() {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Mockito.when(meta.graphSpaceConfigs()).thenReturn(Map.of());
+        Mockito.when(meta.getGraphConfig("gs", "created"))
+               .thenReturn(Map.of("create_time", 1L));
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Set<String> creating = Whitebox.getInternalState(manager, "creatingGraphs");
+            creating.add("gs-created");
+
+            Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
+
+            Assert.assertFalse(creating.contains("gs:created"));
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
     public void testReconcileAppliesMissedGraphSpaceChanges() {
         MetaManager meta = Mockito.mock(MetaManager.class);
         GraphSpace kept = new GraphSpace("kept");

@@ -40,6 +40,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -189,6 +190,9 @@ public final class GraphManager {
     // A local drop owns the graph until it leaves `graphs`; metadata is already
     // gone before the backend clear finishes, so reconciliation must skip it.
     private final Set<String> droppingGraphs;
+    // A destructive clear that failed after metadata removal. The owner stays
+    // published and the next drop for it must retry the clear before closing.
+    private final Set<HugeGraph> failedDestructiveClears;
     private final Object metaReconcileLock = new Object();
     private final HugeAuthenticator authenticator;
     private final AuthManager authManager;
@@ -243,6 +247,7 @@ public final class GraphManager {
         this.clearedGraphs = new ConcurrentHashMap<>();
         this.creatingGraphs = ConcurrentHashMap.newKeySet();
         this.droppingGraphs = ConcurrentHashMap.newKeySet();
+        this.failedDestructiveClears = Collections.newSetFromMap(new IdentityHashMap<>());
         this.authenticator = HugeAuthenticator.loadAuthenticator(conf);
         this.serviceGraphSpace = conf.get(ServerOptions.SERVICE_GRAPH_SPACE);
         this.serviceID = conf.get(ServerOptions.SERVICE_ID);
@@ -2271,7 +2276,7 @@ public final class GraphManager {
                 this.watchRestart(this::handleMetaWatchStarted));
         this.metaManager.listenGraphClear(
                 ConsumerWrapper.wrap(this::graphClearHandler),
-                this.watchRestart(this::handleMetaWatchStarted));
+                this.watchRestart(this::handleClearWatchStarted));
     }
 
     /**
@@ -2290,15 +2295,68 @@ public final class GraphManager {
      * serving an old graph space or graph.
      */
     private void handleMetaWatchStarted() {
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            AtomicBoolean complete = new AtomicBoolean();
+            try {
+                HugeGraphAuthProxy.runAsAdmin(() -> complete.set(this.reconcileMetaState()));
+                if (complete.get()) {
+                    return;
+                }
+                LOG.warn("Metadata reconciliation left work for a later attempt ({}/3)", attempt);
+            } catch (Throwable e) {
+                LOG.warn("Failed to reconcile metadata after a watch restart ({}/3)", attempt, e);
+            }
+            if (attempt < 3) {
+                try {
+                    Thread.sleep(100L * attempt);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+        LOG.error("Metadata reconciliation did not complete after 3 attempts");
+    }
+
+    private void handleClearWatchStarted() {
+        this.handleMetaWatchStarted();
         try {
-            HugeGraphAuthProxy.runAsAdmin(this::reconcileMetaState);
+            HugeGraphAuthProxy.runAsAdmin(this::invalidateGraphCaches);
         } catch (Throwable e) {
-            LOG.error("Failed to reconcile metadata after a watch restart", e);
+            LOG.error("Failed to invalidate caches after a clear-watch restart", e);
         }
     }
 
-    private void reconcileMetaState() {
+    private void invalidateGraphCaches() {
+        for (Graph graph : new ArrayList<>(this.graphs.values())) {
+            if (!(graph instanceof HugeGraph hugeGraph)) {
+                continue;
+            }
+            try {
+                ((AbstractBackendStoreProvider) hugeGraph.storeProvider())
+                        .notifyAndWaitEvent(Events.STORE_CLEAR);
+            } catch (Throwable e) {
+                LOG.error("Failed to invalidate caches for graph '{}'",
+                          hugeGraph.spaceGraphName(), e);
+            }
+        }
+    }
+
+    private boolean reconcileMetaState() {
         synchronized (this.metaReconcileLock) {
+            boolean complete = true;
+
+            // A lost ADD acknowledgement must not pin this name forever: the
+            // config is written after the publish, so its presence proves the
+            // local create finished and reconciliation may own the graph again.
+            for (String graphName : new ArrayList<>(this.creatingGraphs)) {
+                String[] parts = graphName.split(DELIMITER);
+                if (parts.length >= 2 &&
+                    this.metaManager.getGraphConfig(parts[0], parts[1]) != null) {
+                    this.creatingGraphs.remove(graphName);
+                }
+            }
+
             Set<String> spaceNames = new HashSet<>(this.graphSpaces.keySet());
             spaceNames.addAll(this.metaManager.graphSpaceConfigs().keySet());
             for (String name : spaceNames) {
@@ -2323,7 +2381,28 @@ public final class GraphManager {
                         if (!this.startIgnoreSingleGraphError) {
                             throw e;
                         }
+                        complete = false;
                         LOG.error("Failed to add graph '{}' while reconciling metadata",
+                                  graphName, e);
+                    }
+                    continue;
+                }
+                HugeGraph owner = (HugeGraph) this.graphs.get(graphName);
+                Date incarnation = this.parseDate(configs.get(graphName).get("create_time"));
+                if (incarnation != null && owner.createTime() != null &&
+                    !incarnation.equals(owner.createTime())) {
+                    // The name was removed and recreated while the watch was down.
+                    // Apply the replacement config instead of only its read mode.
+                    String[] parts = graphName.split(DELIMITER);
+                    try {
+                        this.dropGraph(parts[0], parts[1], false, owner, false);
+                        this.loadAddedGraph(graphName);
+                    } catch (HugeException e) {
+                        if (!this.startIgnoreSingleGraphError) {
+                            throw e;
+                        }
+                        complete = false;
+                        LOG.error("Failed to replace graph '{}' while reconciling metadata",
                                   graphName, e);
                     }
                 } else {
@@ -2353,12 +2432,17 @@ public final class GraphManager {
                 }
                 HugeGraph owner = (HugeGraph) this.graphs.get(graphName);
                 try {
-                    this.dropGraph(parts[0], parts[1], false, owner, true);
+                    // Retry a clear that failed after the metadata was removed.
+                    this.dropGraph(parts[0], parts[1],
+                                   this.failedDestructiveClears.contains(owner),
+                                   owner, true);
                 } catch (HugeException e) {
+                    complete = false;
                     LOG.error("Failed to drop graph '{}' while reconciling metadata",
                               graphName, e);
                 }
             }
+            return complete;
         }
     }
 
@@ -2651,8 +2735,18 @@ public final class GraphManager {
             // Serialize with reconciliation and event handlers: metadata removal
             // starts before the backend clear finishes, so a second drop would
             // clear a graph that is still being closed or double-recycle capacity.
-            if (g == null || this.graphs.get(graphName) != g ||
-                !this.droppingGraphs.add(graphName)) {
+            if (g == null || this.graphs.get(graphName) != g) {
+                if (clear) {
+                    throw new HugeException("Graph '%s' changed while deletion was requested; " +
+                                            "retry the deletion", graphName);
+                }
+                return;
+            }
+            if (!this.droppingGraphs.add(graphName)) {
+                if (clear) {
+                    throw new HugeException("Graph '%s' is already being deleted; retry after " +
+                                            "it finishes", graphName);
+                }
                 return;
             }
         }
@@ -2679,13 +2773,14 @@ public final class GraphManager {
         }
 
         String graphName = spaceGraphName(graphSpace, name);
-        if (clear && g.closed() && this.clearedGraphs.get(graphName) != g) {
+        boolean destructive = clear || this.failedDestructiveClears.contains(g);
+        if (destructive && g.closed() && this.clearedGraphs.get(graphName) != g) {
             // A non-clearing close cannot certify that destructive deletion completed.
             throw new HugeException("Graph '%s' is closed without a successful backend clear; " +
                                     "retain its owner and complete backend cleanup before deletion", graphName);
         }
         // The same owner may await close after clear succeeded, even while a foreign tx remains open.
-        if (clear && !g.closed() && this.clearedGraphs.get(graphName) != g) {
+        if (destructive && !g.closed() && this.clearedGraphs.get(graphName) != g) {
             // The auth proxy checks ADMIN before the local deletion fence.
             TaskScheduler scheduler = g.taskScheduler();
             if (!scheduler.close()) {
@@ -2734,8 +2829,16 @@ public final class GraphManager {
                         "Failed to remove graph config of '%s'", e, name);
             }
 
-            g.clearBackend();
+            try {
+                g.clearBackend();
+            } catch (RuntimeException | Error failure) {
+                synchronized (this) {
+                    this.failedDestructiveClears.add(g);
+                }
+                throw failure;
+            }
             synchronized (this) {
+                this.failedDestructiveClears.remove(g);
                 if (this.graphs.get(graphName) == g) {
                     this.clearedGraphs.put(graphName, g);
                 }
@@ -2772,6 +2875,7 @@ public final class GraphManager {
                 this.graphs.remove(graphName, g);
                 this.rpcRemovingOwners.remove(g);
                 this.failedPeerRemovals.remove(g);
+                this.failedDestructiveClears.remove(g);
                 if (replayPendingAdd) {
                     replayAdd = this.pendingGraphAdds.contains(graphName);
                 } else {
