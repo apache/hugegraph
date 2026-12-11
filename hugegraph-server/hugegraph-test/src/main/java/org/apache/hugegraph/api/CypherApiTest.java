@@ -136,6 +136,45 @@ public class CypherApiTest extends BaseApiTest {
     }
 
     @Test
+    public void testSizeNullReturnsNull() {
+        Map<?, ?> row = assertSingleMapRow(query("RETURN size(null) AS v"));
+        Assert.assertNull(row.get("v"));
+    }
+
+    @Test
+    public void testSizeCountsUnicodeCodePoints() {
+        assertColumn(query("RETURN size(\"💖\") AS v"), "v", 1);
+    }
+
+    @Test
+    public void testSplitKeepsTrailingEmptyField() {
+        assertColumn(query("RETURN split(\"a,\", \",\") AS v"), "v", List.of("a", ""));
+    }
+
+    @Test
+    public void testSubstringPastEndReturnsEmptyString() {
+        assertColumn(query("RETURN substring(\"a\", 2, 1) AS v"), "v", "");
+    }
+
+    @Test
+    public void testListEqualityWithNullReturnsNull() {
+        Map<?, ?> row = assertSingleMapRow(query("RETURN [null] = [null] AS v"));
+        Assert.assertNull(row.get("v"));
+    }
+
+    @Test
+    public void testListEqualityWithDifferentValuesReturnsFalse() {
+        Map<?, ?> row = assertSingleMapRow(query("RETURN [1, null] = [2, 3] AS v"));
+        Assert.assertEquals(false, row.get("v"));
+    }
+
+    @Test
+    public void testScalarNullEqualityMatchesNothing() {
+        Assert.assertTrue(query("MATCH (n:cypher_person) WHERE n.name = null " +
+                                "RETURN n.name AS name").isEmpty());
+    }
+
+    @Test
     public void testCreate() {
         assertColumn(query("CREATE (n:cypher_person {name:'test', age:20, city:'Hefei'}) " +
                            "RETURN n.name AS name"), "name", "test");

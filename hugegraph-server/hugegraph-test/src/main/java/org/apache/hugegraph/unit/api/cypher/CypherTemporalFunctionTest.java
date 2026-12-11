@@ -22,6 +22,7 @@ import java.text.SimpleDateFormat;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.Date;
@@ -29,9 +30,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 
-import org.apache.hugegraph.opencypher.CypherTemporalFunctions;
+import org.apache.hugegraph.opencypher.CypherLiteralFunctions;
 import org.junit.Assert;
 import org.junit.Test;
 import org.opencypher.gremlin.translation.CypherAst;
@@ -262,7 +264,7 @@ public class CypherTemporalFunctionTest {
         String query = "MATCH (n) WHERE n.d0 = date('2000-01-01') RETURN n";
         Map<String, Object> empty = Collections.emptyMap();
         CypherAst ast = CypherAst.parse(query, empty);
-        Map<String, Object> effective = CypherTemporalFunctions.fold(ast, empty);
+        Map<String, Object> effective = CypherLiteralFunctions.fold(ast, empty);
         Date folded = syntheticBinding(effective, "  cypher.fold.date.");
 
         Translator<String, GroovyPredicate> strTranslator = Translator.builder()
@@ -273,7 +275,7 @@ public class CypherTemporalFunctionTest {
                                             strTranslator.features(),
                                             ProcedureContext.global());
         String gremlin = TranslationWriter.write(ir, strTranslator,
-                CypherTemporalFunctions.explainParameters(effective));
+                CypherLiteralFunctions.explainParameters(effective));
 
         Assert.assertTrue(gremlin, gremlin.contains("new Date(" + folded.getTime() + "L)"));
         Assert.assertFalse(gremlin, gremlin.contains(folded.toString()));
@@ -298,10 +300,258 @@ public class CypherTemporalFunctionTest {
         Assert.assertTrue(relationship.getKey(), relationship.getKey().contains("valueMap"));
     }
 
+    @Test
+    public void testSizeFoldsNullAndUnicodeCodePoints() {
+        Map.Entry<String, Map<String, Object>> nullSize = translate(
+                "RETURN size(null) AS v", Collections.emptyMap());
+        Assert.assertTrue(nullSize.getKey(), nullSize.getKey().contains("null"));
+        Assert.assertFalse(nullSize.getKey(), nullSize.getKey().contains("cypherSize"));
+
+        Map.Entry<String, Map<String, Object>> unicode = translate(
+                "RETURN size(\"💖\") AS v", Collections.emptyMap());
+        Assert.assertEquals(1L, binding(unicode.getValue(), "  cypher.fold.size."));
+    }
+
+    @Test
+    public void testListEqualityWithNullFoldsToNull() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "RETURN [null] = [null] AS v", Collections.emptyMap());
+
+        Assert.assertTrue(equality.getKey(), equality.getKey().contains("null"));
+        Assert.assertFalse(equality.getKey(), equality.getKey().contains("cypherEquals"));
+    }
+
+    @Test
+    public void testScalarNullEqualityIsLeftToTranslator() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "MATCH (n) WHERE n.name = null RETURN n", Collections.emptyMap());
+
+        Assert.assertTrue(equality.getKey(),
+                          equality.getKey().contains("has('name', eq('  cypher.null'))"));
+    }
+
+    @Test
+    public void testListEqualityWithNullAndDifferentValuesIsFalse() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "RETURN [1, null] = [2, 3] AS v", Collections.emptyMap());
+
+        Assert.assertFalse(equality.getKey(), equality.getKey().contains("cypherEquals"));
+        Assert.assertTrue(equality.getKey(), equality.getKey().contains("false"));
+    }
+
+    @Test
+    public void testListEqualityWithDifferentLengthsIsFalse() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "RETURN [null] = [1, 2] AS v", Collections.emptyMap());
+
+        Assert.assertFalse(equality.getKey(), equality.getKey().contains("cypherEquals"));
+        Assert.assertTrue(equality.getKey(), equality.getKey().contains("false"));
+    }
+
+    @Test
+    public void testListEqualityComparesLargeIntegersExactly() {
+        Map.Entry<String, Map<String, Object>> different = translate(
+                "RETURN [9007199254740993] = [9007199254740992] AS v", Collections.emptyMap());
+        Assert.assertTrue(different.getKey(), different.getKey().contains("false"));
+
+        Map.Entry<String, Map<String, Object>> equal = translate(
+                "RETURN [9007199254740993] = [9007199254740993] AS v", Collections.emptyMap());
+        Assert.assertTrue(equal.getKey(), equal.getKey().contains("true"));
+    }
+
+    @Test
+    public void testNullParameterFoldsAsNull() {
+        Map<String, Object> parameters = Map.of("a", "  cypher.null");
+        Set<String> nullParameters = Set.of("a");
+
+        Map.Entry<String, Map<String, Object>> size = translate(
+                "RETURN size($a) AS v", parameters, nullParameters);
+        Assert.assertFalse(size.getKey(), size.getKey().contains("cypherSize"));
+
+        Map.Entry<String, Map<String, Object>> substring = translate(
+                "RETURN substring($a, 1) AS v", parameters, nullParameters);
+        Assert.assertFalse(substring.getKey(), substring.getKey().contains("cypher.fold.substring."));
+        Assert.assertTrue(substring.getKey(), substring.getKey().contains("cypherSubstring"));
+
+        Map.Entry<String, Map<String, Object>> split = translate(
+                "RETURN split('a,b', $a) AS v", parameters, nullParameters);
+        Assert.assertFalse(split.getKey(), split.getKey().contains("cypher.fold.split."));
+        Assert.assertTrue(split.getKey(), split.getKey().contains("cypherSplit"));
+    }
+
+    @Test
+    public void testStringMatchingNullSentinelIsNotTreatedAsNull() {
+        Map.Entry<String, Map<String, Object>> size = translate(
+                "RETURN size($a) AS v", Map.of("a", "  cypher.null"));
+
+        Assert.assertEquals(13L, binding(size.getValue(), "  cypher.fold.size."));
+    }
+
+    @Test
+    public void testListEqualityWithAggregateIsNotFoldedByLength() {
+        Map.Entry<String, Map<String, Object>> result = translate(
+                "MATCH (n) RETURN [count(n)] = [1, 2] AS v", Collections.emptyMap());
+
+        Assert.assertTrue(result.getKey(), result.getKey().contains("count"));
+    }
+
+    @Test
+    public void testListEqualityWithMapParametersIsLeftToTranslator() {
+        Map.Entry<String, Map<String, Object>> result = translate(
+                "RETURN [$m] = [$m2] AS v",
+                Map.of("m", Map.of("k", 1), "m2", Map.of("k", 1.0)));
+
+        Assert.assertTrue(result.getKey(), result.getKey().contains("cypher.null"));
+    }
+
+    @Test
+    public void testListEqualityComparesMixedValuesExactly() {
+        Map.Entry<String, Map<String, Object>> result = translate(
+                "RETURN [1234567890123456800] = [1234567890123456768.0] AS v",
+                Collections.emptyMap());
+
+        Assert.assertTrue(result.getKey(), result.getKey().contains("false"));
+    }
+
+    @Test
+    public void testListEqualityWithUnknownInWhereIsLeftToTranslator() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "MATCH (n) WHERE [$a] = [1] RETURN n", Collections.singletonMap("a", null));
+
+        Assert.assertFalse(equality.getKey(), equality.getKey().contains("constant(null)"));
+    }
+
+    @Test
+    public void testListEqualityInWithProjectionIsLeftToTranslator() {
+        Map.Entry<String, Map<String, Object>> result = translate(
+                "MATCH (n) WITH n, [$x, $y] = [1, 2] AS ok WHERE ok DETACH DELETE n",
+                Map.of("x", 1, "y", 3));
+
+        Assert.assertTrue(result.getKey(), result.getKey().contains("cypher.null"));
+    }
+
+    @Test
+    public void testListEqualityLeavesBigIntegerParametersToTranslator() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "RETURN [$x] = [1] AS v",
+                Collections.singletonMap("x", new java.math.BigInteger("18446744073709551617")));
+
+        Assert.assertTrue(equality.getKey(), equality.getKey().contains("18446744073709551617"));
+    }
+
+    @Test
+    public void testListEqualityComparesIntegerAndFloatNumerically() {
+        Map.Entry<String, Map<String, Object>> mixed = translate(
+                "RETURN [1] = [1.0] AS v", Collections.emptyMap());
+        Assert.assertTrue(mixed.getKey(), mixed.getKey().contains("true"));
+    }
+
+    @Test
+    public void testListEqualityPreservesMixedNumericPrecision() {
+        Map.Entry<String, Map<String, Object>> different = translate(
+                "RETURN [9007199254740993] = [9007199254740992.0] AS v", Collections.emptyMap());
+
+        Assert.assertTrue(different.getKey(), different.getKey().contains("false"));
+    }
+
+    @Test
+    public void testSplitKeepsTrailingEmptyField() {
+        Map.Entry<String, Map<String, Object>> split = translate(
+                "RETURN split(\"a,\", \",\") AS v", Collections.emptyMap());
+
+        Assert.assertEquals(Arrays.asList("a", ""),
+                            binding(split.getValue(), "  cypher.fold.split."));
+    }
+
+    @Test
+    public void testSubstringClampsOutOfRangeAndUsesCodePoints() {
+        Map.Entry<String, Map<String, Object>> pastEnd = translate(
+                "RETURN substring(\"a\", 2, 1) AS v", Collections.emptyMap());
+        Assert.assertEquals("", binding(pastEnd.getValue(), "  cypher.fold.substring."));
+
+        Map.Entry<String, Map<String, Object>> middle = translate(
+                "RETURN substring(\"abcdef\", 2, 3) AS v", Collections.emptyMap());
+        Assert.assertEquals("cde", binding(middle.getValue(), "  cypher.fold.substring."));
+
+        Map.Entry<String, Map<String, Object>> unicode = translate(
+                "RETURN substring(\"a💖b\", 1, 1) AS v", Collections.emptyMap());
+        Assert.assertEquals("💖", binding(unicode.getValue(), "  cypher.fold.substring."));
+    }
+
+    @Test
+    public void testListEqualityWithEqualValuesFoldsToTrue() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "RETURN [1, 2] = [1, 2] AS v", Collections.emptyMap());
+
+        Assert.assertTrue(equality.getKey(), equality.getKey().contains("true"));
+        Assert.assertFalse(equality.getKey(), equality.getKey().contains("false"));
+    }
+
+    @Test
+    public void testListEqualityWithNullAndEqualValuesFoldsToNull() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "RETURN [1, null] = [1, 2] AS v", Collections.emptyMap());
+
+        Assert.assertTrue(equality.getKey(), equality.getKey().contains("null"));
+        Assert.assertFalse(equality.getKey(), equality.getKey().contains("false"));
+    }
+
+    @Test
+    public void testSizeFoldsListLength() {
+        Map.Entry<String, Map<String, Object>> size = translate(
+                "RETURN size([1, 2, 3]) AS v", Collections.emptyMap());
+
+        Assert.assertEquals(3L, binding(size.getValue(), "  cypher.fold.size."));
+    }
+
+    @Test
+    public void testSizeLeavesUnsupportedArgumentToTranslator() {
+        Map<String, Object> parameters = Collections.singletonMap("x", 1.5);
+        Map.Entry<String, Map<String, Object>> size = translate(
+                "RETURN size($x) AS v", parameters);
+
+        Assert.assertTrue(size.getKey(), size.getKey().contains("cypherSize"));
+    }
+
+    @Test
+    public void testSplitLeavesNonStringSourceToTranslator() {
+        Map.Entry<String, Map<String, Object>> split = translate(
+                "RETURN split(null, \",\") AS v", Collections.emptyMap());
+
+        Assert.assertTrue(split.getKey(), split.getKey().contains("cypherSplit"));
+    }
+
+    @Test
+    public void testSubstringLeavesInvalidArgumentsToTranslator() {
+        Map.Entry<String, Map<String, Object>> negativeStart = translate(
+                "RETURN substring(\"abc\", -1) AS v", Collections.emptyMap());
+        Assert.assertTrue(negativeStart.getKey(), negativeStart.getKey().contains("cypherSubstring"));
+
+        Map.Entry<String, Map<String, Object>> oversizedLength = translate(
+                "RETURN substring(\"abc\", 0, 2147483648) AS v", Collections.emptyMap());
+        Assert.assertTrue(oversizedLength.getKey(), oversizedLength.getKey().contains("cypherSubstring"));
+    }
+
+    private static Object binding(Map<String, Object> parameters, String prefix) {
+        for (Map.Entry<String, Object> entry : parameters.entrySet()) {
+            if (entry.getKey().startsWith(prefix)) {
+                return entry.getValue();
+            }
+        }
+        Assert.fail("Missing synthetic binding with prefix " + prefix);
+        return null;
+    }
+
     private static Map.Entry<String, Map<String, Object>> translate(String query,
                                                                     Map<String, Object> parameters) {
+        return translate(query, parameters, Collections.emptySet());
+    }
+
+    private static Map.Entry<String, Map<String, Object>> translate(String query,
+                                                                    Map<String, Object> parameters,
+                                                                    Set<String> nullParameters) {
         CypherAst ast = CypherAst.parse(query, parameters);
-        Map<String, Object> effective = CypherTemporalFunctions.fold(ast, parameters);
+        Map<String, Object> effective = CypherLiteralFunctions.fold(ast, parameters, nullParameters);
         String gremlin = ast.buildTranslation(Translator.builder().gremlinGroovy()
                                                         .build("gremlin+cfog_server_extensions" +
                                                                "+inline_parameters"));
