@@ -8,7 +8,7 @@ name: "HugeGraph PR Target Guard"
 # names as skipped runs that hide an earlier result.
 on:
   pull_request:
-    types: [edited]
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -35,6 +35,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           run_ids=$(gh api \
@@ -44,17 +45,22 @@ jobs:
           for run_id in $run_ids; do
             dir="$RUNNER_TEMP/plan-$run_id"
             if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
-                --name ci-plan --dir "$dir" 2>/dev/null; then
+                --name ci-plan --dir "$dir" 2>/dev/null && \
+                jq -e --argjson pr "$PR_NUMBER" '.pr == $pr' "$dir/ci-plan.json" >/dev/null; then
               plan="$dir/ci-plan.json"
               break
             fi
           done
           if [ -z "$plan" ]; then
+            if [ -n "$run_ids" ]; then
+              echo "::error::Server CI runs are recorded for $HEAD_SHA, but none has a readable ci-plan artifact for this PR."
+              exit 1
+            fi
             echo "No HugeGraph-Server CI plan is recorded for $HEAD_SHA; nothing to invalidate."
             exit 0
           fi
           status=0
-          python3 .github/scripts/ci-policy.py verify --plan "$plan" || status=$?
+          python3 .github/scripts/ci-policy.py verify --plan "$plan" --pr "$PR_NUMBER" || status=$?
           if [ "$status" -ne 0 ]; then
             echo "::error::The recorded CI plan no longer matches the live PR target. Push a commit (or reopen the PR) so HugeGraph-Server CI runs against the new base."
             exit "$status"
