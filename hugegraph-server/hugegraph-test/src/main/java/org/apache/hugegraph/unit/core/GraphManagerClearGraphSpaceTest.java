@@ -196,7 +196,7 @@ public class GraphManagerClearGraphSpaceTest {
     }
 
     @Test
-    public void testWatchRestartSkipsInitialRegistration() {
+    public void testWatchRestartReconcilesOnEveryStart() {
         GraphManager manager = new GraphManager(
                 new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
         try {
@@ -206,9 +206,9 @@ public class GraphManagerClearGraphSpaceTest {
                     "watchRestart", manager,
                     (Runnable) reconciles::incrementAndGet);
             callback.run();
-            Assert.assertEquals(0, reconciles.get());
-            callback.run();
             Assert.assertEquals(1, reconciles.get());
+            callback.run();
+            Assert.assertEquals(2, reconciles.get());
         } finally {
             manager.close();
         }

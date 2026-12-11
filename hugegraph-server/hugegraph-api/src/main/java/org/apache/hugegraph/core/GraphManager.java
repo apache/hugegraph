@@ -40,7 +40,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -2276,17 +2275,12 @@ public final class GraphManager {
     }
 
     /**
-     * Skip the callback of the initial registration, because startup already
-     * loads the current metadata. Later starts mean a watch was down, so
-     * events were lost and the local registry must be rebuilt.
+     * Reconcile on every watch start, including the first registration: a
+     * watch can be refused before it delivers any frame, and events published
+     * between the startup load and the listen call would otherwise be lost.
      */
     private Runnable watchRestart(Runnable reconcile) {
-        AtomicBoolean initial = new AtomicBoolean(true);
-        return () -> {
-            if (!initial.getAndSet(false)) {
-                reconcile.run();
-            }
-        };
+        return reconcile;
     }
 
     /**
