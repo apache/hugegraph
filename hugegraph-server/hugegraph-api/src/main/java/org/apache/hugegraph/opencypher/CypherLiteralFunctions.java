@@ -66,15 +66,16 @@ import scala.collection.JavaConverters;
 import scala.collection.Seq;
 
 /**
- * Rewrites Cypher literal functions that the cypher-for-gremlin
- * translator implements incorrectly or does not implement into parameters bound to native date values.
+ * Rewrites Cypher literal functions that the cypher-for-gremlin translator
+ * implements incorrectly or does not implement.
  * <p>
  * The translator's function list is fixed inside its own dependency, so the
- * supported functions are folded into the parsed statement right before
- * translation: each call with a foldable argument
- * becomes a synthetic bound parameter and the date value is added to the
- * bindings. Calls that cannot be folded are left in place and keep the translator's
- * original behavior.
+ * supported calls are folded into the parsed statement right before
+ * translation. Temporal constructors, {@code size}, {@code split} and
+ * {@code substring} results become synthetic bound parameters; {@code size}
+ * of null and list equality become {@code Null}, {@code True} or {@code False}
+ * literals. Calls that cannot be folded are left in place and keep the
+ * translator's original behavior.
  */
 public final class CypherLiteralFunctions {
 
