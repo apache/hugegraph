@@ -300,35 +300,33 @@ def has_commit(ref):
         return False
 
 
-def target_tip(base_ref, live_sha):
+def target_tip(base_ref):
     """Fetch the live target branch and return its current tip."""
     try:
         git("fetch", "--no-tags", "--quiet", "origin",
             f"+refs/heads/{base_ref}:refs/ci/target")
-        return git("rev-parse", "refs/ci/target^{commit}"), True
-    except subprocess.CalledProcessError:
-        if has_commit(live_sha):
-            return live_sha, False
-        raise StaleInputError("PR target branch is no longer available")
+        return git("rev-parse", "refs/ci/target^{commit}")
+    except subprocess.CalledProcessError as error:
+        raise StaleInputError("PR target branch could not be fetched; retry when it is available") from error
 
 
 def verify_target(plan, live):
-    target, fetched = target_tip(live["base"]["ref"], live["base"]["sha"])
+    target = target_tip(live["base"]["ref"])
     try:
         rewritten = not is_ancestor(plan["base"], target)
-        if rewritten and not fetched:
-            # A failed fetch falls back to the PR's recorded base SHA, which
-            # can predate the tested base; that is not a history rewrite.
-            rewritten = not is_ancestor(target, plan["base"])
     except subprocess.CalledProcessError as error:
         raise StaleInputError("PR target history could not be verified") from error
     if rewritten:
         raise StaleInputError("PR target history was rewritten; restart the PR run")
 
 
-def require_current_pr(plan, fetch):
+def require_current_pr(plan, fetch, expected_pr=None):
+    if expected_pr is not None and plan["pr"] != expected_pr:
+        raise StaleInputError("CI plan belongs to another PR; refresh the branch and start a new run")
     if not plan["pr"]:
         return
+    if not plan.get("base_ref"):
+        raise StaleInputError("CI plan predates the PR target guard; push a commit to record a new plan")
     live = fetch(f"repos/{plan['repository']}/pulls/{plan['pr']}")
     if (live.get("state") != "open" or live["head"]["sha"] != plan["head"]
             or live["head"]["repo"]["full_name"] != plan["source"]
@@ -473,9 +471,9 @@ def gate(plan, results, fetch=None):
     return report
 
 
-def verify_current(plan, fetch=None):
+def verify_current(plan, fetch=None, expected_pr=None):
     """Fail when the plan still describes an obsolete PR target."""
-    require_current_pr(plan, fetch or api)
+    require_current_pr(plan, fetch or api, expected_pr)
     return plan
 
 
@@ -495,6 +493,7 @@ def main():
     p.add_argument("--output", required=True)
     p = sub.add_parser("verify")
     p.add_argument("--plan", required=True)
+    p.add_argument("--pr", type=int)
     args = parser.parse_args()
     if args.command == "plan":
         value = create_plan(args.project, json.loads(Path(args.event_path).read_text()), args.repository,
@@ -514,7 +513,7 @@ def main():
             raise
         Path(args.output).write_text(json.dumps(value, indent=2) + "\n")
     else:
-        verify_current(json.loads(Path(args.plan).read_text()))
+        verify_current(json.loads(Path(args.plan).read_text()), expected_pr=args.pr)
 
 
 if __name__ == "__main__":

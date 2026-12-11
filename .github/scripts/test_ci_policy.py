@@ -541,7 +541,8 @@ class PolicyTest(unittest.TestCase):
         workflows = Path(__file__).resolve().parents[1] / "workflows"
         guard = (workflows / "pr-target-guard.yml").read_text()
         types = re.search(r"^on:\n  pull_request:\n    types: \[(.+)\]$", guard, re.M).group(1)
-        self.assertEqual(["edited"], [value.strip() for value in types.split(",")])
+        self.assertEqual(["opened", "synchronize", "reopened", "edited"],
+                         [value.strip() for value in types.split(",")])
         self.assertIn("name: check-pr-target", guard)
         self.assertIn("actions: read", guard)
         self.assertIn("ci-policy.py verify", guard)
@@ -690,7 +691,8 @@ class PolicyTest(unittest.TestCase):
             def fetch(path):
                 calls.append(path)
                 return live
-            plan = fixture.plan({"pull_request": live}, fetch)
+            with patch.object(policy, "target_tip", return_value=base):
+                plan = fixture.plan({"pull_request": live}, fetch)
             self.assertEqual(["repos/apache/server/pulls/7"], calls)
             self.assertTrue(plan["server"])
             self.assertFalse(plan["pd_store"])
@@ -705,12 +707,14 @@ class PolicyTest(unittest.TestCase):
                     fixture.plan({"pull_request": live}, lambda _: changed)
             advanced = fixture.git("commit-tree", fixture.git("rev-parse", f"{base}^{{tree}}"),
                                    "-p", base, "-m", "target advanced")
-            advanced_plan = fixture.plan({"pull_request": live},
-                                         lambda _: dict(live, base=dict(live["base"], sha=advanced)))
+            with patch.object(policy, "target_tip", return_value=advanced):
+                advanced_plan = fixture.plan({"pull_request": live},
+                                             lambda _: dict(live, base=dict(live["base"], sha=advanced)))
             self.assertEqual(base, advanced_plan["base"])
             rewritten = fixture.git("commit-tree", fixture.git("rev-parse", f"{base}^{{tree}}"),
                                     "-m", "target rewritten")
-            with self.assertRaises(policy.StaleInputError):
+            with patch.object(policy, "target_tip", return_value=rewritten), \
+                    self.assertRaises(policy.StaleInputError):
                 fixture.plan({"pull_request": live},
                              lambda _: dict(live, base=dict(live["base"], sha=rewritten)))
             with self.assertRaises(policy.StaleInputError):
@@ -767,7 +771,7 @@ class PolicyTest(unittest.TestCase):
             with patch.object(policy, "git", side_effect=local.git):
                 policy.verify_target(plan, live)
 
-    def test_verify_target_fetch_failure_does_not_report_an_older_base_as_rewrite(self):
+    def test_verify_target_fails_closed_when_the_target_cannot_be_fetched(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = GitFixture(Path(directory))
             base = fixture.commit("README.md", "base", "base")
@@ -778,15 +782,8 @@ class PolicyTest(unittest.TestCase):
                     raise subprocess.CalledProcessError(1, args)
                 return fixture.git(*args)
 
-            # The recorded base can predate the tested base when the fetch fails.
             plan = {"base": advanced, "base_ref": "master", "pr": 7}
             live = {"base": {"sha": base, "ref": "master"}}
-            with patch.object(policy, "git", side_effect=git):
-                policy.verify_target(plan, live)
-
-            rewritten = fixture.git("commit-tree", fixture.git("rev-parse", "HEAD^{tree}"),
-                                    "-m", "target rewritten")
-            live = {"base": {"sha": rewritten, "ref": "master"}}
             with patch.object(policy, "git", side_effect=git), \
                     self.assertRaises(policy.StaleInputError):
                 policy.verify_target(plan, live)
@@ -811,6 +808,27 @@ class PolicyTest(unittest.TestCase):
             changed = dict(live, base=dict(live["base"], ref="other"))
             with self.assertRaises(policy.StaleInputError):
                 policy.verify_current(plan, lambda _: changed)
+
+    def test_verify_current_rejects_a_plan_for_another_pr(self):
+        plan = {"pr": 7, "repository": "apache/server", "source": "alice/server",
+                "branch": "feature", "base_ref": "master", "base": "base", "head": "head"}
+        live = {"state": "open", "head": {"sha": "head", "ref": "feature",
+                "repo": {"full_name": "alice/server"}},
+                "base": {"sha": "base", "ref": "master",
+                         "repo": {"full_name": "apache/server"}}}
+        with patch.object(policy, "git", return_value=""), \
+                self.assertRaises(policy.StaleInputError):
+            policy.verify_current(plan, lambda _: live, expected_pr=8)
+
+    def test_verify_current_rejects_a_plan_without_base_ref(self):
+        plan = {"pr": 7, "repository": "apache/server", "source": "alice/server",
+                "branch": "feature", "base": "base", "head": "head"}
+        live = {"state": "open", "head": {"sha": "head", "ref": "feature",
+                "repo": {"full_name": "alice/server"}},
+                "base": {"sha": "base", "ref": "master",
+                         "repo": {"full_name": "apache/server"}}}
+        with self.assertRaises(policy.StaleInputError):
+            policy.verify_current(plan, lambda _: live)
 
     def test_queued_merge_uses_actual_target_parent_and_api_outage_keeps_pr_identity(self):
         live = {"number": 7, "state": "open", "head": {"sha": "head", "ref": "feature",
