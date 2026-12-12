@@ -60,25 +60,27 @@ public class CypherWhereExpressionTest {
     }
 
     @Test
-    public void testAliasSelfComparisonIsInlinedToPropertyComparison() {
-        String gremlin = translate("MATCH (n:P) WITH n.k AS a WHERE a = a " +
-                                   "RETURN count(*) AS n");
-
-        Assert.assertTrue(gremlin, gremlin.contains("values('k')"));
-        Assert.assertTrue(gremlin, gremlin.contains("eq('  GENERATED1')"));
-        Assert.assertFalse(gremlin, gremlin.contains("where(eq('a'))"));
+    public void testAliasSelfComparisonIsLeftToTranslator() {
+        assertUnchangedByRewrite("MATCH (n:P) WITH n.k AS a WHERE a = a " +
+                                 "RETURN count(*) AS n");
     }
 
     @Test
-    public void testAliasInsideInListUsesPropertySelfEquality() {
-        String gremlin = translate("MATCH (n:P) WITH n.k AS a WHERE a IN [a, 3] " +
-                                   "RETURN count(*) AS n");
+    public void testAliasInsideInListIsLeftToTranslator() {
+        assertUnchangedByRewrite("MATCH (n:P) WITH n.k AS a WHERE a IN [a, 3] " +
+                                 "RETURN count(*) AS n");
+    }
 
-        Assert.assertTrue(gremlin, gremlin.contains(".or("));
-        Assert.assertTrue(gremlin, gremlin.contains("is(eq(3))"));
-        Assert.assertTrue(gremlin, gremlin.contains("eq('  GENERATED1')"));
-        Assert.assertFalse(gremlin, gremlin.contains("has('k')"));
-        Assert.assertFalse(gremlin, gremlin.contains("within('a', 3)"));
+    @Test
+    public void testAggregatingAliasIsNotInlinedIntoWhere() {
+        assertUnchangedByRewrite("MATCH (n) WITH n, count(n) AS deg WHERE deg > 1 " +
+                                 "RETURN n");
+    }
+
+    @Test
+    public void testReboundVariableAliasIsNotInlinedIntoWhere() {
+        assertUnchangedByRewrite("MATCH (n) WITH n AS m MATCH (n:P) WHERE n.k = m.k " +
+                                 "RETURN count(*) AS n");
     }
 
     @Test
@@ -93,7 +95,7 @@ public class CypherWhereExpressionTest {
 
     @Test
     public void testMembershipWithMultipleRemainingLiterals() {
-        String gremlin = translate("MATCH (n:P) WITH n.k AS a WHERE a IN [a, 3, 4] " +
+        String gremlin = translate("MATCH (n:P) WHERE n.k IN [n.k, 3, 4] " +
                                    "RETURN count(*) AS n");
 
         Assert.assertTrue(gremlin, gremlin.contains("is(eq(3))"));
@@ -102,8 +104,7 @@ public class CypherWhereExpressionTest {
 
     @Test
     public void testMembershipWithOnlyTheSelfReferenceUsesSelfEquality() {
-        String gremlin = translate("MATCH (n:P) WITH n.k AS a WHERE a IN [a] " +
-                                   "RETURN count(*) AS n");
+        String gremlin = translate("MATCH (n:P) WHERE n.k IN [n.k] RETURN count(*) AS n");
 
         Assert.assertTrue(gremlin, gremlin.contains("eq('  GENERATED1')"));
         Assert.assertFalse(gremlin, gremlin.contains("has('k')"));
@@ -154,10 +155,7 @@ public class CypherWhereExpressionTest {
                                               "RETURN count(*) AS n");
         assertNaNSelfComparisonExcludesOneRow("MATCH (n:P) WHERE n.f IN [n.f, 2.0] " +
                                               "RETURN count(*) AS n");
-        assertNaNSelfComparisonExcludesOneRow("MATCH (n:P) WITH n.f AS a WHERE a = a " +
-                                              "RETURN count(*) AS n");
-        assertNaNSelfComparisonExcludesOneRow("MATCH (n:P) WITH n.f AS a WHERE a IN [a, 2.0] " +
-                                              "RETURN count(*) AS n");
+
     }
 
     private static void assertNaNSelfComparisonExcludesOneRow(String query) {

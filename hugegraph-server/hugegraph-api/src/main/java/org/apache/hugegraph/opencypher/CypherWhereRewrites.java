@@ -22,17 +22,10 @@ import static org.slf4j.LoggerFactory.getLogger;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 import org.opencypher.gremlin.translation.CypherAst;
-import org.opencypher.v9_0.ast.AliasedReturnItem;
-import org.opencypher.v9_0.ast.ReturnItem;
 import org.opencypher.v9_0.ast.Where;
-import org.opencypher.v9_0.ast.With;
 import org.opencypher.v9_0.expressions.Ands;
 import org.opencypher.v9_0.expressions.CaseExpression;
 import org.opencypher.v9_0.expressions.Equals;
@@ -74,12 +67,12 @@ import scala.collection.Seq;
  * <p>
  * The rewrites below are limited to WHERE predicates, where null and false are
  * equivalent (both reject the row): a boolean CASE becomes {@code CASE = true},
- * and a self-containing IN list becomes an OR of self equality and the
- * remaining literal comparisons. Aliases from the preceding WITH are inlined
- * first, so a property self comparison, which the translator already renders
- * (and which is false for NaN), is left untouched. A remaining variable self
- * comparison becomes {@code IS NOT NULL} only when its type cannot hold NaN
- * or an unknown value. Every other expression is left for the translator.
+ * and a self-containing IN list of a property becomes an OR of property self
+ * equality and the remaining literal comparisons. A property self comparison
+ * is left to the translator, which already renders it (and keeps NaN false).
+ * A variable self comparison becomes {@code IS NOT NULL} only when its type
+ * cannot hold NaN or an unknown value. Aliases and every other expression are
+ * left for the translator.
  */
 public final class CypherWhereRewrites {
 
@@ -125,9 +118,6 @@ public final class CypherWhereRewrites {
         // Nodes created by this rewrite get a BOOLEAN type entry; the
         // translator looks the predicate type up while building the traversal.
         private final List<Expression> synthetic = new ArrayList<>();
-        // Alias name to projected expression for every WITH seen so far; a
-        // WHERE predicate can be inlined before deciding on a self rewrite.
-        private final Map<String, Expression> aliases = new HashMap<>();
         // True while inside a WHERE clause.  predicatePosition marks boolean
         // contexts where wrapping a CASE in "= true" keeps the value; it
         // propagates through AND/OR and NOT operands.  rejectPosition marks
@@ -156,14 +146,6 @@ public final class CypherWhereRewrites {
                 node instanceof Boolean || node instanceof Character) {
                 return node;
             }
-            if (node instanceof With with) {
-                registerAliases(with);
-                return copyValue(with);
-            }
-            if (this.inWhere && node instanceof Variable variable &&
-                this.aliases.containsKey(variable.name())) {
-                return inline(variable);
-            }
             if (node instanceof Where where) {
                 boolean previousWhere = this.inWhere;
                 boolean previousPredicate = this.predicatePosition;
@@ -189,19 +171,12 @@ public final class CypherWhereRewrites {
                 return wrapped;
             }
             if (this.inWhere && this.rejectPosition && node instanceof Equals equals) {
-                Expression lhs = inline(equals.lhs());
-                Expression rhs = inline(equals.rhs());
-                if (same(lhs, rhs)) {
-                    // A property comparison is already rendered correctly by
-                    // the translator (and stays false for NaN); only a plain
-                    // variable whose type cannot hold NaN needs the null check.
-                    if (lhs instanceof Variable variable && !mayBeFloating(variable)) {
-                        Expression wrapped = new IsNotNull(variable, equals.position());
-                        this.synthetic.add(wrapped);
-                        return wrapped;
-                    }
+                if (same(equals.lhs(), equals.rhs()) &&
+                    equals.lhs() instanceof Variable variable && !mayBeFloating(variable)) {
+                    Expression wrapped = new IsNotNull(variable, equals.position());
+                    this.synthetic.add(wrapped);
+                    return wrapped;
                 }
-                return inlinedEquals(equals, lhs, rhs);
             }
             if (this.inWhere && this.rejectPosition &&
                 node instanceof In in && in.rhs() instanceof ListLiteral list) {
@@ -298,12 +273,12 @@ public final class CypherWhereRewrites {
         }
 
         private Expression rewriteMembership(In in, ListLiteral list) {
-            Expression lhs = inline(in.lhs());
+            Expression lhs = in.lhs();
             List<Expression> remaining = new ArrayList<>();
             boolean self = false;
             scala.collection.Iterator<?> iterator = list.expressions().iterator();
             while (iterator.hasNext()) {
-                Expression element = inline((Expression) iterator.next());
+                Expression element = (Expression) iterator.next();
                 if (same(lhs, element)) {
                     self = true;
                 } else if (element instanceof Literal || element instanceof Parameter) {
@@ -345,34 +320,6 @@ public final class CypherWhereRewrites {
             Ors ors = new Ors(JavaConverters.asScalaBuffer(alternatives).toSet(), in.position());
             this.synthetic.add(ors);
             return ors;
-        }
-
-        private void registerAliases(With with) {
-            scala.collection.Iterator<ReturnItem> iterator = with.returnItems().items().iterator();
-            while (iterator.hasNext()) {
-                ReturnItem item = iterator.next();
-                if (item instanceof AliasedReturnItem aliased) {
-                    this.aliases.put(aliased.variable().name(), inline(aliased.expression()));
-                }
-            }
-        }
-
-        private Expression inline(Expression expression) {
-            Expression result = expression;
-            Set<String> seen = new HashSet<>();
-            while (result instanceof Variable variable && this.aliases.containsKey(variable.name()) &&
-                   seen.add(variable.name())) {
-                result = this.aliases.get(variable.name());
-            }
-            return result;
-        }
-
-        private Expression inlinedEquals(Equals equals, Expression lhs,
-                                        Expression rhs) throws Exception {
-            if (lhs != equals.lhs() || rhs != equals.rhs()) {
-                return new Equals(lhs, rhs, equals.position());
-            }
-            return (Expression) rebuildValue(equals);
         }
 
         private boolean mayBeFloating(Expression expression) {

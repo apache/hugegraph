@@ -381,21 +381,13 @@ public class CypherApiTest extends BaseApiTest {
     }
 
     @Test
-    public void testSelfReferentialWherePredicates() {
-        // #3504: an alias inside its own IN list, an alias compared with
-        // itself, and a property inside its own IN list.
-        for (String cypher : Arrays.asList(
-                "MATCH (n:cypher_person) WITH n.age AS a WHERE a IN [a, 100] " +
-                "RETURN count(*) AS n",
-                "MATCH (n:cypher_person) WITH n.age AS a WHERE a = a RETURN count(*) AS n",
-                "MATCH (n:cypher_person) WHERE n.age IN [n.age, 100] RETURN count(*) AS n")) {
-            Map<?, ?> row = assertSingleMapRow(query(cypher));
-            Assert.assertEquals(cypher, 4L, ((Number) row.get("n")).longValue());
-        }
-        // A null value is not equal to itself, so all nullable notes are filtered.
+    public void testPropertyInsideItsOwnInList() {
+        // #3504 C: a property inside its own IN list. Alias forms (A/B) are
+        // left to the translator because inlining them across a WITH can
+        // rebind variables or move an aggregate into WHERE.
         Map<?, ?> row = assertSingleMapRow(query(
-                "MATCH (n:cypher_person) WITH n.note AS a WHERE a = a RETURN count(*) AS n"));
-        Assert.assertEquals(0L, ((Number) row.get("n")).longValue());
+                "MATCH (n:cypher_person) WHERE n.age IN [n.age, 100] RETURN count(*) AS n"));
+        Assert.assertEquals(4L, ((Number) row.get("n")).longValue());
     }
 
     @Test
