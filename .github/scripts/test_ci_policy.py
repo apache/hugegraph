@@ -739,7 +739,6 @@ class PolicyTest(unittest.TestCase):
             plan = {"base": base, "base_ref": "master", "pr": 7}
             live = {"base": {"sha": advanced, "ref": "master"}}
             with patch.object(policy, "git", side_effect=local.git):
-                self.assertFalse(policy.has_commit(advanced))
                 policy.verify_target(plan, live)
                 self.assertTrue(policy.is_ancestor(base, advanced))
 

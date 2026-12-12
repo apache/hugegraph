@@ -293,13 +293,6 @@ def is_ancestor(ancestor, descendant):
         raise
 
 
-def has_commit(ref):
-    try:
-        return bool(git("rev-parse", "--verify", "--quiet", ref + "^{commit}"))
-    except subprocess.CalledProcessError:
-        return False
-
-
 def target_tip(base_ref):
     """Fetch the live target branch and return its current tip."""
     try:
