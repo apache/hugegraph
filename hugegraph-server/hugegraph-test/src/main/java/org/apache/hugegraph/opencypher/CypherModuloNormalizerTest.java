@@ -129,6 +129,112 @@ public class CypherModuloNormalizerTest {
     }
 
     @Test
+    public void testMapKeyCollisionStaysDouble() {
+        // m is a map, so m.k is the map value 3.0, not the INT graph
+        // property k; the schema type must not apply to it.
+        Object row = normalize("WITH {k: 3.0} AS m RETURN m.k % 2 AS v",
+                               row("v", 1.0D));
+        Assert.assertEquals(Collections.singletonMap("v", 1.0D), row);
+    }
+
+    @Test
+    public void testNodeAndMapKeyCollisionSideBySide() {
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("a", 1.0D);
+        input.put("b", 1.0D);
+        Object row = normalize("MATCH (n:P) WITH n, {k: 3.0} AS m " +
+                               "RETURN n.k % 2 AS a, m.k % 2 AS b", input);
+        Map<String, Object> expected = new LinkedHashMap<>();
+        expected.put("a", 1L);
+        expected.put("b", 1.0D);
+        Assert.assertEquals(expected, row);
+    }
+
+    @Test
+    public void testRelationshipPropertyModuloCovered() {
+        Object row = normalize("MATCH (a:P)-[r]->(b:P) RETURN r.k % 2 AS v",
+                               row("v", 1.0D));
+        Assert.assertEquals(Collections.singletonMap("v", 1L), row);
+    }
+
+    @Test
+    public void testOptionalMatchPropertyModuloCovered() {
+        Object row = normalize("OPTIONAL MATCH (n:P) RETURN n.k % 2 AS v",
+                               row("v", 1.0D));
+        Assert.assertEquals(Collections.singletonMap("v", 1L), row);
+    }
+
+    @Test
+    public void testCreateAndMergePropertyModuloCovered() {
+        Object row = normalize("CREATE (n:P) RETURN n.k % 2 AS v",
+                               row("v", 1.0D));
+        Assert.assertEquals(Collections.singletonMap("v", 1L), row);
+        row = normalize("MERGE (n:P) RETURN n.k % 2 AS v", row("v", 1.0D));
+        Assert.assertEquals(Collections.singletonMap("v", 1L), row);
+    }
+
+    @Test
+    public void testAliasedNodePropertyModuloCovered() {
+        Object row = normalize("MATCH (n:P) WITH n AS m RETURN m.k % 2 AS v",
+                               row("v", 1.0D));
+        Assert.assertEquals(Collections.singletonMap("v", 1L), row);
+        row = normalize("MATCH (n:P) WITH * RETURN n.k % 2 AS v",
+                        row("v", 1.0D));
+        Assert.assertEquals(Collections.singletonMap("v", 1L), row);
+    }
+
+    @Test
+    public void testDroppedNodeNameReboundToMapStaysDouble() {
+        Object row = normalize("MATCH (n:P) WITH 1 AS x " +
+                               "WITH {k: 3.0} AS n RETURN n.k % 2 AS v",
+                               row("v", 1.0D));
+        Assert.assertEquals(Collections.singletonMap("v", 1.0D), row);
+    }
+
+    @Test
+    public void testNestedMapKeyStaysDouble() {
+        Object row = normalize("WITH {a: {k: 3.0}} AS m " +
+                               "RETURN m.a.k % 2 AS v", row("v", 1.0D));
+        Assert.assertEquals(Collections.singletonMap("v", 1.0D), row);
+    }
+
+    @Test
+    public void testParameterMapKeyStaysDouble() {
+        Object row = normalize("RETURN $m.k % 2 AS v", row("v", 1.0D));
+        Assert.assertEquals(Collections.singletonMap("v", 1.0D), row);
+    }
+
+    @Test
+    public void testMapSubscriptStaysDouble() {
+        Object row = normalize("WITH {k: 3.0} AS m RETURN m['k'] % 2 AS v",
+                               row("v", 1.0D));
+        Assert.assertEquals(Collections.singletonMap("v", 1.0D), row);
+    }
+
+    @Test
+    public void testLoadCsvRowKeyStaysDouble() {
+        Object row = normalize("LOAD CSV WITH HEADERS FROM 'file:///x.csv' AS m " +
+                               "RETURN m.k % 2 AS v", row("v", 1.0D));
+        Assert.assertEquals(Collections.singletonMap("v", 1.0D), row);
+    }
+
+    @Test
+    public void testCallYieldKeyStaysDouble() {
+        Object row = normalize("CALL custom.proc() YIELD m " +
+                               "RETURN m.k % 2 AS v", row("v", 1.0D));
+        Assert.assertEquals(Collections.singletonMap("v", 1.0D), row);
+    }
+
+    @Test
+    public void testUnwoundNodeKeyStaysDouble() {
+        // Provenance through UNWIND is not tracked, so this stays double
+        // rather than risk converting a non-graph value.
+        Object row = normalize("MATCH (n:P) UNWIND [n] AS m " +
+                               "RETURN m.k % 2 AS v", row("v", 1.0D));
+        Assert.assertEquals(Collections.singletonMap("v", 1.0D), row);
+    }
+
+    @Test
     public void testNullModuloStaysNull() {
         Object row = normalize("MATCH (n:P) RETURN n.k % 2 AS v", row("v", null));
         Assert.assertEquals(Collections.singletonMap("v", null), row);
