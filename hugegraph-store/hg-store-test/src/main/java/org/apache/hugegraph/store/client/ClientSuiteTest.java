@@ -22,6 +22,7 @@ import org.apache.hugegraph.store.client.grpc.AbstractGrpcClientTest;
 import org.apache.hugegraph.store.client.grpc.KvPageScannerTest;
 import org.apache.hugegraph.store.client.query.CommonKvStreamObserverTest;
 import org.apache.hugegraph.store.client.query.MultiStreamIteratorTest;
+import org.apache.hugegraph.store.client.query.StoreQueryDecodeTest;
 import org.junit.runner.RunWith;
 import org.junit.runners.Suite;
 
@@ -39,6 +40,7 @@ import org.junit.runners.Suite;
         OrderedKvIteratorTest.class,
         CommonKvStreamObserverTest.class,
         MultiStreamIteratorTest.class,
+        StoreQueryDecodeTest.class,
         HgAssertTest.class,
         HgBufferProxyTest.class
 })

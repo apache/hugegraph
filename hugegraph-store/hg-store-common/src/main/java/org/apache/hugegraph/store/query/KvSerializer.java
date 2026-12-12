@@ -86,6 +86,9 @@ public class KvSerializer {
         List<Comparable> list = new ArrayList<>();
         ByteBuffer buffer = ByteBuffer.wrap(bytes);
         int n = buffer.getInt();
+        if (n < -1) {
+            throw new IllegalArgumentException("Invalid Store grouping key count: " + n);
+        }
         for (int i = 0; i < n; i++) {
             list.add((Comparable) read(buffer));
         }

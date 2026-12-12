@@ -78,6 +78,19 @@ Some client paths dispatch work to multiple Store nodes concurrently. Each Store
 reads the partitions assigned to its request, and the caller consumes the returned
 results. Actual concurrency depends on partition placement and the selected RPC.
 
+### Query failures
+
+If decoding fails or the Java client cannot compare grouping keys or order-by
+values from different Store nodes, it reports an `HgStoreClientException` with
+the original cause and closes the query's open streams. Treat any rows already
+consumed as an incomplete result.
+
+The Java client accepts null grouping keys when decoding rows, including when
+only one of several Store streams returns a group. Use non-null grouping keys
+when multiple streams can contribute groups. The Store and Java client can
+order nulls differently, which can split a group across rows or cause a limited
+query to return an incomplete aggregate. Ungrouped aggregates are unaffected.
+
 ## gRPC API Reference
 
 The tables list wire method names. The linked definitions give field names,
