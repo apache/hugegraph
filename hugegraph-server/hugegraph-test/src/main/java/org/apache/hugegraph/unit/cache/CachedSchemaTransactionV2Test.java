@@ -59,6 +59,7 @@ import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.meta.PdMetaDriver;
 import org.apache.hugegraph.meta.managers.SchemaMetaManager;
 import org.apache.hugegraph.pd.client.KvClient;
+import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.grpc.kv.WatchResponse;
 import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.struct.schema.SchemaElement;
@@ -766,6 +767,106 @@ public class CachedSchemaTransactionV2Test extends BaseUnitTest {
         // Without it a Server would never learn that its watch started again
         Mockito.verify(client).listen(Mockito.eq("key"), Mockito.same(consumer),
                                       Mockito.any(), Mockito.same(started));
+    }
+
+    @Test
+    public void testStoppedPdWatchIsRegisteredAgain() throws Exception {
+        PdMetaDriver driver = Mockito.mock(PdMetaDriver.class, Mockito.CALLS_REAL_METHODS);
+        @SuppressWarnings("unchecked")
+        KvClient<WatchResponse> client = Mockito.mock(KvClient.class);
+        ScheduledExecutorService scheduler = Mockito.mock(ScheduledExecutorService.class);
+        Whitebox.setInternalState(driver, "client", client);
+        Whitebox.setInternalState(driver, "watchRestartScheduler", scheduler);
+        Consumer<WatchResponse> consumer = response -> { };
+        Runnable started = () -> { };
+
+        driver.listen("key", consumer, started);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Consumer<Throwable>> stopped =
+                ArgumentCaptor.forClass(Consumer.class);
+        Mockito.verify(client).listen(Mockito.eq("key"), Mockito.same(consumer),
+                                      stopped.capture(), Mockito.same(started));
+
+        stopped.getValue().accept(new RuntimeException("watch stopped"));
+
+        ArgumentCaptor<Runnable> restart = ArgumentCaptor.forClass(Runnable.class);
+        Mockito.verify(scheduler).schedule(restart.capture(),
+                                           Mockito.eq(30000L),
+                                           Mockito.eq(TimeUnit.MILLISECONDS));
+        restart.getValue().run();
+
+        Mockito.verify(client, Mockito.times(2))
+               .listen(Mockito.eq("key"), Mockito.same(consumer),
+                       Mockito.any(), Mockito.same(started));
+    }
+
+    @Test
+    public void testFailedPdWatchRestartIsScheduledAgain() throws Exception {
+        PdMetaDriver driver = Mockito.mock(PdMetaDriver.class, Mockito.CALLS_REAL_METHODS);
+        @SuppressWarnings("unchecked")
+        KvClient<WatchResponse> client = Mockito.mock(KvClient.class);
+        ScheduledExecutorService scheduler = Mockito.mock(ScheduledExecutorService.class);
+        Whitebox.setInternalState(driver, "client", client);
+        Whitebox.setInternalState(driver, "watchRestartScheduler", scheduler);
+        Consumer<WatchResponse> consumer = response -> { };
+        Runnable started = () -> { };
+
+        driver.listen("key", consumer, started);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Consumer<Throwable>> stopped =
+                ArgumentCaptor.forClass(Consumer.class);
+        Mockito.verify(client).listen(Mockito.eq("key"), Mockito.same(consumer),
+                                      stopped.capture(), Mockito.same(started));
+        stopped.getValue().accept(new RuntimeException("watch stopped"));
+
+        ArgumentCaptor<Runnable> restart = ArgumentCaptor.forClass(Runnable.class);
+        Mockito.verify(scheduler).schedule(restart.capture(),
+                                           Mockito.eq(30000L),
+                                           Mockito.eq(TimeUnit.MILLISECONDS));
+
+        Mockito.doThrow(new PDException(1003, "still down"))
+               .when(client)
+               .listen(Mockito.eq("key"), Mockito.same(consumer),
+                       Mockito.any(), Mockito.same(started));
+        restart.getValue().run();
+
+        Mockito.verify(scheduler, Mockito.times(2))
+               .schedule(Mockito.any(Runnable.class), Mockito.eq(30000L),
+                         Mockito.eq(TimeUnit.MILLISECONDS));
+    }
+
+    @Test
+    public void testStoppedPdPrefixWatchIsRegisteredAgain() throws Exception {
+        PdMetaDriver driver = Mockito.mock(PdMetaDriver.class, Mockito.CALLS_REAL_METHODS);
+        @SuppressWarnings("unchecked")
+        KvClient<WatchResponse> client = Mockito.mock(KvClient.class);
+        ScheduledExecutorService scheduler = Mockito.mock(ScheduledExecutorService.class);
+        Whitebox.setInternalState(driver, "client", client);
+        Whitebox.setInternalState(driver, "watchRestartScheduler", scheduler);
+        Consumer<WatchResponse> consumer = response -> { };
+
+        driver.listenPrefix("prefix", consumer);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Consumer<Throwable>> stopped =
+                ArgumentCaptor.forClass(Consumer.class);
+        Mockito.verify(client).listenPrefix(Mockito.eq("prefix"),
+                                            Mockito.same(consumer),
+                                            stopped.capture());
+
+        stopped.getValue().accept(new RuntimeException("watch stopped"));
+
+        ArgumentCaptor<Runnable> restart = ArgumentCaptor.forClass(Runnable.class);
+        Mockito.verify(scheduler).schedule(restart.capture(),
+                                           Mockito.eq(30000L),
+                                           Mockito.eq(TimeUnit.MILLISECONDS));
+        restart.getValue().run();
+
+        Mockito.verify(client, Mockito.times(2))
+               .listenPrefix(Mockito.eq("prefix"), Mockito.same(consumer),
+                             Mockito.any());
     }
 
     @Test

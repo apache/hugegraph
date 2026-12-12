@@ -169,16 +169,34 @@ public class GraphMetaManager extends AbstractMetaManager {
         this.listen(this.graphAddKey(), consumer);
     }
 
+    public <T> void listenGraphAdd(Consumer<T> consumer, Runnable onStarted) {
+        this.listen(this.graphAddKey(), consumer, onStarted);
+    }
+
     public <T> void listenGraphUpdate(Consumer<T> consumer) {
         this.listen(this.graphUpdateKey(), consumer);
+    }
+
+    public <T> void listenGraphUpdate(Consumer<T> consumer,
+                                      Runnable onStarted) {
+        this.listen(this.graphUpdateKey(), consumer, onStarted);
     }
 
     public <T> void listenGraphRemove(Consumer<T> consumer) {
         this.listen(this.graphRemoveKey(), consumer);
     }
 
+    public <T> void listenGraphRemove(Consumer<T> consumer,
+                                      Runnable onStarted) {
+        this.listen(this.graphRemoveKey(), consumer, onStarted);
+    }
+
     public <T> void listenGraphClear(Consumer<T> consumer) {
         this.listen(this.graphClearKey(), consumer);
+    }
+
+    public <T> void listenGraphClear(Consumer<T> consumer, Runnable onStarted) {
+        this.listen(this.graphClearKey(), consumer, onStarted);
     }
 
     public <T> void listenSchemaCacheClear(Consumer<T> consumer) {

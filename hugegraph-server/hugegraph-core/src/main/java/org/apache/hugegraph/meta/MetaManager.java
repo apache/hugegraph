@@ -228,12 +228,27 @@ public class MetaManager {
         this.spaceMetaManager.listenGraphSpaceAdd(consumer);
     }
 
+    public <T> void listenGraphSpaceAdd(Consumer<T> consumer,
+                                        Runnable onStarted) {
+        this.spaceMetaManager.listenGraphSpaceAdd(consumer, onStarted);
+    }
+
     public <T> void listenGraphSpaceRemove(Consumer<T> consumer) {
         this.spaceMetaManager.listenGraphSpaceRemove(consumer);
     }
 
+    public <T> void listenGraphSpaceRemove(Consumer<T> consumer,
+                                           Runnable onStarted) {
+        this.spaceMetaManager.listenGraphSpaceRemove(consumer, onStarted);
+    }
+
     public <T> void listenGraphSpaceUpdate(Consumer<T> consumer) {
         this.spaceMetaManager.listenGraphSpaceUpdate(consumer);
+    }
+
+    public <T> void listenGraphSpaceUpdate(Consumer<T> consumer,
+                                           Runnable onStarted) {
+        this.spaceMetaManager.listenGraphSpaceUpdate(consumer, onStarted);
     }
 
     public void notifyGraphSpaceAdd(String graphSpace) {
@@ -264,16 +279,34 @@ public class MetaManager {
         this.graphMetaManager.listenGraphAdd(consumer);
     }
 
+    public <T> void listenGraphAdd(Consumer<T> consumer, Runnable onStarted) {
+        this.graphMetaManager.listenGraphAdd(consumer, onStarted);
+    }
+
     public <T> void listenGraphUpdate(Consumer<T> consumer) {
         this.graphMetaManager.listenGraphUpdate(consumer);
+    }
+
+    public <T> void listenGraphUpdate(Consumer<T> consumer,
+                                      Runnable onStarted) {
+        this.graphMetaManager.listenGraphUpdate(consumer, onStarted);
     }
 
     public <T> void listenGraphRemove(Consumer<T> consumer) {
         this.graphMetaManager.listenGraphRemove(consumer);
     }
 
+    public <T> void listenGraphRemove(Consumer<T> consumer,
+                                      Runnable onStarted) {
+        this.graphMetaManager.listenGraphRemove(consumer, onStarted);
+    }
+
     public <T> void listenGraphClear(Consumer<T> consumer) {
         this.graphMetaManager.listenGraphClear(consumer);
+    }
+
+    public <T> void listenGraphClear(Consumer<T> consumer, Runnable onStarted) {
+        this.graphMetaManager.listenGraphClear(consumer, onStarted);
     }
 
     public <T> void listenSchemaCacheClear(Consumer<T> consumer) {

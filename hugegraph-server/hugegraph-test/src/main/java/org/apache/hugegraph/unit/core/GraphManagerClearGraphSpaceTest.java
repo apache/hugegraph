@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -43,6 +44,7 @@ import org.apache.hugegraph.event.EventHub.NotifyResult;
 import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.meta.MetaDriver;
 import org.apache.hugegraph.meta.MetaManager;
+import org.apache.hugegraph.meta.managers.GraphMetaManager;
 import org.apache.hugegraph.meta.managers.SpaceMetaManager;
 import org.apache.hugegraph.pd.client.PDClient;
 import org.apache.hugegraph.pd.client.PDConfig;
@@ -51,6 +53,7 @@ import org.apache.hugegraph.space.Service;
 import org.apache.hugegraph.task.TaskScheduler;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
+import org.apache.hugegraph.type.define.GraphReadMode;
 import org.apache.hugegraph.util.JsonUtil;
 import org.apache.tinkerpop.gremlin.structure.Graph;
 import org.apache.tinkerpop.gremlin.structure.util.GraphFactory;
@@ -176,7 +179,8 @@ public class GraphManagerClearGraphSpaceTest {
                 services.put("gs2-s", Mockito.mock(Service.class));
                 Whitebox.invoke(GraphManager.class, "listenMetaChanges", manager);
                 ArgumentCaptor<Consumer> listener = ArgumentCaptor.forClass(Consumer.class);
-                Mockito.verify(meta, Mockito.atLeastOnce()).listenGraphSpaceRemove(listener.capture());
+                Mockito.verify(meta, Mockito.atLeastOnce())
+                       .listenGraphSpaceRemove(listener.capture(), Mockito.any());
                 listener.getValue().accept(response);
                 listener.getValue().accept(response);
                 Assert.assertFalse(manager.graphSpaces().contains("gs"));
@@ -189,6 +193,289 @@ public class GraphManagerClearGraphSpaceTest {
         }
         Mockito.verify(meta, Mockito.never()).removeGraphSpaceConfig(Mockito.anyString());
         Mockito.verify(meta, Mockito.never()).notifyGraphSpaceRemove(Mockito.anyString());
+    }
+
+    @Test
+    public void testWatchRestartReconcilesOnEveryStart() {
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            AtomicInteger reconciles = new AtomicInteger();
+            Runnable callback = Whitebox.invoke(
+                    GraphManager.class, new Class<?>[]{Runnable.class},
+                    "watchRestart", manager,
+                    (Runnable) reconciles::incrementAndGet);
+            callback.run();
+            Assert.assertEquals(1, reconciles.get());
+            callback.run();
+            Assert.assertEquals(2, reconciles.get());
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testReconcileRetiresLostCreationAcknowledgement() {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Mockito.when(meta.graphSpaceConfigs()).thenReturn(Map.of());
+        Mockito.when(meta.getGraphConfig("gs", "created"))
+               .thenReturn(Map.of("create_time", 1L));
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Set<String> creating = Whitebox.getInternalState(manager, "creatingGraphs");
+            creating.add("gs-created");
+
+            Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
+
+            Assert.assertFalse(creating.contains("gs-created"));
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testReconcileAppliesMissedGraphSpaceChanges() {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        GraphSpace kept = new GraphSpace("kept");
+        Mockito.when(meta.graphSpaceConfigs()).thenReturn(Map.of("kept", kept));
+        Mockito.when(meta.graphSpace("kept")).thenReturn(kept);
+        Mockito.when(meta.graphConfigs(Mockito.anyString())).thenReturn(Map.of());
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, GraphSpace> spaces = Whitebox.getInternalState(manager, "graphSpaces");
+            spaces.put("kept", new GraphSpace("kept"));
+            spaces.put("removed", new GraphSpace("removed"));
+            Map<String, Service> services = Whitebox.getInternalState(manager, "services");
+            services.put("removed-s", Mockito.mock(Service.class));
+            services.put("kept-s", Mockito.mock(Service.class));
+
+            Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
+
+            Assert.assertTrue(spaces.containsKey("kept"));
+            Assert.assertFalse(spaces.containsKey("removed"));
+            Assert.assertTrue(services.containsKey("kept-s"));
+            Assert.assertFalse(services.containsKey("removed-s"));
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testReconcileRefreshesGraphSpaceUpdatedDuringScan() {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        GraphSpace stale = new GraphSpace("gs");
+        stale.storageLimit = 1;
+        GraphSpace current = new GraphSpace("gs");
+        current.storageLimit = 10;
+        Mockito.when(meta.graphSpaceConfigs()).thenReturn(Map.of("gs", stale));
+        Mockito.when(meta.graphSpace("gs")).thenReturn(current);
+        Mockito.when(meta.graphConfigs(Mockito.anyString())).thenReturn(Map.of());
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, GraphSpace> spaces = Whitebox.getInternalState(manager, "graphSpaces");
+            spaces.put("gs", stale);
+
+            Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
+
+            Assert.assertSame(current, spaces.get("gs"));
+            Assert.assertEquals(10, spaces.get("gs").storageLimit);
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testReconcileKeepsGraphCreatedAfterSnapshot() throws Exception {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Map<String, Object> config = Map.of(
+                CoreOptions.GRAPH_READ_MODE.name(),
+                GraphReadMode.ALL.name());
+        Mockito.when(meta.graphSpaceConfigs())
+               .thenReturn(Map.of("DEFAULT", new GraphSpace("DEFAULT")));
+        Mockito.when(meta.graphConfigs("DEFAULT")).thenReturn(Map.of());
+        Mockito.when(meta.getGraphConfig("DEFAULT", "g")).thenReturn(config);
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, Graph> graphs = Whitebox.getInternalState(manager, "graphs");
+            graphs.put("DEFAULT-g", graph);
+
+            Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
+
+            Assert.assertTrue(graphs.containsKey("DEFAULT-g"));
+            Mockito.verify(graph, Mockito.never()).close();
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testReconcileKeepsGraphWithLocalCreateInFlight() throws Exception {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Mockito.when(meta.graphSpaceConfigs())
+               .thenReturn(Map.of("DEFAULT", new GraphSpace("DEFAULT")));
+        Mockito.when(meta.graphConfigs("DEFAULT")).thenReturn(Map.of());
+        // A local create has published the graph but not written its config yet.
+        Mockito.when(meta.getGraphConfig("DEFAULT", "g")).thenReturn(null);
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, Graph> graphs = Whitebox.getInternalState(manager, "graphs");
+            graphs.put("DEFAULT-g", graph);
+            Set<String> creating = Whitebox.getInternalState(manager, "creatingGraphs");
+            creating.add("DEFAULT-g");
+
+            Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
+
+            Assert.assertTrue(graphs.containsKey("DEFAULT-g"));
+            Mockito.verify(graph, Mockito.never()).close();
+            Mockito.verify(meta, Mockito.never()).removeGraphConfig("DEFAULT", "g");
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testReconcileKeepsGraphWithLocalDropInFlight() throws Exception {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Mockito.when(meta.graphSpaceConfigs())
+               .thenReturn(Map.of("DEFAULT", new GraphSpace("DEFAULT")));
+        Mockito.when(meta.graphConfigs("DEFAULT")).thenReturn(Map.of());
+        // A local drop has removed the config but not finished clearing the backend.
+        Mockito.when(meta.getGraphConfig("DEFAULT", "g")).thenReturn(null);
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, Graph> graphs = Whitebox.getInternalState(manager, "graphs");
+            graphs.put("DEFAULT-g", graph);
+            Set<String> dropping = Whitebox.getInternalState(manager, "droppingGraphs");
+            dropping.add("DEFAULT-g");
+
+            Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
+
+            Assert.assertTrue(graphs.containsKey("DEFAULT-g"));
+            Mockito.verify(graph, Mockito.never()).close();
+            Mockito.verify(graph, Mockito.never()).clearBackend();
+            Mockito.verify(meta, Mockito.never()).removeGraphConfig("DEFAULT", "g");
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testSecondDropDoesNotCloseInFlightOwner() {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        HugeGraph graph = mockGraph("DEFAULT-g");
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, Graph> graphs = Whitebox.getInternalState(manager, "graphs");
+            graphs.put("DEFAULT-g", graph);
+            Set<String> dropping = Whitebox.getInternalState(manager, "droppingGraphs");
+            dropping.add("DEFAULT-g");
+
+            manager.dropGraph("DEFAULT", "g", false);
+
+            Assert.assertSame(graph, graphs.get("DEFAULT-g"));
+            Mockito.verify(graph, Mockito.never()).clearBackend();
+            Mockito.verify(meta, Mockito.never()).removeGraphConfig("DEFAULT", "g");
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testReconcileAppliesGraphReadMode() {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Map<String, Object> config = Map.of(
+                CoreOptions.GRAPH_READ_MODE.name(),
+                GraphReadMode.ALL.name());
+        Mockito.when(meta.graphSpaceConfigs())
+               .thenReturn(Map.of("DEFAULT", new GraphSpace("DEFAULT")));
+        Mockito.when(meta.graphSpace("DEFAULT")).thenReturn(new GraphSpace("DEFAULT"));
+        Mockito.when(meta.graphConfigs("DEFAULT"))
+               .thenReturn(Map.of("DEFAULT-g", config));
+        Mockito.when(meta.getGraphConfig("DEFAULT", "g")).thenReturn(config);
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, Graph> graphs = Whitebox.getInternalState(manager, "graphs");
+            graphs.put("DEFAULT-g", graph);
+
+            Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
+
+            Mockito.verify(graph).readMode(GraphReadMode.ALL);
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testMetaManagerForwardsStartedCallback() {
+        MetaManager meta = Mockito.mock(MetaManager.class, Mockito.CALLS_REAL_METHODS);
+        GraphMetaManager graphMeta = Mockito.mock(GraphMetaManager.class);
+        SpaceMetaManager spaceMeta = Mockito.mock(SpaceMetaManager.class);
+        Whitebox.setInternalState(meta, "graphMetaManager", graphMeta);
+        Whitebox.setInternalState(meta, "spaceMetaManager", spaceMeta);
+        Consumer<Object> consumer = value -> { };
+        Runnable started = () -> { };
+
+        meta.listenGraphAdd(consumer, started);
+        meta.listenGraphUpdate(consumer, started);
+        meta.listenGraphRemove(consumer, started);
+        meta.listenGraphClear(consumer, started);
+        meta.listenGraphSpaceAdd(consumer, started);
+        meta.listenGraphSpaceUpdate(consumer, started);
+        meta.listenGraphSpaceRemove(consumer, started);
+
+        Mockito.verify(graphMeta).listenGraphAdd(consumer, started);
+        Mockito.verify(graphMeta).listenGraphUpdate(consumer, started);
+        Mockito.verify(graphMeta).listenGraphRemove(consumer, started);
+        Mockito.verify(graphMeta).listenGraphClear(consumer, started);
+        Mockito.verify(spaceMeta).listenGraphSpaceAdd(consumer, started);
+        Mockito.verify(spaceMeta).listenGraphSpaceUpdate(consumer, started);
+        Mockito.verify(spaceMeta).listenGraphSpaceRemove(consumer, started);
+    }
+
+    @Test
+    public void testGraphAndSpaceManagersForwardStartedCallback() {
+        MetaDriver driver = Mockito.mock(MetaDriver.class);
+        Consumer<Object> consumer = value -> { };
+        Runnable started = () -> { };
+
+        new GraphMetaManager(driver, "hg").listenGraphAdd(consumer, started);
+        new GraphMetaManager(driver, "hg").listenGraphUpdate(consumer, started);
+        new GraphMetaManager(driver, "hg").listenGraphRemove(consumer, started);
+        new GraphMetaManager(driver, "hg").listenGraphClear(consumer, started);
+        new SpaceMetaManager(driver, "hg").listenGraphSpaceAdd(consumer, started);
+        new SpaceMetaManager(driver, "hg").listenGraphSpaceUpdate(consumer, started);
+        new SpaceMetaManager(driver, "hg").listenGraphSpaceRemove(consumer, started);
+
+        Mockito.verify(driver, Mockito.times(7))
+               .listen(Mockito.anyString(), Mockito.same(consumer),
+                       Mockito.same(started));
     }
 
     @Test
@@ -247,8 +534,8 @@ public class GraphManagerClearGraphSpaceTest {
             }
             ArgumentCaptor<Consumer> added = ArgumentCaptor.forClass(Consumer.class);
             ArgumentCaptor<Consumer> updated = ArgumentCaptor.forClass(Consumer.class);
-            Mockito.verify(meta, Mockito.times(2)).listenGraphSpaceAdd(added.capture());
-            Mockito.verify(meta, Mockito.times(2)).listenGraphSpaceUpdate(updated.capture());
+            Mockito.verify(meta, Mockito.times(2)).listenGraphSpaceAdd(added.capture(), Mockito.any());
+            Mockito.verify(meta, Mockito.times(2)).listenGraphSpaceUpdate(updated.capture(), Mockito.any());
             GraphSpace current = new GraphSpace("gs");
             current.storageLimit = 10;
             metadata.set(current);
