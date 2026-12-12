@@ -35,6 +35,8 @@ import java.util.Optional;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.type.define.DataType;
 import org.apache.tinkerpop.gremlin.process.traversal.P;
 import org.apache.tinkerpop.gremlin.process.traversal.TraversalSource;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.DefaultGraphTraversal;
@@ -231,8 +233,25 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
         GraphTraversal<?, ?> traversal = TranslationWriter.write(ir, traversalTranslator,
                                                                  parameters);
         ReturnNormalizer returnNormalizer = ReturnNormalizer.create(ast.getReturnTypes());
-        Iterator normalizedTraversal = returnNormalizer.normalize(traversal);
+        Iterator normalizedTraversal = CypherModuloNormalizer.normalize(
+                ast, returnNormalizer.normalize(traversal),
+                name -> isIntegralProperty(gts, name));
         handleTraversal(context, normalizedTraversal, traversal);
+    }
+
+    private static boolean isIntegralProperty(GraphTraversalSource gts,
+                                              String name) {
+        if (!(gts.getGraph() instanceof HugeGraph graph)) {
+            return false;
+        }
+        try {
+            DataType dataType = graph.schema().getPropertyKey(name).dataType();
+            return dataType == DataType.BYTE || dataType == DataType.INT ||
+                   dataType == DataType.LONG;
+        } catch (Exception e) {
+            // Unknown property keys keep the translator's result unchanged.
+            return false;
+        }
     }
 
     private static void validateParameters(CypherAst ast, Map<String, Object> parameters) {

@@ -1,0 +1,242 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.hugegraph.opencypher;
+
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
+
+import org.opencypher.gremlin.translation.CypherAst;
+import org.opencypher.v9_0.ast.Clause;
+import org.opencypher.v9_0.ast.ProjectionClause;
+import org.opencypher.v9_0.ast.Query;
+import org.opencypher.v9_0.ast.QueryPart;
+import org.opencypher.v9_0.ast.ReturnItem;
+import org.opencypher.v9_0.ast.SingleQuery;
+import org.opencypher.v9_0.ast.Union;
+import org.opencypher.v9_0.ast.Unwind;
+import org.opencypher.v9_0.expressions.Add;
+import org.opencypher.v9_0.expressions.Expression;
+import org.opencypher.v9_0.expressions.IntegerLiteral;
+import org.opencypher.v9_0.expressions.Modulo;
+import org.opencypher.v9_0.expressions.Multiply;
+import org.opencypher.v9_0.expressions.Property;
+import org.opencypher.v9_0.expressions.Subtract;
+import org.opencypher.v9_0.expressions.UnaryAdd;
+import org.opencypher.v9_0.expressions.UnarySubtract;
+import org.opencypher.v9_0.expressions.Variable;
+import org.opencypher.v9_0.util.symbols.CypherType;
+import org.opencypher.v9_0.util.symbols.FloatType;
+
+import scala.collection.JavaConverters;
+
+/**
+ * Restores the integer form of modulo results over integral properties.
+ * The translator evaluates {@code %} through Gremlin {@code math()}, which
+ * always yields a {@code Double}, and its return normalizer only converts
+ * that back to a long when the inferred return type is integer, as for
+ * {@code 1 % 2}. The front-end cannot infer property types, so an INT
+ * property rendered as {@code 1.0} where the literal rendered as {@code 1}.
+ * For return columns holding a top-level modulo whose operands are
+ * provably integral (integer literals, properties whose schema type is
+ * integral, or arithmetic over those), an integral double is converted to
+ * a long here. Everything else, including modulo over a DOUBLE property,
+ * passes through unchanged, as does modulo nested inside a larger
+ * expression or a collection.
+ */
+public final class CypherModuloNormalizer {
+
+    private CypherModuloNormalizer() {
+    }
+
+    public static Iterator<?> normalize(CypherAst ast, Iterator<?> rows,
+                                        Predicate<String> integralProperty) {
+        Set<String> columns = moduloColumns(ast, integralProperty);
+        if (columns.isEmpty()) {
+            return rows;
+        }
+        return new Iterator<Object>() {
+            @Override
+            public boolean hasNext() {
+                return rows.hasNext();
+            }
+
+            @Override
+            public Object next() {
+                return normalizeRow(rows.next(), columns);
+            }
+        };
+    }
+
+    static Set<String> moduloColumns(CypherAst ast,
+                                     Predicate<String> integralProperty) {
+        if (!(ast.statement() instanceof Query query)) {
+            return Collections.emptySet();
+        }
+        QueryPart part = query.part();
+        Set<String> columns = null;
+        if (part instanceof Union union) {
+            // Rows do not say which branch produced them, so only columns
+            // that hold an integral modulo in every branch are converted.
+            for (SingleQuery branch : JavaConverters.seqAsJavaList(
+                    union.unionedQueries())) {
+                Set<String> branchColumns = moduloColumns(branch,
+                                                          integralProperty);
+                if (columns == null) {
+                    columns = branchColumns;
+                } else {
+                    columns.retainAll(branchColumns);
+                }
+            }
+        } else if (part instanceof SingleQuery singleQuery) {
+            columns = moduloColumns(singleQuery, integralProperty);
+        }
+        if (columns == null || columns.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Map<String, CypherType> returnTypes = ast.getReturnTypes();
+        columns.removeIf(name -> !returnTypes.containsKey(name) ||
+                                 returnTypes.get(name) instanceof FloatType);
+        return columns;
+    }
+
+    private static Set<String> moduloColumns(
+            SingleQuery query, Predicate<String> integralProperty) {
+        // Track which names currently hold an integral modulo result and
+        // which hold any integral value, clause by clause, so aliasing
+        // carries them and dropping or rebinding a name clears them.
+        Set<String> moduloNames = new HashSet<>();
+        Set<String> integralNames = new HashSet<>();
+        for (Clause clause : JavaConverters.seqAsJavaList(query.clauses())) {
+            if (clause instanceof ProjectionClause projection) {
+                boolean includeExisting = projection.returnItems()
+                                                    .includeExisting();
+                Set<String> projectedModulo = includeExisting
+                                              ? new HashSet<>(moduloNames)
+                                              : new HashSet<>();
+                Set<String> projectedIntegral = includeExisting
+                                                ? new HashSet<>(integralNames)
+                                                : new HashSet<>();
+                for (ReturnItem item : JavaConverters.seqAsJavaList(
+                        projection.returnItems().items())) {
+                    Expression expression = item.expression();
+                    if (isIntegralModulo(expression, integralNames,
+                                         integralProperty) ||
+                        (expression instanceof Variable variable &&
+                         moduloNames.contains(variable.name()))) {
+                        projectedModulo.add(item.name());
+                    } else {
+                        projectedModulo.remove(item.name());
+                    }
+                    if (isIntegral(expression, integralNames,
+                                   integralProperty)) {
+                        projectedIntegral.add(item.name());
+                    } else {
+                        projectedIntegral.remove(item.name());
+                    }
+                }
+                moduloNames = projectedModulo;
+                integralNames = projectedIntegral;
+            } else if (clause instanceof Unwind unwind) {
+                moduloNames.remove(unwind.variable().name());
+                integralNames.remove(unwind.variable().name());
+            }
+        }
+        return moduloNames;
+    }
+
+    private static boolean isIntegralModulo(
+            Expression expression, Set<String> integralNames,
+            Predicate<String> integralProperty) {
+        return expression instanceof Modulo modulo &&
+               isIntegral(modulo.lhs(), integralNames, integralProperty) &&
+               isIntegral(modulo.rhs(), integralNames, integralProperty);
+    }
+
+    private static boolean isIntegral(Expression expression,
+                                      Set<String> integralNames,
+                                      Predicate<String> integralProperty) {
+        if (expression instanceof IntegerLiteral) {
+            return true;
+        }
+        if (expression instanceof Property property) {
+            return integralProperty.test(property.propertyKey().name());
+        }
+        if (expression instanceof Variable variable) {
+            return integralNames.contains(variable.name());
+        }
+        if (expression instanceof UnaryAdd unary) {
+            return isIntegral(unary.rhs(), integralNames,
+                              integralProperty);
+        }
+        if (expression instanceof UnarySubtract unary) {
+            return isIntegral(unary.rhs(), integralNames,
+                              integralProperty);
+        }
+        if (expression instanceof Add add) {
+            return isIntegral(add.lhs(), integralNames, integralProperty) &&
+                   isIntegral(add.rhs(), integralNames, integralProperty);
+        }
+        if (expression instanceof Subtract subtract) {
+            return isIntegral(subtract.lhs(), integralNames,
+                              integralProperty) &&
+                   isIntegral(subtract.rhs(), integralNames,
+                              integralProperty);
+        }
+        if (expression instanceof Multiply multiply) {
+            return isIntegral(multiply.lhs(), integralNames,
+                              integralProperty) &&
+                   isIntegral(multiply.rhs(), integralNames,
+                              integralProperty);
+        }
+        if (expression instanceof Modulo modulo) {
+            return isIntegral(modulo.lhs(), integralNames,
+                              integralProperty) &&
+                   isIntegral(modulo.rhs(), integralNames,
+                              integralProperty);
+        }
+        return false;
+    }
+
+    private static Object normalizeRow(Object row, Set<String> columns) {
+        if (!(row instanceof Map<?, ?> map)) {
+            return row;
+        }
+        Map<Object, Object> normalized = null;
+        for (String column : columns) {
+            Object value = map.get(column);
+            if (value instanceof Double number && isIntegral(number)) {
+                if (normalized == null) {
+                    normalized = new LinkedHashMap<>(map);
+                }
+                normalized.put(column, number.longValue());
+            }
+        }
+        return normalized == null ? row : normalized;
+    }
+
+    private static boolean isIntegral(double number) {
+        // The upper bound is exclusive: 2^63 is not a valid long.
+        return Double.isFinite(number) && number == Math.rint(number) &&
+               number >= Long.MIN_VALUE && number < 0x1.0p63;
+    }
+}
