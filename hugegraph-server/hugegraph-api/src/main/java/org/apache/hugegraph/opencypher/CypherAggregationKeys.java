@@ -40,12 +40,37 @@ import org.opencypher.v9_0.ast.SingleQuery;
 import org.opencypher.v9_0.ast.UnionAll;
 import org.opencypher.v9_0.ast.UnionDistinct;
 import org.opencypher.v9_0.ast.With;
+import org.opencypher.v9_0.expressions.And;
+import org.opencypher.v9_0.expressions.Ands;
+import org.opencypher.v9_0.expressions.CaseExpression;
+import org.opencypher.v9_0.expressions.Contains;
+import org.opencypher.v9_0.expressions.EndsWith;
+import org.opencypher.v9_0.expressions.Equals;
 import org.opencypher.v9_0.expressions.Expression;
+import org.opencypher.v9_0.expressions.False;
+import org.opencypher.v9_0.expressions.GreaterThan;
+import org.opencypher.v9_0.expressions.GreaterThanOrEqual;
+import org.opencypher.v9_0.expressions.HasLabels;
+import org.opencypher.v9_0.expressions.In;
+import org.opencypher.v9_0.expressions.IsNotNull;
+import org.opencypher.v9_0.expressions.IsNull;
+import org.opencypher.v9_0.expressions.LessThan;
+import org.opencypher.v9_0.expressions.LessThanOrEqual;
 import org.opencypher.v9_0.expressions.Literal;
 import org.opencypher.v9_0.expressions.LogicalVariable;
+import org.opencypher.v9_0.expressions.Not;
+import org.opencypher.v9_0.expressions.NotEquals;
+import org.opencypher.v9_0.expressions.Null;
+import org.opencypher.v9_0.expressions.Or;
+import org.opencypher.v9_0.expressions.Ors;
 import org.opencypher.v9_0.expressions.Parameter;
 import org.opencypher.v9_0.expressions.Property;
+import org.opencypher.v9_0.expressions.RegexMatch;
+import org.opencypher.v9_0.expressions.StartsWith;
+import org.opencypher.v9_0.expressions.True;
 import org.opencypher.v9_0.expressions.Variable;
+import org.opencypher.v9_0.expressions.Xor;
+import org.opencypher.v9_0.util.symbols.BooleanType;
 import org.opencypher.v9_0.util.symbols.CypherType;
 import org.slf4j.Logger;
 
@@ -91,12 +116,13 @@ public final class CypherAggregationKeys {
             statementField.setAccessible(true);
             typesField.setAccessible(true);
 
-            Hoist hoist = new Hoist();
+            Object expressionTypes = typesField.get(ast);
+            Hoist hoist = new Hoist(expressionTypes);
             Object rewritten = hoist.statement(ast.statement());
             if (rewritten == ast.statement()) {
                 return;
             }
-            Object types = carryTypes(typesField.get(ast), hoist.syntheticTypes);
+            Object types = carryTypes(expressionTypes, hoist.syntheticTypes);
             statementField.set(ast, rewritten);
             typesField.set(ast, types);
         } catch (Exception | LinkageError e) {
@@ -123,7 +149,14 @@ public final class CypherAggregationKeys {
 
         // Synthetic variable -> grouping expression whose type it carries.
         private final Map<Expression, Expression> syntheticTypes = new LinkedHashMap<>();
+        private final scala.collection.immutable.Map<Expression, CypherType> expressionTypes;
         private int counter = 0;
+
+        @SuppressWarnings("unchecked")
+        private Hoist(Object expressionTypes) {
+            this.expressionTypes =
+                    (scala.collection.immutable.Map<Expression, CypherType>) expressionTypes;
+        }
 
         private Object statement(Object statement) {
             if (!(statement instanceof Query query)) {
@@ -236,8 +269,8 @@ public final class CypherAggregationKeys {
                                                  item.expression().position());
                 synthetic.put(item, variable);
                 this.syntheticTypes.put(variable, item.expression());
-                withItems.add(new AliasedReturnItem(item.expression(), variable,
-                                                    item.position()));
+                withItems.add(new AliasedReturnItem(hoisted(item.expression()),
+                                                    variable, item.position()));
             }
 
             List<ReturnItem> rewrittenItems = new ArrayList<>();
@@ -318,6 +351,63 @@ public final class CypherAggregationKeys {
                    !(expression instanceof Property) &&
                    !(expression instanceof Literal) &&
                    !(expression instanceof Parameter);
+        }
+
+        // A bare predicate in the inserted WITH acts as a filter: grouping
+        // by n.k > 1 would drop the false rows instead of aggregating them.
+        // Wrapping it in a CASE evaluates it as a value, keeping the false
+        // group and, via the NOT arm, a null group for null predicates.
+        // The predicate is evaluated once per arm, so a non-deterministic
+        // key could land in the null group; grouping keys are expected to
+        // be deterministic.
+        private Expression hoisted(Expression expression) {
+            if (!isBoolean(expression)) {
+                return expression;
+            }
+            List<Tuple2<Expression, Expression>> alternatives = List.of(
+                    new Tuple2<>(expression,
+                                 new True(expression.position())),
+                    new Tuple2<>(new Not(expression, expression.position()),
+                                 new False(expression.position())));
+            return new CaseExpression(
+                    Option.empty(),
+                    JavaConverters.asScalaBuffer(alternatives).toVector(),
+                    Option.apply(new Null(expression.position())),
+                    expression.position());
+        }
+
+        // Any boolean-valued key can act as a filter in the WITH, not just
+        // the comparison forms, so the AST type decides; the class list
+        // covers expressions the type map has no entry for.
+        private boolean isBoolean(Expression expression) {
+            Option<CypherType> type = this.expressionTypes.get(expression);
+            if (type.isDefined() && type.get() instanceof BooleanType) {
+                return true;
+            }
+            return isPredicate(expression);
+        }
+
+        private static boolean isPredicate(Expression expression) {
+            return expression instanceof And ||
+                   expression instanceof Ands ||
+                   expression instanceof Or ||
+                   expression instanceof Ors ||
+                   expression instanceof HasLabels ||
+                   expression instanceof Xor ||
+                   expression instanceof Not ||
+                   expression instanceof Equals ||
+                   expression instanceof NotEquals ||
+                   expression instanceof LessThan ||
+                   expression instanceof LessThanOrEqual ||
+                   expression instanceof GreaterThan ||
+                   expression instanceof GreaterThanOrEqual ||
+                   expression instanceof In ||
+                   expression instanceof IsNull ||
+                   expression instanceof IsNotNull ||
+                   expression instanceof StartsWith ||
+                   expression instanceof EndsWith ||
+                   expression instanceof Contains ||
+                   expression instanceof RegexMatch;
         }
 
         private static Set<LogicalVariable> dependencies(Expression expression) {

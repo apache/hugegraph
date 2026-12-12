@@ -136,6 +136,40 @@ public class CypherAggregationKeyTest extends BaseUnitTest {
     }
 
     @Test
+    public void testPredicateGroupingKeyKeepsFalseGroup() throws Exception {
+        // A bare predicate key in the inserted WITH would act as a filter
+        // and drop the false rows instead of aggregating them.
+        List<Map<?, ?>> rows = query(
+                "MATCH (n:P) RETURN n.k > 1 AS grp, count(*) AS c");
+
+        Assert.assertEquals(2, rows.size());
+        Assert.assertEquals(false, rows.get(0).get("grp"));
+        Assert.assertEquals(1L, rows.get(0).get("c"));
+        Assert.assertEquals(true, rows.get(1).get("grp"));
+        Assert.assertEquals(2L, rows.get(1).get("c"));
+
+        List<Map<?, ?>> inRows = query(
+                "MATCH (n:P) RETURN n.k IN [2, 4] AS grp, count(*) AS c");
+        Assert.assertEquals(2, inRows.size());
+        Assert.assertEquals(false, inRows.get(0).get("grp"));
+        Assert.assertEquals(1L, inRows.get(0).get("c"));
+        Assert.assertEquals(true, inRows.get(1).get("grp"));
+        Assert.assertEquals(2L, inRows.get(1).get("c"));
+
+        List<Map<?, ?>> labelRows = query(
+                "MATCH (n:P) RETURN n:Q AS grp, count(*) AS c");
+        Assert.assertEquals(1, labelRows.size());
+        Assert.assertEquals(false, labelRows.get(0).get("grp"));
+        Assert.assertEquals(3L, labelRows.get(0).get("c"));
+
+        List<Map<?, ?>> nullRows = query(
+                "MATCH (n:P) RETURN n.missing > 1 AS grp, count(*) AS c");
+        Assert.assertEquals(1, nullRows.size());
+        Assert.assertEquals(null, nullRows.get(0).get("grp"));
+        Assert.assertEquals(3L, nullRows.get(0).get("c"));
+    }
+
+    @Test
     public void testPropertyGroupingKeyUnchanged() throws Exception {
         List<Map<?, ?>> rows = query(
                 "MATCH (n:P) RETURN n.k AS grp, collect(n.k) AS vals");
