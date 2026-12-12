@@ -72,7 +72,7 @@ class PolicyTest(unittest.TestCase):
         event = event or {"before": "base"}
         if event_name == "pull_request":
             event = {"pull_request": {"number": 7, "head": {"sha": "head", "ref": "feature",
-                     "repo": {"full_name": "alice/server"}}, "base": {"sha": "base"}}}
+                     "repo": {"full_name": "alice/server"}}, "base": {"sha": "base", "ref": "master"}}}
         with patch.object(policy, "git", side_effect=git), patch.object(
                 policy, "unsafe_documentation", return_value=False), patch.object(
                 policy, "require_current_pr"), patch.dict(os.environ, {"GITHUB_SHA": "merge"}):
@@ -125,7 +125,8 @@ class PolicyTest(unittest.TestCase):
         for path in [".github/scripts/dependency-snapshot.py", ".github/scripts/dependency-inventory.py",
                      ".github/workflows/submit-dependencies.yml"]:
             self.assertEqual({"dependency_license"}, set(self.plan_for([path])["selected"]))
-            self.assertEqual({"dependency_license"}, self.coordinator_jobs(self.plan_for([path])))
+            self.assertEqual({"dependency_license", "result"},
+                             self.coordinator_jobs(self.plan_for([path])))
         fixture = ".github/scripts/test_dependency_snapshot.py"
         self.assertEqual([], self.plan_for([fixture])["expected"])
         runtime = "hugegraph-server/hugegraph-core/src/main/A.java"
@@ -283,12 +284,14 @@ class PolicyTest(unittest.TestCase):
 
     def test_toolchain_gate_keeps_summary_current_pr_and_cli_all(self):
         plan = {"schema": 1, "repository": "apache/toolchain", "project": "toolchain", "pr": 7,
-                "source": "alice/toolchain", "branch": "feature", "base": "base", "head": "head",
+                "source": "alice/toolchain", "branch": "feature", "base_ref": "master",
+                "base": "base", "head": "head",
                 "testedMergeSHA": "merge", "selected": ["client"], "expected": ["client"]}
         live = {"state": "open", "head": {"sha": "head", "ref": "feature", "repo": {"full_name": "alice/toolchain"}},
-                "base": {"repo": {"full_name": "apache/toolchain"}}}
+                "base": {"sha": "base", "ref": "master", "repo": {"full_name": "apache/toolchain"}}}
         results = {"plan": {"result": "success"}, "client": {"result": "success"}, "fixture": {"result": "success"}}
-        with tempfile.TemporaryDirectory() as directory, patch("builtins.print"):
+        with tempfile.TemporaryDirectory() as directory, patch("builtins.print"), patch.object(
+                policy, "git", return_value=""):
             root = Path(directory)
             summary = root / "summary.md"
             with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
@@ -344,16 +347,17 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual("check-license", re.search(r"^    name: (.+)$", preflight, re.M).group(1))
         full = self.plan_for([], "workflow_dispatch", {"inputs": {"test-set": "full"}})
         expected = {"build-server", "server-rocksdb", "commons", "pd_store", "cluster", "docker",
-                    "dependency_license", "compatibility", "codeql"}
+                    "dependency_license", "compatibility", "codeql", "result"}
         self.assertEqual(expected, self.coordinator_jobs(full))
-        self.assertEqual(expected, self.coordinator_jobs(full, result="failure"))
+        self.assertEqual(expected - {"result"}, self.coordinator_jobs(full, result="failure"))
         docs = self.plan_for(["hugegraph-pd/docs/guide.txt", "docker/README.md"])
         self.assertEqual(set(), self.coordinator_jobs(docs, result="failure"))
         source = self.plan_for(["hugegraph-server/hugegraph-core/src/main/A.java"])
-        self.assertEqual({"build-server", "server-rocksdb", "compatibility"}, self.coordinator_jobs(source))
+        self.assertEqual({"build-server", "server-rocksdb", "compatibility", "result"},
+                         self.coordinator_jobs(source))
         master = self.plan_for(["hugegraph-server/hugegraph-core/src/main/A.java"], "push",
                                {"before": "base", "ref": "refs/heads/master"})
-        self.assertEqual({"docker", "compatibility"}, self.coordinator_jobs(master))
+        self.assertEqual({"docker", "compatibility", "result"}, self.coordinator_jobs(master))
 
     def test_real_coordinator_blocks_selection_runtime_failure_and_cancellation(self):
         full = self.plan_for([], "schedule")
@@ -381,7 +385,7 @@ class PolicyTest(unittest.TestCase):
                 self.assertEqual(suites, set(plan["selected"]))
                 callers = self.coordinator_jobs(plan)
                 if "struct" in suites or "store" in suites:
-                    self.assertEqual({"pd_store"}, callers)
+                    self.assertEqual({"pd_store", "result"}, callers)
                     root = (workflows / "server-ci.yml").read_text()
                     caller = re.search(r"^  pd_store:\n(.*?)(?=^  [\w-]+:|\Z)", root, re.M | re.S).group(1)
                     inputs = {}
@@ -420,7 +424,8 @@ class PolicyTest(unittest.TestCase):
         mixed = self.plan_for([policy.TRAVIS + "test-stop-hugegraph-store.sh", "hugegraph-pd/src/A.java"])
         self.assertTrue({"struct", "pd", "store", "hstore", "cluster"}.issubset(mixed["selected"]))
         checker = self.plan_for([policy.TRAVIS + "check-java-runtime-logs.sh"])
-        self.assertEqual({"build-server", "server-rocksdb", "commons", "pd_store", "cluster", "compatibility"},
+        self.assertEqual({"build-server", "server-rocksdb", "commons", "pd_store", "cluster",
+                          "compatibility", "result"},
                          self.coordinator_jobs(checker))
         self.assertTrue(checker["hbase"] and checker["riscv64"] and checker["macos_full"])
         master = {"ref": "refs/heads/master"}
@@ -492,7 +497,8 @@ class PolicyTest(unittest.TestCase):
             "github.event_name": "workflow_dispatch", "inputs.test-set": "dependencies"})))
         plan = self.plan_for(["README.md"], "push", {"ref": "refs/heads/master"})
         plan["dependency_baseline"] = True
-        self.assertEqual({"dependency_license", "dependency_baseline"}, self.coordinator_jobs(plan))
+        self.assertEqual({"dependency_license", "dependency_baseline", "result"},
+                         self.coordinator_jobs(plan))
         self.assertEqual(set(), self.coordinator_jobs(plan, result="failure"))
 
     def test_new_master_push_replaces_queued_work_without_cancelling_manual_or_weekly_runs(self):
@@ -500,9 +506,10 @@ class PolicyTest(unittest.TestCase):
         template = re.search(r"^  group: (.+)$", workflow, re.M).group(1)
         cancellation = re.search(r"^  cancel-in-progress: (.+)$", workflow, re.M).group(1)
 
-        def context(event, run, ref="refs/heads/master"):
+        def context(event, run, ref="refs/heads/master", action=""):
             return {"github.workflow": "HugeGraph-Server CI", "github.event_name": event,
                     "github.ref": ref, "github.run_id": run, "github.run_attempt": 1,
+                    "github.event.action": action,
                     "github.event.pull_request.number": 42 if event == "pull_request" else ""}
 
         def group(values):
@@ -520,6 +527,30 @@ class PolicyTest(unittest.TestCase):
         release = context("push", 100, "refs/heads/release-1.7")
         self.assertFalse(self.workflow_expression(cancellation, release))
         self.assertNotEqual(group(release), group(context("push", 101, "refs/heads/release-1.7")))
+
+    def test_pr_edits_stay_out_of_the_server_workflow(self):
+        workflow = (Path(__file__).resolve().parents[1] / "workflows/server-ci.yml").read_text()
+        types = re.search(r"^  pull_request:\n    types: \[(.+)\]$", workflow, re.M).group(1)
+        self.assertEqual({"opened", "synchronize", "reopened"},
+                         {value.strip() for value in types.split(",")})
+        preflight = re.search(r"^  preflight:\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S).group(1)
+        # Skipping preflight on an edit would re-create every Server check as skipped.
+        self.assertNotRegex(preflight, r"(?m)^    if:")
+
+    def test_target_guard_revalidates_retargets_under_its_own_check_name(self):
+        workflows = Path(__file__).resolve().parents[1] / "workflows"
+        guard = (workflows / "pr-target-guard.yml").read_text()
+        types = re.search(r"^on:\n  pull_request:\n    types: \[(.+)\]$", guard, re.M).group(1)
+        self.assertEqual(["opened", "synchronize", "reopened", "edited"],
+                         [value.strip() for value in types.split(",")])
+        self.assertIn("name: check-pr-target", guard)
+        self.assertIn("actions: read", guard)
+        self.assertIn("ci-policy.py verify", guard)
+        self.assertIn('--name ci-plan', guard)
+        self.assertIn("workflows/server-ci.yml/runs", guard)
+        # The guard must not borrow the Server CI check names, or an edit would shadow them.
+        self.assertNotRegex(guard, r"(?m)^    name: (check-license|server-result|preflight)$")
+        self.assertEqual(set(), policy.select("server", [".github/workflows/pr-target-guard.yml"]))
 
     def test_distributed_checks_keep_exactly_one_host_and_preserve_struct_fallback(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/pd-store-ci.yml").read_text()
@@ -654,12 +685,14 @@ class PolicyTest(unittest.TestCase):
                                 "-p", base, "-p", head, "-m", "PR merge")
             fixture.git("checkout", "--detach", "-q", merge)
             live = {"number": 7, "state": "open", "head": {"sha": head, "ref": "feature",
-                    "repo": {"full_name": "alice/server"}}, "base": {"sha": base, "repo": {"full_name": "apache/server"}}}
+                    "repo": {"full_name": "alice/server"}},
+                    "base": {"sha": base, "ref": "master", "repo": {"full_name": "apache/server"}}}
             calls = []
             def fetch(path):
                 calls.append(path)
                 return live
-            plan = fixture.plan({"pull_request": live}, fetch)
+            with patch.object(policy, "target_tip", return_value=base):
+                plan = fixture.plan({"pull_request": live}, fetch)
             self.assertEqual(["repos/apache/server/pulls/7"], calls)
             self.assertTrue(plan["server"])
             self.assertFalse(plan["pd_store"])
@@ -667,19 +700,139 @@ class PolicyTest(unittest.TestCase):
             self.assertIn("hugegraph-server/A.java", plan["changedPaths"])
             for section, field, value in [("head", "sha", "new-head"), ("head", "ref", "other"),
                                           ("head", "repo", {"full_name": "other/fork"}),
+                                          ("base", "ref", "other"),
                                           ("base", "repo", {"full_name": "other/target"})]:
                 changed = dict(live, **{section: dict(live[section], **{field: value})})
                 with self.subTest(section=section, field=field), self.assertRaises(policy.StaleInputError):
                     fixture.plan({"pull_request": live}, lambda _: changed)
+            advanced = fixture.git("commit-tree", fixture.git("rev-parse", f"{base}^{{tree}}"),
+                                   "-p", base, "-m", "target advanced")
+            with patch.object(policy, "target_tip", return_value=advanced):
+                advanced_plan = fixture.plan({"pull_request": live},
+                                             lambda _: dict(live, base=dict(live["base"], sha=advanced)))
+            self.assertEqual(base, advanced_plan["base"])
+            rewritten = fixture.git("commit-tree", fixture.git("rev-parse", f"{base}^{{tree}}"),
+                                    "-m", "target rewritten")
+            with patch.object(policy, "target_tip", return_value=rewritten), \
+                    self.assertRaises(policy.StaleInputError):
+                fixture.plan({"pull_request": live},
+                             lambda _: dict(live, base=dict(live["base"], sha=rewritten)))
             with self.assertRaises(policy.StaleInputError):
                 fixture.plan({"pull_request": live}, lambda _: dict(live, state="closed"))
             fixture.git("checkout", "--detach", "-q", head)
             with self.assertRaises(policy.StaleInputError):
                 fixture.plan({"pull_request": live}, fetch)
 
+    def test_verify_target_fetches_advanced_target_and_rejects_rewrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "remote").mkdir()
+            (root / "local").mkdir()
+            remote = GitFixture(root / "remote")
+            remote.git("symbolic-ref", "HEAD", "refs/heads/master")
+            base = remote.commit("README.md", "base", "base")
+            local = GitFixture(root / "local")
+            local.git("remote", "add", "origin", str(root / "remote"))
+            local.git("fetch", "--quiet", "origin", "master")
+
+            advanced = remote.commit("README.md", "advanced", "target advanced")
+            plan = {"base": base, "base_ref": "master", "pr": 7}
+            live = {"base": {"sha": advanced, "ref": "master"}}
+            with patch.object(policy, "git", side_effect=local.git):
+                policy.verify_target(plan, live)
+                self.assertTrue(policy.is_ancestor(base, advanced))
+
+            rewritten = remote.git("commit-tree",
+                                   remote.git("rev-parse", "master^{tree}"),
+                                   "-m", "target rewritten")
+            remote.git("update-ref", "refs/heads/master", rewritten)
+            live = {"base": {"sha": rewritten, "ref": "master"}}
+            with patch.object(policy, "git", side_effect=local.git), \
+                    self.assertRaises(policy.StaleInputError):
+                policy.verify_target(plan, live)
+
+    def test_verify_target_ignores_stale_recorded_base_sha(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "remote").mkdir()
+            (root / "local").mkdir()
+            remote = GitFixture(root / "remote")
+            remote.git("symbolic-ref", "HEAD", "refs/heads/master")
+            base = remote.commit("README.md", "base", "base")
+            advanced = remote.commit("README.md", "advanced", "target advanced")
+            local = GitFixture(root / "local")
+            local.git("remote", "add", "origin", str(root / "remote"))
+            local.git("fetch", "--quiet", "origin", "master")
+
+            # The API keeps the PR's recorded base, which can be older than the tested tip.
+            plan = {"base": advanced, "base_ref": "master", "pr": 7}
+            live = {"base": {"sha": base, "ref": "master"}}
+            with patch.object(policy, "git", side_effect=local.git):
+                policy.verify_target(plan, live)
+
+    def test_verify_target_fails_closed_when_the_target_cannot_be_fetched(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = GitFixture(Path(directory))
+            base = fixture.commit("README.md", "base", "base")
+            advanced = fixture.commit("README.md", "advanced", "target advanced")
+
+            def git(*args):
+                if args[0] == "fetch":
+                    raise subprocess.CalledProcessError(1, args)
+                return fixture.git(*args)
+
+            plan = {"base": advanced, "base_ref": "master", "pr": 7}
+            live = {"base": {"sha": base, "ref": "master"}}
+            with patch.object(policy, "git", side_effect=git), \
+                    self.assertRaises(policy.StaleInputError):
+                policy.verify_target(plan, live)
+
+    def test_is_ancestor_does_not_report_a_git_error_as_rewrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = GitFixture(Path(directory))
+            base = fixture.commit("README.md", "base", "base")
+            with patch.object(policy, "git", side_effect=fixture.git), \
+                    self.assertRaises(subprocess.CalledProcessError):
+                policy.is_ancestor(base, "0" * 40)
+
+    def test_verify_current_rejects_changed_target_ref(self):
+        plan = {"pr": 7, "repository": "apache/server", "source": "alice/server",
+                "branch": "feature", "base_ref": "master", "base": "base", "head": "head"}
+        live = {"state": "open", "head": {"sha": "head", "ref": "feature",
+                "repo": {"full_name": "alice/server"}},
+                "base": {"sha": "base", "ref": "master",
+                         "repo": {"full_name": "apache/server"}}}
+        with patch.object(policy, "git", return_value=""):
+            self.assertEqual(plan, policy.verify_current(plan, lambda _: live))
+            changed = dict(live, base=dict(live["base"], ref="other"))
+            with self.assertRaises(policy.StaleInputError):
+                policy.verify_current(plan, lambda _: changed)
+
+    def test_verify_current_rejects_a_plan_for_another_pr(self):
+        plan = {"pr": 7, "repository": "apache/server", "source": "alice/server",
+                "branch": "feature", "base_ref": "master", "base": "base", "head": "head"}
+        live = {"state": "open", "head": {"sha": "head", "ref": "feature",
+                "repo": {"full_name": "alice/server"}},
+                "base": {"sha": "base", "ref": "master",
+                         "repo": {"full_name": "apache/server"}}}
+        with patch.object(policy, "git", return_value=""), \
+                self.assertRaises(policy.StaleInputError):
+            policy.verify_current(plan, lambda _: live, expected_pr=8)
+
+    def test_verify_current_rejects_a_plan_without_base_ref(self):
+        plan = {"pr": 7, "repository": "apache/server", "source": "alice/server",
+                "branch": "feature", "base": "base", "head": "head"}
+        live = {"state": "open", "head": {"sha": "head", "ref": "feature",
+                "repo": {"full_name": "alice/server"}},
+                "base": {"sha": "base", "ref": "master",
+                         "repo": {"full_name": "apache/server"}}}
+        with self.assertRaises(policy.StaleInputError):
+            policy.verify_current(plan, lambda _: live)
+
     def test_queued_merge_uses_actual_target_parent_and_api_outage_keeps_pr_identity(self):
         live = {"number": 7, "state": "open", "head": {"sha": "head", "ref": "feature",
-                "repo": {"full_name": "alice/server"}}, "base": {"sha": "event-base", "repo": {"full_name": "apache/server"}}}
+                "repo": {"full_name": "alice/server"}},
+                "base": {"sha": "event-base", "ref": "master", "repo": {"full_name": "apache/server"}}}
         def git(*args):
             if args[0] == "show":
                 return "current-base head"

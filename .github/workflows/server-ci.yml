@@ -4,6 +4,7 @@ on:
   push:
     branches: [master, 'release-*', 'test-*', 'tinkerpop-*']
   pull_request:
+    types: [opened, synchronize, reopened]
   schedule:
     - cron: '0 6 * * 1'
       timezone: Asia/Singapore
@@ -16,6 +17,7 @@ on:
         options: [mainline, dependencies, distributed, macos-arm, hbase, riscv64, codeql, full]
 
 # New PR heads and master pushes replace their old runs; scheduled and manual runs stay independent.
+# Retargets are validated by pr-target-guard.yml instead, so edits never re-create these checks as skipped runs.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/master' && github.ref) || github.run_id }}-${{ github.run_attempt == 1 && 'head' || format('rerun-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
@@ -214,3 +216,34 @@ jobs:
       contents: read
       actions: read
       security-events: write
+
+  result:
+    name: server-result
+    needs: [preflight, build-server, server-rocksdb, commons, pd_store, cluster,
+            docker, dependency_license, dependency_baseline, compatibility, codeql]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download selection plan
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}
+
+      - name: Revalidate PR target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 .github/scripts/ci-policy.py verify
+          --plan "$RUNNER_TEMP/ci-plan.json"

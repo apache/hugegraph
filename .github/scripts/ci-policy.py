@@ -62,6 +62,7 @@ MAINTENANCE_INPUTS = {
     ".github/actions/rocksdb-compatibility/action.yml": {"pd", "store", "hstore"},
     ".asf.yaml": set(), ".editorconfig": set(), ".licenserc.yaml": set(),
     ".github/PULL_REQUEST_TEMPLATE.md": set(), ".github/dependabot.yml": set(),
+    ".github/workflows/pr-target-guard.yml": set(),
     ".github/workflows/.java-version": MAINLINE | {"macos_full", "hbase", "riscv64"},
     ".github/scripts/dependency-snapshot.py": {"dependency_license"},
     ".github/scripts/dependency-inventory.py": {"dependency_license"},
@@ -282,15 +283,51 @@ class StaleInputError(RuntimeError):
     """The checkout no longer represents the current PR inputs."""
 
 
-def require_current_pr(plan, fetch):
+def is_ancestor(ancestor, descendant):
+    try:
+        git("merge-base", "--is-ancestor", ancestor, descendant)
+        return True
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            return False
+        raise
+
+
+def target_tip(base_ref):
+    """Fetch the live target branch and return its current tip."""
+    try:
+        git("fetch", "--no-tags", "--quiet", "origin",
+            f"+refs/heads/{base_ref}:refs/ci/target")
+        return git("rev-parse", "refs/ci/target^{commit}")
+    except subprocess.CalledProcessError as error:
+        raise StaleInputError("PR target branch could not be fetched; retry when it is available") from error
+
+
+def verify_target(plan, live):
+    target = target_tip(live["base"]["ref"])
+    try:
+        rewritten = not is_ancestor(plan["base"], target)
+    except subprocess.CalledProcessError as error:
+        raise StaleInputError("PR target history could not be verified") from error
+    if rewritten:
+        raise StaleInputError("PR target history was rewritten; restart the PR run")
+
+
+def require_current_pr(plan, fetch, expected_pr=None):
+    if expected_pr is not None and plan["pr"] != expected_pr:
+        raise StaleInputError("CI plan belongs to another PR; refresh the branch and start a new run")
     if not plan["pr"]:
         return
+    if not plan.get("base_ref"):
+        raise StaleInputError("CI plan predates the PR target guard; push a commit to record a new plan")
     live = fetch(f"repos/{plan['repository']}/pulls/{plan['pr']}")
     if (live.get("state") != "open" or live["head"]["sha"] != plan["head"]
             or live["head"]["repo"]["full_name"] != plan["source"]
             or live["head"]["ref"] != plan["branch"]
+            or live["base"]["ref"] != plan["base_ref"]
             or live["base"]["repo"]["full_name"] != plan["repository"]):
         raise StaleInputError("PR inputs changed; refresh the branch and start a new PR run")
+    verify_target(plan, live)
 
 
 def create_plan(project, event, repository, fetch=api, event_name=None):
@@ -298,7 +335,7 @@ def create_plan(project, event, repository, fetch=api, event_name=None):
         "pull_request" if "pull_request" in event else "push")
     paths = []
     plan = {"schema": 1, "project": project, "repository": repository, "pr": 0,
-            "source": repository, "branch": "", "base": "", "head": git("rev-parse", "HEAD"),
+            "source": repository, "branch": "", "base_ref": "", "base": "", "head": git("rev-parse", "HEAD"),
             "reason": "affected inputs", "testedMergeSHA": git("rev-parse", "HEAD"), "event": event_name}
     try:
         pr = event.get("pull_request")
@@ -308,10 +345,11 @@ def create_plan(project, event, repository, fetch=api, event_name=None):
             plan["pr"] = pr["number"]
             try:
                 plan.update(source=pr["head"]["repo"]["full_name"], base=pr["base"]["sha"],
-                            head=pr["head"]["sha"], branch=pr["head"]["ref"])
+                            base_ref=pr["base"]["ref"], head=pr["head"]["sha"], branch=pr["head"]["ref"])
             except (KeyError, TypeError) as error:
                 raise StaleInputError("PR event lacks required input identity") from error
-            if not all(isinstance(plan[key], str) and plan[key] for key in ("source", "base", "head", "branch")):
+            if not all(isinstance(plan[key], str) and plan[key]
+                       for key in ("source", "base_ref", "base", "head", "branch")):
                 raise StaleInputError("PR event has an empty input identity")
             parents = git("show", "-s", "--format=%P", plan["testedMergeSHA"]).split()
             if (plan["testedMergeSHA"] != os.environ.get("GITHUB_SHA")
@@ -426,6 +464,12 @@ def gate(plan, results, fetch=None):
     return report
 
 
+def verify_current(plan, fetch=None, expected_pr=None):
+    """Fail when the plan still describes an obsolete PR target."""
+    require_current_pr(plan, fetch or api, expected_pr)
+    return plan
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -440,6 +484,9 @@ def main():
     p.add_argument("--results", required=True)
     p.add_argument("--mode", choices=["all"], default="all")
     p.add_argument("--output", required=True)
+    p = sub.add_parser("verify")
+    p.add_argument("--plan", required=True)
+    p.add_argument("--pr", type=int)
     args = parser.parse_args()
     if args.command == "plan":
         value = create_plan(args.project, json.loads(Path(args.event_path).read_text()), args.repository,
@@ -450,13 +497,16 @@ def main():
                     if isinstance(item, bool):
                         output.write(f"{key}={str(item).lower()}\n")
                 output.write(f"security_languages={value['security_languages']}\nplan_file={args.output}\n")
-    else:
+        Path(args.output).write_text(json.dumps(value, indent=2) + "\n")
+    elif args.command == "gate":
         try:
             value = gate(json.loads(Path(args.plan).read_text()), json.loads(Path(args.results).read_text()))
         except GateFailure as error:
             Path(args.output).write_text(json.dumps(error.report, indent=2) + "\n")
             raise
-    Path(args.output).write_text(json.dumps(value, indent=2) + "\n")
+        Path(args.output).write_text(json.dumps(value, indent=2) + "\n")
+    else:
+        verify_current(json.loads(Path(args.plan).read_text()), expected_pr=args.pr)
 
 
 if __name__ == "__main__":
