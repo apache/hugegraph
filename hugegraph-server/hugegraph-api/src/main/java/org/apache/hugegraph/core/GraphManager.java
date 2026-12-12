@@ -2351,9 +2351,18 @@ public final class GraphManager {
             // local create finished and reconciliation may own the graph again.
             for (String graphName : new ArrayList<>(this.creatingGraphs)) {
                 String[] parts = graphName.split(DELIMITER);
-                if (parts.length >= 2 &&
-                    this.metaManager.getGraphConfig(parts[0], parts[1]) != null) {
-                    this.creatingGraphs.remove(graphName);
+                if (parts.length < 2) {
+                    continue;
+                }
+                try {
+                    if (this.metaManager.getGraphConfig(parts[0], parts[1]) != null) {
+                        this.creatingGraphs.remove(graphName);
+                    }
+                } catch (HugeException e) {
+                    // The config is written after the publish, so it can be empty
+                    // while the create is still in flight. Leave the marker and retry.
+                    complete = false;
+                    LOG.debug("Graph config for '{}' is not readable yet", graphName, e);
                 }
             }
 
