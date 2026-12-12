@@ -1311,6 +1311,13 @@ public final class GraphManager {
         }
     }
 
+    private Date storedDate(Object value) {
+        if (value instanceof Date date) {
+            return date;
+        }
+        return parseDate(value);
+    }
+
     public void loadGraphsFromLocal(Map<String, String> graphConfs) {
         for (Map.Entry<String, String> conf : graphConfs.entrySet()) {
             String name = conf.getKey();
@@ -1623,8 +1630,10 @@ public final class GraphManager {
             // Set metadata fields for non-PD mode
             graph.nickname(nickname);
             graph.creator(creator);
-            graph.createTime(timeStamp);
-            graph.updateTime(timeStamp);
+            Date storedCreateTime = this.storedDate(configs.get("create_time"));
+            Date storedUpdateTime = this.storedDate(configs.get("update_time"));
+            graph.createTime(storedCreateTime != null ? storedCreateTime : timeStamp);
+            graph.updateTime(storedUpdateTime != null ? storedUpdateTime : timeStamp);
 
             return graph;
         }
@@ -1708,8 +1717,10 @@ public final class GraphManager {
 
         graph.nickname(nickname);
         graph.creator(creator);
-        graph.createTime(timeStamp);
-        graph.updateTime(timeStamp);
+        Date storedCreateTime = this.storedDate(configs.get("create_time"));
+        Date storedUpdateTime = this.storedDate(configs.get("update_time"));
+        graph.createTime(storedCreateTime != null ? storedCreateTime : timeStamp);
+        graph.updateTime(storedUpdateTime != null ? storedUpdateTime : timeStamp);
 
         String graphName = spaceGraphName(graphSpace, name);
 
@@ -2399,9 +2410,11 @@ public final class GraphManager {
                 HugeGraph owner = (HugeGraph) this.graphs.get(graphName);
                 Date incarnation = this.parseDate(configs.get(graphName).get("create_time"));
                 if (incarnation != null && owner.createTime() != null &&
-                    !incarnation.equals(owner.createTime())) {
+                    incarnation.getTime() / 1000 != owner.createTime().getTime() / 1000) {
                     // The name was removed and recreated while the watch was down.
                     // Apply the replacement config instead of only its read mode.
+                    // The old owner must not retry a failed clear against this config.
+                    this.failedDestructiveClears.remove(owner);
                     String[] parts = graphName.split(DELIMITER);
                     try {
                         this.dropGraph(parts[0], parts[1], false, owner, false);
@@ -2435,9 +2448,14 @@ public final class GraphManager {
                     continue;
                 }
                 // The snapshot may predate a graph created by a peer or locally
-                // while this reconciliation was running.
-                if (this.metaManager.getGraphConfig(parts[0], parts[1]) != null) {
-                    continue;
+                // while this reconciliation was running. A missing key is reported
+                // as an empty value, so treat an unreadable config as absent.
+                try {
+                    if (this.metaManager.getGraphConfig(parts[0], parts[1]) != null) {
+                        continue;
+                    }
+                } catch (HugeException ignored) {
+                    // Not readable, therefore not a live config.
                 }
                 HugeGraph owner = (HugeGraph) this.graphs.get(graphName);
                 try {
@@ -3283,6 +3301,8 @@ public final class GraphManager {
             String creator = null == objc ? GraphSpace.DEFAULT_CREATOR_NAME : String.valueOf(objc);
             // Create graph without init; reread metadata instead of keeping an old event's configuration.
             graph = this.createGraph(parts[0], parts[1], creator, config, false);
+            graph.createTime(this.storedDate(config.get("create_time")));
+            graph.updateTime(this.storedDate(config.get("update_time")));
             LOG.info("Add graph space:{} graph:{}", parts[0], parts[1]);
             graph.started(true);
             if (graph.tx().isOpen()) {

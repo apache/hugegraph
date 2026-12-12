@@ -229,7 +229,7 @@ public class GraphManagerClearGraphSpaceTest {
 
             Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
 
-            Assert.assertFalse(creating.contains("gs:created"));
+            Assert.assertFalse(creating.contains("gs-created"));
         } finally {
             manager.close();
         }
