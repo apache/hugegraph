@@ -38,11 +38,18 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          run_ids=$(gh api \
+          runs=$(gh api \
             "repos/$GITHUB_REPOSITORY/actions/workflows/server-ci.yml/runs?head_sha=$HEAD_SHA&per_page=100" \
-            --jq '[.workflow_runs[] | select(.event == "pull_request")] | sort_by(.created_at) | reverse | .[0:10][].id')
+            --jq '[.workflow_runs[] | select(.event == "pull_request")] | sort_by(.created_at) | reverse | .[0:10][] | "\(.id) \(.status) \(.conclusion // "")"')
           plan=""
-          for run_id in $run_ids; do
+          pending=0
+          while read -r run_id status conclusion; do
+            [ -z "$run_id" ] && continue
+            if [ "$status" != "completed" ]; then
+              # The plan artifact does not exist until Server CI finishes.
+              pending=1
+              continue
+            fi
             dir="$RUNNER_TEMP/plan-$run_id"
             if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
                 --name ci-plan --dir "$dir" 2>/dev/null && \
@@ -50,9 +57,13 @@ jobs:
               plan="$dir/ci-plan.json"
               break
             fi
-          done
+          done < <(printf '%s\n' "$runs")
           if [ -z "$plan" ]; then
-            if [ -n "$run_ids" ]; then
+            if [ "$pending" -eq 1 ]; then
+              echo "HugeGraph-Server CI is still running for $HEAD_SHA; nothing to verify yet."
+              exit 0
+            fi
+            if [ -n "$runs" ]; then
               echo "::error::Server CI runs are recorded for $HEAD_SHA, but none has a readable ci-plan artifact for this PR."
               exit 1
             fi
