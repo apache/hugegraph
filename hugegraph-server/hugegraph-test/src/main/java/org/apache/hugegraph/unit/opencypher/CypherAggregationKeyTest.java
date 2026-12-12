@@ -66,16 +66,22 @@ public class CypherAggregationKeyTest extends BaseUnitTest {
 
     @Test
     public void testComputedGroupingKeyOrderBy() throws Exception {
-        List<Map<?, ?>> byAlias = query(
+        List<Map<?, ?>> byAlias = queryInOrder(
                 "MATCH (n:P) RETURN n.k % 3 AS grp, count(*) AS c ORDER BY grp");
-        Assert.assertEquals(1.0, byAlias.get(0).get("grp"));
-        Assert.assertEquals(2L, byAlias.get(0).get("c"));
+        Assert.assertEquals(Arrays.asList(1.0, 2.0), values(byAlias, "grp"));
+        Assert.assertEquals(Arrays.asList(2L, 1L), values(byAlias, "c"));
 
-        List<Map<?, ?>> byExpression = query(
+        List<Map<?, ?>> byExpression = queryInOrder(
                 "MATCH (n:P) RETURN n.k % 3 AS grp, count(*) AS c " +
-                "ORDER BY n.k % 3");
-        Assert.assertEquals(1.0, byExpression.get(0).get("grp"));
-        Assert.assertEquals(2L, byExpression.get(0).get("c"));
+                "ORDER BY n.k % 3 DESC");
+        Assert.assertEquals(Arrays.asList(2.0, 1.0), values(byExpression, "grp"));
+        Assert.assertEquals(Arrays.asList(1L, 2L), values(byExpression, "c"));
+
+        List<Map<?, ?>> descending = queryInOrder(
+                "MATCH (n:P) RETURN n.k % 3 AS grp, count(*) AS c " +
+                "ORDER BY grp DESC");
+        Assert.assertEquals(Arrays.asList(2.0, 1.0), values(descending, "grp"));
+        Assert.assertEquals(Arrays.asList(1L, 2L), values(descending, "c"));
     }
 
     @Test
@@ -139,7 +145,24 @@ public class CypherAggregationKeyTest extends BaseUnitTest {
         Assert.assertEquals(Arrays.asList(1L), rows.get(0).get("vals"));
     }
 
+    private static List<Object> values(List<Map<?, ?>> rows, String key) {
+        List<Object> values = new ArrayList<>();
+        for (Map<?, ?> row : rows) {
+            values.add(row.get(key));
+        }
+        return values;
+    }
+
     private static List<Map<?, ?>> query(String cypher) throws Exception {
+        return query(cypher, true);
+    }
+
+    private static List<Map<?, ?>> queryInOrder(String cypher) throws Exception {
+        return query(cypher, false);
+    }
+
+    private static List<Map<?, ?>> query(String cypher, boolean sortRows)
+            throws Exception {
         Graph graph = TinkerGraph.open();
         try {
             graph.addVertex("P").property("k", 1);
@@ -173,8 +196,10 @@ public class CypherAggregationKeyTest extends BaseUnitTest {
             while (normalized.hasNext()) {
                 rows.add((Map<?, ?>) normalized.next());
             }
-            rows.sort(Comparator.comparing((Map<?, ?> row) -> String.valueOf(row.get("grp")))
-                            .thenComparing(row -> String.valueOf(row.get("diff"))));
+            if (sortRows) {
+                rows.sort(Comparator.comparing((Map<?, ?> row) -> String.valueOf(row.get("grp")))
+                                .thenComparing(row -> String.valueOf(row.get("diff"))));
+            }
             return rows;
         } finally {
             graph.close();
