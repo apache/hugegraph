@@ -369,6 +369,45 @@ public class CypherApiTest extends BaseApiTest {
     }
 
     @Test
+    public void testCaseReturningFalseRejectsEveryRow() {
+        // #3490: the translator kept a row when a boolean CASE returned false.
+        for (String condition : Arrays.asList("n.age >= 0", "n.note IS NULL",
+                                              "n.birthday IS NULL")) {
+            Map<?, ?> row = assertSingleMapRow(query(
+                    "MATCH (n:cypher_person) WHERE CASE WHEN " + condition +
+                    " THEN false ELSE false END RETURN count(*) AS n"));
+            Assert.assertEquals(0L, ((Number) row.get("n")).longValue());
+        }
+    }
+
+    @Test
+    public void testPropertyInsideItsOwnInList() {
+        // #3504 C: a property inside its own IN list. Alias forms (A/B) are
+        // left to the translator because inlining them across a WITH can
+        // rebind variables or move an aggregate into WHERE.
+        Map<?, ?> row = assertSingleMapRow(query(
+                "MATCH (n:cypher_person) WHERE n.age IN [n.age, 100] RETURN count(*) AS n"));
+        Assert.assertEquals(4L, ((Number) row.get("n")).longValue());
+    }
+
+    @Test
+    public void testNotAndCaseComparisonKeepThreeValuedLogic() {
+        // A self comparison under NOT must stay null for a null operand;
+        // rewriting it to IS NOT NULL would keep those rows.
+        Map<?, ?> row = assertSingleMapRow(query(
+                "MATCH (n:cypher_person) WHERE NOT n.birthday = n.birthday " +
+                "RETURN count(*) AS n"));
+        Assert.assertEquals(0L, ((Number) row.get("n")).longValue());
+
+        // A CASE used as a comparison operand keeps its value; it is not a
+        // predicate and must not be wrapped in CASE = true.
+        row = assertSingleMapRow(query(
+                "MATCH (n:cypher_person) WHERE CASE WHEN n.age > 25 THEN true " +
+                "ELSE false END = false RETURN count(*) AS n"));
+        Assert.assertEquals(1L, ((Number) row.get("n")).longValue());
+    }
+
+    @Test
     public void testCreateSetAndDeleteWithNativeReadback() {
         assertColumn(query("CREATE (n:cypher_person {name:'created', age:50, city:'Paris'}) " +
                            "RETURN n.name AS name"), "name", "created");
