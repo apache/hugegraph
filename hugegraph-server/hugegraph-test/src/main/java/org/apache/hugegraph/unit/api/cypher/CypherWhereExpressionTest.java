@@ -120,6 +120,15 @@ public class CypherWhereExpressionTest {
     }
 
     @Test
+    public void testListSelfComparisonIsNotRewritten() {
+        // A list can contain null (or NaN), so l = l is null, not just non-null.
+        assertUnchangedByRewrite("WITH [1, null] AS l WHERE l IN [l] " +
+                                 "RETURN count(*) AS n");
+        assertUnchangedByRewrite("MATCH (n:P) WITH collect(n.f) AS fs WHERE fs = fs " +
+                                 "RETURN count(*) AS n");
+    }
+
+    @Test
     public void testReturnSelfComparisonIsNotRewritten() {
         String gremlin = translate("MATCH (n:P) RETURN n.k = n.k AS same");
 

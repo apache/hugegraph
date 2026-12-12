@@ -41,10 +41,14 @@ import org.opencypher.v9_0.expressions.Property;
 import org.opencypher.v9_0.expressions.True;
 import org.opencypher.v9_0.expressions.Variable;
 import org.opencypher.v9_0.util.InputPosition;
-import org.opencypher.v9_0.util.symbols.AnyType;
+import org.opencypher.v9_0.util.symbols.BooleanType;
 import org.opencypher.v9_0.util.symbols.BooleanType$;
 import org.opencypher.v9_0.util.symbols.CypherType;
-import org.opencypher.v9_0.util.symbols.FloatType;
+import org.opencypher.v9_0.util.symbols.IntegerType;
+import org.opencypher.v9_0.util.symbols.NodeType;
+import org.opencypher.v9_0.util.symbols.PathType;
+import org.opencypher.v9_0.util.symbols.RelationshipType;
+import org.opencypher.v9_0.util.symbols.StringType;
 import org.slf4j.Logger;
 
 import scala.Option;
@@ -71,7 +75,8 @@ import scala.collection.Seq;
  * equality and the remaining literal comparisons. A property self comparison
  * is left to the translator, which already renders it (and keeps NaN false).
  * A variable self comparison becomes {@code IS NOT NULL} only when its type
- * cannot hold NaN or an unknown value. Aliases and every other expression are
+ * cannot hold null, NaN or nested null/NaN (node, relationship, path, string,
+ * integer or boolean). Aliases and every other expression are
  * left for the translator.
  */
 public final class CypherWhereRewrites {
@@ -172,7 +177,7 @@ public final class CypherWhereRewrites {
             }
             if (this.inWhere && this.rejectPosition && node instanceof Equals equals) {
                 if (same(equals.lhs(), equals.rhs()) &&
-                    equals.lhs() instanceof Variable variable && !mayBeFloating(variable)) {
+                    equals.lhs() instanceof Variable variable && isSafeSelfType(variable)) {
                     Expression wrapped = new IsNotNull(variable, equals.position());
                     this.synthetic.add(wrapped);
                     return wrapped;
@@ -298,7 +303,7 @@ public final class CypherWhereRewrites {
                 // The translator renders a property self equality itself, and
                 // it stays false for NaN.
                 first = new Equals(lhs, lhs, in.position());
-            } else if (lhs instanceof Variable variable && !mayBeFloating(variable)) {
+            } else if (lhs instanceof Variable variable && isSafeSelfType(variable)) {
                 first = new IsNotNull(variable, in.position());
             } else {
                 // A variable that may hold NaN, or an unknown expression,
@@ -322,13 +327,15 @@ public final class CypherWhereRewrites {
             return ors;
         }
 
-        private boolean mayBeFloating(Expression expression) {
+        private boolean isSafeSelfType(Expression expression) {
             Option<CypherType> type = this.types.get(expression);
             if (type.isEmpty()) {
-                return true;
+                return false;
             }
             CypherType actual = type.get();
-            return actual instanceof AnyType || actual instanceof FloatType;
+            return actual instanceof NodeType || actual instanceof RelationshipType ||
+                   actual instanceof PathType || actual instanceof StringType ||
+                   actual instanceof IntegerType || actual instanceof BooleanType;
         }
 
         private Object copySet(scala.collection.immutable.Set<?> set) throws Exception {
