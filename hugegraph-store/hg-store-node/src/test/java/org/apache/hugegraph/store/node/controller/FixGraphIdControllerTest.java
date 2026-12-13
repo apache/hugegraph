@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.store.node.controller;
 
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -44,6 +45,7 @@ import org.apache.hugegraph.rocksdb.access.ScanIterator;
 import org.apache.hugegraph.rocksdb.access.SessionOperator;
 import org.apache.hugegraph.serializer.BytesBuffer;
 import org.apache.hugegraph.store.HgStoreEngine;
+import org.apache.hugegraph.store.PartitionEngine;
 import org.apache.hugegraph.store.business.BusinessHandlerImpl;
 import org.apache.hugegraph.store.meta.GraphIdManager;
 import org.apache.hugegraph.store.meta.MetadataKeyHelper;
@@ -85,6 +87,7 @@ public class FixGraphIdControllerTest {
         when(this.handler.getSession(PARTITION_ID)).thenReturn(this.session);
         HgStoreEngine storeEngine = mock(HgStoreEngine.class);
         when(storeEngine.getBusinessHandler()).thenReturn(this.handler);
+        when(storeEngine.getPartitionEngine(PARTITION_ID)).thenReturn(mock(PartitionEngine.class));
         HgStoreNodeService nodeService = mock(HgStoreNodeService.class);
         when(nodeService.getStoreEngine()).thenReturn(storeEngine);
         this.controller = new FixGraphIdController();
@@ -162,6 +165,16 @@ public class FixGraphIdControllerTest {
         mvc.perform(get("/fix/delete_graph_id/{partition}/{graph_id}", PARTITION_ID, id))
            .andExpect(status().isBadRequest());
         verify(this.handler, never()).getSession(PARTITION_ID);
+    }
+
+    @Test
+    public void testDeleteGraphIdRejectsMissingLocalPartition() throws Exception {
+        int missingPartition = PARTITION_ID + 1;
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(this.controller).build();
+
+        mvc.perform(get("/fix/delete_graph_id/{partition}/{graph_id}", missingPartition, GRAPH_ID))
+           .andExpect(status().isNotFound());
+        verify(this.handler, never()).getSession(anyInt());
     }
 
     @Test

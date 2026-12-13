@@ -470,8 +470,13 @@ public class FixGraphIdController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                                               "Graph ID must be in [0, 65535)");
         }
+        var storeEngine = nodeService.getStoreEngine();
+        if (storeEngine.getPartitionEngine(pid) == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+                                              "Partition " + pid + " not found");
+        }
         byte[] prefix = getShortBytes(gid);
-        var businessHandler = nodeService.getStoreEngine().getBusinessHandler();
+        var businessHandler = storeEngine.getBusinessHandler();
         var tables = List.of("g+v", "g+ie", "g+oe", "g+index", "g+olap");
         try (var session = businessHandler.getSession(pid)) {
             var op = session.sessionOp();

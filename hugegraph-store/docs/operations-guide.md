@@ -468,7 +468,8 @@ Take a [full cold backup of the Store member](#full-store-member-backup)
 and verify that an isolated restore can read known data in the affected
 partition before deleting a graph ID. The delete endpoint accepts graph IDs
 from `0` through `65534`. It returns HTTP `400` for values outside that range
-before borrowing a Store session. The repair commits changes to existing data tables in one
+and HTTP `404` when the partition is not hosted on this Store node, before
+borrowing a Store session. The repair commits changes to existing data tables in one
 batch on the selected local partition. `OK` confirms the local operation completed,
 including when none of those tables exist. The operation bypasses Raft and uses
 RocksDB with its write-ahead log disabled. A successful response carries no
