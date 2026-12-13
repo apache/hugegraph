@@ -25,7 +25,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.opencypher.gremlin.translation.CypherAst;
+import org.opencypher.v9_0.ast.ReturnItem;
+import org.opencypher.v9_0.ast.UnaliasedReturnItem;
 import org.opencypher.v9_0.ast.Where;
+import org.opencypher.v9_0.ast.With;
 import org.opencypher.v9_0.expressions.Ands;
 import org.opencypher.v9_0.expressions.CaseExpression;
 import org.opencypher.v9_0.expressions.Equals;
@@ -130,6 +133,7 @@ public final class CypherWhereRewrites {
         // and AND/OR operands, but not a NOT operand or a comparison operand);
         // only there may a self reference become IS NOT NULL.
         private boolean inWhere;
+        private boolean rewritesAllowed = true;
         private boolean predicatePosition;
         private boolean rejectPosition;
         private boolean changed;
@@ -151,6 +155,15 @@ public final class CypherWhereRewrites {
                 node instanceof Boolean || node instanceof Character) {
                 return node;
             }
+            if (node instanceof With with) {
+                boolean previous = this.rewritesAllowed;
+                this.rewritesAllowed = previous && allPassThrough(with);
+                try {
+                    return copyValue(with);
+                } finally {
+                    this.rewritesAllowed = previous;
+                }
+            }
             if (node instanceof Where where) {
                 boolean previousWhere = this.inWhere;
                 boolean previousPredicate = this.predicatePosition;
@@ -166,7 +179,7 @@ public final class CypherWhereRewrites {
                     this.rejectPosition = previousReject;
                 }
             }
-            if (this.inWhere && this.predicatePosition &&
+            if (this.inWhere && this.rewritesAllowed && this.predicatePosition &&
                 node instanceof CaseExpression caseExpression && isBoolean(caseExpression)) {
                 Expression expression = (Expression) rebuildValue(caseExpression);
                 Expression wrapped = new Equals(expression,
@@ -175,7 +188,8 @@ public final class CypherWhereRewrites {
                 this.synthetic.add(wrapped);
                 return wrapped;
             }
-            if (this.inWhere && this.rejectPosition && node instanceof Equals equals) {
+            if (this.inWhere && this.rewritesAllowed && this.rejectPosition &&
+                node instanceof Equals equals) {
                 if (same(equals.lhs(), equals.rhs()) &&
                     equals.lhs() instanceof Variable variable && isSafeSelfType(variable)) {
                     Expression wrapped = new IsNotNull(variable, equals.position());
@@ -183,7 +197,7 @@ public final class CypherWhereRewrites {
                     return wrapped;
                 }
             }
-            if (this.inWhere && this.rejectPosition &&
+            if (this.inWhere && this.rewritesAllowed && this.rejectPosition &&
                 node instanceof In in && in.rhs() instanceof ListLiteral list) {
                 Expression rewritten = rewriteMembership(in, list);
                 if (rewritten != null) {
@@ -325,6 +339,18 @@ public final class CypherWhereRewrites {
             Ors ors = new Ors(JavaConverters.asScalaBuffer(alternatives).toSet(), in.position());
             this.synthetic.add(ors);
             return ors;
+        }
+
+        private static boolean allPassThrough(With with) {
+            scala.collection.Iterator<ReturnItem> iterator = with.returnItems().items().iterator();
+            while (iterator.hasNext()) {
+                ReturnItem item = iterator.next();
+                if (!(item instanceof UnaliasedReturnItem unaliased) ||
+                    !(unaliased.expression() instanceof Variable)) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private boolean isSafeSelfType(Expression expression) {

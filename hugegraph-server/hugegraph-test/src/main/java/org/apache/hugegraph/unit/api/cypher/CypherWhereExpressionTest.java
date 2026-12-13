@@ -72,6 +72,18 @@ public class CypherWhereExpressionTest {
     }
 
     @Test
+    public void testProjectingWithSkipsCaseRewrite() {
+        assertUnchangedByRewrite("MATCH (n:P) WITH n.k AS k WHERE CASE WHEN k >= 0 " +
+                                 "THEN true ELSE false END RETURN count(*) AS n");
+    }
+
+    @Test
+    public void testProjectingWithSkipsInRewrite() {
+        Assert.assertThrows(UnsupportedOperationException.class, () -> translate(
+                "MATCH (n:P) WITH n AS m WHERE m.k IN [m.k, 1] RETURN count(*) AS n"));
+    }
+
+    @Test
     public void testAggregatingAliasIsNotInlinedIntoWhere() {
         assertUnchangedByRewrite("MATCH (n) WITH n, count(n) AS deg WHERE deg > 1 " +
                                  "RETURN n");
