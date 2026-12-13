@@ -17,9 +17,11 @@
 
 package org.apache.hugegraph.pd.raft;
 
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -27,6 +29,12 @@ import java.util.concurrent.TimeoutException;
 
 import org.apache.hugegraph.pd.config.PDConfig;
 import org.apache.hugegraph.pd.grpc.Metapb;
+import org.apache.hugegraph.pd.grpc.PDGrpc;
+import org.apache.hugegraph.pd.grpc.Pdpb;
+import org.apache.hugegraph.pd.model.PeerRestRequest;
+import org.apache.hugegraph.pd.rest.MemberAPI;
+import org.apache.hugegraph.pd.service.PDService;
+import org.apache.hugegraph.pd.service.ServiceGrpc;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.junit.After;
 import org.junit.Assert;
@@ -36,6 +44,12 @@ import org.junit.Test;
 import com.alipay.sofa.jraft.Node;
 import com.alipay.sofa.jraft.entity.PeerId;
 import com.alipay.sofa.jraft.util.Endpoint;
+
+import io.grpc.ManagedChannel;
+import io.grpc.Server;
+import io.grpc.Status;
+import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import io.grpc.stub.StreamObserver;
 
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -183,6 +197,145 @@ public class RaftEngineLeaderAddressTest {
             Assert.assertTrue(e.getCause() instanceof IllegalStateException);
             Assert.assertEquals("Leader is not ready", e.getCause().getMessage());
         }
+    }
+
+    @Test
+    public void testPdForwardingReportsUnavailableWhenNoLeader() throws Exception {
+        when(mockConfig.getRpcTimeout()).thenReturn(0);
+        when(mockNode.getLeaderId()).thenReturn(null);
+        CompletableFuture<Pdpb.GetStoreResponse> result = new CompletableFuture<>();
+        new PDService().getStore(Pdpb.GetStoreRequest.getDefaultInstance(), response(result));
+        Assert.assertEquals(Status.Code.UNAVAILABLE, failureCode(result));
+    }
+
+    @Test
+    public void testSharedForwardingReportsUnavailableWhenNoLeader() throws Exception {
+        when(mockConfig.getRpcTimeout()).thenReturn(0);
+        when(mockNode.getLeaderId()).thenReturn(null);
+        CompletableFuture<Pdpb.GetStoreResponse> result = new CompletableFuture<>();
+        new ServiceGrpc() {}.redirectToLeader(PDGrpc.getGetStoreMethod(),
+                                              Pdpb.GetStoreRequest.getDefaultInstance(),
+                                              response(result));
+        Assert.assertEquals(Status.Code.UNAVAILABLE, failureCode(result));
+    }
+
+    @Test
+    public void testPdForwardingPreservesInterrupt() throws Exception {
+        when(mockRpcClient.getGrpcAddress(anyString())).thenReturn(new CompletableFuture<>());
+        CompletableFuture<Pdpb.GetStoreResponse> result = new CompletableFuture<>();
+        PDService service = new PDService();
+        Thread.currentThread().interrupt();
+        try {
+            service.getStore(Pdpb.GetStoreRequest.getDefaultInstance(), response(result));
+            Assert.assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        Assert.assertEquals(Status.Code.CANCELLED, failureCode(result));
+    }
+
+    @Test
+    public void testInterruptedLeaderElectionCompletesForwarding() throws Exception {
+        when(mockNode.getLeaderId()).thenReturn(null);
+        CompletableFuture<Pdpb.GetStoreResponse> result = new CompletableFuture<>();
+        Thread.currentThread().interrupt();
+        try {
+            new ServiceGrpc() {}.redirectToLeader(PDGrpc.getGetStoreMethod(),
+                                                  Pdpb.GetStoreRequest.getDefaultInstance(),
+                                                  response(result));
+            Assert.assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        Assert.assertEquals(Status.Code.CANCELLED, failureCode(result));
+    }
+
+    @Test(timeout = 5000)
+    public void testMemberRestReceivesNoLeaderFailure() {
+        when(mockConfig.getRpcTimeout()).thenReturn(0);
+        when(mockNode.getLeaderId()).thenReturn(null);
+        MemberAPI api = new MemberAPI(new PDService());
+        PeerRestRequest request = new PeerRestRequest();
+        request.setPeerList("");
+        try {
+            Assert.assertTrue(api.changePeerList(request, null).contains("Unable to forward to PD leader"));
+        } finally {
+            api.stopPeerChanges();
+        }
+    }
+
+    @Test
+    public void testForwardingReplacesClosingChannels() throws Exception {
+        Pdpb.GetStoreResponse expected = Pdpb.GetStoreResponse.newBuilder()
+                .setStore(Metapb.Store.newBuilder().setId(123L)).build();
+        Server server = NettyServerBuilder.forAddress(new InetSocketAddress("127.0.0.1", 0))
+                .addService(new PDGrpc.PDImplBase() {
+                    @Override
+                    public void getStore(Pdpb.GetStoreRequest request,
+                                         StreamObserver<Pdpb.GetStoreResponse> observer) {
+                        observer.onNext(expected);
+                        observer.onCompleted();
+                    }
+                }).build().start();
+        String address = "127.0.0.1:" + server.getPort();
+        PDService pd = new PDService();
+        Map<String, ManagedChannel> pdChannels = Whitebox.getInternalState(pd, "channelMap");
+        ManagedChannel closing = mock(ManagedChannel.class);
+        when(closing.isShutdown()).thenReturn(true);
+        when(closing.awaitTermination(anyLong(), eq(TimeUnit.MILLISECONDS)))
+                .thenThrow(new IllegalStateException("Must not wait for a closing channel"));
+        RaftRpcProcessor.GetMemberResponse leader = new RaftRpcProcessor.GetMemberResponse();
+        leader.setGrpcAddress(address);
+        when(mockRpcClient.getGrpcAddress(anyString())).thenReturn(CompletableFuture.completedFuture(leader));
+        pdChannels.put(address, closing);
+        ServiceGrpc.channels.put(address, closing);
+        try {
+            Pdpb.GetStoreRequest request = Pdpb.GetStoreRequest.getDefaultInstance();
+            CompletableFuture<Pdpb.GetStoreResponse> pdResult = new CompletableFuture<>();
+            pd.getStore(request, response(pdResult));
+            Assert.assertEquals(expected, pdResult.get(3, TimeUnit.SECONDS));
+            CompletableFuture<Pdpb.GetStoreResponse> sharedResult = new CompletableFuture<>();
+            new ServiceGrpc() {}.redirectToLeader(PDGrpc.getGetStoreMethod(), request,
+                                                  response(sharedResult));
+            Assert.assertEquals(expected, sharedResult.get(3, TimeUnit.SECONDS));
+        } finally {
+            ManagedChannel pdChannel = pdChannels.remove(address);
+            ManagedChannel sharedChannel = ServiceGrpc.channels.remove(address);
+            if (pdChannel != closing) {
+                pdChannel.shutdownNow();
+            }
+            if (sharedChannel != closing) {
+                sharedChannel.shutdownNow();
+            }
+            server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static Status.Code failureCode(CompletableFuture<?> result) throws Exception {
+        ExecutionException failure = Assert.assertThrows(ExecutionException.class,
+                () -> result.get(1, TimeUnit.SECONDS));
+        return Status.fromThrowable(failure.getCause()).getCode();
+    }
+
+    private static <T> StreamObserver<T> response(CompletableFuture<T> result) {
+        return new StreamObserver<>() {
+            private T value;
+
+            @Override
+            public void onNext(T value) {
+                this.value = value;
+            }
+
+            @Override
+            public void onError(Throwable failure) {
+                result.completeExceptionally(failure);
+            }
+
+            @Override
+            public void onCompleted() {
+                result.complete(this.value);
+            }
+        };
     }
 
     @Test(timeout = 10000)

@@ -155,6 +155,16 @@ See [store_state.proto](../hg-store-grpc/src/main/proto/store_state.proto).
 `NodeStateRes` carries the node state. `ScanState` reports the Store address
 and scan executor metrics, including active tasks and remaining queue capacity.
 
+Use a distinct, nonblank `subId` for each subscription. Both subscription RPCs
+return `INVALID_ARGUMENT` for a blank ID. The Store keeps one stream per ID on
+each node. Subscribing again with the same ID completes the previous stream.
+Cancelling or disconnecting an individual stream removes only that stream.
+
+`UnsubState` completes the stream currently registered for the ID and returns
+one `Empty` response. It returns the same response for an inactive ID. Use a new
+ID when reconnecting if an unsubscribe from the previous call may still be in
+flight. A notification already being sent can finish before stream completion.
+
 ## Query Optimization
 
 ### Best Practices
