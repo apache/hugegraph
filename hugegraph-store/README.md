@@ -144,6 +144,14 @@ Extract the distribution package and edit `conf/application.yml`:
 | `app.data-path` | `./storage` | Directory for RocksDB data storage (supports multiple paths for multi-disk setups) |
 | `app.fake-pd` | `false` | Enable built-in PD mode for standalone testing (not for production) |
 
+#### Development REST routes
+
+Store leaves its `/test` routes unregistered by default. To use them in an isolated
+development instance, append `-Dapp.debug-rest.enabled=true` to the Store service's
+local `JDK_JAVA_OPTIONS` and restart Store. Set it in the service environment if
+it should survive restarts. The switch is read from the Store JVM only. Regular
+management, health and metrics routes use their existing settings.
+
 #### Single-Node Development Example (with fake-pd)
 
 ```yaml
@@ -481,7 +489,7 @@ Comprehensive documentation for HugeGraph Store:
 - **Default Partitioning**: Hash-based (configurable in PD)
 - **Partition Count**: Recommended 3-5x the number of Store nodes for balanced distribution
 - **Replica Count**: 3 replicas per partition for production (configurable)
-- **Rebalancing**: Automatic partition rebalancing triggered by PD patrol (default: 30 minutes interval)
+- **Rebalancing**: [Request replica or leader balancing](docs/operations-guide.md#issue-2-partition-imbalance) from the PD leader
 
 ### Network Requirements
 

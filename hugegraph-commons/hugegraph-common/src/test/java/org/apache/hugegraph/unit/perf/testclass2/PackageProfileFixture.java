@@ -15,58 +15,55 @@
  * under the License.
  */
 
-package org.apache.hugegraph.unit.perf.testclass;
+package org.apache.hugegraph.unit.perf.testclass2;
 
 import org.apache.hugegraph.perf.PerfUtil.Watched;
 
-public class TestPerfLightClass {
-
-    private final Foo foo = new Foo();
+public class PackageProfileFixture {
 
     @Watched
-    public void test(int times) {
-        for (int i = 0; i < times; i++) {
-            this.testNew();
-            this.testNewAndCall();
-            this.testCall();
-            this.testCallFooThenSum();
-        }
+    public void test() {
+        new Foo().bar();
     }
 
-    @Watched
-    public void testNew() {
-        new Foo();
-    }
-
-    @Watched
-    public void testNewAndCall() {
-        new Foo().sum(1, 2);
-    }
-
-    @Watched
-    public void testCall() {
-        this.foo.sum(1, 2);
-    }
-
-    @Watched
-    public void testCallFooThenSum() {
-        this.foo.foo();
-    }
-
-    public static class Foo {
+    public static class Foo extends FooBase {
 
         @Watched
         public void foo() {
-            this.sum(1, 2);
+            this.bar();
         }
 
         @Watched
-        public int sum(int a, int b) {
-            int sum = a;
-            for (int i = 0; i < 100; i++) {
-                sum += i;
-            }
-            return sum + b;
+        public void bar() {}
+    }
+
+    public static class FooBase {}
+
+    public static class Bar {
+
+        @Watched
+        public void foo() {
+            this.bar();
         }
+
+        @Watched
+        public void bar() {}
+    }
+
+    public static class Base {
+
+        @Watched
+        public void func() {}
+    }
+
+    public static class Sub extends Base {
+
+        @Watched
+        public void func1() {}
+
+        public void func2() {}
+
+        @Watched
+        public void func3() {}
     }
 }

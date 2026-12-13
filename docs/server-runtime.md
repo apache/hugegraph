@@ -11,6 +11,16 @@ The runtime uses TinkerPop 3.8.1 and Groovy 4.0.25. Build and run every module w
 17. Applications migrating from TinkerPop 3.5.1 must review the full version interval,
 including the configuration changes below.
 
+### Server example data
+
+Runnable Server examples load `hugegraph-example.properties` from their classpath. Each JVM
+uses a dedicated graph name and a new `hugegraph-example-*` directory under the Java
+temporary directory, with separate `data` and `wal` subdirectories. Reloading without
+a reset reuses that JVM's example data. The default reset clears only the example graph.
+Each new JVM run leaves its own directory for inspection. For repeated runs, set
+`-Djava.io.tmpdir` to a dedicated scratch directory. Inspect or remove the
+`hugegraph-example-*` directories after the JVMs using them have exited.
+
 ### Required JVM module options
 
 Server, store initialization, store dumping and Gremlin Console always load the
@@ -39,7 +49,9 @@ rebuilds a transport, including after a PD or Store restart during a Gremlin req
 Gremlin cannot set or clear these system properties. It also cannot change the separate
 JDK security property `networkaddress.cache.ttl` through `java.security.Security.setProperty`.
 Trusted code outside Gremlin can still configure these settings. Sensitive system
-properties such as `user.home` remain unreadable from Gremlin.
+properties such as `user.home` remain unreadable from Gremlin. The allocator flag is read
+on every allocator invocation. Its whitelist entry permits direct script reads of this
+exact property, but does not permit other gRPC properties or bulk property enumeration.
 
 HStore constructs each target's lazy channel and stub pools on the calling thread so
 initialization retains the caller's Gremlin security context. The client publishes

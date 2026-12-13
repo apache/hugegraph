@@ -113,7 +113,7 @@ public class JRaftMetrics {
                 metrics.getMetricRegistry().getGauges()
                        .forEach((k, v) -> registerGauge(group, k, v));
                 metrics.getMetricRegistry().getMeters()
-                       .forEach((k, v) -> registerMeter(group, k, v));
+                       .forEach((k, v) -> registerMeter(registry, group, k, v));
                 metrics.getMetricRegistry().getCounters()
                        .forEach((k, v) -> registerCounter(group, k, v));
                 metrics.getMetricRegistry().getTimers()
@@ -238,7 +238,7 @@ public class JRaftMetrics {
              .tags(tags).register(registry);
     }
 
-    private static void registerMeter(String group, String name, com.codahale.metrics.Meter meter) {
+    static void registerMeter(MeterRegistry registry, String group, String name, Meter meter) {
         List<Tag> tags = new LinkedList<>();
         tags.add(handleDataTag);
         tags.add(Tag.of("group", group));
@@ -251,16 +251,16 @@ public class JRaftMetrics {
              .tags(tags)
              .register(registry);
 
-        Gauge.builder(baseName + ".rate", meter, Meter::getCount)
+        Gauge.builder(baseName + ".rate", meter, Meter::getOneMinuteRate)
              .tags(tags).tag("rate", "1m")
              .register(registry);
-        Gauge.builder(baseName + ".rate", meter, Meter::getCount)
+        Gauge.builder(baseName + ".rate", meter, Meter::getFiveMinuteRate)
              .tags(tags).tag("rate", "5m")
              .register(registry);
-        Gauge.builder(baseName + ".rate", meter, Meter::getCount)
+        Gauge.builder(baseName + ".rate", meter, Meter::getFifteenMinuteRate)
              .tags(tags).tag("rate", "15m")
              .register(registry);
-        Gauge.builder(baseName + ".rate", meter, Meter::getCount)
+        Gauge.builder(baseName + ".rate", meter, Meter::getMeanRate)
              .tags(tags).tag("rate", "mean")
              .register(registry);
 

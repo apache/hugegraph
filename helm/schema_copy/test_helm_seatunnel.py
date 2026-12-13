@@ -18,12 +18,16 @@
 
 import contextlib
 import copy
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import importlib.util
 import io
+import os
 from pathlib import Path
 import sys
+from threading import Thread
 import unittest
 from unittest import mock
+from urllib.error import HTTPError
 
 
 SCRIPT = (Path(__file__).resolve().parents[1] /
@@ -41,6 +45,66 @@ def schema(property_names=()):
         for index, name in enumerate(property_names)
     ]
     return result
+
+
+class SchemaCopyClientTest(unittest.TestCase):
+
+    def test_authenticated_requests_use_only_the_configured_url(self):
+        calls = []
+        expected = []
+
+        class GraphHandler(BaseHTTPRequestHandler):
+
+            def do_GET(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                calls.append((self.command, self.path, bool(self.headers.get("Authorization"))))
+                if self.path == "/direct/schema":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"propertykeys": []}')
+                elif self.path.startswith("/redirect-"):
+                    code = int(self.path.split("/")[1].removeprefix("redirect-"))
+                    self.send_response(code)
+                    self.send_header("Location", "/unexpected/schema")
+                    self.end_headers()
+                else:
+                    self.send_error(404)
+
+            do_POST = do_GET
+            do_PUT = do_GET
+
+            def log_message(self, format, *args):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), GraphHandler) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                url = f"http://127.0.0.1:{server.server_port}"
+                with mock.patch.dict(os.environ, {
+                    "HG_SOURCE_PASSWORD": "test-source",
+                    "HG_TARGET_PASSWORD": "test-target",
+                    "NO_PROXY": "127.0.0.1",
+                    "no_proxy": "127.0.0.1",
+                }):
+                    direct = COPY_SCHEMA.client(url + "/direct", "SOURCE")
+                    for method in ("GET", "POST", "PUT"):
+                        body = None if method == "GET" else {"name": "test"}
+                        expected.append((method, "/direct/schema", True))
+                        self.assertEqual({"propertykeys": []}, direct(method, "/schema", body))
+                        for code in (301, 302, 303, 307, 308):
+                            with self.subTest(method=method, status=code):
+                                expected.append((method, f"/redirect-{code}/schema", True))
+                                redirect = COPY_SCHEMA.client(f"{url}/redirect-{code}", "TARGET")
+                                with self.assertRaises(HTTPError) as error:
+                                    redirect(method, "/schema", body)
+                                self.assertEqual(code, error.exception.code)
+                                error.exception.close()
+            finally:
+                server.shutdown()
+                worker.join()
+
+        self.assertEqual(expected, calls)
 
 
 class SchemaCopyFailureSafetyTest(unittest.TestCase):

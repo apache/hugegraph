@@ -166,4 +166,22 @@ public class FlatMapperIteratorTest extends BaseUnitTest {
         results.close();
         Assert.assertTrue(vals.closed());
     }
+
+    @Test
+    public void testCloseReleasesOriginAfterBatchFailure() {
+        Exception batchFailure = new Exception("Batch close failure");
+        CloseableItor<String> origin = new CloseableItor<>(ImmutableList.of("first").iterator());
+        CloseableItor<Integer> batch =
+                new CloseableItor<>(ImmutableList.of(11).iterator(), batchFailure);
+        FlatMapperIterator<String, Integer> results =
+                new FlatMapperIterator<>(origin, key -> batch);
+
+        Assert.assertEquals(11, results.next());
+        IllegalStateException failure = org.junit.Assert.assertThrows(
+                IllegalStateException.class, results::close);
+
+        Assert.assertSame(batchFailure, failure.getCause());
+        Assert.assertTrue(batch.closed());
+        Assert.assertTrue(origin.closed());
+    }
 }

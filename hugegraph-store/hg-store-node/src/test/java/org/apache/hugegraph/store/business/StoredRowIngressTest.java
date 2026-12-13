@@ -26,8 +26,10 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.HashMap;
 import java.nio.ByteBuffer;
+import java.util.NoSuchElementException;
 import java.util.Properties;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import org.apache.hugegraph.HugeGraphSupplier;
 import org.apache.hugegraph.backend.BackendColumn;
@@ -49,11 +51,18 @@ import org.apache.hugegraph.store.cmd.HgCmdClient;
 import org.apache.hugegraph.store.cmd.HgCmdProcessor;
 import org.apache.hugegraph.store.cmd.request.BatchPutRequest;
 import org.apache.hugegraph.store.cmd.response.BatchPutResponse;
+import org.apache.hugegraph.store.grpc.common.Header;
 import org.apache.hugegraph.store.grpc.common.Kv;
+import org.apache.hugegraph.store.grpc.common.ScanMethod;
 import org.apache.hugegraph.store.grpc.query.QueryRequest;
 import org.apache.hugegraph.store.grpc.query.QueryResultFormat;
 import org.apache.hugegraph.store.grpc.query.ScanType;
+import org.apache.hugegraph.store.grpc.stream.KvPageRes;
+import org.apache.hugegraph.store.grpc.stream.ScanQueryRequest;
+import org.apache.hugegraph.store.grpc.stream.ScanStreamBatchReq;
 import org.apache.hugegraph.store.HgStoreEngine;
+import org.apache.hugegraph.store.node.grpc.HgStoreWrapperEx;
+import org.apache.hugegraph.store.node.grpc.ScanBatchOneShotResponse;
 import org.apache.hugegraph.store.node.grpc.query.QueryUtil;
 import org.apache.hugegraph.store.node.grpc.query.model.PipelineResult;
 import org.apache.hugegraph.store.node.grpc.query.stages.TtlCheckStage;
@@ -80,13 +89,18 @@ import org.apache.hugegraph.util.Bytes;
 import org.junit.Assert;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import com.google.protobuf.ByteString;
 
+import io.grpc.stub.StreamObserver;
+
 public class StoredRowIngressTest {
 
     private static final String FIXTURE = "compatibility/2f827d6e8/core-rows.properties";
+    private static final String FILTER_GRAPH = "CODEC_TEST/filtered";
+    private static final String VERTEX_TABLE = "g+v";
     private final BinaryElementSerializer serializer = new BinaryElementSerializer();
     private final DirectBinarySerializer directSerializer = new DirectBinarySerializer();
     private Properties rows;
@@ -145,6 +159,95 @@ public class StoredRowIngressTest {
             Assert.assertFalse(row, rejected.hasNext());
             rejected.close();
         }
+    }
+
+    @Test
+    public void testFilterIteratorKeepsMatchesAfterRepeatedProbesAndPageBreak() throws Exception {
+        var columns = this.filterRows();
+        var source = new FilterScanSource(columns);
+        try (ScanIterator iterator = this.openFilter(source)) {
+            Assert.assertTrue(iterator.hasNext());
+            Assert.assertTrue(iterator.hasNext());
+            Assert.assertEquals(2, source.nextIndex);
+            Assert.assertSame(columns.get(1), iterator.next());
+            Assert.assertArrayEquals(scanPosition(2), iterator.position());
+
+            Assert.assertTrue(iterator.hasNext());
+            Assert.assertSame(columns.get(2), iterator.next());
+            Assert.assertArrayEquals(scanPosition(3), iterator.position());
+
+            // Another page can probe for availability before retrieving the next match.
+            Assert.assertTrue(iterator.hasNext());
+            Assert.assertTrue(iterator.hasNext());
+            Assert.assertSame(columns.get(4), iterator.next());
+            Assert.assertArrayEquals(scanPosition(5), iterator.position());
+            Assert.assertFalse(iterator.hasNext());
+            Assert.assertFalse(iterator.hasNext());
+        }
+        Assert.assertEquals(1, source.closeCalls);
+    }
+
+    @Test
+    public void testFilterIteratorNextWorksWithoutProbingAndThrowsWhenExhausted() throws Exception {
+        var columns = this.filterRows();
+        var source = new FilterScanSource(columns);
+        try (ScanIterator iterator = this.openFilter(source)) {
+            Assert.assertSame(columns.get(1), iterator.next());
+            Assert.assertSame(columns.get(2), iterator.next());
+            Assert.assertSame(columns.get(4), iterator.next());
+            Assert.assertThrows(NoSuchElementException.class, iterator::next);
+        }
+        Assert.assertEquals(1, source.closeCalls);
+    }
+
+    @Test
+    public void testFilterIteratorSeekDiscardsPreviouslyBufferedMatch() throws Exception {
+        var columns = this.filterRows();
+        var source = new FilterScanSource(columns);
+        try (ScanIterator iterator = this.openFilter(source)) {
+            Assert.assertTrue(iterator.hasNext());
+            byte[] position = scanPosition(3);
+            iterator.seek(position);
+
+            Assert.assertArrayEquals(position, source.seekPosition);
+            Assert.assertSame(columns.get(4), iterator.next());
+            Assert.assertArrayEquals(scanPosition(5), iterator.position());
+            Assert.assertFalse(iterator.hasNext());
+        }
+        Assert.assertEquals(1, source.closeCalls);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testBatchScanKeepsFilteredOrderAndPositionAtResultLimit() throws Exception {
+        var columns = this.filterRows();
+        var source = new FilterScanSource(columns);
+        byte[] query = filterQuery();
+        HgStoreWrapperEx wrapper = filterWrapper(source, query);
+        StreamObserver<KvPageRes> response = Mockito.mock(StreamObserver.class);
+        ScanStreamBatchReq request = ScanStreamBatchReq.newBuilder()
+                .setHeader(Header.newBuilder().setGraph(FILTER_GRAPH))
+                .setQueryRequest(ScanQueryRequest.newBuilder().setMethod(ScanMethod.ALL)
+                        .setTable(VERTEX_TABLE).setLimit(2).setPerKeyLimit(5).setPerKeyMax(5)
+                        .setQuery(ByteString.copyFrom(query)))
+                .build();
+        this.withFilterGraph(() -> {
+            ScanBatchOneShotResponse.scanOneShot(request, response, wrapper);
+            return null;
+        });
+
+        ArgumentCaptor<KvPageRes> page = ArgumentCaptor.forClass(KvPageRes.class);
+        Mockito.verify(response).onNext(page.capture());
+        Mockito.verify(response).onCompleted();
+        Mockito.verify(response, Mockito.never()).onError(Mockito.any());
+        List<Kv> rows = page.getValue().getDataList();
+        Assert.assertEquals(2, rows.size());
+        for (int i = 0; i < rows.size(); i++) {
+            Assert.assertArrayEquals(columns.get(i + 1).name, rows.get(i).getKey().toByteArray());
+            Assert.assertArrayEquals(columns.get(i + 1).value, rows.get(i).getValue().toByteArray());
+            Assert.assertEquals(i + 2, rows.get(i).getCode());
+        }
+        Assert.assertEquals(1, source.closeCalls);
     }
 
     @Test
@@ -610,5 +713,102 @@ public class StoredRowIngressTest {
         Mockito.when(iterator.hasNext()).thenReturn(true, false);
         Mockito.when(iterator.next()).thenReturn(column);
         return iterator;
+    }
+
+    private List<RocksDBSession.BackendColumn> filterRows() {
+        return List.of(this.storedVertex(10, 8), this.storedVertex(20, 7),
+                       this.storedVertex(30, 7), this.storedVertex(40, 8),
+                       this.storedVertex(50, 7));
+    }
+
+    private RocksDBSession.BackendColumn storedVertex(int vertexId, int value) {
+        BaseVertex vertex = new BaseVertex(id(vertexId), this.graph.vertexLabel(id(4)));
+        vertex.addProperty(this.graph.propertyKey(id(1)), value);
+        vertex.expiredTime(this.expiry());
+        byte[] key = new BytesBuffer().writeId(vertex.id()).bytes();
+        return RocksDBSession.BackendColumn.of(key, this.serializer.formatSchemaVertexValue(vertex));
+    }
+
+    private ScanIterator openFilter(ScanIterator source) throws ReflectiveOperationException {
+        byte[] query = filterQuery();
+        return this.withFilterGraph(() -> filterWrapper(source, query)
+                .scanAll(FILTER_GRAPH, VERTEX_TABLE, query));
+    }
+
+    private <T> T withFilterGraph(Supplier<T> scan) throws ReflectiveOperationException {
+        Field mock = BusinessHandlerImpl.class.getDeclaredField("mockGraphSupplier");
+        mock.setAccessible(true);
+        HugeGraphSupplier previous = (HugeGraphSupplier) mock.get(null);
+        BusinessHandlerImpl.setMockGraphSupplier(this.graph);
+        try {
+            return scan.get();
+        } finally {
+            BusinessHandlerImpl.setMockGraphSupplier(previous);
+        }
+    }
+
+    private static byte[] filterQuery() {
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.query(Condition.eq(id(1), 7));
+        return query.bytes();
+    }
+
+    private static HgStoreWrapperEx filterWrapper(ScanIterator source, byte[] query) {
+        BusinessHandler handler = Mockito.mock(BusinessHandler.class);
+        Mockito.when(handler.scanAll(FILTER_GRAPH, VERTEX_TABLE, query)).thenReturn(source);
+        return new HgStoreWrapperEx(handler);
+    }
+
+    private static byte[] scanPosition(int index) {
+        return ByteBuffer.allocate(Integer.BYTES).putInt(index).array();
+    }
+
+    private static final class FilterScanSource implements ScanIterator {
+
+        private final List<RocksDBSession.BackendColumn> columns;
+        private byte[] seekPosition;
+        private int nextIndex;
+        private int closeCalls;
+
+        private FilterScanSource(List<RocksDBSession.BackendColumn> columns) {
+            this.columns = columns;
+        }
+
+        @Override
+        public boolean hasNext() {
+            return this.closeCalls == 0 && this.nextIndex < this.columns.size();
+        }
+
+        @Override
+        public boolean isValid() {
+            return this.hasNext();
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public <T> T next() {
+            if (!this.hasNext()) {
+                throw new NoSuchElementException();
+            }
+            return (T) this.columns.get(this.nextIndex++);
+        }
+
+        @Override
+        public byte[] position() {
+            return scanPosition(this.nextIndex);
+        }
+
+        @Override
+        public void seek(byte[] position) {
+            if (position.length != 0) {
+                this.seekPosition = position.clone();
+                this.nextIndex = ByteBuffer.wrap(position).getInt();
+            }
+        }
+
+        @Override
+        public void close() {
+            this.closeCalls++;
+        }
     }
 }

@@ -519,6 +519,7 @@ The three small files under `conf/hubble/` contain only topology-specific discov
 - `conf/hubble/hstore-ha.properties.example` uses all three PD peers and all three allowed Store REST targets.
 
 The two HStore topologies mount the generated `*.local.properties` next to these examples (see `set-hubble-pd-password.sh`), never the examples themselves, so the PD secret stays out of tracked files.
+Docker also excludes those generated files and their backups from the build context.
 
 Hubble detects Server authentication through the Server API. Do not add an `auth.enabled` property or duplicate auth-on/auth-off configurations.
 
@@ -536,6 +537,9 @@ bash test-compose.sh render
 ```
 
 The HA render is mandatory even when local resources are insufficient to start its ten containers.
+The render mode also checks loopback binding for the tracing example. Each test run generates its
+own Hubble configs under a temporary directory and leaves the checkout's local property files
+untouched. HStore smoke tests mount the test copy. The script removes its test files on exit.
 
 Run auth-on smoke checks for standalone and minimal HStore:
 

@@ -665,7 +665,7 @@ public class RocksDBSessionTest extends BaseRocksDBUnitTest {
     @Test
     public void testSstSessionsCloseWithEmptyTable() throws RocksDBException {
         HugeConfig config = FakeObjects.newConfig();
-        String sstPath = DB_PATH + "/sst-empty-table";
+        String sstPath = this.dbPath() + "/sst-empty-table";
         config.addProperty(RocksDBOptions.SST_PATH.name(), sstPath);
         RocksDBSstSessions sstSessions = new RocksDBSstSessions(config, "sst", "store", sstPath);
         sstSessions.createTable("empty-table");
@@ -686,7 +686,7 @@ public class RocksDBSessionTest extends BaseRocksDBUnitTest {
     @Test
     public void testSstSessionsCloseAfterFinishFailure() throws RocksDBException {
         HugeConfig config = FakeObjects.newConfig();
-        String sstPath = DB_PATH + "/sst-finish-failure";
+        String sstPath = this.dbPath() + "/sst-finish-failure";
         RocksDBSstSessions sessions = new RocksDBSstSessions(config, "sst", "store", sstPath);
         try (EnvOptions env = new EnvOptions(); Options options = new Options()) {
             FailingSstFileWriter first = new FailingSstFileWriter(env, options, "first failure");

@@ -17,62 +17,143 @@
 
 package org.apache.hugegraph.pd.cli;
 
-import org.apache.hugegraph.pd.common.PDException;
-// import org.junit.Test;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
-import java.util.Arrays;
-import java.util.List;
+import org.apache.hugegraph.pd.cli.cmd.Config;
+import org.apache.hugegraph.pd.client.PDClient;
+import org.apache.hugegraph.pd.client.StubProxy;
+import org.apache.hugegraph.pd.grpc.Metapb;
+import org.apache.hugegraph.pd.grpc.PDGrpc;
+import org.apache.hugegraph.pd.grpc.Pdpb;
+import org.junit.After;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Test;
+
+import io.grpc.ManagedChannel;
+import io.grpc.Server;
+import io.grpc.inprocess.InProcessChannelBuilder;
+import io.grpc.inprocess.InProcessServerBuilder;
+import io.grpc.stub.StreamObserver;
 
 public class CliTest {
-    // @Test
-    public void getConfig() throws PDException {
-        CliApplication.main(new String[]{"127.0.0.1:8686", "config", "enableBatchLoad"});
-    }
-    // @Test
-    public void setBatchTrue() throws PDException {
-        CliApplication.main(new String[]{"127.0.0.1:8686", "config", "enableBatchLoad= true "});
+
+    private final AtomicInteger reads = new AtomicInteger();
+    private final AtomicReference<Metapb.PDConfig> updated = new AtomicReference<>();
+    private final ByteArrayOutputStream output = new ByteArrayOutputStream();
+    private final ByteArrayOutputStream errors = new ByteArrayOutputStream();
+    private final PrintStream originalOut = System.out;
+    private final PrintStream originalErr = System.err;
+
+    private Server server;
+    private ManagedChannel channel;
+    private Config command;
+
+    @Before
+    public void setUp() throws Exception {
+        String name = InProcessServerBuilder.generateName();
+        this.server = InProcessServerBuilder.forName(name).directExecutor()
+                                            .addService(new TestPdService())
+                                            .build().start();
+        this.channel = InProcessChannelBuilder.forName(name).directExecutor().build();
+        this.command = new TestConfig(this.channel);
+        System.setOut(new PrintStream(this.output, true, StandardCharsets.UTF_8));
+        System.setErr(new PrintStream(this.errors, true, StandardCharsets.UTF_8));
     }
 
-    // @Test
-    public void setBatchFalse() throws PDException {
-        CliApplication.main(new String[]{"127.0.0.1:8686", "config", "enableBatchLoad=false"});
+    @After
+    public void tearDown() throws InterruptedException {
+        System.setOut(this.originalOut);
+        System.setErr(this.originalErr);
+        if (this.channel != null) {
+            this.channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
+        if (this.server != null) {
+            this.server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
     }
 
-    // @Test
-    public void getConfig2() throws PDException {
-        CliApplication.main(new String[]{"127.0.0.1:8686", "config", "shardCount"});
-    }
-    // @Test
-    public void setShardCount1() throws PDException {
-        CliApplication.main(new String[]{"127.0.0.1:8686", "config", "shardCount=1"});
+    @Test
+    public void testConfigHelpListsOnlyShardCount() throws Exception {
+        this.command.action(new String[]{""});
+
+        String usage = this.errors.toString(StandardCharsets.UTF_8);
+        Assert.assertTrue(usage.contains("(keys: shardCount)"));
+        Assert.assertFalse(usage.contains("enableBatchLoad"));
+        Assert.assertEquals(0, this.reads.get());
+        Assert.assertNull(this.updated.get());
     }
 
-    // @Test
-    public void setShardCount3() throws PDException {
-        CliApplication.main(new String[]{"127.0.0.1:8686", "config", "shardCount=3"});
+    @Test
+    public void testUnsupportedKeysFailBeforeCallingPd() {
+        for (String input : new String[]{"enableBatchLoad", "enableBatchLoad=true",
+                                         "unknown", "unknown=1"}) {
+            IllegalArgumentException error = Assert.assertThrows(
+                    IllegalArgumentException.class, () -> this.command.action(new String[]{input}));
+            Assert.assertTrue(error.getMessage().contains("supported: shardCount"));
+        }
+        Assert.assertEquals(0, this.reads.get());
+        Assert.assertNull(this.updated.get());
     }
 
-    // @Test
-    public void test2(){
-        Integer[] a = new Integer[] { 1, 0, 3, 2};
-        List<Integer> aa = Arrays.asList(a);
-        System.out.printf(test2sup(aa, aa.size(),0)?"TRUE":"FALSE");
+    @Test
+    public void testInvalidShardCountDoesNotCallPd() {
+        for (String input : new String[]{"shardCount=", "shardCount=three", "shardCount=3=5"}) {
+            IllegalArgumentException error = Assert.assertThrows(
+                    IllegalArgumentException.class, () -> this.command.action(new String[]{input}));
+            Assert.assertTrue(error.getMessage().contains("Invalid integer for shardCount"));
+        }
+        Assert.assertEquals(0, this.reads.get());
+        Assert.assertNull(this.updated.get());
     }
-    public static boolean test2sup (List<Integer> arrays, int tail, int res) {
-        System.out.println(String.format("%d %d", tail, res));
-        if (tail == 0) {
-            System.out.println(String.format("a = %d %d", tail, res));
-            return false;
-        } else if(tail == 1) {
-            System.out.println(String.format("b = %d %d", arrays.get(0), res));
-            return (arrays.get(0) == res);
-        } else if(tail == 2) {
-            System.out.println(String.format("c = %d %d %d", arrays.get(0), arrays.get(1), res));
-            return (arrays.get(0) + arrays.get(1) == Math.abs(res)) ||
-                    (Math.abs(arrays.get(0) - arrays.get(1)) == Math.abs(res));
-        } else {
-            return test2sup(arrays, tail - 1, res + arrays.get(tail - 1)) ||
-                    test2sup(arrays, tail - 1, res - arrays.get(tail - 1));
+
+    @Test
+    public void testShardCountReadAndWrite() throws Exception {
+        this.command.action(new String[]{" shardCount  "});
+        Assert.assertEquals(1, this.reads.get());
+        Assert.assertTrue(this.output.toString(StandardCharsets.UTF_8).contains("Get config shardCount=3"));
+
+        this.command.action(new String[]{" shardCount = 5 "});
+        Assert.assertEquals(5, this.updated.get().getShardCount());
+        Assert.assertTrue(this.output.toString(StandardCharsets.UTF_8).contains("Set config shardCount=5"));
+        Assert.assertEquals(1, this.reads.get());
+    }
+
+    private static final class TestConfig extends Config {
+
+        private TestConfig(ManagedChannel channel) throws ReflectiveOperationException {
+            super("127.0.0.1:0");
+            // Supply the in-process stub without invoking cluster discovery.
+            Field field = PDClient.class.getDeclaredField("proxy");
+            field.setAccessible(true);
+            StubProxy proxy = (StubProxy) field.get(this.pdClient);
+            proxy.set(PDGrpc.newBlockingStub(channel));
+        }
+    }
+
+    private final class TestPdService extends PDGrpc.PDImplBase {
+
+        @Override
+        public void getPDConfig(Pdpb.GetPDConfigRequest request,
+                                StreamObserver<Pdpb.GetPDConfigResponse> observer) {
+            CliTest.this.reads.incrementAndGet();
+            Metapb.PDConfig config = Metapb.PDConfig.newBuilder().setShardCount(3).build();
+            observer.onNext(Pdpb.GetPDConfigResponse.newBuilder().setPdConfig(config).build());
+            observer.onCompleted();
+        }
+
+        @Override
+        public void setPDConfig(Pdpb.SetPDConfigRequest request,
+                                StreamObserver<Pdpb.SetPDConfigResponse> observer) {
+            CliTest.this.updated.set(request.getPdConfig());
+            observer.onNext(Pdpb.SetPDConfigResponse.getDefaultInstance());
+            observer.onCompleted();
         }
     }
 }

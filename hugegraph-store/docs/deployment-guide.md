@@ -374,6 +374,23 @@ Segment files may be sparse: compare allocated filesystem blocks with apparent
 file sizes when investigating disk consumption, and allow space for RocksDB WAL,
 snapshots, compaction and container images as well.
 
+The `job.uninterruptibleThreadPool` settings in the Store configuration size the
+pool used for jobs such as Raft snapshot saves.
+
+| Property | Default | Effect of `0` |
+| --- | --- | --- |
+| `job.uninterruptibleThreadPool.core` | `0` | Use the number of processors available to the JVM, capped at the effective maximum |
+| `job.uninterruptibleThreadPool.max` | `0` | Use the larger of four times the number of processors available to the JVM and the configured core size |
+| `job.uninterruptibleThreadPool.queue` | `2147483647` | Hand off tasks directly to workers without a queue |
+
+A positive `queue` sets the capacity of a `LinkedBlockingQueue`, with a default
+of 2,147,483,647 entries. Once all core workers are busy, new tasks wait in this
+queue while it has capacity. The pool can grow toward `max` when the queue is full.
+
+Before upgrading, check both thread counts in your Store configuration and deployment overrides.
+Store now uses these values when creating the pool. Use `0` for automatic sizing. If you set
+both counts to positive values, set `core` at or below `max`. Negative thread counts are invalid.
+
 File: `hugegraph-store/conf/application-pd.yml` (RocksDB tuning)
 
 ```yaml
