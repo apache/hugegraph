@@ -97,10 +97,12 @@ public class PdConfigureListener implements
                 // directory, so leave it for the fallback below.
                 if (location.startsWith("file:")) {
                     location = location.substring("file:".length());
-                } else if (location.contains(":") &&
-                           !(location.length() > 1 && location.charAt(1) == ':')) {
-                    // An unrecognized scheme (e.g. 'classpath:'), not a
-                    // Windows drive letter path such as 'C:\...'.
+                } else if (location.startsWith("classpath:") ||
+                           location.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")) {
+                    // Only reject actual non-file schemes (classpath:,
+                    // scheme://...); start-hugegraph-store.sh does not passes
+                    // these, but a plain path containing ':' (e.g. a -c
+                    // override directory name) must not be rejected
                     location = null;
                 }
                 if (location != null) {

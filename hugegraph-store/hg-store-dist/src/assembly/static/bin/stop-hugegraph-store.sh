@@ -35,7 +35,7 @@ while getopts "i:" arg; do
 done
 
 BIN=$(abs_path)
-TOP="$(cd $BIN/../ && pwd)"
+TOP="$(cd "$BIN"/../ && pwd)"
 
 . "$BIN"/util.sh
 

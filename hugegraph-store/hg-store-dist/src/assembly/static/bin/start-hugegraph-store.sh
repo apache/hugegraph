@@ -326,9 +326,9 @@ if [ "${#BOOT_JARS[@]}" -ne 1 ] || [ ! -f "${BOOT_JARS[0]}" ]; then
     echo "Error: expected one component executable JAR in $LIB" >&2
     exit 1
 fi
-JAVA_MAIN=(-jar "${BOOT_JARS[0]}")
+JAVA_MAIN=(-jar "lib/${BOOT_JARS[0]##*/}")
 if [ -n "${TOPLING_RUNTIME_CLASSPATH:-}" ]; then
-    JAVA_MAIN=(-cp "${TOPLING_RUNTIME_CLASSPATH}:${BOOT_JARS[0]}" org.springframework.boot.loader.JarLauncher)
+    JAVA_MAIN=(-cp "${TOPLING_RUNTIME_CLASSPATH}:lib/${BOOT_JARS[0]##*/}" org.springframework.boot.loader.JarLauncher)
 fi
 
 # Turn on security check

@@ -554,6 +554,85 @@ echo "$OUT" | grep -q "not a single-line inline mapping" \
 [ -s "$SEC12/bin/pid" ] && kill "$(cat "$SEC12/bin/pid")" 2>/dev/null
 rm -rf "$SEC12"
 
+echo "== 13. behavioural: store's -jar argument stays \$TOP-relative =="
+
+# Reproduces bug: an absolute -jar arg embeds the install path, and a ':' in
+# that path desyncs the JVM's parsing so it refuses to load the main
+# class, even though the launcher's shell-level checks all pass. Install
+# under a path containing ':' and exec a stub "java" (cwd is already $TOP) to
+# show the -jar value is "lib/<jar>", not the absolute path.
+has "$STORE_BIN/start-hugegraph-store.sh" 'JAVA_MAIN=\(-jar "lib/\$\{BOOT_JARS\[0\]##\*/\}"\)' \
+    "store start: -jar argument is \$TOP-relative"
+
+SEC13="$TMP/sec13:colon/install"
+mkdir -p "$SEC13/bin" "$SEC13/lib" "$SEC13/conf" "$SEC13/logs"
+cp "$STORE_BIN/start-hugegraph-store.sh" "$STORE_BIN/util.sh" \
+   "$SERVER_BIN/preload-topling.sh" "$SEC13/bin/"
+# Stub out the jemalloc download so the test stays offline/deterministic.
+printf '\ndownload_and_verify() { return 1; }\n' >> "$SEC13/bin/util.sh"
+: > "$SEC13/bin/jvm-module.options"
+: > "$SEC13/lib/hg-store-node-test.jar"
+cat > "$SEC13/conf/application.yml" <<EOF
+app:
+  data-path: $SEC13/data
+EOF
+
+# Fake java: answers -version like a real JDK 17, then (for the real launch)
+# records its argv and cwd instead of actually starting a JVM.
+JAVA_STUB="$SEC13/javahome"; mkdir -p "$JAVA_STUB/bin"
+cat > "$JAVA_STUB/bin/java" <<EOF
+#!/bin/bash
+if [ "\$1" == "-version" ]; then
+    echo 'openjdk version "17.0.1" 2021-10-19' >&2
+    exit 0
+fi
+echo "\$@" > "$SEC13/argv.txt"
+pwd > "$SEC13/cwd.txt"
+EOF
+chmod +x "$JAVA_STUB/bin/java" "$SEC13/bin"/*.sh
+
+OUT="$(JAVA_HOME="$JAVA_STUB" bash "$SEC13/bin/start-hugegraph-store.sh" -d false 2>&1)"
+RC=$?
+ARGV="$(cat "$SEC13/argv.txt" 2>/dev/null)"
+# The argument right after "-jar" (other options, e.g. -Dspring.config.location,
+# legitimately stay absolute, so only this one is checked for the install path).
+JAR_ARG="$(printf '%s\n' "$ARGV" | grep -oE -- '-jar [^ ]+' | head -1)"
+
+[ $RC -eq 0 ] && [ -n "$ARGV" ] \
+    && ok "store start: reaches the (stubbed) JVM launch under a ':' install path" \
+    || bad "store start: rc=$RC out=$OUT"
+
+[ "$JAR_ARG" = "-jar lib/hg-store-node-test.jar" ] \
+    && ok "store start: -jar argument is relative (lib/<jar>), not absolute" \
+    || bad "store start: -jar argument: $JAR_ARG"
+
+echo "$JAR_ARG" | grep -qF "$SEC13" \
+    && bad "store start: -jar argument still embeds the ':' install path" \
+    || ok "store start: -jar argument does not embed the install path"
+
+[ "$(cat "$SEC13/cwd.txt" 2>/dev/null)" = "$(cd -P "$SEC13" && pwd)" ] \
+    && ok "store start: JVM launched with cwd=\$TOP" \
+    || bad "store start: cwd was $(cat "$SEC13/cwd.txt" 2>/dev/null)"
+
+rm -rf "$SEC13"
+
+echo "== 14. static: install-path variables are quoted =="
+
+# Unquoted $LIB/$EXT/$BIN/$TOP word-split an install path containing
+# whitespace, breaking find's classpath roots or 'cd' itself.
+HGS="$SERVER_BIN/hugegraph-server.sh"
+hasnt "$HGS" "find -L \\\$LIB " "hugegraph-server.sh: \$LIB unquoted in find"
+hasnt "$HGS" "find -L \\\$EXT " "hugegraph-server.sh: \$EXT unquoted in find"
+has "$HGS" 'find -L "\$LIB"' "hugegraph-server.sh: \$LIB quoted in find"
+has "$HGS" 'find -L "\$EXT"' "hugegraph-server.sh: \$EXT quoted in find"
+
+for f in "$SERVER_BIN/stop-hugegraph.sh" \
+         "$PD_BIN/stop-hugegraph-pd.sh" "$STORE_BIN/stop-hugegraph-store.sh"; do
+    n="$(basename "$f")"
+    hasnt "$f" 'TOP="\$\(cd \$BIN' "$n: \$BIN unquoted in TOP="
+    has "$f" 'TOP="\$\(cd "\$BIN"' "$n: \$BIN quoted in TOP="
+done
+
 echo
 echo "===================================="
 echo "PASS=$PASS  FAIL=$FAIL  SKIP=$SKIP"

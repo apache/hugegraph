@@ -141,6 +141,34 @@ public class PdConfigureListenerYamlTest {
     }
 
     @Test
+    public void testResolveConfigFilePathHandlesColonInUnprefixedConfDir() throws Exception {
+        assertResolvesTo("/opt/host:store/conf/application.yml", "/opt/host:store/conf");
+    }
+
+    @Test
+    public void testResolveConfigFilePathHandlesColonInRelativeConfDir() throws Exception {
+        // Regression for the review concern: start-hugegraph-store.sh's
+        // -c override can produce a path with ':' that is not absolute;
+        // it must still resolve against that dir, not fall back silently.
+        assertResolvesTo("my:store/conf/application.yml", "my:store/conf");
+    }
+
+    @Test
+    public void testResolveConfigFilePathFallsBackOnSchemeUri() throws Exception {
+        String original = System.getProperty("spring.config.location");
+        try {
+            System.setProperty("spring.config.location", "http://config-server/application.yml");
+            String path = resolveConfigFilePath();
+            String expected = System.getProperty("user.dir") + System.getProperty("file.separator")
+                               + "conf" + System.getProperty("file.separator")
+                               + "application-pd.yml";
+            Assertions.assertEquals(expected, path);
+        } finally {
+            restoreProperty("spring.config.location", original);
+        }
+    }
+
+    @Test
     public void testResolveConfigFilePathFallsBackOnCommaSeparatedList() throws Exception {
         String original = System.getProperty("spring.config.location");
         try {
