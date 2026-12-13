@@ -79,6 +79,10 @@ public class PdMetaDriver implements MetaDriver {
         return this.pdClient;
     }
 
+    public void close() {
+        this.watchRestartScheduler.shutdownNow();
+    }
+
     @Override
     public void put(String key, String value) {
         try {
