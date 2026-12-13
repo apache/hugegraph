@@ -56,15 +56,16 @@ public class GraphsAPIListTest extends BaseUnitTest {
     @SuppressWarnings("unchecked")
     public void testListHidesGraphsDeniedByResourceAuthorizer() {
         // The user holds a wildcard role (as with Ranger), so the local role
-        // check passes for every graph; only the authorizer can narrow it
+        // check passes for every graph; only the authorizer can narrow it.
+        // The authorizer allows graph_a and denies graph_b
         ResourceAuthorizer authorizer = Mockito.mock(ResourceAuthorizer.class);
         Mockito.when(authorizer.isAllowed(Mockito.anyString(), Mockito.eq(SPACE),
-                                          Mockito.eq("allowed"), Mockito.any(),
+                                          Mockito.eq("graph_a"), Mockito.any(),
                                           Mockito.any(), Mockito.any(),
                                           Mockito.anyBoolean()))
                .thenReturn(true);
         Mockito.when(authorizer.isAllowed(Mockito.anyString(), Mockito.eq(SPACE),
-                                          Mockito.eq("denied"), Mockito.any(),
+                                          Mockito.eq("graph_b"), Mockito.any(),
                                           Mockito.any(), Mockito.any(),
                                           Mockito.anyBoolean()))
                .thenReturn(false);
@@ -72,24 +73,76 @@ public class GraphsAPIListTest extends BaseUnitTest {
         setContext(new HugeAuthenticator.User(
                 "reader", RolePermission.role("*", "*", HugePermission.READ)));
 
-        HugeGraph allowed = newProxy("allowed");
-        HugeGraph denied = newProxy("denied");
-        HugeGraph plain = Mockito.mock(HugeGraph.class);
-        AuthManager authManager = Mockito.mock(AuthManager.class);
-        GraphManager manager = Mockito.mock(GraphManager.class);
-        Mockito.when(manager.graphSpace(SPACE)).thenReturn(new GraphSpace(SPACE));
-        Mockito.when(manager.graphs(SPACE)).thenReturn(Set.of("allowed", "denied", "plain"));
-        Mockito.when(manager.authManager()).thenReturn(authManager);
-        Mockito.when(manager.graph(SPACE, "allowed")).thenReturn(allowed);
-        Mockito.when(manager.graph(SPACE, "denied")).thenReturn(denied);
+        HugeGraph graphA = newProxy("graph_a");
+        HugeGraph graphB = newProxy("graph_b");
         // A graph without auth proxy (auth disabled) is listed as before
-        Mockito.when(manager.graph(SPACE, "plain")).thenReturn(plain);
+        HugeGraph graphC = Mockito.mock(HugeGraph.class);
+        GraphManager manager = newManager(Mockito.mock(AuthManager.class),
+                                       Map.of("graph_a", graphA, "graph_b", graphB, "graph_c", graphC));
         SecurityContext sc = Mockito.mock(SecurityContext.class);
         Mockito.when(sc.isUserInRole(Mockito.anyString())).thenReturn(true);
 
         Map<String, Object> result = (Map<String, Object>) new GraphsAPI().list(manager, SPACE, sc);
 
-        Assert.assertEquals(Set.of("allowed", "plain"), result.get("graphs"));
+        Assert.assertEquals(Set.of("graph_a", "graph_c"), result.get("graphs"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testListWithoutResourceAuthorizerListsAllGraphs() {
+        // No authorizer registered: the local role check is not applied in
+        // list(), so graphs the role does not cover are still listed
+        setContext(new HugeAuthenticator.User(
+                "reader", RolePermission.role(SPACE, "graph_a", HugePermission.READ)));
+
+        HugeGraph graphA = newProxy("graph_a");
+        HugeGraph graphB = newProxy("graph_b");
+        GraphManager manager = newManager(Mockito.mock(AuthManager.class),
+                                       Map.of("graph_a", graphA, "graph_b", graphB));
+        SecurityContext sc = Mockito.mock(SecurityContext.class);
+        Mockito.when(sc.isUserInRole(Mockito.anyString())).thenReturn(true);
+
+        Map<String, Object> result = (Map<String, Object>) new GraphsAPI().list(manager, SPACE, sc);
+
+        Assert.assertEquals(Set.of("graph_a", "graph_b"), result.get("graphs"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testListForAdminManagerSkipsResourceAuthorizer() {
+        ResourceAuthorizer authorizer = Mockito.mock(ResourceAuthorizer.class);
+        Mockito.when(authorizer.isAllowed(Mockito.anyString(), Mockito.anyString(),
+                                          Mockito.anyString(), Mockito.any(),
+                                          Mockito.any(), Mockito.any(),
+                                          Mockito.anyBoolean()))
+               .thenReturn(false);
+        HugeGraphAuthProxy.setResourceAuthorizer(authorizer);
+        setContext(new HugeAuthenticator.User(
+                "manager", RolePermission.role(SPACE, "graph_a", HugePermission.READ)));
+
+        HugeGraph graphA = newProxy("graph_a");
+        HugeGraph graphB = newProxy("graph_b");
+        AuthManager authManager = Mockito.mock(AuthManager.class);
+        Mockito.when(authManager.isAdminManager(Mockito.anyString())).thenReturn(true);
+        GraphManager manager = newManager(authManager, Map.of("graph_a", graphA, "graph_b", graphB));
+        // Not a space admin by role, so only the admin manager check can pass
+        SecurityContext sc = Mockito.mock(SecurityContext.class);
+        Mockito.when(sc.isUserInRole(Mockito.anyString())).thenReturn(false);
+
+        Map<String, Object> result = (Map<String, Object>) new GraphsAPI().list(manager, SPACE, sc);
+
+        Assert.assertEquals(Set.of("graph_a", "graph_b"), result.get("graphs"));
+        Mockito.verifyNoInteractions(authorizer);
+    }
+
+    private static GraphManager newManager(AuthManager authManager,
+                                            Map<String, HugeGraph> graphs) {
+        GraphManager manager = Mockito.mock(GraphManager.class);
+        Mockito.when(manager.graphSpace(SPACE)).thenReturn(new GraphSpace(SPACE));
+        Mockito.when(manager.graphs(SPACE)).thenReturn(graphs.keySet());
+        Mockito.when(manager.authManager()).thenReturn(authManager);
+        graphs.forEach((name, graph) -> Mockito.when(manager.graph(SPACE, name)).thenReturn(graph));
+        return manager;
     }
 
     private static HugeGraphAuthProxy newProxy(String name) {

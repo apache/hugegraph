@@ -104,6 +104,17 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
     }
 
     @Test
+    public void testHasResourceAuthorizer() {
+        Assert.assertFalse(HugeGraphAuthProxy.hasResourceAuthorizer());
+
+        HugeGraphAuthProxy.setResourceAuthorizer(Mockito.mock(ResourceAuthorizer.class));
+        Assert.assertTrue(HugeGraphAuthProxy.hasResourceAuthorizer());
+
+        HugeGraphAuthProxy.setResourceAuthorizer(null);
+        Assert.assertFalse(HugeGraphAuthProxy.hasResourceAuthorizer());
+    }
+
+    @Test
     public void testResourceAuthorizerCanDenyNonAdmin() {
         HugeGraph graph = mockStatusGraph();
         HugeGraphAuthProxy proxy = newProxy(graph, 1000D);

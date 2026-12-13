@@ -51,6 +51,25 @@ public class RangerHugeGraphPluginTest {
         Assert.assertEquals("delete",  RangerHugeGraphPlugin.hugePermToRangerAccess(HugePermission.DELETE));
         Assert.assertEquals("execute", RangerHugeGraphPlugin.hugePermToRangerAccess(HugePermission.EXECUTE));
         Assert.assertEquals("admin",   RangerHugeGraphPlugin.hugePermToRangerAccess(HugePermission.ADMIN));
+        // Graph space management needs the strongest access type
+        Assert.assertEquals("admin",   RangerHugeGraphPlugin.hugePermToRangerAccess(HugePermission.SPACE));
+        Assert.assertEquals("admin",   RangerHugeGraphPlugin.hugePermToRangerAccess(HugePermission.SPACE_MEMBER));
+    }
+
+    @Test
+    public void testHugePermWithoutAccessTypeFailsClosed() {
+        Assert.assertThrows(IllegalArgumentException.class,
+                            () -> RangerHugeGraphPlugin.hugePermToRangerAccess(HugePermission.NONE));
+    }
+
+    @Test
+    public void testIsAllowedDeniesPermissionWithoutAccessType() {
+        // No policy engine is initialized: the request must never get that far
+        RangerHugeGraphPlugin plugin = new RangerHugeGraphPlugin("hugegraph", null);
+
+        Assert.assertFalse(plugin.isAllowed("bob", "DEFAULT", "hugegraph", ResourceType.VERTEX,
+                                            "person", HugePermission.NONE, true));
+        Assert.assertFalse(plugin.hasAnyAccess("bob", HugePermission.NONE));
     }
 
     @Test

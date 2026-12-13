@@ -165,9 +165,12 @@ public class RangerAuthManager implements AuthManager {
         if (RolePermission.isAdmin(base)) {
             return base;
         }
-        String name = (element instanceof HugeUser) ?
-                      ((HugeUser) element).name() :
-                      element.id().asString();
+        // Only a user maps to a Ranger identity; the id of any other element
+        // (group, target, belong, ...) is not a username
+        if (!(element instanceof HugeUser)) {
+            return base;
+        }
+        String name = ((HugeUser) element).name();
         // admin is a trusted bootstrap identity (same bypass as
         // HugeGraphAuthProxy.verifyResPermission() and
         // RangerHugeGraphAuthenticator.authenticate()) — no Ranger policy is

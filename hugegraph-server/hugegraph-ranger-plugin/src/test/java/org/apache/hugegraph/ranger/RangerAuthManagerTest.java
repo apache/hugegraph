@@ -223,6 +223,35 @@ public class RangerAuthManagerTest {
         Assert.assertEquals(0, this.plugin.probes);
     }
 
+    @Test
+    public void testRolePermissionOfNonUserElementIsDelegateRole() {
+        // A target whose id equals the admin username or a granted Ranger user
+        // must neither become admin nor be enriched with that user's grants
+        this.plugin.admin = true;
+        this.plugin.anyAccess = EnumSet.allOf(HugePermission.class);
+        RolePermission base = RolePermission.none();
+        AuthManager delegate = (AuthManager) Proxy.newProxyInstance(
+                AuthManager.class.getClassLoader(),
+                new Class<?>[]{AuthManager.class},
+                (proxy, method, args) -> {
+                    if ("rolePermission".equals(method.getName())) {
+                        return base;
+                    }
+                    throw new UnsupportedOperationException(method.getName());
+                });
+        RangerAuthManager manager = new RangerAuthManager(
+                delegate, this.plugin, (int) TTL_SECONDS, this.nanos::get);
+
+        for (String name : new String[]{HugeAuthenticator.USER_ADMIN, "alice"}) {
+            RolePermission role = manager.rolePermission(
+                    new HugeTarget(IdGenerator.of(name)));
+
+            Assert.assertSame(base, role);
+            Assert.assertFalse(RolePermission.isAdmin(role));
+        }
+        Assert.assertEquals(0, this.plugin.probes);
+    }
+
     private static long secondsToNanos(long seconds) {
         return seconds * 1_000_000_000L;
     }

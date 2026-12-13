@@ -53,6 +53,8 @@ import org.slf4j.LoggerFactory;
  * <pre>
  *   read, write, delete, execute, admin
  * </pre>
+ * HugePermission SPACE and SPACE_MEMBER map to {@code admin}; NONE has no
+ * access type and is denied.
  */
 public class RangerHugeGraphPlugin extends RangerBasePlugin implements ResourceAuthorizer {
 
@@ -135,8 +137,16 @@ public class RangerHugeGraphPlugin extends RangerBasePlugin implements ResourceA
                              String label,
                              HugePermission permission,
                              boolean audit) {
-        RangerAccessRequestImpl request = buildRequest(
-                username, graphSpace, graph, resourceType, label, permission);
+        RangerAccessRequestImpl request;
+        try {
+            request = buildRequest(username, graphSpace, graph, resourceType,
+                                   label, permission);
+        } catch (IllegalArgumentException e) {
+            // A permission with no Ranger access type is never granted
+            LOG.warn("Ranger check denied, unsupported permission {}: {}",
+                     permission, e.getMessage());
+            return false;
+        }
 
         // A null result processor skips the audit handler but not evaluation
         RangerAccessResult result = audit ? isAccessAllowed(request) :
@@ -164,8 +174,15 @@ public class RangerHugeGraphPlugin extends RangerBasePlugin implements ResourceA
      * record, since it is not an access to a real resource.
      */
     public boolean hasAnyAccess(String username, HugePermission permission) {
-        RangerAccessRequestImpl request = buildAnyAccessRequest(username,
-                                                                permission);
+        RangerAccessRequestImpl request;
+        try {
+            request = buildAnyAccessRequest(username, permission);
+        } catch (IllegalArgumentException e) {
+            // A permission with no Ranger access type is never granted
+            LOG.warn("Ranger any-access check denied, unsupported permission {}: {}",
+                     permission, e.getMessage());
+            return false;
+        }
         RangerAccessResult result = isAccessAllowed(request, null);
         boolean allowed = result != null && result.getIsAllowed();
         if (LOG.isDebugEnabled()) {
@@ -250,14 +267,27 @@ public class RangerHugeGraphPlugin extends RangerBasePlugin implements ResourceA
         return res;
     }
 
+    /**
+     * Map a HugePermission to its Ranger access type. SPACE and SPACE_MEMBER
+     * are graph space management privileges; the service definition has no
+     * finer access type for them, so they need the strongest one, "admin".
+     * Anything without an access type fails closed rather than being treated
+     * as a weaker permission.
+     *
+     * @throws IllegalArgumentException if no Ranger access type applies
+     */
     static String hugePermToRangerAccess(HugePermission perm) {
         switch (perm) {
-            case READ:    return "read";
-            case WRITE:   return "write";
-            case DELETE:  return "delete";
-            case EXECUTE: return "execute";
-            case ADMIN:   return "admin";
-            default:      return "read";
+            case READ:         return "read";
+            case WRITE:        return "write";
+            case DELETE:       return "delete";
+            case EXECUTE:      return "execute";
+            case SPACE:
+            case SPACE_MEMBER:
+            case ADMIN:        return "admin";
+            default:
+                throw new IllegalArgumentException(
+                        "No Ranger access type for permission: " + perm);
         }
     }
 

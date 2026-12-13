@@ -136,6 +136,10 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         RESOURCE_AUTHORIZER = authorizer;
     }
 
+    public static boolean hasResourceAuthorizer() {
+        return RESOURCE_AUTHORIZER != null;
+    }
+
     private final Cache<Id, UserWithRole> usersRoleCache;
     private final Cache<Id, RateLimiter> auditLimiters;
     private final Cache<Id, RateLimiter> resourceAuthLimiters;
