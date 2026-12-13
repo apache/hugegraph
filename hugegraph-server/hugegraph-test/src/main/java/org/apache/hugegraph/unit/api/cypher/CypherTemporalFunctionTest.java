@@ -507,6 +507,15 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
+    public void testFoldInsidePatternComprehensionKeepsSiblingFolds() {
+        Map.Entry<String, Map<String, Object>> folded = translate(
+                "MATCH (n) RETURN date('2024-02-05') AS d, [(n)-->(m) | size('ab')] AS v",
+                Collections.emptyMap());
+
+        Assert.assertTrue(folded.getKey(), folded.getKey().contains("2024"));
+    }
+
+    @Test
     public void testListEqualityWithEqualValuesFoldsToTrue() {
         Map.Entry<String, Map<String, Object>> equality = translate(
                 "RETURN [1, 2] = [1, 2] AS v", Collections.emptyMap());

@@ -276,8 +276,12 @@ public final class CypherLiteralFunctions {
                     this.inReturnClause = previous;
                 }
             }
-            if (node instanceof ListComprehension || node instanceof FilterExpression ||
-                node instanceof PatternComprehension) {
+            if (node instanceof PatternComprehension) {
+                // Its constructor takes an additional outerScope argument, so
+                // rebuilding it is not supported; leave the subtree untouched.
+                return node;
+            }
+            if (node instanceof ListComprehension || node instanceof FilterExpression) {
                 // A comprehension or filter predicate is not a RETURN item;
                 // a folded list equality there can turn into a pass-through
                 // filter in the translator.
