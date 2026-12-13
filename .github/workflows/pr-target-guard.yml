@@ -6,6 +6,10 @@ name: "HugeGraph PR Target Guard"
 # run on the head and fails when it no longer matches the live PR. It owns its
 # own check name, so title and body edits never re-create the Server CI check
 # names as skipped runs that hide an earlier result.
+#
+# The guard runs on pull_request events only. A target branch force-pushed
+# after CI completes sends no new event, so the check keeps its earlier result
+# until another pull_request event (a push, reopen or retarget) occurs.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
@@ -40,10 +44,14 @@ jobs:
           set -euo pipefail
           runs=$(gh api \
             "repos/$GITHUB_REPOSITORY/actions/workflows/server-ci.yml/runs?head_sha=$HEAD_SHA&per_page=100" \
-            --jq '[.workflow_runs[] | select(.event == "pull_request")] | sort_by(.created_at) | reverse | .[0:10][] | "\(.id) \(.status) \(.conclusion // "")"')
+            --jq '[.workflow_runs[] | select(.event == "pull_request")] | sort_by(.created_at) | reverse | .[0:10][] | "\(.id) \(.status) \(.conclusion // "") \([.pull_requests[]?.number] | join(","))"')
           plan=""
-          while read -r run_id status conclusion; do
+          while read -r run_id status conclusion prs; do
             [ -z "$run_id" ] && continue
+            case ",$prs," in
+              *",$PR_NUMBER,"*) ;;
+              *) continue ;;
+            esac
             if [ "$status" != "completed" ]; then
               # The plan artifact does not exist until Server CI finishes.
               echo "HugeGraph-Server CI is still running for $HEAD_SHA; nothing to verify yet."
