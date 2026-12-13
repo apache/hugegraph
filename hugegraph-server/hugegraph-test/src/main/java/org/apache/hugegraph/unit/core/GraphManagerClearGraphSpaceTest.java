@@ -321,6 +321,126 @@ public class GraphManagerClearGraphSpaceTest {
     }
 
     @Test
+    public void testGraphConfigDistinguishesMissingFromReadFailure() {
+        MetaDriver driver = Mockito.mock(MetaDriver.class);
+        GraphMetaManager graphMeta = new GraphMetaManager(driver, "hg");
+        String key = "HUGEGRAPH/hg/GRAPHSPACE/DEFAULT/GRAPH_CONF/g";
+
+        Mockito.when(driver.get(key)).thenReturn("");
+        Assert.assertNull(graphMeta.getGraphConfig("DEFAULT", "g"));
+        Mockito.when(driver.get(key)).thenReturn(null);
+        Assert.assertNull(graphMeta.getGraphConfig("DEFAULT", "g"));
+
+        Mockito.when(driver.get(key))
+               .thenThrow(new HugeException("Failed to get '%s' from pd", key));
+        Assert.assertThrows(HugeException.class,
+                            () -> graphMeta.getGraphConfig("DEFAULT", "g"));
+    }
+
+    @Test
+    public void testReconcileDropsGraphWithMissingConfig() throws Exception {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Mockito.when(meta.graphSpaceConfigs())
+               .thenReturn(Map.of("DEFAULT", new GraphSpace("DEFAULT")));
+        Mockito.when(meta.graphSpace("DEFAULT"))
+               .thenReturn(new GraphSpace("DEFAULT"));
+        Mockito.when(meta.graphConfigs("DEFAULT")).thenReturn(Map.of());
+        Mockito.when(meta.getGraphConfig("DEFAULT", "g")).thenReturn(null);
+        HugeGraph graph = mockGraph("DEFAULT-g");
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, GraphSpace> spaces = Whitebox.getInternalState(manager, "graphSpaces");
+            spaces.put("DEFAULT", new GraphSpace("DEFAULT"));
+            Map<String, Graph> graphs = Whitebox.getInternalState(manager, "graphs");
+            graphs.put("DEFAULT-g", graph);
+
+            boolean complete = Whitebox.invoke(GraphManager.class,
+                                               "reconcileMetaState", manager);
+
+            Assert.assertTrue(complete);
+            Assert.assertFalse(graphs.containsKey("DEFAULT-g"));
+            Mockito.verify(graph).close();
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testReconcileRetriesWhenGraphConfigReadFails() throws Exception {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Mockito.when(meta.graphSpaceConfigs())
+               .thenReturn(Map.of("DEFAULT", new GraphSpace("DEFAULT")));
+        Mockito.when(meta.graphConfigs("DEFAULT")).thenReturn(Map.of());
+        Mockito.when(meta.getGraphConfig("DEFAULT", "g"))
+               .thenThrow(new HugeException("Failed to get graph config"));
+        HugeGraph graph = mockGraph("DEFAULT-g");
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Map<String, Graph> graphs = Whitebox.getInternalState(manager, "graphs");
+            graphs.put("DEFAULT-g", graph);
+
+            boolean complete = Whitebox.invoke(GraphManager.class,
+                                               "reconcileMetaState", manager);
+
+            Assert.assertFalse(complete);
+            Assert.assertTrue(graphs.containsKey("DEFAULT-g"));
+            Mockito.verify(graph, Mockito.never()).close();
+            Mockito.verify(meta, Mockito.never()).removeGraphConfig("DEFAULT", "g");
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testReconcileKeepsGraphLoadedFromLocalConfig() throws Exception {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Mockito.when(meta.graphSpaceConfigs())
+               .thenReturn(Map.of("DEFAULT", new GraphSpace("DEFAULT")));
+        Mockito.when(meta.graphConfigs("DEFAULT")).thenReturn(Map.of());
+        HugeGraph graph = mockGraph("DEFAULT-g");
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Whitebox.setInternalState(manager, "metaManager", meta);
+            Whitebox.setInternalState(manager, "PDExist", true);
+            Set<String> localConfigGraphs = Whitebox.getInternalState(
+                    manager, "localConfigGraphs");
+            localConfigGraphs.add("g");
+            Map<String, Graph> graphs = Whitebox.getInternalState(manager, "graphs");
+            graphs.put("DEFAULT-g", graph);
+
+            Whitebox.invoke(GraphManager.class, "reconcileMetaState", manager);
+
+            Assert.assertTrue(graphs.containsKey("DEFAULT-g"));
+            Mockito.verify(graph, Mockito.never()).close();
+            Mockito.verify(meta, Mockito.never())
+                   .getGraphConfig(Mockito.anyString(), Mockito.anyString());
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testLoadGraphsFromLocalRecordsNames() {
+        GraphManager manager = new GraphManager(
+                new HugeConfig(new PropertiesConfiguration()), Mockito.mock(EventHub.class));
+        try {
+            Set<String> localConfigGraphs = Whitebox.getInternalState(
+                    manager, "localConfigGraphs");
+            manager.loadGraphsFromLocal(Map.of("g", "/nonexistent/g.properties"));
+            Assert.assertTrue(localConfigGraphs.contains("g"));
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
     public void testReconcileKeepsGraphWithLocalCreateInFlight() throws Exception {
         MetaManager meta = Mockito.mock(MetaManager.class);
         Mockito.when(meta.graphSpaceConfigs())

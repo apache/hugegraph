@@ -36,13 +36,16 @@ import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.event.EventHub;
 import org.apache.hugegraph.event.EventListener;
+import org.apache.hugegraph.meta.MetaManager;
 import org.apache.hugegraph.testutil.Assert;
+import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.util.Events;
 import org.apache.tinkerpop.gremlin.server.Settings;
 import org.apache.tinkerpop.gremlin.structure.Graph;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.Mockito;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -182,6 +185,28 @@ public class GraphManagerLocalGraphBindTest {
         Assert.assertSame(opened, this.manager.graph("DEFAULT", "bind_static"));
         Assert.assertSame(opened, bindings.getTraversalSource("__g_DEFAULT-bind_static")
                                           .getGraph());
+    }
+
+    @Test
+    public void testReconcileKeepsGraphLoadedFromLocalConfig()
+            throws IOException {
+        String path = this.writeGraphConf("bind_reconcile", "bind_reconcile");
+        this.manager.loadGraphsFromLocal(
+                ImmutableMap.of("bind_reconcile", path));
+        HugeGraph loaded = this.manager.graph("DEFAULT", "bind_reconcile");
+        Assert.assertNotNull(loaded);
+
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Mockito.when(meta.graphSpaceConfigs()).thenReturn(Map.of());
+        Whitebox.setInternalState(this.manager, "metaManager", meta);
+        Whitebox.setInternalState(this.manager, "PDExist", true);
+
+        Whitebox.invoke(GraphManager.class, "reconcileMetaState", this.manager);
+
+        Assert.assertSame(loaded,
+                          this.manager.graph("DEFAULT", "bind_reconcile"));
+        Mockito.verify(meta, Mockito.never())
+               .getGraphConfig(Mockito.anyString(), Mockito.anyString());
     }
 
     private String writeGraphConf(String fileName, String store)

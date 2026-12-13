@@ -133,8 +133,12 @@ public class GraphMetaManager extends AbstractMetaManager {
     }
 
     public Map<String, Object> getGraphConfig(String graphSpace, String graph) {
-        return configMap(this.metaDriver.get(this.graphConfKey(graphSpace,
-                                                               graph)));
+        String config = this.metaDriver.get(this.graphConfKey(graphSpace,
+                                                              graph));
+        if (StringUtils.isEmpty(config)) {
+            return null;
+        }
+        return configMap(config);
     }
 
     public void addGraphConfig(String graphSpace, String graph,

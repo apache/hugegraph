@@ -180,6 +180,8 @@ public final class GraphManager {
     //FIXME: add one class like graphKey as key,which contains graphSpace and graphName
     private final Map<String, Graph> graphs;
     private final Set<String> localGraphs;
+    // Graphs opened from conf/graphs, even when graph.load_from_local_config is false.
+    private final Set<String> localConfigGraphs;
     private final Set<String> removingGraphs;
     // Guarded by this manager monitor; placement-event tokens are consumed independently.
     private final Set<HugeGraph> rpcRemovingOwners;
@@ -240,6 +242,7 @@ public final class GraphManager {
         this.services = new ConcurrentHashMap<>();
         // key is graphSpaceName + "-" + graphName
         this.graphs = new ConcurrentHashMap<>();
+        this.localConfigGraphs = ConcurrentHashMap.newKeySet();
         this.removingGraphs = ConcurrentHashMap.newKeySet();
         this.rpcRemovingOwners = Collections.newSetFromMap(new IdentityHashMap<>());
         this.pendingGraphAdds = new HashSet<>();
@@ -247,7 +250,8 @@ public final class GraphManager {
         this.clearedGraphs = new ConcurrentHashMap<>();
         this.creatingGraphs = ConcurrentHashMap.newKeySet();
         this.droppingGraphs = ConcurrentHashMap.newKeySet();
-        this.failedDestructiveClears = Collections.newSetFromMap(new IdentityHashMap<>());
+        this.failedDestructiveClears = Collections.synchronizedSet(
+                Collections.newSetFromMap(new IdentityHashMap<>()));
         this.authenticator = HugeAuthenticator.loadAuthenticator(conf);
         this.serviceGraphSpace = conf.get(ServerOptions.SERVICE_GRAPH_SPACE);
         this.serviceID = conf.get(ServerOptions.SERVICE_ID);
@@ -1323,6 +1327,7 @@ public final class GraphManager {
             String name = conf.getKey();
             String graphConfPath = conf.getValue();
             HugeFactory.checkGraphName(name, "rest-server.properties");
+            this.localConfigGraphs.add(name);
             try {
                 this.loadGraph(name, graphConfPath);
             } catch (Throwable e) {
@@ -2370,8 +2375,8 @@ public final class GraphManager {
                         this.creatingGraphs.remove(graphName);
                     }
                 } catch (HugeException e) {
-                    // The config is written after the publish, so it can be empty
-                    // while the create is still in flight. Leave the marker and retry.
+                    // A missing config returns null and leaves the marker; only a
+                    // read failure needs the scan retried.
                     complete = false;
                     LOG.debug("Graph config for '{}' is not readable yet", graphName, e);
                 }
@@ -2436,7 +2441,9 @@ public final class GraphManager {
                     continue;
                 }
                 String[] parts = graphName.split(DELIMITER);
-                if (parts.length < 2 || this.localGraphs.contains(parts[1])) {
+                if (parts.length < 2 ||
+                    this.localGraphs.contains(parts[1]) ||
+                    this.localConfigGraphs.contains(parts[1])) {
                     continue;
                 }
                 // A local create publishes the graph before writing its config, and a
@@ -2448,14 +2455,18 @@ public final class GraphManager {
                     continue;
                 }
                 // The snapshot may predate a graph created by a peer or locally
-                // while this reconciliation was running. A missing key is reported
-                // as an empty value, so treat an unreadable config as absent.
+                // while this reconciliation was running. A missing config returns
+                // null; a read or decode failure must leave the graph alone and
+                // retry the whole scan.
                 try {
                     if (this.metaManager.getGraphConfig(parts[0], parts[1]) != null) {
                         continue;
                     }
-                } catch (HugeException ignored) {
-                    // Not readable, therefore not a live config.
+                } catch (HugeException e) {
+                    complete = false;
+                    LOG.warn("Failed to read graph config for '{}' while " +
+                             "reconciling metadata", graphName, e);
+                    continue;
                 }
                 HugeGraph owner = (HugeGraph) this.graphs.get(graphName);
                 try {
