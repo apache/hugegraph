@@ -18,15 +18,21 @@
 package org.apache.hugegraph.store.meta;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.store.meta.base.GlobalMetaStore;
+import org.apache.hugegraph.store.options.HgStoreEngineOptions;
 import org.apache.hugegraph.store.options.MetadataOptions;
 import org.apache.hugegraph.store.util.HgStoreException;
 
@@ -36,14 +42,21 @@ import lombok.extern.slf4j.Slf4j;
 public class StoreMetadata extends GlobalMetaStore {
 
     protected final static int Store_DataFmt_Version = 1;
+    private static final double DATA_USAGE_THRESHOLD = 0.20;
     private final List<String> dataLocations;
     private final List<String> raftLocations;
+    private final Function<String, File> dataDirectory;
     private Store store = null;
 
     public StoreMetadata(MetadataOptions options) {
+        this(options, File::new);
+    }
+
+    StoreMetadata(MetadataOptions options, Function<String, File> dataDirectory) {
         super(options);
         dataLocations = Arrays.asList(options.getDataPath().split(","));
         raftLocations = Arrays.asList(options.getRaftPath().split(","));
+        this.dataDirectory = dataDirectory;
     }
 
     public List<String> getDataLocations() {
@@ -153,108 +166,83 @@ public class StoreMetadata extends GlobalMetaStore {
     }
 
     private String getMinDataLocation() {
-        var counter = stateLocByFreeSpace();
-        if (counter.isEmpty()) {
-            counter = stateLocByPartitionCount();
-            log.info("allocate db path using partition count: db count stats: {}", counter);
-        } else {
-            log.info("allocate db path using free space: db size stats: {}", counter);
-        }
+        Map<String, Long> usableSpace = new LinkedHashMap<>();
+        boolean useCapacity = false;
+        for (String location : this.dataLocations) {
+            File directory = this.dataDirectory.apply(location);
+            try {
+                if (!directory.isDirectory()) {
+                    Files.createDirectories(directory.toPath());
+                }
+            } catch (IOException e) {
+                log.warn("Skip unavailable Store data directory {}: {}", location, e.toString());
+                continue;
+            }
 
-        int min = Integer.MAX_VALUE;
-        String location = "";
-        for (String k : counter.keySet()) {
-            if (counter.get(k) < min) {
-                min = counter.get(k);
-                location = k;
+            long capacity = directory.getTotalSpace();
+            long usable = directory.getUsableSpace();
+            if (!directory.canWrite() || capacity <= 0 || usable <= 0) {
+                log.warn("Skip Store data directory without writable space: {}", location);
+                continue;
+            }
+            usableSpace.put(location, usable);
+            if (!useCapacity) {
+                useCapacity = FileUtils.sizeOfDirectory(directory) / (double) capacity >=
+                              DATA_USAGE_THRESHOLD;
             }
         }
-        return location;
+        if (usableSpace.isEmpty()) {
+            throw new HgStoreException(HgStoreException.EC_FAIL,
+                                       "No writable Store data directory with available space");
+        }
+        if (!useCapacity) {
+            return this.getLocationByPartitionCount(usableSpace);
+        }
+
+        usableSpace.replaceAll((location, usable) -> usable - this.getLocDbSizeDelta(location));
+        log.info("Allocate DB path using estimated remaining space in bytes: {}", usableSpace);
+        return usableSpace.entrySet().stream().max(Map.Entry.comparingByValue())
+                          .orElseThrow().getKey();
     }
 
-    /**
-     * get location count by allocated db count
-     *
-     * @return loc -> db count
-     */
-    private Map<String, Integer> stateLocByPartitionCount() {
-        Map<String, Integer> counter = new HashMap<>();
-        dataLocations.forEach(l -> counter.put(l, 0));
-
-        getPartitionStores().forEach(ptStore -> {
-            if (counter.containsKey(ptStore.getStoreLocation())) {
-                counter.put(ptStore.getStoreLocation(),
-                            counter.get(ptStore.getStoreLocation()) + 1);
-            }
+    private String getLocationByPartitionCount(Map<String, Long> usableSpace) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        usableSpace.keySet().forEach(location -> counts.put(location, 0));
+        this.getPartitionStores().forEach(partition -> {
+            counts.computeIfPresent(partition.getStoreLocation(), (location, count) -> count + 1);
         });
-        return counter;
+        log.info("Allocate DB path using partition count: {}", counts);
+        return counts.entrySet().stream().min(Map.Entry.comparingByValue())
+                     .orElseThrow().getKey();
     }
 
-    /**
-     * get location count by free space
-     *
-     * @return location -> free space, return null when disk usage greater than 20%
-     */
-    private Map<String, Integer> stateLocByFreeSpace() {
-        Map<String, Integer> counter = new HashMap<>();
-        double maxRate = 0;
-        for (String loc : dataLocations) {
-            var file = new File(loc);
-            if (!file.exists()) {
-                file.mkdirs();
-            }
-
-            // Estimated Size
-            long left = (file.getFreeSpace() - getLocDbSizeDelta(loc)) / 1024 / 1024 * -1;
-
-            var dbSizeRate = FileUtils.sizeOfDirectory(file) / file.getTotalSpace();
-            // log.info("loc: {}, dir size {}, total size: {}, rate :{}", loc, FileUtils
-            // .sizeOfDirectory(file),
-            //        file.getTotalSpace(), dbSizeRate);
-            if (dbSizeRate > maxRate) {
-                maxRate = dbSizeRate;
-            }
-            counter.put(loc, (int) left);
-        }
-        // log.info("max rate: {}",  maxRate);
-
-        if (maxRate < 0.2) {
-            counter.clear();
-        }
-        return counter;
-    }
-
-    /**
-     * db file delta by dbs, considering new db
-     *
-     * @param path
-     * @return
-     */
+    // Allow each existing partition directory to grow to the largest current partition size.
     private long getLocDbSizeDelta(String path) {
-        File file = new File(path + "/db");
-        if (!file.exists()) {
+        String dbPath = new File(path, HgStoreEngineOptions.DB_Path_Prefix).getPath();
+        File[] databases = this.dataDirectory.apply(dbPath).listFiles(File::isDirectory);
+        if (databases == null) {
             return 0;
         }
 
         long max = 0;
-        int n = 0;
-        int sum = 0;
-        File[] fs = file.listFiles();
-        if (fs != null) {
-            for (File sub : fs) {
-                if (sub.isDirectory()) {
+        long sum = 0;
+        int count = 0;
+        for (File database : databases) {
+            long size;
+            try {
+                size = FileUtils.sizeOfDirectory(database);
+            } catch (IllegalArgumentException e) {
+                // RocksDB can remove an old database after directory enumeration.
+                if (Files.notExists(database.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                     continue;
                 }
-
-                long size = FileUtils.sizeOfDirectory(sub);
-                if (size > max) {
-                    max = size;
-                }
-                n += 1;
+                throw e;
             }
+            max = Math.max(max, size);
+            sum += size;
+            count++;
         }
-
-        return max * n - sum;
+        return max * count - sum;
     }
 
     private String getMinRaftLocation() {
@@ -293,12 +281,10 @@ public class StoreMetadata extends GlobalMetaStore {
             synchronized (this) {
                 location = getPartitionStore(partitionId);
                 if (location == null) {
-                    // Find the storage with the least number of partitions
                     location = Metapb.PartitionStore.newBuilder()
                                                     .setPartitionId(partitionId)
                                                     .setStoreLocation(getMinDataLocation())
                                                     .build();
-                    // TODO: Select the path with the least number of partitions.
                     savePartitionStore(location);
                 }
             }
