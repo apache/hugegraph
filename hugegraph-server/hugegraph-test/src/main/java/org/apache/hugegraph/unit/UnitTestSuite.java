@@ -71,6 +71,7 @@ import org.apache.hugegraph.unit.cache.CachedGraphTransactionTest;
 import org.apache.hugegraph.unit.cache.CachedSchemaTransactionTest;
 import org.apache.hugegraph.unit.cache.RamTableTest;
 import org.apache.hugegraph.unit.cache.RequestCacheLifetimeTest;
+import org.apache.hugegraph.unit.cmd.AuthConfigToolTest;
 import org.apache.hugegraph.unit.cmd.InitStoreConfigTest;
 import org.apache.hugegraph.unit.config.GremlinConfigCompatibilityTest;
 import org.apache.hugegraph.unit.config.GraphBinarySchemaCompatibilityTest;
@@ -276,6 +277,7 @@ import org.junit.runners.Suite;
         ConcurrentVerticesConsumerTest.class,
 
         /* cmd */
+        AuthConfigToolTest.class,
         InitStoreConfigTest.class,
 
         /* serializer */
