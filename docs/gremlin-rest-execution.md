@@ -29,7 +29,9 @@ An embedded target must use an IPv4 or IPv6 address literal. Hostnames, includin
 For a specific bind address, the target must equal that address. Another loopback or
 local interface address at the same port can identify a different process. A wildcard
 bind accepts concrete local targets of the same address family. Cross-family and
-wildcard targets use forwarding.
+wildcard targets use forwarding. If the server cannot verify a local interface at
+startup, it also keeps forwarding. The decision lasts until restart. For a floating
+IP that may move between nodes, use a hostname to retain HTTP routing.
 
 The URL's port must match the co-started listener's port. Omitted HTTP/HTTPS ports are
 interpreted as 80/443. A standalone `RestServer` without a co-started Gremlin Server
@@ -73,6 +75,8 @@ or serialization failure never triggers a forwarding retry.
 - GET keeps Jersey URI construction and the existing single-value rule for every query
   parameter. POST uses the TinkerPop 3.8.1 JSON request parser.
 - Alias resolution uses the live graph manager. Request bindings override alias bindings.
+  An unknown alias returns 400. An empty binding name fails before evaluation and
+  returns 500, matching the TinkerPop 3.8.1 HTTP handler.
 - Evaluation, iterator materialization, commit and serialization stay on the same Gremlin
   worker, preserving thread-bound graph transactions and authentication context.
 - Successful HTTP requests commit before serialization. A serialization failure does not

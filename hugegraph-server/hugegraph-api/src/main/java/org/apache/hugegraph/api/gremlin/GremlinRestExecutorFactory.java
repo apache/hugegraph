@@ -21,7 +21,6 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.URI;
-import java.net.UnknownHostException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 
@@ -51,7 +50,7 @@ public final class GremlinRestExecutorFactory {
     }
 
     public static GremlinRestExecutor create(HugeConfig config, GremlinServer server,
-                                             String restConfigFile) throws IOException {
+                                             String restConfigFile) {
         Settings settings = server.getServerGremlinExecutor().getSettings();
         URI target = URI.create(config.get(ServerOptions.GREMLIN_SERVER_URL));
         if (!targetsLocalServer(target, settings)) {
@@ -99,7 +98,7 @@ public final class GremlinRestExecutorFactory {
         }
     }
 
-    private static boolean targetsLocalServer(URI target, Settings settings) throws IOException {
+    private static boolean targetsLocalServer(URI target, Settings settings) {
         // Only plain HTTP on both sides can skip the connection without changing TLS verification.
         if (!"http".equalsIgnoreCase(target.getScheme()) || (settings.ssl != null && settings.ssl.enabled) ||
             target.getHost() == null || target.getUserInfo() != null || target.getFragment() != null) {
@@ -112,37 +111,22 @@ public final class GremlinRestExecutorFactory {
         }
         try {
             // Forward hostnames so subsequent HTTP connections can resolve them again.
-            InetAddress targetAddress = InetAddresses.forUriString(target.getHost());
-            return isSameProcessTarget(new InetAddress[]{targetAddress}, InetAddress.getByName(settings.host));
-        } catch (IllegalArgumentException | UnknownHostException ignored) {
-            return false;
-        }
-    }
-
-    private static boolean isSameProcessTarget(InetAddress[] targetAddresses,
-                                               InetAddress bindAddress) throws IOException {
-        if (targetAddresses.length == 0 || !isLocalAddress(bindAddress)) {
-            return false;
-        }
-        for (InetAddress address : targetAddresses) {
-            if (address.isAnyLocalAddress()) {
+            InetAddress address = InetAddresses.forUriString(target.getHost());
+            if (address.isAnyLocalAddress() || !isLocalAddress(address)) {
                 return false;
             }
-            if (bindAddress.isAnyLocalAddress()) {
-                // Do not assume an IPv6 wildcard listener accepts IPv4 (or vice versa).
-                if (address.getClass() != bindAddress.getClass() || !isLocalAddress(address)) {
-                    return false;
-                }
-            } else if (!bindAddress.equals(address)) {
-                return false;
-            }
+            InetAddress bind = InetAddress.getByName(settings.host);
+            // A wildcard listener may only cover its own address family.
+            return bind.isAnyLocalAddress() ? bind.getClass() == address.getClass() :
+                   bind.equals(address);
+        } catch (IllegalArgumentException | IOException ignored) {
+            // A hostname or an inconclusive network lookup must keep HTTP routing.
+            return false;
         }
-        return true;
     }
 
     private static boolean isLocalAddress(InetAddress address) throws IOException {
-        return address.isAnyLocalAddress() || address.isLoopbackAddress() ||
-               NetworkInterface.getByInetAddress(address) != null;
+        return address.isLoopbackAddress() || NetworkInterface.getByInetAddress(address) != null;
     }
 
     public static void initialize(GremlinRestExecutor executor, GremlinServer server) {

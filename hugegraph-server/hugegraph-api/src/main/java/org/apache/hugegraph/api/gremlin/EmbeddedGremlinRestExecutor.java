@@ -153,19 +153,16 @@ public final class EmbeddedGremlinRestExecutor implements GremlinRestExecutor {
             // JerseyWebTarget.getUri() reports unresolved templates this way.
             throw new IllegalStateException(e.getMessage(), e);
         }
-        String uri = canonical.getRawPath();
-        if (uri == null || uri.isEmpty()) {
-            uri = "/";
-        }
-        if (canonical.getRawQuery() != null) {
-            uri += "?" + canonical.getRawQuery();
-        }
-        return this.execute(HttpMethod.GET, uri, new byte[0], authorization, remoteAddress);
+        return this.execute(HttpMethod.GET, requestUri(canonical), new byte[0], authorization, remoteAddress);
     }
 
-    private String path() {
-        String path = this.target.getRawPath();
-        return path == null || path.isEmpty() ? "/" : path;
+    private static String requestUri(URI target) {
+        String path = target.getRawPath();
+        if (path == null || path.isEmpty()) {
+            path = "/";
+        }
+        String query = target.getRawQuery();
+        return query == null ? path : path + "?" + query;
     }
 
     @Override
@@ -174,11 +171,7 @@ public final class EmbeddedGremlinRestExecutor implements GremlinRestExecutor {
         if (forward != null) {
             return forward.post(authorization, body, remoteAddress);
         }
-        String uri = this.path();
-        if (this.target.getRawQuery() != null) {
-            uri += "?" + this.target.getRawQuery();
-        }
-        return this.execute(HttpMethod.POST, uri, body.getBytes(StandardCharsets.UTF_8),
+        return this.execute(HttpMethod.POST, requestUri(this.target), body.getBytes(StandardCharsets.UTF_8),
                             authorization, remoteAddress);
     }
 
@@ -233,14 +226,16 @@ public final class EmbeddedGremlinRestExecutor implements GremlinRestExecutor {
                            request.getArgOrDefault(Tokens.ARGS_GREMLIN, ""));
             }
             Timer.Context timer = EVAL_TIMER.time();
-            final Bindings bindings;
+            final CompletableFuture<Object> evaluation;
             try {
-                bindings = this.bindings(request);
-            } catch (IllegalStateException e) {
-                return error(400, request.getRequestId(), e.getMessage(), null);
-            }
-            CompletableFuture<Object> evaluation;
-            try {
+                // TinkerPop treats unresolved aliases as 400. Other binding failures
+                // use the same Gremlin error response as synchronous eval failures.
+                final Bindings bindings;
+                try {
+                    bindings = this.bindings(request);
+                } catch (IllegalStateException e) {
+                    return error(400, request.getRequestId(), e.getMessage(), null);
+                }
                 evaluation = this.executor.eval(
                         request.getArg(Tokens.ARGS_GREMLIN),
                         request.getArg(Tokens.ARGS_LANGUAGE), bindings,
@@ -296,8 +291,7 @@ public final class EmbeddedGremlinRestExecutor implements GremlinRestExecutor {
 
     private static String userAgent() {
         VersionInfo version = VersionInfo.loadVersionInfo(
-                "org.apache.http.client", HttpClientBuilder.class
-                                                                  .getClassLoader());
+                "org.apache.http.client", HttpClientBuilder.class.getClassLoader());
         String release = version == null ? "UNAVAILABLE" : version.getRelease();
         return "Jersey/" + Version.getVersion() + " (Apache HttpClient " + release + ")";
     }

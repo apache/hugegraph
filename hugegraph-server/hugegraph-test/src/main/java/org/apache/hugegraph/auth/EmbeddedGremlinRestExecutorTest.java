@@ -113,6 +113,8 @@ import jakarta.ws.rs.core.Response;
 public class EmbeddedGremlinRestExecutorTest {
 
     private static final String ID = "6a46b56c-5511-491d-8908-aeb1d8185a81";
+    private static final String EMPTY_BINDING = JsonUtil.toJson(Map.of(
+            "requestId", ID, "gremlin", "1", "bindings", Map.of("", 1)));
     private static ContextGremlinServer server;
     private static HugeConfig config;
     private static GremlinClient forward;
@@ -200,7 +202,7 @@ public class EmbeddedGremlinRestExecutorTest {
 
     @Test
     public void testErrorsAndAliases() {
-        for (String request : Arrays.asList("{}", "{", "null", "", "[]",
+        for (String request : Arrays.asList("{}", "{", "null", "", "[]", EMPTY_BINDING,
                 "{\"gremlin\":1}", "{\"gremlin\":null}",
                 "{\"gremlin\":\"1\",\"bindings\":[]}",
                 "{\"gremlin\":\"1\",\"requestId\":\"bad\"}",
@@ -211,6 +213,18 @@ public class EmbeddedGremlinRestExecutorTest {
             comparePost(request);
         }
         comparePost(body("42"));
+    }
+
+    @Test
+    public void testStrictTransactionsWithAndWithoutAliases() {
+        boolean previous = settings.strictTransactionManagement;
+        try {
+            settings.strictTransactionManagement = true;
+            comparePost(body("1+2"));
+            comparePost(graphBody("1+2", "known"));
+        } finally {
+            settings.strictTransactionManagement = previous;
+        }
     }
 
     @Test
@@ -434,6 +448,34 @@ public class EmbeddedGremlinRestExecutorTest {
         }
         try (GremlinRestExecutor executor = GremlinRestExecutorFactory.standalone(config)) {
             Assert.assertTrue(executor instanceof ForwardGremlinRestExecutor);
+        }
+    }
+
+    @Test
+    public void testFactoryMatchesLiteralTargetsAgainstListenerBind() throws Exception {
+        String previous = settings.host;
+        try {
+            assertRoute("127.0.0.1", "localhost", false);
+            assertRoute("::1", "[::1]", true);
+            assertRoute("::1", "127.0.0.1", false);
+            assertRoute("0.0.0.0", "127.0.0.1", true);
+            assertRoute("0.0.0.0", "0.0.0.0", false);
+            assertRoute("0.0.0.0", "[::1]", false);
+            assertRoute("0.0.0.0", "192.0.2.1", false);
+            assertRoute("::", "[::1]", true);
+            assertRoute("::", "[::]", false);
+            assertRoute("::", "127.0.0.1", false);
+        } finally {
+            settings.host = previous;
+        }
+    }
+
+    private static void assertRoute(String bind, String host, boolean local) throws Exception {
+        settings.host = bind;
+        String url = "http://" + host + ":" + settings.port;
+        HugeConfig target = new HugeConfig(Map.of("gremlinserver.url", url));
+        try (GremlinRestExecutor executor = GremlinRestExecutorFactory.create(target, server, "")) {
+            Assert.assertEquals(local, executor instanceof EmbeddedGremlinRestExecutor);
         }
     }
 
@@ -839,7 +881,7 @@ public class EmbeddedGremlinRestExecutorTest {
         HttpServer right = rest(embedded);
         try {
             HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
-            for (String request : Arrays.asList(body("1+2"), "{}",
+            for (String request : Arrays.asList(body("1+2"), "{}", EMPTY_BINDING,
                     body("throw new IllegalArgumentException('bad')"),
                     body("throw new SecurityException('denied')"))) {
                 HttpResponse<String> expected = client.send(post(left, request),
