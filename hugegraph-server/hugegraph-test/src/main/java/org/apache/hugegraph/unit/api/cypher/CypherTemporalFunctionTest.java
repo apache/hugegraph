@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.unit.api.cypher;
 
+import java.math.BigInteger;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.time.LocalDate;
@@ -461,6 +462,33 @@ public class CypherTemporalFunctionTest {
 
         Assert.assertEquals(Arrays.asList("a", ""),
                             binding(split.getValue(), "  cypher.fold.split."));
+    }
+
+    @Test
+    public void testSubstringLeavesFractionalAndBigIntegerArguments() {
+        Map<String, Object> fractionalParameters = new HashMap<>();
+        fractionalParameters.put("s", 1.9);
+        fractionalParameters.put("l", 1.9);
+        Map.Entry<String, Map<String, Object>> fractional = translate(
+                "RETURN substring(\"abc\", $s, $l) AS v", fractionalParameters);
+        Assert.assertFalse(fractional.getKey(),
+                           fractional.getKey().contains("cypher.fold.substring."));
+
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put("s", new BigInteger("18446744073709551617"));
+        Map.Entry<String, Map<String, Object>> big = translate(
+                "RETURN substring(\"abc\", $s) AS v", parameters);
+        Assert.assertFalse(big.getKey(), big.getKey().contains("cypher.fold.substring."));
+    }
+
+    @Test
+    public void testNonFiniteFloatDoesNotAbortOtherFolds() {
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put("n", Double.NaN);
+        Map.Entry<String, Map<String, Object>> folded = translate(
+                "RETURN [$n] = [$n] AS eq, date('2024-02-05') AS d", parameters);
+
+        Assert.assertTrue(folded.getKey(), folded.getKey().contains("2024"));
     }
 
     @Test

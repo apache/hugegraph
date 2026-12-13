@@ -46,7 +46,10 @@ import org.opencypher.v9_0.expressions.DoubleLiteral;
 import org.opencypher.v9_0.expressions.Equals;
 import org.opencypher.v9_0.expressions.Expression;
 import org.opencypher.v9_0.expressions.False;
+import org.opencypher.v9_0.expressions.FilterExpression;
 import org.opencypher.v9_0.expressions.FunctionInvocation;
+import org.opencypher.v9_0.expressions.ListComprehension;
+import org.opencypher.v9_0.expressions.PatternComprehension;
 import org.opencypher.v9_0.expressions.IntegerLiteral;
 import org.opencypher.v9_0.expressions.ListLiteral;
 import org.opencypher.v9_0.expressions.Null;
@@ -273,6 +276,19 @@ public final class CypherLiteralFunctions {
                     this.inReturnClause = previous;
                 }
             }
+            if (node instanceof ListComprehension || node instanceof FilterExpression ||
+                node instanceof PatternComprehension) {
+                // A comprehension or filter predicate is not a RETURN item;
+                // a folded list equality there can turn into a pass-through
+                // filter in the translator.
+                boolean previous = this.inReturnClause;
+                this.inReturnClause = false;
+                try {
+                    return copyGeneric(node);
+                } finally {
+                    this.inReturnClause = previous;
+                }
+            }
             if (node instanceof Equals equals) {
                 Object folded = foldListEquality(equals);
                 if (folded != null) {
@@ -285,6 +301,10 @@ public final class CypherLiteralFunctions {
                     return folded;
                 }
             }
+            return copyGeneric(node);
+        }
+
+        private Object copyGeneric(Object node) throws Exception {
             if (node instanceof Option<?> option) {
                 if (!option.isEmpty()) {
                     Object value = option.get();
@@ -404,19 +424,20 @@ public final class CypherLiteralFunctions {
             Object startValue = literalValue(arguments.apply(1));
             Object lengthValue = arguments.size() == 3 ? literalValue(arguments.apply(2)) : null;
             if (!(source instanceof String string) ||
-                !(startValue instanceof Number startNumber) ||
-                (arguments.size() == 3 && !(lengthValue instanceof Number))) {
+                !(startValue instanceof Integer || startValue instanceof Long) ||
+                (arguments.size() == 3 &&
+                 !(lengthValue instanceof Integer || lengthValue instanceof Long))) {
                 return null;
             }
-            long startValueLong = startNumber.longValue();
+            long startValueLong = ((Number) startValue).longValue();
             if (startValueLong < 0 || startValueLong > Integer.MAX_VALUE) {
                 return null;
             }
             int codePoints = string.codePointCount(0, string.length());
             int start = (int) startValueLong;
             int end = codePoints;
-            if (lengthValue instanceof Number lengthNumber) {
-                long length = lengthNumber.longValue();
+            if (lengthValue instanceof Integer || lengthValue instanceof Long) {
+                long length = ((Number) lengthValue).longValue();
                 if (length < 0 || length > Integer.MAX_VALUE) {
                     return null;
                 }
@@ -485,8 +506,16 @@ public final class CypherLiteralFunctions {
         }
 
         private static boolean isSupportedNumber(Object value) {
-            return value instanceof Integer || value instanceof Long ||
-                   value instanceof Float || value instanceof Double;
+            if (value instanceof Integer || value instanceof Long) {
+                return true;
+            }
+            if (value instanceof Float floatValue) {
+                return Float.isFinite(floatValue);
+            }
+            if (value instanceof Double doubleValue) {
+                return Double.isFinite(doubleValue);
+            }
+            return false;
         }
 
         private boolean valueEquals(Object left, Object right) {
