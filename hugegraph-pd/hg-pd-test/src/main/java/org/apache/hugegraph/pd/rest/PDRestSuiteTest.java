@@ -27,6 +27,7 @@ import lombok.extern.slf4j.Slf4j;
 @Suite.SuiteClasses({
         MemberApiDeadlineTest.class,
         RestApiTest.class,
+        TestAPIRegistrationTest.class,
         StoreRestAddressUtilTest.class,
 })
 @Slf4j
