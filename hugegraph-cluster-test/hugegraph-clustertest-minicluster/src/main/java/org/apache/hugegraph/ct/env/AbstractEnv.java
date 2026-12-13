@@ -68,8 +68,9 @@ public abstract class AbstractEnv implements BaseEnv {
         }
 
         for (int i = 0; i < storeCnt; i++) {
-            StoreNodeWrapper storeNodeWrapper = new StoreNodeWrapper(cluster_id, i);
             StoreConfig storeConfig = clusterConfig.getStoreConfig(i);
+            StoreNodeWrapper storeNodeWrapper = new StoreNodeWrapper(cluster_id, i,
+                                                                      storeConfig.getRestPort());
             storeNodeWrappers.add(storeNodeWrapper);
             storeConfig.writeConfig(storeNodeWrapper.getNodePath() + CONF_DIR);
         }
@@ -144,6 +145,22 @@ public abstract class AbstractEnv implements BaseEnv {
             Thread.currentThread().interrupt();
             throw new AssertionError("Interrupted while waiting node start", e);
         }
+    }
+
+    /**
+     * Restart one PD node on its own data. It waits for the old process to
+     * exit and returns without waiting for the new one to be ready.
+     * Restarting the PD leader makes the leader change and every PD watch
+     * start again, which is what a test of that window needs to race.
+     */
+    public void restartPDNode(int index) {
+        PDNodeWrapper node = this.pdNodeWrappers.get(index);
+        System.out.printf("[cluster-test] restarting %s%n", node.getID());
+        node.restart();
+    }
+
+    public void awaitPDNode(int index) {
+        waitUntilStarted(this.pdNodeWrappers.get(index));
     }
 
     public void stopCluster() {

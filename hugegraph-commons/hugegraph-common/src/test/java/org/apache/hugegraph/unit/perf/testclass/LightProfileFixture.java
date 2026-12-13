@@ -15,55 +15,36 @@
  * under the License.
  */
 
-package org.apache.hugegraph.unit.perf.testclass2;
+package org.apache.hugegraph.unit.perf.testclass;
 
 import org.apache.hugegraph.perf.PerfUtil.Watched;
 
-public class TestClass4Package {
+public class LightProfileFixture {
 
     @Watched
     public void test() {
         new Foo().bar();
     }
 
-    public static class Foo extends FooBase {
+    public static class Foo {
 
-        @Watched
+        @Watched(prefix="foo")
         public void foo() {
             this.bar();
         }
 
-        @Watched
+        @Watched(prefix="foo")
         public void bar() {}
     }
-
-    public static class FooBase {}
 
     public static class Bar {
 
-        @Watched
+        @Watched(prefix="bar")
         public void foo() {
             this.bar();
         }
 
-        @Watched
+        @Watched(prefix="bar")
         public void bar() {}
-    }
-
-    public static class Base {
-
-        @Watched
-        public void func() {}
-    }
-
-    public static class Sub extends Base {
-
-        @Watched
-        public void func1() {}
-
-        public void func2() {}
-
-        @Watched
-        public void func3() {}
     }
 }

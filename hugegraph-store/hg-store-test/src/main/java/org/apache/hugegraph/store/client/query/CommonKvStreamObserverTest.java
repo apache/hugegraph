@@ -19,6 +19,7 @@ package org.apache.hugegraph.store.client.query;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.lang.reflect.Field;
@@ -35,6 +36,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.hugegraph.store.HgKvIterator;
+import org.apache.hugegraph.store.client.type.HgStoreClientException;
+import org.apache.hugegraph.store.grpc.query.QueryResponse;
 import org.junit.Test;
 
 public class CommonKvStreamObserverTest {
@@ -280,6 +283,81 @@ public class CommonKvStreamObserverTest {
         completed.clear();
         assertEquals(1, halfCloses.get());
         assertEquals(null, completed.consume());
+    }
+
+    @Test(timeout = 5000)
+    public void testConcurrentResponsesKeepTheirOwnErrorMessages() throws Exception {
+        CountDownLatch firstClassified = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CommonKvStreamObserver<QueryResponse, Integer> first = new CommonKvStreamObserver<>(
+                ignored -> Collections.emptyIterator(), response -> {
+                    ResultState state = QueryExecutor.responseState(response);
+                    firstClassified.countDown();
+                    await(releaseFirst);
+                    return state;
+                }, QueryExecutor::responseErrorMessage);
+        CommonKvStreamObserver<QueryResponse, Integer> second = new CommonKvStreamObserver<>(
+                ignored -> Collections.emptyIterator(), QueryExecutor::responseState,
+                QueryExecutor::responseErrorMessage);
+        QueryResponse failure = QueryResponse.newBuilder().setMessage("partition query failed").build();
+        QueryResponse busy = QueryResponse.newBuilder().setIsFinished(true).build();
+
+        Thread producer = new Thread(() -> first.onNext(failure), "query-failure");
+        producer.start();
+        try {
+            assertTrue(firstClassified.await(2, TimeUnit.SECONDS));
+            second.onNext(busy);
+            releaseFirst.countDown();
+            producer.join(2000);
+            assertFalse(producer.isAlive());
+
+            first.onCompleted();
+            second.onCompleted();
+            assertResponseError(first, "partition query failed");
+            assertResponseError(second, "server is busy");
+        } finally {
+            releaseFirst.countDown();
+            producer.join(2000);
+        }
+    }
+
+    @Test
+    public void testSuccessfulResponsesBypassErrorExtractor() {
+        CommonKvStreamObserver<QueryResponse, Integer> observer = new CommonKvStreamObserver<>(
+                ignored -> List.of(7).iterator(), QueryExecutor::responseState,
+                ignored -> { throw new AssertionError("successful response called error extractor"); });
+        observer.setRequestSender(ignored -> { });
+
+        observer.onNext(QueryResponse.newBuilder().setIsOk(true).build());
+        assertFalse(observer.isServerFinished());
+        assertEquals(Integer.valueOf(7), observer.consume().next());
+
+        observer.onNext(QueryResponse.newBuilder().setIsOk(true).setIsFinished(true).build());
+        assertTrue(observer.isServerFinished());
+        assertEquals(Integer.valueOf(7), observer.consume().next());
+        assertEquals(null, observer.consume());
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    public void testLegacyStateWatcherKeepsErrorMessage() {
+        String previousMessage = ResultState.ERROR.getMessage();
+        try {
+            CommonKvStreamObserver<String, Integer> observer = new CommonKvStreamObserver<>(
+                    ignored -> Collections.emptyIterator(), ResultState.ERROR::setMessage);
+            observer.onNext("legacy query failure");
+            assertResponseError(observer, "legacy query failure");
+        } finally {
+            ResultState.ERROR.setMessage(previousMessage);
+        }
+    }
+
+    private static void assertResponseError(CommonKvStreamObserver<?, ?> observer, String message) {
+        assertTrue(observer.isServerFinished());
+        Iterator<?> error = observer.consume();
+        assertTrue(error instanceof ErrorMessageIterator);
+        assertEquals(message, assertThrows(HgStoreClientException.class, error::next).getMessage());
+        assertEquals(null, observer.consume());
     }
 
     @Test(timeout = 5000)

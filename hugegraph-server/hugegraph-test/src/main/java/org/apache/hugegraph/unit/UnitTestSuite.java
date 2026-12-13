@@ -41,11 +41,13 @@ import org.apache.hugegraph.job.EphemeralJobBuilderTest;
 import org.apache.hugegraph.job.algorithm.AlgorithmConsumerLifecycleTest;
 import org.apache.hugegraph.job.algorithm.AlgorithmExecutionTest;
 import org.apache.hugegraph.job.algorithm.AlgorithmJsonMapTest;
+import org.apache.hugegraph.job.algorithm.AlgorithmPoolTest;
 import org.apache.hugegraph.job.algorithm.CountAlgorithmTest;
 import org.apache.hugegraph.job.system.DeleteExpiredJobTest;
 import org.apache.hugegraph.meta.EtcdMetaDriverTest;
 import org.apache.hugegraph.meta.MetaManagerSchemaCacheClearEventTest;
 import org.apache.hugegraph.meta.managers.AuthMetaManagerTest;
+import org.apache.hugegraph.meta.managers.SchemaTemplateMetaManagerTest;
 import org.apache.hugegraph.opencypher.CypherOpProcessorTest;
 import org.apache.hugegraph.store.client.OrderedScanSecurityTest;
 import org.apache.hugegraph.tinkerpop.HugeGraphTestInfrastructureTest;
@@ -69,6 +71,7 @@ import org.apache.hugegraph.unit.cache.CacheManagerTest;
 import org.apache.hugegraph.unit.cache.CacheTest;
 import org.apache.hugegraph.unit.cache.CachedGraphTransactionTest;
 import org.apache.hugegraph.unit.cache.CachedSchemaTransactionTest;
+import org.apache.hugegraph.unit.cache.CachedSchemaTransactionV2Test;
 import org.apache.hugegraph.unit.cache.RamTableTest;
 import org.apache.hugegraph.unit.cache.RequestCacheLifetimeTest;
 import org.apache.hugegraph.unit.cmd.InitStoreConfigTest;
@@ -117,6 +120,7 @@ import org.apache.hugegraph.unit.core.ServerInfoManagerTest;
 import org.apache.hugegraph.unit.core.StandardHugeGraphClearBackendTest;
 import org.apache.hugegraph.unit.core.SystemSchemaStoreTest;
 import org.apache.hugegraph.unit.core.TaskSchedulerServerInfoTest;
+import org.apache.hugegraph.unit.core.TraversalSourcePredicateTest;
 import org.apache.hugegraph.unit.core.TraversalUtilTest;
 import org.apache.hugegraph.unit.id.EdgeIdTest;
 import org.apache.hugegraph.unit.id.IdTest;
@@ -124,6 +128,7 @@ import org.apache.hugegraph.unit.id.IdUtilTest;
 import org.apache.hugegraph.unit.id.SplicingIdGeneratorTest;
 import org.apache.hugegraph.unit.opencypher.CypherGremlinPredicatesTest;
 import org.apache.hugegraph.unit.rocksdb.RocksDBCountersTest;
+import org.apache.hugegraph.unit.rocksdb.RocksDBIngesterTest;
 import org.apache.hugegraph.unit.rocksdb.RocksDBSessionTest;
 import org.apache.hugegraph.unit.rocksdb.RocksDBSessionsTest;
 import org.apache.hugegraph.unit.rocksdb.RocksDBStdSessionsLifecycleTest;
@@ -131,6 +136,7 @@ import org.apache.hugegraph.unit.rocksdb.RocksDBTableQueryByIdsTest;
 import org.apache.hugegraph.unit.serializer.BinaryBackendEntryTest;
 import org.apache.hugegraph.unit.serializer.BinaryScatterSerializerTest;
 import org.apache.hugegraph.unit.serializer.BinarySerializerTest;
+import org.apache.hugegraph.unit.serializer.JsonSerializerTest;
 import org.apache.hugegraph.unit.serializer.BytesBufferTest;
 import org.apache.hugegraph.unit.serializer.HugeGraphSONModuleTest;
 import org.apache.hugegraph.unit.serializer.SerializerFactoryTest;
@@ -193,6 +199,7 @@ import org.junit.runners.Suite;
         StandardTaskAdmissionTest.class,
         DistributedTaskAdmissionTest.class,
         AuthMetaManagerTest.class,
+        SchemaTemplateMetaManagerTest.class,
 
         /* api space */
         GraphSpaceAPITest.class,
@@ -203,6 +210,7 @@ import org.junit.runners.Suite;
         CacheTest.OffheapCacheTest.class,
         CacheTest.LevelCacheTest.class,
         CachedSchemaTransactionTest.class,
+        CachedSchemaTransactionV2Test.class,
         MetaManagerSchemaCacheClearEventTest.class,
         EtcdMetaDriverTest.class,
         CachedGraphTransactionTest.class,
@@ -237,6 +245,8 @@ import org.junit.runners.Suite;
         HugeFeaturesTest.class,
         StandardHugeGraphClearBackendTest.class,
         ConditionQueryFlattenTest.class,
+        // Run the real graph fixture before SecurityManagerTest shuts down the shared executors.
+        TraversalSourcePredicateTest.class,
         GraphIndexTransactionTest.class,
         GraphTransactionTest.class,
         QueryTest.class,
@@ -285,6 +295,7 @@ import org.junit.runners.Suite;
         TableBackendEntryTest.class,
         BinaryBackendEntryTest.class,
         BinarySerializerTest.class,
+        JsonSerializerTest.class,
         BinaryScatterSerializerTest.class,
         HugeGraphSONModuleTest.class,
         StoreSerializerTest.class,
@@ -302,6 +313,7 @@ import org.junit.runners.Suite;
         RocksDBTableQueryByIdsTest.class,
         RocksDBStdSessionsLifecycleTest.class,
         RocksDBIteratorPoolTest.class,
+        RocksDBIngesterTest.class,
 
         /* memory */
         MemoryManageTest.class,
@@ -312,6 +324,7 @@ import org.junit.runners.Suite;
         AlgorithmConsumerLifecycleTest.class,
         AlgorithmExecutionTest.class,
         AlgorithmJsonMapTest.class,
+        AlgorithmPoolTest.class,
         CountAlgorithmTest.class,
         VersionTest.class,
         JsonUtilTest.class,

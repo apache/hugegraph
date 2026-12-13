@@ -18,24 +18,34 @@
 package org.apache.hugegraph.store.node;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ThreadPoolExecutor;
 
 import org.apache.hugegraph.config.ConfigException;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.OptionSpace;
 import org.apache.hugegraph.rocksdb.access.RocksDBOptions;
+import org.apache.hugegraph.store.options.JobOptions;
+import org.apache.hugegraph.store.util.ExecutorUtil;
 import org.junit.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.support.PropertySourcesPlaceholderConfigurer;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.MutablePropertySources;
+import org.springframework.core.env.StandardEnvironment;
 
 /**
- * The raft disruptor and write buffer sizes AppConfig derives from the RocksDB budget.
+ * AppConfig tuning defaults and overrides.
  */
 public class AppConfigTuningTest {
 
     private static final long MIB = 1024L * 1024L;
+    private static final String UNINTERRUPTIBLE_POOL = "job.uninterruptibleThreadPool.";
 
     @Test
     public void testDisruptorBufferSizeIsNeverZero() {
@@ -64,6 +74,127 @@ public class AppConfigTuningTest {
             fail("accepted a write buffer under 1 MiB");
         } catch (ConfigException e) {
             assertTrue(e.getMessage().contains("write_buffer_size"));
+        }
+    }
+
+    @Test
+    public void testConfiguredUninterruptibleJobPoolSizesAreUsed() {
+        int cpus = Runtime.getRuntime().availableProcessors();
+        AppConfig config = appConfigWithJobProperties(Map.of(
+                UNINTERRUPTIBLE_POOL + "core", Integer.toString(cpus + 1),
+                UNINTERRUPTIBLE_POOL + "max", Integer.toString(cpus * 4 + 1),
+                UNINTERRUPTIBLE_POOL + "queue", "123"));
+        JobOptions options = config.getJobOptions();
+
+        assertEquals(cpus + 1, options.getUninterruptibleCore());
+        assertEquals(cpus * 4 + 1, options.getUninterruptibleMax());
+        assertEquals(123, options.getUninterruptibleQueueSize());
+    }
+
+    @Test
+    public void testUnspecifiedUninterruptibleJobPoolSizesUseCpuDefaults() {
+        AppConfig config = appConfigWithJobProperties(Map.of());
+        assertEquals(0, config.getJobConfig().getUninterruptibleCore());
+        assertEquals(0, config.getJobConfig().getUninterruptibleMax());
+
+        JobOptions options = config.getJobOptions();
+        int cpus = Runtime.getRuntime().availableProcessors();
+        assertEquals(cpus, options.getUninterruptibleCore());
+        assertEquals(cpus * 4, options.getUninterruptibleMax());
+        assertEquals(Integer.MAX_VALUE, options.getUninterruptibleQueueSize());
+    }
+
+    @Test
+    public void testZeroUninterruptibleJobPoolSizesUseCpuDefaults() {
+        AppConfig config = appConfigWithJobProperties(Map.of(
+                UNINTERRUPTIBLE_POOL + "core", "0", UNINTERRUPTIBLE_POOL + "max", "0"));
+        JobOptions options = config.getJobOptions();
+
+        int cpus = Runtime.getRuntime().availableProcessors();
+        assertEquals(cpus, options.getUninterruptibleCore());
+        assertEquals(cpus * 4, options.getUninterruptibleMax());
+    }
+
+    @Test
+    public void testConfiguredMaximumCapsAutomaticCoreSize() {
+        int cpus = Runtime.getRuntime().availableProcessors();
+        int max = Math.max(1, cpus / 2);
+        AppConfig config = appConfigWithJobProperties(Map.of(UNINTERRUPTIBLE_POOL + "max",
+                                                             Integer.toString(max)));
+        assertUninterruptiblePoolSizes("max-only", config, max, max);
+
+        AppConfig aboveCpu = appConfigWithJobProperties(Map.of(
+                UNINTERRUPTIBLE_POOL + "core", "0",
+                UNINTERRUPTIBLE_POOL + "max", Integer.toString(cpus + 1)));
+        assertUninterruptiblePoolSizes("max-above-cpu", aboveCpu, cpus, cpus + 1);
+    }
+
+    @Test
+    public void testConfiguredCoreSizeRaisesAutomaticMaximum() {
+        int cpus = Runtime.getRuntime().availableProcessors();
+        int core = cpus * 4 + 1;
+        AppConfig config = appConfigWithJobProperties(Map.of(UNINTERRUPTIBLE_POOL + "core",
+                                                             Integer.toString(core)));
+        assertUninterruptiblePoolSizes("core-only", config, core, core);
+
+        AppConfig belowCpuMaximum = appConfigWithJobProperties(Map.of(
+                UNINTERRUPTIBLE_POOL + "core", Integer.toString(cpus + 1),
+                UNINTERRUPTIBLE_POOL + "max", "0"));
+        assertUninterruptiblePoolSizes("core-below-cpu-maximum", belowCpuMaximum, cpus + 1,
+                                       cpus * 4);
+    }
+
+    @Test
+    public void testConflictingUninterruptibleJobPoolSizesReportBothSettings() {
+        AppConfig config = appConfigWithJobProperties(Map.of(
+                UNINTERRUPTIBLE_POOL + "core", "3", UNINTERRUPTIBLE_POOL + "max", "2"));
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                                                      config::getJobOptions);
+        assertTrue(error.getMessage().contains(UNINTERRUPTIBLE_POOL + "core=3"));
+        assertTrue(error.getMessage().contains(UNINTERRUPTIBLE_POOL + "max=2"));
+    }
+
+    @Test
+    public void testNegativeUninterruptibleJobPoolSizesReportEachSetting() {
+        for (String setting : new String[]{"core", "max"}) {
+            String key = UNINTERRUPTIBLE_POOL + setting;
+            AppConfig config = appConfigWithJobProperties(Map.of(key, "-1"));
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                                                          config::getJobOptions);
+            assertTrue(error.getMessage().contains(key + "=-1"));
+        }
+    }
+
+    private static void assertUninterruptiblePoolSizes(String name, AppConfig config,
+                                                       int core, int max) {
+        String poolName = AppConfigTuningTest.class.getSimpleName() + "-" + name;
+        JobOptions options = config.getJobOptions();
+        ThreadPoolExecutor pool = ExecutorUtil.createExecutor(poolName,
+                                                              options.getUninterruptibleCore(),
+                                                              options.getUninterruptibleMax(),
+                                                              options.getUninterruptibleQueueSize(),
+                                                              false);
+        try {
+            assertEquals(core, pool.getCorePoolSize());
+            assertEquals(max, pool.getMaximumPoolSize());
+        } finally {
+            ExecutorUtil.shutdown(poolName, true);
+        }
+    }
+
+    private static AppConfig appConfigWithJobProperties(Map<String, Object> properties) {
+        AppConfig config = new AppConfig();
+
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            MutablePropertySources sources = context.getEnvironment().getPropertySources();
+            sources.remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
+            sources.remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+            sources.addFirst(new MapPropertySource("jobPoolProperties", properties));
+            context.registerBean(PropertySourcesPlaceholderConfigurer.class);
+            context.registerBean(AppConfig.JobConfig.class, () -> config.new JobConfig());
+            context.refresh();
+            config.setJobConfig(context.getBean(AppConfig.JobConfig.class));
+            return config;
         }
     }
 

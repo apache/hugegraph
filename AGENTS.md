@@ -10,7 +10,7 @@ Server (hugegraph-server): graph engine + REST/Gremlin API
   └─ HStore adapter → Store client → Store: partition data + Raft
 
 PD: placement + metadata; consulted by Server and Store
-Struct: shared types/codecs; separate implementations also exist in Server
+Struct: shared IDs, query types and binary codecs for Server and Store
 Commons: shared utilities; independent compiler and test settings
 ```
 

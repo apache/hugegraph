@@ -17,43 +17,41 @@
 
 package org.apache.hugegraph.unit.rocksdb;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 
-import org.apache.commons.io.FileUtils;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBSessions;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBStdSessions;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.unit.BaseUnitTest;
 import org.apache.hugegraph.unit.FakeObjects;
 import org.junit.After;
-import org.junit.AfterClass;
 import org.junit.Before;
+import org.junit.Rule;
+import org.junit.rules.TemporaryFolder;
 import org.rocksdb.RocksDBException;
 
 public class BaseRocksDBUnitTest extends BaseUnitTest {
 
-    private static final String TMP_DIR = System.getProperty("java.io.tmpdir");
-    protected static final String DB_PATH = TMP_DIR + "/" + "rocksdb";
-    protected static final String SNAPSHOT_PATH = TMP_DIR + "/" + "snapshot";
     protected static final String TABLE = "test-table";
+
+    @Rule
+    public final TemporaryFolder directory = TemporaryFolder.builder().assureDeletion().build();
 
     protected RocksDBSessions rocks;
 
-    @AfterClass
-    public static void clear() throws IOException {
-        /*
-         * The FileUtils.forceDelete() can only accept a `File`
-         * in `org.apache.commons.io` version 2.4
-         */
-        FileUtils.forceDelete(FileUtils.getFile(DB_PATH));
+    protected String dbPath() {
+        return this.directory.getRoot().toPath().resolve("rocksdb").toString();
+    }
+
+    protected String snapshotPath() {
+        return this.directory.getRoot().toPath().resolve("snapshot").toString();
     }
 
     @Before
     public void setup() throws RocksDBException {
-        this.rocks = open(TABLE);
+        this.rocks = open(TABLE, this.dbPath());
         this.rocks.session();
     }
 
@@ -106,10 +104,11 @@ public class BaseRocksDBUnitTest extends BaseUnitTest {
         return buf.getLong();
     }
 
-    private static RocksDBSessions open(String table) throws RocksDBException {
+    private static RocksDBSessions open(String table, String dbPath)
+                                   throws RocksDBException {
         HugeConfig config = FakeObjects.newConfig();
         RocksDBSessions rocks = new RocksDBStdSessions(config, "db", "store",
-                                                       DB_PATH, DB_PATH);
+                                                       dbPath, dbPath);
         rocks.createTable(table);
         return rocks;
     }

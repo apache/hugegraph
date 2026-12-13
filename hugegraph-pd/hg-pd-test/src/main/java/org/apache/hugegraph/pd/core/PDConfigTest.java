@@ -17,11 +17,28 @@
 
 package org.apache.hugegraph.pd.core;
 
+import java.io.IOException;
+import java.nio.file.Path;
+
 import org.apache.hugegraph.pd.config.PDConfig;
 import org.junit.Assert;
 import org.junit.Test;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.env.PropertySource;
+import org.springframework.core.io.FileSystemResource;
 
 public class PDConfigTest {
+
+    @Test
+    public void testShippedTemplateParsesAndKeepsDiscoveryDefault() throws IOException {
+        Path path = Path.of("..", "hg-pd-dist", "src", "assembly", "static", "conf",
+                            "application.yml.template");
+        FileSystemResource template = new FileSystemResource(path);
+        PropertySource<?> config = new YamlPropertySourceLoader()
+                .load("shipped-pd-config", template).get(0);
+
+        Assert.assertEquals(3, config.getProperty("discovery.heartbeat-try-count"));
+    }
 
     @Test
     public void testStandaloneDefaults() {

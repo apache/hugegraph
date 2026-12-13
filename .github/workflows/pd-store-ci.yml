@@ -143,6 +143,24 @@ jobs:
             -P pd-core-test -Djacoco.sessionId=pd-core-test 2>&1 | tee "$RUNTIME_LOG"
           bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG"
 
+      - name: Run PD CLI regression test
+        run: |
+          REPORT="hugegraph-pd/hg-pd-cli/target/surefire-reports/TEST-org.apache.hugegraph.pd.cli.CliTest.xml"
+          rm -f "$REPORT"
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          mvn test -pl hugegraph-pd/hg-pd-cli -am \
+            -Dtest=org.apache.hugegraph.pd.cli.CliTest -ntp 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG"
+          python3 - "$REPORT" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          report = ET.parse(sys.argv[1]).getroot()
+          if report.tag != "testsuite" or int(report.attrib["tests"]) <= int(report.attrib.get("skipped", "0")):
+              sys.exit("Expected executed tests in Surefire report: " + sys.argv[1])
+          PY
+
       - name: Verify Surefire single-class routing
         run: |
           SUREFIRE_DIR=hugegraph-pd/hg-pd-test/target/surefire-reports
@@ -408,12 +426,12 @@ jobs:
           echo "PD_DIR=hugegraph-pd/apache-hugegraph-pd-$VERSION" >> "$GITHUB_ENV"
           echo "STORE_DIR=hugegraph-store/apache-hugegraph-store-$VERSION" >> "$GITHUB_ENV"
 
-      - name: Run Store ingress, Arthas security and metrics tests
+      - name: Run Store ingress, development route, Arthas security and metrics tests
         run: |
           set -o pipefail
           RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
           mvn test -pl hugegraph-store/hg-store-node -am \
-            -Dtest=StoredRowIngressTest,ArthasSecurityTest,HgStoreMetricsControllerTest,PdConfigureListenerYamlTest \
+            -Dtest=StoredRowIngressTest,HgTestControllerRegistrationTest,ArthasSecurityTest,HgStoreMetricsControllerTest,PdConfigureListenerYamlTest \
             -Dsurefire.failIfNoSpecifiedTests=false \
             -Djacoco.sessionId=store-node-test \
             -Djacoco.destFile="$PWD/hugegraph-store/hg-store-test/target/store-node-test.exec" 2>&1 | tee "$RUNTIME_LOG"
@@ -489,11 +507,15 @@ jobs:
             --require-test-report \
             "$TEST_REPORT_DIR/TEST-org.apache.hugegraph.store.service.ServerSuiteTest.xml" \
             --require-test-report \
+            "$TEST_REPORT_DIR/TEST-org.apache.hugegraph.store.core.store.meta.PartitionEngineLifecycleTest.xml" \
+            --require-test-report \
             "hugegraph-store/hg-store-node/target/surefire-reports/TEST-org.apache.hugegraph.store.business.StoredRowIngressTest.xml" \
             --require-test-report \
             "hugegraph-store/hg-store-node/target/surefire-reports/TEST-org.apache.hugegraph.store.node.controller.ArthasSecurityTest.xml" \
             --require-test-report \
             "hugegraph-store/hg-store-node/target/surefire-reports/TEST-org.apache.hugegraph.store.node.listener.PdConfigureListenerYamlTest.xml" \
+            --require-test-report \
+            "hugegraph-store/hg-store-node/target/surefire-reports/TEST-org.apache.hugegraph.store.node.controller.HgTestControllerRegistrationTest.xml" \
             --require-covered-group hg-store-common \
             --require-covered-group hg-store-client \
             --require-covered-group hg-store-rocksdb \

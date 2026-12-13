@@ -40,10 +40,18 @@ public enum ResultState {
 
     private String message;
 
+    /**
+     * @deprecated Only for compatibility with legacy state watchers. This message is shared.
+     */
+    @Deprecated
     public String getMessage() {
         return message;
     }
 
+    /**
+     * @deprecated Pass a response-specific error extractor to {@link CommonKvStreamObserver}.
+     */
+    @Deprecated
     public ResultState setMessage(String message) {
         this.message = message;
         return this;

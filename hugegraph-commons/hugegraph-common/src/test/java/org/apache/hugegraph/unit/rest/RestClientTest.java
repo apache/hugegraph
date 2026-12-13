@@ -60,6 +60,7 @@ import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 
 import lombok.SneakyThrows;
+import okhttp3.ConnectionPool;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -418,6 +419,60 @@ public class RestClientTest {
         Assert.assertNull(client.getAuthContext());
     }
 
+    @Test
+    public void testConnectionPoolUsesOkHttpDefaultsWhenOptionsAreUnset() {
+        MockRestClientImpl client = new MockRestClientImpl(TEST_URL, 1000);
+        assertConnectionPool(client, new ConnectionPool());
+    }
+
+    @Test
+    public void testConnectionPoolAcceptsOnlyIdleTime() {
+        RestClientConfig config = RestClientConfig.builder().idleTime(12).build();
+        MockRestClientImpl client = new MockRestClientImpl(TEST_URL, config);
+        assertConnectionPool(client, new ConnectionPool(5, 12, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void testConnectionPoolAcceptsOnlyMaxIdleConnections() {
+        RestClientConfig config = RestClientConfig.builder().maxIdleConns(0).build();
+        MockRestClientImpl client = new MockRestClientImpl(TEST_URL, config);
+        assertConnectionPool(client, new ConnectionPool(0, 30, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void testConnectionPoolUsesBothExplicitOptions() {
+        RestClientConfig config = RestClientConfig.builder()
+                                                  .maxIdleConns(2)
+                                                  .idleTime(12)
+                                                  .build();
+        MockRestClientImpl client = new MockRestClientImpl(TEST_URL, config);
+        assertConnectionPool(client, new ConnectionPool(2, 12, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void testConstructorAcceptsIdleTime() {
+        MockRestClientImpl client = new MockRestClientImpl(TEST_URL, 1000, 12, 10, 5);
+        assertConnectionPool(client, new ConnectionPool(5, 12, TimeUnit.SECONDS));
+    }
+
+    private static void assertConnectionPool(MockRestClientImpl restClient, ConnectionPool expected) {
+        try {
+            OkHttpClient client = Whitebox.getInternalState(restClient, "client");
+            Object actualPool = Whitebox.getInternalState(client.connectionPool(), "delegate");
+            Object expectedPool = Whitebox.getInternalState(expected, "delegate");
+            int maxIdleConnections = Whitebox.getInternalState(expectedPool, "maxIdleConnections");
+            long keepAliveDuration = Whitebox.getInternalState(expectedPool, "keepAliveDurationNs");
+            Assert.assertEquals(maxIdleConnections,
+                                Whitebox.<Integer>getInternalState(actualPool, "maxIdleConnections")
+                                        .intValue());
+            Assert.assertEquals(keepAliveDuration,
+                                Whitebox.<Long>getInternalState(actualPool, "keepAliveDurationNs")
+                                        .longValue());
+        } finally {
+            restClient.close();
+        }
+    }
+
     @SneakyThrows
     @Test
     public void testBuilderCallback() {
@@ -604,6 +659,11 @@ public class RestClientTest {
 
         public MockRestClientImpl(String url, int timeout) {
             super(url, timeout);
+        }
+
+        public MockRestClientImpl(String url, int timeout, int idleTime,
+                                  int maxConns, int maxConnsPerRoute) {
+            super(url, timeout, idleTime, maxConns, maxConnsPerRoute);
         }
 
         public MockRestClientImpl(String url, RestClientConfig config) {

@@ -47,6 +47,6 @@ ship separate, duplicated copies of these helpers. All four run in CI for the
 
 ## Cross-module traps
 
-- Struct has separate ID/query/serializer implementations. For format changes, inspect
-  [Struct](../hugegraph-struct/AGENTS.md) and both read/write paths.
+- Server uses [Struct](../hugegraph-struct/AGENTS.md) for IDs, query types and binary codecs.
+  Check Server's backend adapters and Store's readers and writers before changing a shared format.
 - Authentication spans REST and Gremlin; inspect both shipped configs when changing bootstrap.
