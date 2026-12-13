@@ -22,6 +22,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Serializable;
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.URI;
@@ -29,6 +33,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPOutputStream;
@@ -42,6 +47,7 @@ import org.apache.hugegraph.api.filter.PathFilter;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.ServerOptions;
 import org.apache.hugegraph.core.GraphManager;
+import org.apache.hugegraph.metrics.MetricsUtil;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.unit.BaseUnitTest;
@@ -55,6 +61,11 @@ import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.LoggerConfig;
 import org.apache.logging.log4j.core.config.Property;
 import org.glassfish.grizzly.http.server.Request;
+import org.glassfish.jersey.internal.MapPropertiesDelegate;
+import org.glassfish.jersey.server.ApplicationHandler;
+import org.glassfish.jersey.server.ContainerRequest;
+import org.glassfish.jersey.server.ContainerResponse;
+import org.glassfish.jersey.server.ResourceConfig;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -62,11 +73,17 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import jakarta.inject.Provider;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HttpMethod;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.Path;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.SecurityContext;
 import jakarta.ws.rs.core.UriInfo;
 import jakarta.ws.rs.ext.ReaderInterceptorContext;
 import sun.misc.Unsafe;
@@ -85,6 +102,7 @@ public class AccessLogFilterTest extends BaseUnitTest {
     private static final String TEST_LOGGER_NAME = AccessLogFilter.class.getName();
     private static final String SLOW_QUERY_PREFIX = "[Slow Query]";
     private static final String CLIENT_IP = "10.0.0.9";
+    private static final String REPORT = "REPORT";
 
     private AccessLogFilter filter;
     private ContainerRequestContext requestContext;
@@ -109,7 +127,6 @@ public class AccessLogFilterTest extends BaseUnitTest {
         Mockito.when(this.requestContext.getUriInfo()).thenReturn(this.uriInfo);
         this.mockResourceMethod("plainResource");
         Whitebox.setInternalState(this.filter, "resourceInfo", this.resourceInfo);
-        Mockito.when(this.uriInfo.getPathParameters()).thenReturn(new MultivaluedHashMap<>());
         Mockito.when(this.responseContext.getStatus()).thenReturn(200);
         Mockito.when(this.request.getRemoteAddr()).thenReturn(CLIENT_IP);
 
@@ -426,6 +443,22 @@ public class AccessLogFilterTest extends BaseUnitTest {
         Assert.assertTrue(message, message.endsWith("body=a\\r\\nforged body"));
     }
 
+    @Test
+    public void testSlowQueryLogUsesMatchedRouteAndKeepsUnmatchedPath() throws Exception {
+        ApplicationHandler app = metricApplication();
+        this.recordRequest(app, "graphspaces/graphspaces/graphs/demo/jobs/gremlin",
+                           HttpMethod.POST, 204, false, 5000L);
+        this.recordRequest(app, "graphspaces/default/graphs/demo/missing/gremlin",
+                           HttpMethod.POST, 404, false, 5000L);
+
+        List<String> messages = this.slowQueryMessages();
+        Assert.assertEquals(2, messages.size());
+        Assert.assertTrue(messages.get(0), messages.get(0).contains(
+                "path=graphspaces/graphspace/graphs/graph/jobs/gremlin,"));
+        Assert.assertTrue(messages.get(1), messages.get(1).contains(
+                "path=graphspaces/default/graphs/demo/missing/gremlin,"));
+    }
+
     /**
      * Test the client IP falls back to a placeholder without a peer request
      */
@@ -456,6 +489,110 @@ public class AccessLogFilterTest extends BaseUnitTest {
         this.mockElapsed(5000L);
         this.filter.filter(this.requestContext, this.responseContext);
         Assert.assertTrue(this.slowQueryMessages().isEmpty());
+    }
+
+    @Test
+    public void testRequestMetricsPreserveFixedSegmentsAndDefaultSpaceRewrite() throws Exception {
+        ApplicationHandler app = metricApplication();
+        String metric = "graphspaces/graphspace/graphs/graph/graph/vertices/id/GET/";
+        long total = counterValue(metric + MetricsUtil.METRICS_PATH_TOTAL_COUNTER);
+        long success = counterValue(metric + MetricsUtil.METRICS_PATH_SUCCESS_COUNTER);
+        long timing = histogramCount(metric + MetricsUtil.METRICS_PATH_RESPONSE_TIME_HISTOGRAM);
+
+        this.recordMetric(app, "graphspaces/default/graphs/demo/graph/vertices/marko", 204, false);
+        this.recordMetric(app, "graphspaces/graphspaces/graphs/graphs/graph/vertices/vertices", 204, false);
+        this.recordMetric(app, "graphspaces/graphspace/graphs/graph/graph/vertices/id", 204, false);
+        this.recordMetric(app, "graphs/demo/graph/vertices/marko", 204, true);
+
+        Assert.assertEquals(total + 4, counterValue(metric + MetricsUtil.METRICS_PATH_TOTAL_COUNTER));
+        Assert.assertEquals(success + 4, counterValue(metric + MetricsUtil.METRICS_PATH_SUCCESS_COUNTER));
+        Assert.assertEquals(timing + 4, histogramCount(metric + MetricsUtil.METRICS_PATH_RESPONSE_TIME_HISTOGRAM));
+    }
+
+    @Test
+    public void testRequestMetricsPreserveRepeatedTemplateParameters() throws Exception {
+        ApplicationHandler app = metricApplication();
+        String counter = "metric-fixture/id/same/id/GET/" + MetricsUtil.METRICS_PATH_TOTAL_COUNTER;
+        long count = counterValue(counter);
+
+        this.recordMetric(app, "metric-fixture/first/same/second", 204, false);
+        this.recordMetric(app, "metric-fixture/same/same/id", 204, false);
+
+        Assert.assertEquals(count + 2, counterValue(counter));
+    }
+
+    @Test
+    public void testRequestMetricsUseOneFallbackAndPreserveMatchedRoot() throws Exception {
+        ApplicationHandler app = metricApplication();
+        String root = "/GET/" + MetricsUtil.METRICS_PATH_SUCCESS_COUNTER;
+        String extension = "/REPORT/" + MetricsUtil.METRICS_PATH_SUCCESS_COUNTER;
+        String fallback = "_unmatched/GET/" + MetricsUtil.METRICS_PATH_FAILED_COUNTER;
+        String other = "_unmatched/_other/" + MetricsUtil.METRICS_PATH_FAILED_COUNTER;
+        long roots = counterValue(root);
+        long extensions = counterValue(extension);
+        long misses = counterValue(fallback);
+        long otherMisses = counterValue(other);
+
+        this.recordMetric(app, "", 204, false);
+        this.recordMetric(app, "", REPORT, 204, false);
+        this.recordMetric(app, "missing-metric-route/first", 404, false);
+        this.recordMetric(app, "missing-metric-route/second", 404, false);
+        this.recordMetric(app, "missing-metric-route/report", REPORT, 404, false);
+
+        Assert.assertEquals(roots + 1, counterValue(root));
+        Assert.assertEquals(extensions + 1, counterValue(extension));
+        Assert.assertEquals(misses + 2, counterValue(fallback));
+        Assert.assertEquals(otherMisses + 1, counterValue(other));
+        Assert.assertTrue(MetricsUtil.REGISTRY.getNames().stream()
+                                     .noneMatch(name -> name.startsWith("missing-metric-route/") ||
+                                                        name.startsWith("_unmatched/REPORT/")));
+    }
+
+    private void recordMetric(ApplicationHandler app, String path, int status, boolean rewrite)
+                              throws Exception {
+        this.recordMetric(app, path, HttpMethod.GET, status, rewrite);
+    }
+
+    private void recordMetric(ApplicationHandler app, String path, String method, int status,
+                              boolean rewrite) throws Exception {
+        this.recordRequest(app, path, method, status, rewrite, 0L);
+    }
+
+    private void recordRequest(ApplicationHandler app, String path, String method, int status,
+                               boolean rewrite, long elapsed) throws Exception {
+        URI base = URI.create("http://localhost:8080/hg/");
+        ContainerRequest request = new ContainerRequest(base, base.resolve(path), method,
+                                                        Mockito.mock(SecurityContext.class),
+                                                        new MapPropertiesDelegate(), app.getConfiguration());
+        request.setProperty(PathFilter.REQUEST_TIME, System.currentTimeMillis() - elapsed);
+        if (rewrite) {
+            PathFilter filter = new PathFilter();
+            Configuration conf = new PropertiesConfiguration();
+            conf.setProperty(ServerOptions.PATH_GRAPH_SPACE.name(), "DEFAULT");
+            HugeConfig config = new HugeConfig(conf);
+            Whitebox.setInternalState(filter, "configProvider", (Provider<HugeConfig>) () -> config);
+            filter.filter(request);
+        }
+        ContainerResponse response = app.apply(request).get(10, TimeUnit.SECONDS);
+        Assert.assertEquals(status, response.getStatus());
+        this.filter.filter(request, response);
+    }
+
+    private static ApplicationHandler metricApplication() {
+        return new ApplicationHandler(new ResourceConfig(VertexMetricResource.class,
+                                                         RepeatedMetricResource.class,
+                                                         RootMetricResource.class,
+                                                         JobGremlinLogResource.class));
+    }
+
+    private static long counterValue(String key) {
+        var counter = MetricsUtil.REGISTRY.getCounters().get(key);
+        return counter == null ? 0L : counter.getCount();
+    }
+
+    private static long histogramCount(String key) {
+        var histogram = MetricsUtil.REGISTRY.getHistograms().get(key);
+        return histogram == null ? 0L : histogram.getCount();
     }
 
     private boolean needRecordLog(String method, String path) {
@@ -588,6 +725,55 @@ public class AccessLogFilterTest extends BaseUnitTest {
         } catch (Exception e) {
             throw new AssertionError(e);
         }
+    }
+
+    @Path("graphspaces/{graphspace}/graphs/{graph}/graph/vertices")
+    public static class VertexMetricResource {
+
+        @GET
+        @Path("{id: [a-z]{2,24}}")
+        public Response vertex() {
+            return Response.noContent().build();
+        }
+    }
+
+    @Path("metric-fixture/{id}")
+    public static class RepeatedMetricResource {
+
+        @GET
+        @Path("same/{id}")
+        public Response entry() {
+            return Response.noContent().build();
+        }
+    }
+
+    @Path("graphspaces/{graphspace}/graphs/{graph}/jobs/gremlin")
+    public static class JobGremlinLogResource {
+
+        @POST
+        public Response submit() {
+            return Response.noContent().build();
+        }
+    }
+
+    @Path("/")
+    public static class RootMetricResource {
+
+        @GET
+        public Response index() {
+            return Response.noContent().build();
+        }
+
+        @Report
+        public Response report() {
+            return Response.noContent().build();
+        }
+    }
+
+    @Target(ElementType.METHOD)
+    @Retention(RetentionPolicy.RUNTIME)
+    @HttpMethod(REPORT)
+    public @interface Report {
     }
 
     private static class TestAppender extends AbstractAppender {
