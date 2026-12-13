@@ -1,0 +1,234 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.hugegraph.cmd;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+import org.apache.commons.configuration2.ConfigurationException;
+import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.dist.RegisterUtil;
+import org.apache.hugegraph.util.E;
+import org.apache.tinkerpop.gremlin.server.Settings;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.nodes.MappingNode;
+import org.yaml.snakeyaml.nodes.Node;
+import org.yaml.snakeyaml.nodes.NodeTuple;
+import org.yaml.snakeyaml.nodes.ScalarNode;
+
+/**
+ * Reads and updates the authentication properties of the shipped server
+ * configurations with the same parsers the server itself uses:
+ * {@link HugeConfig} for {@code .properties} files and SnakeYAML (through
+ * {@link Settings#read(String)}) for {@code gremlin-server.yaml}. The entrypoint
+ * and {@code enable-auth.sh} call this instead of maintaining custom AWK
+ * grammars that drift from those parsers.
+ *
+ * <p>Exit codes: {@code 0} on success, {@code 1} on usage errors, {@code 2}
+ * when a configuration cannot be read or written, and {@code 3} when
+ * {@code ensure} refuses a conflicting duplicate definition.</p>
+ */
+public class AuthConfigTool {
+
+    private static final int EXIT_UNREADABLE = 2;
+    private static final int EXIT_CONFLICT = 3;
+
+    public static void main(String[] args) {
+        E.checkArgument(args.length >= 1,
+                        "AuthConfigTool need a subcommand: get|set|" +
+                        "set-from-env|ensure|yaml-auth");
+        try {
+            run(args);
+        } catch (ConfigurationException e) {
+            System.err.println("AuthConfigTool: " + e.getMessage());
+            System.exit(EXIT_UNREADABLE);
+        }
+    }
+
+    private static void run(String[] args) throws ConfigurationException {
+        String command = args[0];
+        if ("get".equals(command)) {
+            checkArgs(args, 3, "get <properties-file> <key>");
+            cmdGet(args[1], args[2]);
+        } else if ("set".equals(command)) {
+            checkArgs(args, 4, "set <properties-file> <key> <value>");
+            cmdSet(args[1], args[2], args[3]);
+        } else if ("set-from-env".equals(command)) {
+            checkArgs(args, 4,
+                      "set-from-env <properties-file> <key> <env-var>");
+            String value = System.getenv(args[3]);
+            E.checkArgument(value != null,
+                            "Environment variable %s is not set", args[3]);
+            cmdSet(args[1], args[2], value);
+        } else if ("ensure".equals(command)) {
+            checkArgs(args, 4,
+                      "ensure <properties-file> <key> <value> [strict]");
+            boolean strict = args.length == 5 && "strict".equals(args[4]);
+            E.checkArgument(args.length == 4 || strict,
+                            "ensure <properties-file> <key> <value> [strict]");
+            cmdEnsure(args[1], args[2], args[3], strict);
+        } else if ("yaml-auth".equals(command)) {
+            checkArgs(args, 3,
+                      "yaml-auth <gremlin-server.yaml> <expected-class>");
+            cmdYamlAuth(args[1], args[2]);
+        } else {
+            E.checkArgument(false, "Unknown subcommand: %s", command);
+        }
+    }
+
+    private static void checkArgs(String[] args, int expected, String usage) {
+        E.checkArgument(args.length == expected,
+                        "Usage: AuthConfigTool " + usage);
+    }
+
+    private static HugeConfig load(String file) {
+        RegisterUtil.registerServer();
+        try {
+            return new HugeConfig(file);
+        } catch (RuntimeException e) {
+            System.err.println("AuthConfigTool: cannot read " + file +
+                               ": " + e.getMessage());
+            System.exit(EXIT_UNREADABLE);
+            throw new AssertionError("unreachable");
+        }
+    }
+
+    private static List<String> stringValues(Object value) {
+        List<String> values = new ArrayList<>();
+        if (value == null) {
+            return values;
+        }
+        if (value instanceof List) {
+            for (Object item : (List<?>) value) {
+                values.add(item == null ? "" : String.valueOf(item));
+            }
+        } else {
+            values.add(String.valueOf(value));
+        }
+        return values;
+    }
+
+    private static void cmdGet(String file, String key) {
+        HugeConfig config = load(file);
+        List<String> values = stringValues(config.getProperty(key));
+        // PropertiesConfiguration returns every definition of a key as a list;
+        // the server reads the first one, so answer with that one.
+        System.out.println(values.isEmpty() ? "" : values.get(0));
+    }
+
+    private static void cmdSet(String file, String key, String value)
+            throws ConfigurationException {
+        HugeConfig config = load(file);
+        config.setProperty(key, value);
+        config.save(new File(file));
+    }
+
+    private static void cmdEnsure(String file, String key, String value,
+                                  boolean strict)
+            throws ConfigurationException {
+        HugeConfig config = load(file);
+        List<String> values = stringValues(config.getProperty(key));
+        if (values.isEmpty() || values.get(0).isEmpty()) {
+            config.setProperty(key, value);
+            config.save(new File(file));
+            return;
+        }
+        if (values.size() > 1) {
+            Set<String> distinct = new HashSet<>();
+            for (String item : values) {
+                if (!item.isEmpty()) {
+                    distinct.add(item);
+                }
+            }
+            if (strict && distinct.size() > 1) {
+                System.err.println("AuthConfigTool: " + file + " defines " +
+                                   key + " more than once with different " +
+                                   "values; keep the intended definition " +
+                                   "and remove the extras");
+                System.exit(EXIT_CONFLICT);
+            }
+            // Collapse to the first definition: the value the server reads.
+            config.setProperty(key, values.get(0));
+            config.save(new File(file));
+        }
+    }
+
+    private static void cmdYamlAuth(String file, String expectedClass) {
+        File yaml = new File(file);
+        if (!yaml.isFile()) {
+            System.out.println("none");
+            return;
+        }
+        try {
+            // Validate with the same reader the server uses; a document it
+            // refuses is reported as nameless so callers fail closed.
+            Settings.read(file);
+        } catch (Exception e) {
+            System.out.println("nameless");
+            return;
+        }
+        System.out.println(yamlAuthState(yaml, expectedClass));
+    }
+
+    private static String yamlAuthState(File yaml, String expectedClass) {
+        Node root;
+        try (InputStream input = new FileInputStream(yaml)) {
+            root = new Yaml().compose(input);
+        } catch (IOException | RuntimeException e) {
+            return "nameless";
+        }
+        if (!(root instanceof MappingNode)) {
+            return "nameless";
+        }
+        Node authNode = lastValue((MappingNode) root, "authentication");
+        if (authNode == null) {
+            return "none";
+        }
+        if (!(authNode instanceof MappingNode)) {
+            return "nameless";
+        }
+        Node authenticator = lastValue((MappingNode) authNode,
+                                       "authenticator");
+        if (!(authenticator instanceof ScalarNode)) {
+            return "nameless";
+        }
+        String className = ((ScalarNode) authenticator).getValue();
+        if (className == null || className.isEmpty()) {
+            return "nameless";
+        }
+        return className.equals(expectedClass) ? "matching" : "named";
+    }
+
+    private static Node lastValue(MappingNode mapping, String key) {
+        Node found = null;
+        for (NodeTuple tuple : mapping.getValue()) {
+            Node keyNode = tuple.getKeyNode();
+            if (keyNode instanceof ScalarNode &&
+                key.equals(((ScalarNode) keyNode).getValue())) {
+                found = tuple.getValueNode();
+            }
+        }
+        return found;
+    }
+}
