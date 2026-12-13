@@ -25,6 +25,10 @@ import org.apache.hugegraph.store.meta.Partition;
 import org.apache.hugegraph.store.meta.Store;
 import org.apache.hugegraph.store.node.grpc.HgStoreNodeService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Condition;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -39,9 +43,19 @@ import lombok.extern.slf4j.Slf4j;
  * For testing only
  */
 @RestController
+@Conditional(HgTestController.LocalDebugRestCondition.class)
 @Slf4j
 @RequestMapping("/test")
 public class HgTestController {
+
+    static final class LocalDebugRestCondition implements Condition {
+
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            // Only the local JVM can grant this opt-in.
+            return Boolean.parseBoolean(System.getProperty("app.debug-rest.enabled"));
+        }
+    }
 
     @Autowired
     HgStoreNodeService nodeService;

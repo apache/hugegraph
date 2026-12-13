@@ -17,11 +17,18 @@
 
 package org.apache.hugegraph.unit.concurrent;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 
 import org.junit.Test;
 
@@ -63,6 +70,86 @@ public class RowLockTest extends BaseUnitTest {
         }, e -> {
             Assert.assertContains("Unlock key can't be null", e.getMessage());
         });
+    }
+
+    @Test
+    public void testQueuedOwnerAndNewcomerShareLock() throws Exception {
+        RowLock<Integer> lock = new RowLock<>();
+        int key = 1;
+        AtomicInteger active = new AtomicInteger();
+        CountDownLatch queuedAcquired = new CountDownLatch(1);
+        CountDownLatch leave = new CountDownLatch(1);
+
+        FutureTask<Boolean> queued = new FutureTask<>(() -> {
+            lock.lock(key);
+            boolean interrupted = Thread.interrupted();
+            active.incrementAndGet();
+            queuedAcquired.countDown();
+            try {
+                leave.await();
+                return interrupted;
+            } finally {
+                active.decrementAndGet();
+                lock.unlock(key);
+            }
+        });
+        FutureTask<Void> newcomer = new FutureTask<>(() -> {
+            lock.lock(key);
+            active.incrementAndGet();
+            try {
+                leave.await();
+                return null;
+            } finally {
+                active.decrementAndGet();
+                lock.unlock(key);
+            }
+        });
+        Thread queuedThread = daemonThread(queued, "queued-row-lock");
+        Thread newcomerThread = daemonThread(newcomer, "new-row-lock");
+
+        try {
+            lock.lock(key);
+            try {
+                lock.lock(key);
+                lock.unlock(key);
+                queuedThread.start();
+                awaitParked(queuedThread);
+                Assert.assertEquals(1L, queuedAcquired.getCount());
+                queuedThread.interrupt();
+            } finally {
+                lock.unlock(key);
+            }
+
+            Assert.assertTrue(queuedAcquired.await(10, TimeUnit.SECONDS));
+            // The original owner may call unlock again without releasing the queued owner.
+            lock.unlock(key);
+            newcomerThread.start();
+            // The newcomer can park only on the row lock or, if it entered, on leave.
+            awaitParked(newcomerThread);
+            Assert.assertEquals("Only one thread can own a row lock", 1, active.get());
+        } finally {
+            leave.countDown();
+        }
+
+        Assert.assertTrue(queued.get(10, TimeUnit.SECONDS));
+        newcomer.get(10, TimeUnit.SECONDS);
+        Assert.assertTrue(lockEntries(lock).isEmpty());
+    }
+
+    @Test
+    public void testIdleKeysAreRemoved() throws ReflectiveOperationException {
+        RowLock<Integer> lock = new RowLock<>();
+        lock.lock(0);
+        try {
+            for (int key = 1; key <= 128; key++) {
+                lock.lock(key);
+                lock.unlock(key);
+            }
+            Assert.assertEquals(Set.of(0), lockEntries(lock).keySet());
+        } finally {
+            lock.unlock(0);
+        }
+        Assert.assertTrue(lockEntries(lock).isEmpty());
     }
 
     @Test
@@ -155,5 +242,26 @@ public class RowLockTest extends BaseUnitTest {
         });
 
         Assert.assertEquals(THREADS_NUM, names.size());
+    }
+
+    private static Thread daemonThread(Runnable task, String name) {
+        Thread thread = new Thread(task, name);
+        thread.setDaemon(true);
+        return thread;
+    }
+
+    private static void awaitParked(Thread thread) {
+        long started = System.nanoTime();
+        while (thread.isAlive() && thread.getState() != Thread.State.WAITING &&
+               System.nanoTime() - started < TimeUnit.SECONDS.toNanos(10)) {
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        }
+        Assert.assertEquals(Thread.State.WAITING, thread.getState());
+    }
+
+    private static Map<?, ?> lockEntries(RowLock<?> lock) throws ReflectiveOperationException {
+        Field locks = RowLock.class.getDeclaredField("locks");
+        locks.setAccessible(true);
+        return (Map<?, ?>) locks.get(lock);
     }
 }

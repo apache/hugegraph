@@ -486,6 +486,9 @@ public class RaftEngine {
 
         if (raftNode.getLeaderId() == null) {
             waitingForLeader(config.getRpcTimeout());
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("Interrupted while waiting for PD leader");
+            }
         }
 
         // Cache leader to avoid repeated getLeaderId() calls and guard against
@@ -662,13 +665,19 @@ public class RaftEngine {
 
         synchronized (this) {
             leader = getLeader();
-            long start = System.currentTimeMillis();
-            while ((System.currentTimeMillis() - start < timeOut) && (leader == null)) {
+            long timeoutNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeOut));
+            long started = System.nanoTime();
+            while (leader == null) {
+                long remaining = timeoutNanos - (System.nanoTime() - started);
+                if (remaining <= 0L) {
+                    break;
+                }
                 try {
-                    long remaining = timeOut - (System.currentTimeMillis() - start);
-                    this.wait(Math.min(1000, Math.max(0, remaining)));
+                    TimeUnit.NANOSECONDS.timedWait(this, Math.min(remaining,
+                                                                 TimeUnit.SECONDS.toNanos(1)));
                 } catch (InterruptedException e) {
-                    log.error("Raft wait for leader exception", e);
+                    Thread.currentThread().interrupt();
+                    break;
                 }
                 leader = getLeader();
             }

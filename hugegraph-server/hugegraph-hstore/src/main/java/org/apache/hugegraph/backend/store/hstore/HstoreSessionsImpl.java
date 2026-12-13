@@ -841,10 +841,15 @@ public class HstoreSessionsImpl extends HstoreSessions {
         @Override
         public int getActiveStoreSize() {
             try {
-                return defaultPdClient.getActiveStores().size();
+                return this.fetchActiveStoreSize();
             } catch (PDException ignore) {
+                return 0;
             }
-            return 0;
+        }
+
+        @Override
+        int fetchActiveStoreSize() throws PDException {
+            return defaultPdClient.getActiveStores().size();
         }
     }
 }

@@ -21,11 +21,13 @@ import org.apache.hugegraph.store.grpc.state.HgStoreStateGrpc;
 import org.apache.hugegraph.store.grpc.state.NodeStateRes;
 import org.apache.hugegraph.store.grpc.state.ScanState;
 import org.apache.hugegraph.store.grpc.state.SubStateReq;
+import org.apache.hugegraph.store.node.util.HgAssert;
 import org.lognet.springboot.grpc.GRpcService;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import com.google.protobuf.Empty;
 
+import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import lombok.extern.slf4j.Slf4j;
 
@@ -41,12 +43,31 @@ public class HgStoreStateService extends HgStoreStateGrpc.HgStoreStateImplBase {
 
     @Override
     public void subState(SubStateReq request, StreamObserver<NodeStateRes> observer) {
-        HgStoreStateSubject.addObserver(request.getSubId(), observer);
+        String subId = request.getSubId();
+        if (rejectInvalidSubId(subId, observer)) {
+            return;
+        }
+        HgStoreStateSubject.addObserver(subId, observer);
     }
 
     @Override
     public void unsubState(SubStateReq request, StreamObserver<Empty> observer) {
-        HgStoreStateSubject.removeObserver(request.getSubId());
+        String subId = request.getSubId();
+        if (rejectInvalidSubId(subId, observer)) {
+            return;
+        }
+        HgStoreStateSubject.removeObserver(subId);
+        observer.onNext(Empty.getDefaultInstance());
+        observer.onCompleted();
+    }
+
+    private static boolean rejectInvalidSubId(String subId, StreamObserver<?> observer) {
+        if (!HgAssert.isInvalid(subId)) {
+            return false;
+        }
+        observer.onError(Status.INVALID_ARGUMENT.withDescription("subId must not be blank")
+                                                .asRuntimeException());
+        return true;
     }
 
     @Override

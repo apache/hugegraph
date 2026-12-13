@@ -19,52 +19,41 @@ package org.apache.hugegraph.concurrent;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.hugegraph.util.E;
 
 public class RowLock<K extends Comparable<K>> {
 
-    private final Map<K, Lock> locks = new ConcurrentHashMap<>();
-    private final ThreadLocal<Map<K, LocalLock>> localLocks =
-                  ThreadLocal.withInitial(HashMap::new);
+    private final ConcurrentHashMap<K, LockEntry> locks = new ConcurrentHashMap<>();
 
     public void lock(K key) {
         E.checkArgument(key != null, "Lock key can't be null");
-        LocalLock localLock = this.localLocks.get().get(key);
-        if (localLock != null) {
-            localLock.lockCount++;
-        } else {
-            Lock current = new ReentrantLock();
-            Lock previous = this.locks.putIfAbsent(key, current);
-            if (previous != null) {
-                current = previous;
-            }
-            current.lock();
-            this.localLocks.get().put(key, new LocalLock(current));
+        // Reserve the entry before waiting, so an unlock cannot remove a waiter's lock.
+        LockEntry entry = this.locks.compute(key, (ignored, current) -> {
+            LockEntry shared = current == null ? new LockEntry() : current;
+            shared.references++;
+            return shared;
+        });
+        try {
+            entry.lock.lock();
+        } catch (Error e) {
+            this.releaseReference(key);
+            throw e;
         }
     }
 
     public void unlock(K key) {
         E.checkArgument(key != null, "Unlock key can't be null");
-        LocalLock localLock = this.localLocks.get().get(key);
-        if (localLock == null) {
+        LockEntry entry = this.locks.get(key);
+        if (entry == null || !entry.lock.isHeldByCurrentThread()) {
             return;
         }
-        if (--localLock.lockCount == 0) {
-            this.locks.remove(key, localLock.current);
-            this.localLocks.get().remove(key);
-            localLock.current.unlock();
-        }
-        E.checkState(localLock.lockCount >= 0,
-                     "The lock count must be >= 0, but got %s",
-                     localLock.lockCount);
+        entry.lock.unlock();
+        this.releaseReference(key);
     }
 
     public void lockAll(Set<K> keys) {
@@ -85,14 +74,15 @@ public class RowLock<K extends Comparable<K>> {
         }
     }
 
-    private static class LocalLock {
+    private void releaseReference(K key) {
+        this.locks.computeIfPresent(key, (ignored, entry) -> --entry.references == 0 ? null : entry);
+    }
 
-        private final Lock current;
-        private int lockCount;
+    private static final class LockEntry {
 
-        private LocalLock(Lock current) {
-            this.current = current;
-            this.lockCount = 1;
-        }
+        private final ReentrantLock lock = new ReentrantLock();
+
+        // Updated only in atomic map operations for this key.
+        private long references;
     }
 }

@@ -21,9 +21,16 @@ import java.util.List;
 import java.util.Map;
 
 import org.apache.hugegraph.backend.store.BackendMetrics;
+import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.util.InsertionOrderUtil;
+import org.apache.hugegraph.util.Log;
+import org.slf4j.Logger;
+
+import io.grpc.StatusRuntimeException;
 
 public class HstoreMetrics implements BackendMetrics {
+
+    private static final Logger LOG = Log.logger(HstoreMetrics.class);
 
     private final List<HstoreSessions> dbs;
     private final HstoreSessions.Session session;
@@ -38,7 +45,22 @@ public class HstoreMetrics implements BackendMetrics {
     public Map<String, Object> metrics() {
         Map<String, Object> results = InsertionOrderUtil.newMap();
         // TODO(metrics): fetch more metrics from PD
-        results.put(NODES, session.getActiveStoreSize());
+        results.put(NODES, 0);
+        try {
+            results.put(NODES, this.session.fetchActiveStoreSize());
+        } catch (PDException e) {
+            results.put(EXCEPTION, "Failed to query active stores from PD (code " +
+                                   e.getErrorCode() + ")");
+            Throwable cause = e.getCause();
+            LOG.debug("Failed to query active stores from PD: PD code={}, cause={}",
+                      e.getErrorCode(), cause == null ?
+                      e.getClass().getSimpleName() : cause.getClass().getSimpleName());
+        } catch (StatusRuntimeException e) {
+            results.put(EXCEPTION, "Failed to query active stores from PD (gRPC " +
+                                   e.getStatus().getCode() + ")");
+            LOG.debug("Failed to query active stores from PD: gRPC status={}",
+                      e.getStatus().getCode());
+        }
         return results;
     }
 }

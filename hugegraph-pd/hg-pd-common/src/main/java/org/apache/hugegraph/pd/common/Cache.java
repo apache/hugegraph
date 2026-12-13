@@ -29,7 +29,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
-// FIXME: issues may arise in concurrent scenarios.
 public class Cache<T> implements Closeable {
 
     ScheduledExecutorService ex =
@@ -38,8 +37,9 @@ public class Cache<T> implements Closeable {
     private ScheduledFuture<?> future;
     private Runnable checker = () -> {
         for (Map.Entry<String, CacheValue> e : map.entrySet()) {
-            if (e.getValue().getValue() == null) {
-                map.remove(e.getKey());
+            CacheValue observed = e.getValue();
+            if (observed.getValue() == null) {
+                evictIfExpired(e.getKey(), observed);
             }
         }
     };
@@ -59,18 +59,22 @@ public class Cache<T> implements Closeable {
         }
         T t = value.getValue();
         if (t == null) {
-            map.remove(key);
+            evictIfExpired(key, value);
         }
         return t;
     }
 
     public boolean keepAlive(String key, long ttl) {
-        CacheValue value = map.get(key);
-        if (value == null) {
-            return false;
-        }
-        value.keepAlive(ttl);
-        return true;
+        return map.computeIfPresent(key, (ignored, value) -> {
+            value.keepAlive(ttl);
+            return value;
+        }) != null;
+    }
+
+    private void evictIfExpired(String key, CacheValue observed) {
+        // Recheck the observed entry under the same per-key update as keepAlive().
+        map.computeIfPresent(key, (ignored, current) ->
+                current == observed && current.getValue() == null ? null : current);
     }
 
     @Override
@@ -90,7 +94,7 @@ public class Cache<T> implements Closeable {
     public class CacheValue {
 
         private final T value;
-        long outTime;
+        volatile long outTime;
 
         protected CacheValue(T value, long ttl) {
             this.value = value;
