@@ -18,6 +18,7 @@
 package org.apache.hugegraph.store.client;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.util.List;
@@ -30,38 +31,22 @@ public class HgAssertTest {
 
     @Test
     public void testIsTrue1() {
-        try {
-            HgAssert.isTrue(false, "message");
-        } catch (Exception e) {
-            assertTrue(e instanceof IllegalArgumentException);
-        }
+        assertThrows(IllegalArgumentException.class, () -> HgAssert.isTrue(false, "message"));
     }
 
     @Test
     public void testIsTrue2() {
-        try {
-            HgAssert.isTrue(false, () -> "message");
-        } catch (Exception e) {
-            assertTrue(e instanceof IllegalArgumentException);
-        }
+        assertThrows(IllegalArgumentException.class, () -> HgAssert.isTrue(false, () -> "message"));
     }
 
     @Test
     public void testIsFalse1() {
-        try {
-            HgAssert.isFalse(true, "message");
-        } catch (Exception e) {
-            assertTrue(e instanceof IllegalArgumentException);
-        }
+        assertThrows(IllegalArgumentException.class, () -> HgAssert.isFalse(true, "message"));
     }
 
     @Test
     public void testIsFalse2() {
-        try {
-            HgAssert.isFalse(true, () -> "message");
-        } catch (Exception e) {
-            assertTrue(e instanceof IllegalArgumentException);
-        }
+        assertThrows(IllegalArgumentException.class, () -> HgAssert.isFalse(true, () -> "message"));
     }
 
     @Test
