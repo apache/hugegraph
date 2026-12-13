@@ -46,17 +46,18 @@ public final class HgStoreStreamProto {
   static {
     java.lang.String[] descriptorData = {
       "\n\022store_stream.proto\032\022store_common.proto" +
-      "\032\027store_stream_meta.proto\"I\n\010KvStream\022\016\n" +
+      "\032\027store_stream_meta.proto\"f\n\010KvStream\022\016\n" +
       "\006seq_no\030\001 \001(\005\022\014\n\004over\030\002 \001(\010\022\017\n\007version\030\004" +
-      " \001(\r\022\016\n\006stream\030\005 \001(\0142\205\002\n\rHgStoreStream\022(" +
-      "\n\004Scan\022\016.ScanStreamReq\032\n.KvPageRes\"\000(\0010\001" +
-      "\022+\n\013ScanOneShot\022\016.ScanStreamReq\032\n.KvPage" +
-      "Res\"\000\0222\n\tScanBatch\022\023.ScanStreamBatchReq\032" +
-      "\n.KvPageRes\"\000(\0010\001\0222\n\nScanBatch2\022\023.ScanSt" +
-      "reamBatchReq\032\t.KvStream\"\000(\0010\001\0225\n\020ScanBat" +
-      "chOneShot\022\023.ScanStreamBatchReq\032\n.KvPageR" +
-      "es\"\000B=\n%org.apache.hugegraph.store.grpc.s" +
-      "treamB\022HgStoreStreamProtoP\001b\006proto3"
+      " \001(\r\022\016\n\006stream\030\005 \001(\014\022\033\n\004type\030\006 \001(\0162\r.KvS" +
+      "treamType2\205\002\n\rHgStoreStream\022(\n\004Scan\022\016.Sc" +
+      "anStreamReq\032\n.KvPageRes\"\000(\0010\001\022+\n\013ScanOne" +
+      "Shot\022\016.ScanStreamReq\032\n.KvPageRes\"\000\0222\n\tSc" +
+      "anBatch\022\023.ScanStreamBatchReq\032\n.KvPageRes" +
+      "\"\000(\0010\001\0222\n\nScanBatch2\022\023.ScanStreamBatchRe" +
+      "q\032\t.KvStream\"\000(\0010\001\0225\n\020ScanBatchOneShot\022\023" +
+      ".ScanStreamBatchReq\032\n.KvPageRes\"\000B>\n&org" +
+      ".apache.hugegraph.store.grpc.streamB\022HgS" +
+      "toreStreamProtoP\001b\006proto3"
     };
     descriptor = com.google.protobuf.Descriptors.FileDescriptor
       .internalBuildGeneratedFileFrom(descriptorData,
@@ -69,7 +70,7 @@ public final class HgStoreStreamProto {
     internal_static_KvStream_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_KvStream_descriptor,
-        new java.lang.String[] { "SeqNo", "Over", "Version", "Stream", });
+        new java.lang.String[] { "SeqNo", "Over", "Version", "StreamBytes", "Type", });
     org.apache.hugegraph.store.grpc.common.HgStoreCommonProto.getDescriptor();
     org.apache.hugegraph.store.grpc.stream.HgStoreStreamMetaProto.getDescriptor();
   }

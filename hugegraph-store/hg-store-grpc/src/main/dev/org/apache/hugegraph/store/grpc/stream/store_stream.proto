@@ -41,5 +41,6 @@ message KvStream {
   bool over = 2;           //true=no more data
   uint32 version = 4;
   bytes stream = 5;
+  // Existing senders omit this field, so receivers must accept STREAM_TYPE_NONE.
   KvStreamType type = 6;
 }

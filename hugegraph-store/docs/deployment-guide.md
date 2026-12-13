@@ -374,6 +374,18 @@ Segment files may be sparse: compare allocated filesystem blocks with apparent
 file sizes when investigating disk consumption, and allow space for RocksDB WAL,
 snapshots, compaction and container images as well.
 
+When `app.data-path` lists multiple data directories, Store evaluates placement
+for each new partition. By default it picks the writable directory with the
+fewest assigned partitions. If the total logical size of files under any
+eligible data directory reaches 20% of that directory's filesystem capacity,
+Store ranks candidates by usable space, allowing each existing partition
+directory to grow to the size of the largest one at that path. Files outside
+the data directory can reduce usable space and do not count toward the 20%
+threshold. Existing partitions retain their saved locations. The first
+configured directory also stores the partition metadata and must remain
+available. Store reports an allocation failure if none of the configured
+directories has writable space.
+
 The `job.uninterruptibleThreadPool` settings in the Store configuration size the
 pool used for jobs such as Raft snapshot saves.
 
@@ -478,8 +490,9 @@ only once every Store runs this release: an earlier release can't parse `auto` a
 while it reads `0` as its old heap-sized default. This also applies to a copy that a Store of this
 release uploaded when PD had none, since the shipped file says `auto`. Every running Store watches
 `S:Timestamp`: it reloads PD's copy, writes it over its local file and runs
-`bin/restart-hugegraph-store.sh` within 60 seconds, so all Stores restart within the same minute.
-A stopped Store loads the copy at its next start. That self-restart passes no arguments, so `-j`
+`bin/restart-hugegraph-store.sh` within 60 seconds. If the Store process is still running when the
+script fails, its log records the script's nonzero exit status. A stopped Store loads the copy
+at its next start. That self-restart passes no arguments, so `-j`
 and `-g` from the original start are dropped and the launcher's default heap applies; only JVM
 settings in an exported `JAVA_OPTIONS` carry over. A Docker Store doesn't restart at all: Java is
 the entrypoint's last process, so stopping it ends the container with exit code 143. The container
