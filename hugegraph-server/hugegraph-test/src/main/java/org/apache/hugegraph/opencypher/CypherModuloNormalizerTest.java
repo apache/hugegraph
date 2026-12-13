@@ -17,10 +17,13 @@
 
 package org.apache.hugegraph.opencypher;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 import org.apache.hugegraph.testutil.Assert;
 import org.junit.Test;
@@ -238,6 +241,96 @@ public class CypherModuloNormalizerTest {
     public void testNullModuloStaysNull() {
         Object row = normalize("MATCH (n:P) RETURN n.k % 2 AS v", row("v", null));
         Assert.assertEquals(Collections.singletonMap("v", null), row);
+    }
+
+    @Test
+    public void testNoModuloPerformsNoSchemaLookups() {
+        List<String> lookups = new ArrayList<>();
+        Object row = normalizeCounting("MATCH (n:P) RETURN n.k AS v",
+                                       row("v", 1.0D), lookups).next();
+        Assert.assertEquals(Collections.singletonMap("v", 1.0D), row);
+        Assert.assertEquals(Collections.emptyList(), lookups);
+        row = normalizeCounting("MATCH (n:P) WITH n.k AS x RETURN x",
+                                row("x", 1.0D), lookups).next();
+        Assert.assertEquals(Collections.singletonMap("x", 1.0D), row);
+        Assert.assertEquals(Collections.emptyList(), lookups);
+    }
+
+    @Test
+    public void testSchemaLookupDeferredUntilIteration() {
+        List<String> lookups = new ArrayList<>();
+        Iterator<?> normalized = normalizeCounting(
+                "MATCH (n:P) RETURN n.k % 2 AS v", row("v", 1.0D), lookups);
+        // No schema work before iteration, so the caller can run it
+        // inside its timed execution.
+        Assert.assertEquals(Collections.emptyList(), lookups);
+        Assert.assertEquals(Collections.singletonMap("v", 1L),
+                            normalized.next());
+        Assert.assertEquals(Collections.singletonList("k"), lookups);
+    }
+
+    @Test
+    public void testModuloOnlyLooksUpNeededKeysOnce() {
+        List<String> lookups = new ArrayList<>();
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("a", 1.0D);
+        input.put("b", 1.0D);
+        input.put("c", 1.0D);
+        Object row = normalizeCounting(
+                "MATCH (n:P) RETURN n.k % 2 AS a, n.j AS b, n.k AS c",
+                input, lookups).next();
+        Map<String, Object> expected = new LinkedHashMap<>();
+        expected.put("a", 1L);
+        expected.put("b", 1.0D);
+        expected.put("c", 1.0D);
+        Assert.assertEquals(expected, row);
+        Assert.assertEquals(Collections.singletonList("k"), lookups);
+
+        lookups.clear();
+        row = normalizeCounting(
+                "MATCH (n:P) WITH n.k AS x, n.j AS y RETURN x % 2 AS v",
+                row("v", 1.0D), lookups).next();
+        Assert.assertEquals(Collections.singletonMap("v", 1L), row);
+        Assert.assertEquals(Collections.singletonList("k"), lookups);
+
+        lookups.clear();
+        row = normalizeCounting(
+                "MATCH (n:P) RETURN n.k % 2 AS v UNION ALL " +
+                "MATCH (m:P) RETURN m.k % 3 AS v",
+                row("v", 1.0D), lookups).next();
+        Assert.assertEquals(Collections.singletonMap("v", 1L), row);
+        Assert.assertEquals(Collections.singletonList("k"), lookups);
+    }
+
+    @Test
+    public void testFloatModuloPerformsNoSchemaLookups() {
+        List<String> lookups = new ArrayList<>();
+        Object row = normalizeCounting("MATCH (n:P) RETURN n.k % 2.0 AS v",
+                                       row("v", 1.0D), lookups).next();
+        Assert.assertEquals(Collections.singletonMap("v", 1.0D), row);
+        Assert.assertEquals(Collections.emptyList(), lookups);
+    }
+
+    @Test
+    public void testDroppedModuloPerformsNoSchemaLookups() {
+        List<String> lookups = new ArrayList<>();
+        Object row = normalizeCounting(
+                "MATCH (n:P) WITH n.k % 2 AS v RETURN 1 AS w",
+                row("w", 1L), lookups).next();
+        Assert.assertEquals(Collections.singletonMap("w", 1L), row);
+        Assert.assertEquals(Collections.emptyList(), lookups);
+    }
+
+    private static Iterator<?> normalizeCounting(String cypher,
+                                                 Map<String, Object> row,
+                                                 List<String> lookups) {
+        Predicate<String> counting = name -> {
+            lookups.add(name);
+            return "k".equals(name);
+        };
+        return CypherModuloNormalizer.normalize(
+                CypherAst.parse(cypher),
+                Collections.singletonList(row).iterator(), counting);
     }
 
     private static Object normalize(String cypher, Map<String, Object> row) {

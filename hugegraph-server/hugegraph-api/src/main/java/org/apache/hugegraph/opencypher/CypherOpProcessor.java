@@ -36,6 +36,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.type.define.DataType;
 import org.apache.tinkerpop.gremlin.process.traversal.P;
 import org.apache.tinkerpop.gremlin.process.traversal.TraversalSource;
@@ -233,6 +234,8 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
         GraphTraversal<?, ?> traversal = TranslationWriter.write(ir, traversalTranslator,
                                                                  parameters);
         ReturnNormalizer returnNormalizer = ReturnNormalizer.create(ast.getReturnTypes());
+        // Lazy: schema lookups happen on first iteration, inside the
+        // timed future handleTraversal schedules, not before it.
         Iterator normalizedTraversal = CypherModuloNormalizer.normalize(
                 ast, returnNormalizer.normalize(traversal),
                 name -> isIntegralProperty(gts, name));
@@ -241,15 +244,18 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
 
     private static boolean isIntegralProperty(GraphTraversalSource gts,
                                               String name) {
-        if (!(gts.getGraph() instanceof HugeGraph graph)) {
+        if (name.isEmpty() || !(gts.getGraph() instanceof HugeGraph graph)) {
             return false;
         }
         try {
             DataType dataType = graph.schema().getPropertyKey(name).dataType();
             return dataType == DataType.BYTE || dataType == DataType.INT ||
                    dataType == DataType.LONG;
-        } catch (Exception e) {
-            // Unknown property keys keep the translator's result unchanged.
+        } catch (NotFoundException e) {
+            // Unknown property keys keep the translator's result
+            // unchanged. Other schema failures propagate: this runs
+            // inside the timed execution, and swallowing one could
+            // absorb the timeout's interrupt.
             return false;
         }
     }

@@ -31,9 +31,16 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.exception.BackendException;
+import org.apache.hugegraph.exception.NotFoundException;
+import org.apache.hugegraph.schema.SchemaManager;
+import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.testutil.Assert;
+import org.apache.hugegraph.type.define.DataType;
 import org.apache.tinkerpop.gremlin.groovy.engine.GremlinExecutor;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversal;
+import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversalSource;
 import org.apache.tinkerpop.gremlin.server.Context;
 import org.apache.tinkerpop.gremlin.server.GraphManager;
 import org.apache.tinkerpop.gremlin.server.Settings;
@@ -119,6 +126,56 @@ public class CypherOpProcessorTest {
     @Test
     public void testRollbackFailureIsSuppressedOnTraversalError() throws Exception {
         assertRollbackOnTraversalError(true);
+    }
+
+    @Test
+    public void testIntegralPropertyLookupErrors() throws Exception {
+        GraphTraversalSource source = Mockito.mock(GraphTraversalSource.class);
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        SchemaManager schema = Mockito.mock(SchemaManager.class);
+        Mockito.when(source.getGraph()).thenReturn(graph);
+        Mockito.when(graph.schema()).thenReturn(schema);
+        Method isIntegralProperty = CypherOpProcessor.class.getDeclaredMethod(
+                "isIntegralProperty", GraphTraversalSource.class, String.class);
+        isIntegralProperty.setAccessible(true);
+
+        // Integral schema types classify as integral, others do not.
+        // LONG is included even though values beyond 2^53 are already
+        // rounded by the translator's double arithmetic.
+        PropertyKey propertyKey = Mockito.mock(PropertyKey.class);
+        Mockito.when(schema.getPropertyKey("k")).thenReturn(propertyKey);
+        for (DataType type : new DataType[]{DataType.BYTE, DataType.INT,
+                                            DataType.LONG}) {
+            Mockito.when(propertyKey.dataType()).thenReturn(type);
+            Assert.assertEquals(true,
+                                isIntegralProperty.invoke(null, source, "k"));
+        }
+        Mockito.when(propertyKey.dataType()).thenReturn(DataType.DOUBLE);
+        Assert.assertEquals(false,
+                            isIntegralProperty.invoke(null, source, "k"));
+
+        // Unknown and empty keys are simply not integral.
+        Mockito.when(schema.getPropertyKey("missing"))
+               .thenThrow(new NotFoundException("missing"));
+        Assert.assertEquals(false,
+                            isIntegralProperty.invoke(null, source, "missing"));
+        Assert.assertEquals(false,
+                            isIntegralProperty.invoke(null, source, ""));
+
+        // A backend failure, including a timeout interrupt wrapped by
+        // the backend, must not be swallowed as "not integral": the
+        // lookup now runs inside the timed execution, so swallowing
+        // it would absorb the cancellation.
+        BackendException interrupted = new BackendException(
+                "Interrupted, maybe it is timed out",
+                new InterruptedException());
+        Mockito.when(schema.getPropertyKey("k")).thenThrow(interrupted);
+        try {
+            isIntegralProperty.invoke(null, source, "k");
+            Assert.fail("Backend failure must propagate");
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Assert.assertSame(interrupted, e.getCause());
+        }
     }
 
     private void assertRollbackOnTraversalError(boolean failRollback) throws Exception {

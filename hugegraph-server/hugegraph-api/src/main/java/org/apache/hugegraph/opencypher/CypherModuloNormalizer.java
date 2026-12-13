@@ -18,11 +18,13 @@
 package org.apache.hugegraph.opencypher;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 import org.opencypher.gremlin.translation.CypherAst;
@@ -78,7 +80,12 @@ import scala.collection.JavaConverters;
  * when the receiver is provably a node or relationship. Everything
  * else, including modulo over a DOUBLE property, passes through
  * unchanged, as does modulo nested inside a larger expression or a
- * collection.
+ * collection. Classification is lazy and memoized per property key:
+ * the schema is only consulted, once iteration starts, for keys a
+ * returned modulo column actually depends on. This restores the
+ * integer form of the translator's double result; it does not make
+ * the arithmetic exact, so a LONG value beyond 2^53 is already
+ * rounded by {@code math()} before it reaches here.
  */
 public final class CypherModuloNormalizer {
 
@@ -87,11 +94,12 @@ public final class CypherModuloNormalizer {
 
     public static Iterator<?> normalize(CypherAst ast, Iterator<?> rows,
                                         Predicate<String> integralProperty) {
-        Set<String> columns = moduloColumns(ast, integralProperty);
-        if (columns.isEmpty()) {
-            return rows;
-        }
+        // Defer column analysis, and its schema lookups, to the first
+        // row so they run inside the caller's timed execution rather
+        // than before it is scheduled.
         return new Iterator<Object>() {
+            private Set<String> columns;
+
             @Override
             public boolean hasNext() {
                 return rows.hasNext();
@@ -99,7 +107,13 @@ public final class CypherModuloNormalizer {
 
             @Override
             public Object next() {
-                return normalizeRow(rows.next(), columns);
+                if (this.columns == null) {
+                    this.columns = moduloColumns(ast, integralProperty);
+                }
+                Object row = rows.next();
+                return this.columns.isEmpty() ? row
+                                              : normalizeRow(row,
+                                                             this.columns);
             }
         };
     }
@@ -110,71 +124,91 @@ public final class CypherModuloNormalizer {
             return Collections.emptySet();
         }
         QueryPart part = query.part();
+        // One schema lookup per property key, however often it is used.
+        Map<String, Boolean> cache = new HashMap<>();
+        Predicate<String> memoized = name -> cache.computeIfAbsent(
+                name, integralProperty::test);
+        // Only returned, non-float columns can be converted, so only
+        // those are worth classifying against the schema.
+        Set<String> wanted = new HashSet<>();
+        for (Map.Entry<String, CypherType> entry :
+             ast.getReturnTypes().entrySet()) {
+            if (!(entry.getValue() instanceof FloatType)) {
+                wanted.add(entry.getKey());
+            }
+        }
         Set<String> columns = null;
         if (part instanceof Union union) {
             // Rows do not say which branch produced them, so only columns
             // that hold an integral modulo in every branch are converted.
             for (SingleQuery branch : JavaConverters.seqAsJavaList(
                     union.unionedQueries())) {
-                Set<String> branchColumns = moduloColumns(branch,
-                                                          integralProperty);
+                Set<String> branchColumns = moduloColumns(branch, memoized,
+                                                          wanted);
                 if (columns == null) {
                     columns = branchColumns;
                 } else {
                     columns.retainAll(branchColumns);
                 }
+                if (columns.isEmpty()) {
+                    break;
+                }
             }
         } else if (part instanceof SingleQuery singleQuery) {
-            columns = moduloColumns(singleQuery, integralProperty);
+            columns = moduloColumns(singleQuery, memoized, wanted);
         }
-        if (columns == null || columns.isEmpty()) {
-            return Collections.emptySet();
-        }
-        Map<String, CypherType> returnTypes = ast.getReturnTypes();
-        columns.removeIf(name -> !returnTypes.containsKey(name) ||
-                                 returnTypes.get(name) instanceof FloatType);
-        return columns;
+        return columns == null ? Collections.emptySet() : columns;
     }
 
     private static Set<String> moduloColumns(
-            SingleQuery query, Predicate<String> integralProperty) {
+            SingleQuery query, Predicate<String> integralProperty,
+            Set<String> wanted) {
         // Track which names currently hold an integral modulo result,
         // which hold any integral value and which are bound to a graph
         // element, clause by clause, so aliasing carries them and
-        // dropping or rebinding a name clears them.
-        Set<String> moduloNames = new HashSet<>();
-        Set<String> integralNames = new HashSet<>();
+        // dropping or rebinding a name clears them. Modulo and
+        // integral status are lazy: they are only evaluated for names
+        // a returned modulo column depends on, so projections
+        // unrelated to modulo never reach the schema.
+        Map<String, BooleanSupplier> moduloNames = new HashMap<>();
+        Map<String, BooleanSupplier> integralNames = new HashMap<>();
         Set<String> graphNames = new HashSet<>();
         for (Clause clause : JavaConverters.seqAsJavaList(query.clauses())) {
             if (clause instanceof ProjectionClause projection) {
                 boolean includeExisting = projection.returnItems()
                                                     .includeExisting();
-                Set<String> projectedModulo = includeExisting
-                                              ? new HashSet<>(moduloNames)
-                                              : new HashSet<>();
-                Set<String> projectedIntegral = includeExisting
-                                                ? new HashSet<>(integralNames)
-                                                : new HashSet<>();
+                Map<String, BooleanSupplier> projectedModulo = includeExisting
+                                              ? new HashMap<>(moduloNames)
+                                              : new HashMap<>();
+                Map<String, BooleanSupplier> projectedIntegral =
+                        includeExisting ? new HashMap<>(integralNames)
+                                        : new HashMap<>();
                 Set<String> projectedGraph = includeExisting
                                              ? new HashSet<>(graphNames)
                                              : new HashSet<>();
+                Map<String, BooleanSupplier> scopeModulo =
+                        new HashMap<>(moduloNames);
+                Map<String, BooleanSupplier> scopeIntegral =
+                        new HashMap<>(integralNames);
+                Set<String> scopeGraph = new HashSet<>(graphNames);
                 for (ReturnItem item : JavaConverters.seqAsJavaList(
                         projection.returnItems().items())) {
                     Expression expression = item.expression();
-                    if (isIntegralModulo(expression, integralNames,
-                                         graphNames, integralProperty) ||
-                        (expression instanceof Variable variable &&
-                         moduloNames.contains(variable.name()))) {
-                        projectedModulo.add(item.name());
+                    if (expression instanceof Modulo) {
+                        projectedModulo.put(item.name(), lazy(() ->
+                                isIntegralModulo(expression, scopeIntegral,
+                                                 scopeGraph,
+                                                 integralProperty)));
+                    } else if (expression instanceof Variable variable &&
+                               scopeModulo.containsKey(variable.name())) {
+                        projectedModulo.put(item.name(),
+                                            scopeModulo.get(variable.name()));
                     } else {
                         projectedModulo.remove(item.name());
                     }
-                    if (isIntegral(expression, integralNames, graphNames,
-                                   integralProperty)) {
-                        projectedIntegral.add(item.name());
-                    } else {
-                        projectedIntegral.remove(item.name());
-                    }
+                    projectedIntegral.put(item.name(), lazy(() ->
+                            isIntegral(expression, scopeIntegral, scopeGraph,
+                                       integralProperty)));
                     if (expression instanceof Variable variable &&
                         graphNames.contains(variable.name())) {
                         projectedGraph.add(item.name());
@@ -215,20 +249,42 @@ public final class CypherModuloNormalizer {
                 }
             }
         }
-        return moduloNames;
+        Set<String> columns = new HashSet<>();
+        for (Map.Entry<String, BooleanSupplier> entry :
+             moduloNames.entrySet()) {
+            if (wanted.contains(entry.getKey()) &&
+                entry.getValue().getAsBoolean()) {
+                columns.add(entry.getKey());
+            }
+        }
+        return columns;
+    }
+
+    private static BooleanSupplier lazy(BooleanSupplier supplier) {
+        return new BooleanSupplier() {
+            private Boolean value;
+
+            @Override
+            public boolean getAsBoolean() {
+                if (this.value == null) {
+                    this.value = supplier.getAsBoolean();
+                }
+                return this.value;
+            }
+        };
     }
 
     private static void bindPattern(Pattern pattern,
-                                    Set<String> moduloNames,
-                                    Set<String> integralNames,
+                                    Map<String, BooleanSupplier> moduloNames,
+                                    Map<String, BooleanSupplier> integralNames,
                                     Set<String> graphNames) {
         Set<String> bound = new HashSet<>();
         for (PatternPart part : JavaConverters.seqAsJavaList(
                 pattern.patternParts())) {
             collectGraphNames(part.element(), bound);
         }
-        moduloNames.removeAll(bound);
-        integralNames.removeAll(bound);
+        moduloNames.keySet().removeAll(bound);
+        integralNames.keySet().removeAll(bound);
         graphNames.addAll(bound);
     }
 
@@ -254,7 +310,7 @@ public final class CypherModuloNormalizer {
     }
 
     private static boolean isIntegralModulo(
-            Expression expression, Set<String> integralNames,
+            Expression expression, Map<String, BooleanSupplier> integralNames,
             Set<String> graphNames, Predicate<String> integralProperty) {
         return expression instanceof Modulo modulo &&
                isIntegral(modulo.lhs(), integralNames, graphNames,
@@ -264,7 +320,7 @@ public final class CypherModuloNormalizer {
     }
 
     private static boolean isIntegral(Expression expression,
-                                      Set<String> integralNames,
+                                      Map<String, BooleanSupplier> integralNames,
                                       Set<String> graphNames,
                                       Predicate<String> integralProperty) {
         if (expression instanceof IntegerLiteral) {
@@ -278,7 +334,8 @@ public final class CypherModuloNormalizer {
                    integralProperty.test(property.propertyKey().name());
         }
         if (expression instanceof Variable variable) {
-            return integralNames.contains(variable.name());
+            BooleanSupplier integral = integralNames.get(variable.name());
+            return integral != null && integral.getAsBoolean();
         }
         if (expression instanceof UnaryAdd unary) {
             return isIntegral(unary.rhs(), integralNames, graphNames,
