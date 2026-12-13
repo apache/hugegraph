@@ -35,7 +35,8 @@ expected_files = {
     ".github/workflows/pd-store-ci.yml": {
         "pd": "${{ env.REPORT_FILE }}",
         "store": "${{ env.REPORT_FILE }}",
-        "hstore": "${{ env.REPORT_DIR }}/*.xml",
+        "hstore": ("${{ env.REPORT_DIR }}/*.xml,"
+                   "hugegraph-server/hugegraph-hstore/target/site/jacoco/jacoco.xml"),
     },
     ".github/workflows/server-tests.yml": {
         "build-server": "${{ env.REPORT_DIR }}/*.xml,hugegraph-server/target/site/jacoco/jacoco.xml",
