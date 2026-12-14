@@ -202,6 +202,9 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
         // The translator has no temporal functions; fold the supported
         // constructors into bound values before it rejects them.
         parameters = CypherTemporalFunctions.fold(ast, parameters);
+        // Computed grouping keys lose their intermediate labels inside the
+        // translator's group traversal; evaluate them in a WITH first.
+        CypherAggregationKeys.hoist(ast);
 
         String translatorDefinition = getTranslatorDefinition(context);
 
