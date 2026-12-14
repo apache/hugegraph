@@ -74,6 +74,16 @@ public class RocksDBStoreProvider extends AbstractBackendStoreProvider {
     }
 
     @Override
+    public String serializerName() {
+        return "binary";
+    }
+
+    @Override
+    public boolean acceptsOtherSerializer() {
+        return false;
+    }
+
+    @Override
     public String driverVersion() {
         /*
          * Versions history:
