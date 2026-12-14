@@ -522,6 +522,7 @@ public class PDClient {
                                                                      Metapb.Shard> partShard) throws
                                                                                               PDException {
         if (partShard == null) {
+            var revision = cache.routeRevision(graphName);
             GetPartitionRequest request = GetPartitionRequest.newBuilder()
                                                              .setHeader(header)
                                                              .setGraphName(graphName)
@@ -531,7 +532,7 @@ public class PDClient {
                     blockingUnaryCall(PDGrpc.getGetPartitionMethod(), request);
             handleResponseError(response.getHeader());
             partShard = new KVPair<>(response.getPartition(), response.getLeader());
-            cache.update(graphName, partShard.getKey().getId(), partShard.getKey());
+            cache.updateIfUnchanged(graphName, revision, partShard.getKey());
         }
         return partShard;
     }
@@ -573,6 +574,7 @@ public class PDClient {
         KVPair<Metapb.Partition, Metapb.Shard> partShard =
                 cache.getPartitionByCode(graphName, hashCode);
         if (partShard == null) {
+            var revision = cache.routeRevision(graphName);
             GetPartitionByCodeRequest request = GetPartitionByCodeRequest.newBuilder()
                                                                          .setHeader(header)
                                                                          .setGraphName(graphName)
@@ -581,7 +583,7 @@ public class PDClient {
                     blockingUnaryCall(PDGrpc.getGetPartitionByCodeMethod(), request);
             handleResponseError(response.getHeader());
             partShard = new KVPair<>(response.getPartition(), response.getLeader());
-            cache.update(graphName, partShard.getKey().getId(), partShard.getKey());
+            cache.updateIfUnchanged(graphName, revision, partShard.getKey());
             cache.updateShardGroup(getShardGroup(partShard.getKey().getId()));
         }
 
@@ -621,9 +623,10 @@ public class PDClient {
         KVPair<Metapb.Partition, Metapb.Shard> partShard =
                 cache.getPartitionById(graphName, partId);
         if (partShard == null) {
+            var revision = cache.routeRevision(graphName);
             partShard = getPartitionByIdDirect(graphName, partId);
             if (config.isEnableCache()) {
-                cache.update(graphName, partShard.getKey().getId(), partShard.getKey());
+                cache.updateIfUnchanged(graphName, revision, partShard.getKey());
                 cache.updateShardGroup(getShardGroup(partShard.getKey().getId()));
             }
         }
@@ -850,9 +853,7 @@ public class PDClient {
      * Delete the partitioned cache
      */
     public void invalidPartitionCache(String graphName, int partitionId) {
-        if (null != cache.getPartitionById(graphName, partitionId)) {
-            cache.removePartition(graphName, partitionId);
-        }
+        cache.removePartition(graphName, partitionId);
     }
 
     /**

@@ -28,7 +28,6 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.hugegraph.pd.client.listener.PDEventListener;
-import org.apache.hugegraph.pd.common.KVPair;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.pd.grpc.watch.HgPdWatchGrpc;
 import org.apache.hugegraph.pd.grpc.watch.NodeEventType;
@@ -146,7 +145,7 @@ public class PDClientWatchDispatchTest {
         this.client.addEventListener(listener("listener", () -> { }));
         switch (this.watchType) {
             case WATCH_TYPE_PARTITION_CHANGE ->
-                    Mockito.doThrow(failure).when(this.cache).getPartitionById(GRAPH, PARTITION_ID);
+                    Mockito.doThrow(failure).when(this.cache).removePartition(GRAPH, PARTITION_ID);
             case WATCH_TYPE_STORE_NODE_CHANGE ->
                     Mockito.doThrow(failure).when(this.cache).removeStore(STORE_ID);
             case WATCH_TYPE_SHARD_GROUP_CHANGE ->
@@ -165,11 +164,6 @@ public class PDClientWatchDispatchTest {
     }
 
     private void prepareCache() {
-        Mockito.when(this.cache.getPartitionById(GRAPH, PARTITION_ID)).thenAnswer(invocation -> {
-            this.events.add("lookup-partition");
-            return new KVPair<>(Metapb.Partition.newBuilder().setId(PARTITION_ID).build(),
-                                Metapb.Shard.getDefaultInstance());
-        });
         Mockito.doAnswer(invocation -> {
             this.events.add("remove-partition");
             return null;
@@ -222,7 +216,7 @@ public class PDClientWatchDispatchTest {
     private List<String> expectedEvents(String... listeners) {
         List<String> cacheEvents = switch (this.watchType) {
             case WATCH_TYPE_PARTITION_CHANGE ->
-                    List.of("lookup-partition", "remove-partition", "remove-graph");
+                    List.of("remove-partition", "remove-graph");
             case WATCH_TYPE_STORE_NODE_CHANGE -> List.of("remove-store");
             case WATCH_TYPE_SHARD_GROUP_CHANGE -> List.of("update-shard-group");
             case WATCH_TYPE_GRAPH_CHANGE -> List.of();
