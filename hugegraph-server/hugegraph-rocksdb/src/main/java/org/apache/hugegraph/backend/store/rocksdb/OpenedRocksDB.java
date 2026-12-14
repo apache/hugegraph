@@ -21,6 +21,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -29,11 +30,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.commons.io.FileUtils;
 import org.apache.hugegraph.exception.BackendException;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBIteratorPool.ReusedRocksIterator;
+import org.apache.hugegraph.util.CloseFailure;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.Log;
 import org.rocksdb.Checkpoint;
 import org.rocksdb.ColumnFamilyHandle;
 import org.rocksdb.RocksDB;
+import org.rocksdb.RocksObject;
 import org.rocksdb.SstFileManager;
 import org.slf4j.Logger;
 
@@ -44,6 +47,7 @@ public class OpenedRocksDB implements AutoCloseable {
     private final RocksDB rocksdb;
     private final Map<String, CFHandle> cfHandles;
     private final SstFileManager sstFileManager;
+    private final List<RocksObject> openResources;
     private RecoveryLock recoveryLock;
     private boolean nativeClosed;
     private Throwable nativeCloseFailure;
@@ -55,10 +59,17 @@ public class OpenedRocksDB implements AutoCloseable {
 
     OpenedRocksDB(RocksDB rocksdb, Map<String, CFHandle> cfHandles,
                  SstFileManager sstFileManager, RecoveryLock recoveryLock) {
+        this(rocksdb, cfHandles, sstFileManager, recoveryLock, List.of());
+    }
+
+    OpenedRocksDB(RocksDB rocksdb, Map<String, CFHandle> cfHandles,
+                 SstFileManager sstFileManager, RecoveryLock recoveryLock,
+                 List<RocksObject> openResources) {
         this.recoveryLock = recoveryLock;
         this.rocksdb = rocksdb;
         this.cfHandles = cfHandles;
         this.sstFileManager = sstFileManager;
+        this.openResources = openResources;
     }
 
     protected final RocksDB rocksdb() {
@@ -91,9 +102,27 @@ public class OpenedRocksDB implements AutoCloseable {
 
     @Override
     public synchronized void close() {
-        this.closeNative();
-        RocksDBSnapshotRestore.unlock(this.recoveryLock);
-        this.recoveryLock = null;
+        Throwable failure = null;
+        try {
+            this.closeNative();
+        } catch (RuntimeException | Error e) {
+            failure = e;
+            throw e;
+        } finally {
+            if (this.nativeClosed) {
+                try {
+                    RocksDBSnapshotRestore.unlock(this.recoveryLock);
+                    this.recoveryLock = null;
+                } catch (RuntimeException | Error unlockFailure) {
+                    if (failure == null) {
+                        throw unlockFailure;
+                    }
+                    if (failure != unlockFailure) {
+                        failure.addSuppressed(unlockFailure);
+                    }
+                }
+            }
+        }
     }
 
     synchronized boolean ownsRecoveryLock() {
@@ -133,9 +162,34 @@ public class OpenedRocksDB implements AutoCloseable {
             this.nativeCloseFailure = e;
             throw e;
         }
+        closeOpenResources(this.openResources, null);
     }
 
-    public long totalSize() {
+    static void closeOpenResources(List<? extends RocksObject> resources, Throwable cause) {
+        Throwable failure = null;
+        for (int i = resources.size() - 1; i >= 0; i--) {
+            try {
+                resources.get(i).close();
+            } catch (RuntimeException | Error e) {
+                failure = CloseFailure.collect(failure, e);
+            }
+        }
+        if (cause != null) {
+            if (failure != null && failure != cause) {
+                cause.addSuppressed(failure);
+            }
+            return;
+        }
+        if (failure instanceof Error error) {
+            throw error;
+        }
+        if (failure instanceof RuntimeException exception) {
+            throw exception;
+        }
+    }
+
+    public synchronized long totalSize() {
+        E.checkState(this.rocksdb.isOwningHandle(), "It seems RocksDB has been closed");
         return this.sstFileManager.getTotalSize();
     }
 

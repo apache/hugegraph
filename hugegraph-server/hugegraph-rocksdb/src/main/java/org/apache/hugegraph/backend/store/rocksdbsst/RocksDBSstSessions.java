@@ -64,8 +64,15 @@ public class RocksDBSstSessions extends RocksDBSessions {
     public RocksDBSstSessions(HugeConfig config, String database, String store, String dataPath,
                               List<String> tableNames) throws RocksDBException {
         this(config, database, store, dataPath);
-        for (String table : tableNames) {
-            this.createTable(table);
+        try {
+            for (String table : tableNames) {
+                this.createTable(table);
+            }
+        } catch (RuntimeException | RocksDBException | Error failure) {
+            for (SstFileWriter writer : this.tables.values()) {
+                closeFailedWriter(writer, failure);
+            }
+            throw failure;
         }
     }
 
@@ -94,12 +101,17 @@ public class RocksDBSstSessions extends RocksDBSessions {
 
     @Override
     public synchronized void createTable(String... tables) throws RocksDBException {
-        for (String table : tables) {
-            this.createTable(table);
+        synchronized (this.tables) {
+            for (String table : tables) {
+                this.createTable(table);
+            }
         }
     }
 
     private void createTable(String table) throws RocksDBException {
+        if (this.tables.containsKey(table)) {
+            return;
+        }
         String number = String.format("%04d", 1);
         Path sstFile = Paths.get(this.dataPath, table, number + RocksDBIngester.SST);
         try {
@@ -109,14 +121,30 @@ public class RocksDBSstSessions extends RocksDBSessions {
                                        e, sstFile.toString());
         }
 
-        EnvOptions env = new EnvOptions();
-        Options options = new Options();
-        RocksDBStdSessions.initOptions(this.config(), options, options, options, options);
-        // NOTE: unset merge op due to SIGSEGV when cf.setMergeOperatorName()
-        options.setMergeOperatorName("not-exist-merge-op");
-        SstFileWriter sst = new SstFileWriter(env, options);
-        sst.open(sstFile.toString());
-        this.tables.put(table, sst);
+        SstFileWriter writer = null;
+        try (EnvOptions env = new EnvOptions(); Options options = new Options()) {
+            RocksDBStdSessions.initOptions(this.config(), options, options, options, options);
+            // NOTE: unset merge op due to SIGSEGV when cf.setMergeOperatorName()
+            options.setMergeOperatorName("not-exist-merge-op");
+            writer = new SstFileWriter(env, options);
+            writer.open(sstFile.toString());
+        } catch (RuntimeException | RocksDBException | Error failure) {
+            if (writer != null) {
+                closeFailedWriter(writer, failure);
+            }
+            throw failure;
+        }
+        this.tables.put(table, writer);
+    }
+
+    private static void closeFailedWriter(SstFileWriter writer, Throwable failure) {
+        try {
+            writer.close();
+        } catch (RuntimeException | Error closeFailure) {
+            if (closeFailure != failure) {
+                failure.addSuppressed(closeFailure);
+            }
+        }
     }
 
     @Override

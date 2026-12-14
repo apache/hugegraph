@@ -67,6 +67,7 @@ import org.rocksdb.Options;
 import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
 import org.rocksdb.RocksIterator;
+import org.rocksdb.RocksObject;
 import org.rocksdb.SstFileManager;
 import org.rocksdb.Status;
 import org.rocksdb.TableFormatConfig;
@@ -113,7 +114,13 @@ public class RocksDBStdSessions extends RocksDBSessions {
                 new AtomicReference<>(RocksDBStdSessions.openRocksDB(config, cfNames, dataPath, walPath));
         this.refCount = new AtomicInteger(1);
 
-        this.ingestExternalFile();
+        OpenedRocksDB opened = this.rocksdb.get();
+        try {
+            this.ingestExternalFile();
+        } catch (RuntimeException | RocksDBException | Error e) {
+            closeFailedOpen(opened, null, List.of(), e);
+            throw e;
+        }
     }
 
     private RocksDBStdSessions(HugeConfig config, String database, String store,
@@ -148,32 +155,37 @@ public class RocksDBStdSessions extends RocksDBSessions {
     @Override
     public synchronized void createTable(String... tables)
             throws RocksDBException {
-        this.checkValid();
+        synchronized (this.rocksdb) {
+            RocksDB db = this.rocksdb();
+            OpenedRocksDB opened = this.rocksdb.get();
+            List<ColumnFamilyDescriptor> descriptors = new ArrayList<>();
+            List<ColumnFamilyOptions> options = new ArrayList<>();
+            try {
+                for (String table : tables) {
+                    if (opened.existCf(table)) {
+                        continue;
+                    }
+                    ColumnFamilyDescriptor descriptor = new ColumnFamilyDescriptor(encode(table));
+                    ColumnFamilyOptions tableOptions = descriptor.getOptions();
+                    options.add(tableOptions);
+                    initOptions(this.config(), null, null, tableOptions, tableOptions);
+                    descriptors.add(descriptor);
+                }
 
-        List<ColumnFamilyDescriptor> cfds = new ArrayList<>();
-        for (String table : tables) {
-            if (this.rocksdb.get().existCf(table)) {
-                continue;
+                // Creating the column families in one batch speeds up truncate().
+                List<ColumnFamilyHandle> handles = db.createColumnFamilies(descriptors);
+                for (ColumnFamilyHandle handle : handles) {
+                    String table = decode(handle.getName());
+                    opened.addCf(table, new OpenedRocksDB.CFHandle(db, handle));
+                }
+            } catch (RuntimeException | RocksDBException | Error failure) {
+                OpenedRocksDB.closeOpenResources(options, failure);
+                throw failure;
             }
-            ColumnFamilyDescriptor cfd = new ColumnFamilyDescriptor(
-                    encode(table));
-            ColumnFamilyOptions options = cfd.getOptions();
-            initOptions(this.config(), null, null, options, options);
-            cfds.add(cfd);
+            OpenedRocksDB.closeOpenResources(options, null);
+
+            this.ingestExternalFile();
         }
-
-        /*
-         * To speed up the creation of tables, like truncate() for tinkerpop
-         * test, we call createColumnFamilies instead of createColumnFamily.
-         */
-        List<ColumnFamilyHandle> cfhs = this.rocksdb().createColumnFamilies(cfds);
-
-        for (ColumnFamilyHandle cfh : cfhs) {
-            String table = decode(cfh.getName());
-            this.rocksdb.get().addCf(table, new OpenedRocksDB.CFHandle(this.rocksdb(), cfh));
-        }
-
-        this.ingestExternalFile();
     }
 
     @Override
@@ -235,8 +247,10 @@ public class RocksDBStdSessions extends RocksDBSessions {
     public List<String> property(String property) {
         try {
             if (property.equals(RocksDBMetrics.KEY_DISK_USAGE)) {
-                long size = this.rocksdb.get().totalSize();
-                return ImmutableList.of(String.valueOf(size));
+                synchronized (this.rocksdb) {
+                    long size = this.rocksdb.get().totalSize();
+                    return ImmutableList.of(String.valueOf(size));
+                }
             }
             List<String> values = new ArrayList<>();
             for (String cf : this.openedTables()) {
@@ -439,16 +453,21 @@ public class RocksDBStdSessions extends RocksDBSessions {
         }
     }
 
-    private static void closeFailedOpen(OpenedRocksDB opened, RecoveryLock recoveryLock, Throwable failure) {
-        if (opened == null) {
-            RocksDBSnapshotRestore.unlock(recoveryLock, failure);
-            return;
-        }
+    private static void closeFailedOpen(OpenedRocksDB opened, RecoveryLock recoveryLock,
+                                        List<RocksObject> resources, Throwable failure) {
         try {
-            opened.close();
+            if (opened != null) {
+                opened.close();
+            } else {
+                OpenedRocksDB.closeOpenResources(resources, failure);
+            }
         } catch (RuntimeException | Error closeFailure) {
             if (closeFailure != failure) {
                 failure.addSuppressed(closeFailure);
+            }
+        } finally {
+            if (opened == null) {
+                RocksDBSnapshotRestore.unlock(recoveryLock, failure);
             }
         }
     }
@@ -459,22 +478,25 @@ public class RocksDBStdSessions extends RocksDBSessions {
         RocksDBRuntime.verify(config.get(RocksDBOptions.PROVIDER));
         RecoveryLock recoveryLock = lockForOpen(dataPath);
         OpenedRocksDB opened = null;
+        List<RocksObject> resources = new ArrayList<>();
         try {
             RocksDBSnapshotRestore restore = RocksDBSnapshotRestore.prepareOpen(dataPath, walPath);
             // Init options
             Options options = new Options();
+            resources.add(options);
             RocksDBStdSessions.initOptions(config, options, options, options, options);
             options.setWalDir(walPath);
             SstFileManager sstFileManager = new SstFileManager(Env.getDefault());
+            resources.add(sstFileManager);
             options.setSstFileManager(sstFileManager);
 
             Map<String, OpenedRocksDB.CFHandle> cfs = new ConcurrentHashMap<>();
             RocksDB rocksdb = RocksDB.open(options, dataPath);
-            opened = new OpenedRocksDB(rocksdb, cfs, sstFileManager, recoveryLock);
+            opened = new OpenedRocksDB(rocksdb, cfs, sstFileManager, recoveryLock, resources);
             finishRestore(restore);
             return opened;
         } catch (RuntimeException | RocksDBException | Error e) {
-            closeFailedOpen(opened, recoveryLock, e);
+            closeFailedOpen(opened, recoveryLock, resources, e);
             throw e;
         }
     }
@@ -499,6 +521,7 @@ public class RocksDBStdSessions extends RocksDBSessions {
         // Checkpoints are immutable sources, not live databases to recover.
         RecoveryLock recoveryLock = null;
         OpenedRocksDB opened = null;
+        List<RocksObject> resources = new ArrayList<>();
         if (!readOnly) {
             recoveryLock = heldLock != null ? heldLock : lockForOpen(dataPath);
         }
@@ -514,17 +537,20 @@ public class RocksDBStdSessions extends RocksDBSessions {
             for (String cf : cfs) {
                 ColumnFamilyDescriptor cfd = new ColumnFamilyDescriptor(encode(cf));
                 ColumnFamilyOptions options = cfd.getOptions();
+                resources.add(options);
                 RocksDBStdSessions.initOptions(config, null, null, options, options);
                 cfds.add(cfd);
             }
 
             // Init DB options
             DBOptions options = new DBOptions();
+            resources.add(options);
             RocksDBStdSessions.initOptions(config, options, options, null, null);
             if (walPath != null) {
                 options.setWalDir(walPath);
             }
             SstFileManager sstFileManager = new SstFileManager(Env.getDefault());
+            resources.add(sstFileManager);
             options.setSstFileManager(sstFileManager);
             // Open RocksDB with CFs
             List<ColumnFamilyHandle> cfhs = new ArrayList<>();
@@ -532,7 +558,7 @@ public class RocksDBStdSessions extends RocksDBSessions {
 
             RocksDB rocksdb = readOnly ? RocksDB.openReadOnly(options, dataPath, cfds, cfhs) :
                              RocksDB.open(options, dataPath, cfds, cfhs);
-            opened = new OpenedRocksDB(rocksdb, cfHandles, sstFileManager, recoveryLock);
+            opened = new OpenedRocksDB(rocksdb, cfHandles, sstFileManager, recoveryLock, resources);
 
             E.checkState(cfhs.size() == cfs.size(),
                          "Expect same size of cf-handles and cf-names");
@@ -543,7 +569,7 @@ public class RocksDBStdSessions extends RocksDBSessions {
             finishRestore(restore);
             return opened;
         } catch (RuntimeException | RocksDBException | Error e) {
-            closeFailedOpen(opened, recoveryLock, e);
+            closeFailedOpen(opened, recoveryLock, resources, e);
             throw e;
         }
     }
