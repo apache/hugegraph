@@ -128,9 +128,16 @@ public final class HgStoreNodeManager {
             return null;
         }
 
-        this.addNode(graphName, node);
-
-        return node;
+        HgAssert.isFalse(HgAssert.isInvalid(graphName), "the argument: graphName is invalid.");
+        synchronized (this.nodeIdMap) {
+            // Keep the published node when another cache miss resolved it first.
+            HgStoreNode current = this.nodeIdMap.get(nodeId);
+            if (current == null) {
+                current = this.addNode(node);
+            }
+            this.associateGraphNode(graphName, current);
+            return current;
+        }
     }
 
     private void notifying(String graphName, Long nodeId, HgNodeStatus status) {
@@ -248,19 +255,18 @@ public final class HgStoreNodeManager {
     public HgStoreNode addNode(String graphName, HgStoreNode storeNode) {
         HgAssert.isFalse(HgAssert.isInvalid(graphName), "the argument is invalid: graphName");
         HgStoreNode node = this.addNode(storeNode);
-
-        List<HgStoreNode> nodes = null;
-
-        synchronized (this.graphNodesMap) {
-            nodes = this.graphNodesMap.get(graphName);
-            if (nodes == null) {
-                nodes = new ArrayList<>();
-                this.graphNodesMap.put(graphName, nodes);
-            }
-            nodes.add(node);
-        }
-
+        this.associateGraphNode(graphName, node);
         return node;
+    }
+
+    private void associateGraphNode(String graphName, HgStoreNode node) {
+        synchronized (this.graphNodesMap) {
+            List<HgStoreNode> nodes = this.graphNodesMap.computeIfAbsent(graphName,
+                                                                        key -> new ArrayList<>());
+            if (nodes.stream().noneMatch(associated -> associated == node)) {
+                nodes.add(node);
+            }
+        }
     }
 
     public HgStoreNodePartitioner getNodePartitioner() {

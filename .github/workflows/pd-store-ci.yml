@@ -344,6 +344,12 @@ jobs:
         run: |
           mvn clean package -U -Dmaven.javadoc.skip=true -Dmaven.test.skip=true -ntp --fail-at-end
 
+      - name: Verify packaged Store CLI
+        run: |
+          VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
+          CLI_DIR=hugegraph-store/hg-store-cli
+          python3 "$CLI_DIR/src/test/scripts/check_cli_jar.py" "$CLI_DIR/target/hg-store-cli-$VERSION.jar"
+
       - name: Verify Store Arthas local CLI attachment
         run: |
           VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)

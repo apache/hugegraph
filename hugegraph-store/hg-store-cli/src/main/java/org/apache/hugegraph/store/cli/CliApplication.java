@@ -26,18 +26,40 @@ import org.apache.hugegraph.store.cli.cmd.MultiQuery;
 import org.apache.hugegraph.store.cli.cmd.ScanShard;
 import org.apache.hugegraph.store.cli.cmd.ScanSingleShard;
 import org.apache.hugegraph.store.cli.cmd.ScanTable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-
-import lombok.extern.slf4j.Slf4j;
 
 /**
  * 2022/2/14
  */
 @SpringBootApplication
-@Slf4j
 public class CliApplication {
 
+    private static final String USAGE =
+            "Usage: java -jar <jar-file> <pd-address> <command> <parameters> [separator]";
+
     public static void main(String[] args) {
+        System.exit(run(args));
+    }
+
+    static int run(String[] args) {
+        if (args.length == 0 ||
+            (args.length == 1 && ("-h".equals(args[0]) || "--help".equals(args[0])))) {
+            System.out.println(USAGE);
+            System.out.println("Pass multiple parameters as one quoted argument, followed by " +
+                               "the separator, as in '<graph>|<table>' '|'.");
+            System.out.println("Commands: load, change_raft, check_peers, query, scan, shard, " +
+                               "shard-single");
+            return 0;
+        }
+
+        Logger log = LoggerFactory.getLogger(CliApplication.class);
+        if (args.length < 3 || args.length > 4) {
+            log.error(USAGE);
+            return 1;
+        }
+
         Parameter parameter;
         try {
             parameter = Command.toParameter(args);
@@ -66,13 +88,18 @@ public class CliApplication {
                     break;
                 default:
                     log.error("Parameter err, no program executed");
-                    return;
+                    return 1;
             }
             command.action(parameter.getParams());
+            return 0;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.error("CLI command interrupted", e);
+            return 1;
         } catch (Exception e) {
             log.error("run cli command with error:", e);
+            return 1;
         }
-        System.exit(0);
 
     }
 }
