@@ -101,9 +101,10 @@ check_auth_sides() {
             "to it or remove the mapping, then restart."
         return 1
     fi
-    # A nonzero status here means the reader could not answer at all -- props.awk
-    # exits 2 rather than guess, e.g. for a file that splices another one with an
-    # commons-configuration `include`.  Calling that "configured on one side"
+    # A nonzero status here means the reader could not answer at all --
+    # AuthConfigTool exits 2 rather than guess, e.g. for a file that splices
+    # another one with a commons-configuration `include`.  Calling that
+    # "configured on one side"
     # would send the operator to the wrong file, and calling it absent is the
     # direction that lets REST start open beside a Gremlin that authenticates.
     if ! rest_value=$(get_prop "auth.authenticator" "${REST_SERVER_CONF}"); then

@@ -76,9 +76,10 @@ When upgrading a mounted configuration, check `auth.authenticator` in
 `conf/gremlin-server.yaml` together. If the startup log reports conflicting
 definitions, back up both files, keep the intended REST definition, and remove
 any extra `authentication` mapping appended to the Gremlin file by an older
-image. If you run `bin/enable-auth.sh` separately, use the YAML reader supplied
-with the same Server distribution. When an existing Gremlin class cannot be
-verified, configure the intended REST class explicitly before restarting.
+image. If you run `bin/enable-auth.sh` separately, run it from the extracted
+Server distribution so it uses that release's `bin/auth-config.sh` helper. When
+the existing Gremlin configuration cannot be read or names no authenticator,
+configure the intended REST class explicitly before restarting.
 
 For the verification commands below, load `.env` into your current shell and set the password:
 
