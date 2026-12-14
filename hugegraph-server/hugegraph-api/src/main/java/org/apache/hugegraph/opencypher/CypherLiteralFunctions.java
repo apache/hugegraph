@@ -558,6 +558,12 @@ public final class CypherLiteralFunctions {
             if (argument instanceof DoubleLiteral doubleLiteral) {
                 return doubleLiteral.value();
             }
+            if (argument instanceof True) {
+                return Boolean.TRUE;
+            }
+            if (argument instanceof False) {
+                return Boolean.FALSE;
+            }
             if (argument instanceof Null) {
                 return null;
             }

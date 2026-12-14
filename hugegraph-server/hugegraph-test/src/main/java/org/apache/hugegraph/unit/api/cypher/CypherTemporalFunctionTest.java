@@ -516,6 +516,26 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
+    public void testListEqualityWithBooleanLiteralsAndNullFoldsToNull() {
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "RETURN [true, null] = [true, null] AS v", Collections.emptyMap());
+
+        Assert.assertTrue(equality.getKey(), equality.getKey().contains("null"));
+        Assert.assertFalse(equality.getKey(), equality.getKey().contains("cypherEquals"));
+    }
+
+    @Test
+    public void testListEqualityWithBooleanLiteralsFoldsToBoolean() {
+        Map.Entry<String, Map<String, Object>> different = translate(
+                "RETURN [true, false] = [true, true] AS v", Collections.emptyMap());
+        Assert.assertTrue(different.getKey(), different.getKey().contains("false"));
+
+        Map.Entry<String, Map<String, Object>> equal = translate(
+                "RETURN [true, false] = [true, false] AS v", Collections.emptyMap());
+        Assert.assertTrue(equal.getKey(), equal.getKey().contains("true"));
+    }
+
+    @Test
     public void testListEqualityWithEqualValuesFoldsToTrue() {
         Map.Entry<String, Map<String, Object>> equality = translate(
                 "RETURN [1, 2] = [1, 2] AS v", Collections.emptyMap());
