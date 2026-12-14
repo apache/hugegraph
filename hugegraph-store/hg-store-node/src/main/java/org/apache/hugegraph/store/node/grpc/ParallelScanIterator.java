@@ -41,6 +41,7 @@ import org.apache.hugegraph.store.term.Bits;
 
 import com.alipay.sofa.jraft.util.Utils;
 
+import io.grpc.Status;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -151,16 +152,17 @@ public class ParallelScanIterator implements ScanIterator {
                     break;
                 }
             } catch (InterruptedException e) {
-                log.error("hasNext interrupted {}", e);
-                break;
+                Thread.currentThread().interrupt();
+                throw Status.CANCELLED.withDescription("Batch scan interrupted")
+                                      .withCause(e).asRuntimeException();
             }
             tryTimes++;
         }
-        if (current == null && tryTimes >= waitDataMaxTryTimes) {
-            log.error("Wait data timeout!!!, scanner is {}/{}", scanners.size(),
-                      pauseScanners.size());
-        }
         rethrow(this.scanFailure);
+        if (current == null && !finished && tryTimes >= waitDataMaxTryTimes) {
+            throw Status.DEADLINE_EXCEEDED.withDescription("Timed out waiting for batch scan data")
+                                          .asRuntimeException();
+        }
         return current != null && current != NO_DATA;
     }
 
@@ -276,8 +278,7 @@ public class ParallelScanIterator implements ScanIterator {
                 // Cancellation must release a producer whose client stopped consuming.
             }
         } catch (InterruptedException e) {
-            log.error("exception ", e);
-            this.finished = true;
+            this.workerInterrupted(e);
             return false;
         }
         return !finished && this.queue.size() < maxInQueue;
@@ -296,8 +297,7 @@ public class ParallelScanIterator implements ScanIterator {
                 // Recheck cancellation while the output queue is full.
             }
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            this.finished = true;
+            this.workerInterrupted(e);
             return false;
         } finally {
             if (locked && finished) {
@@ -309,6 +309,15 @@ public class ParallelScanIterator implements ScanIterator {
             }
         }
         return !finished && (hasNext || this.queue.size() < maxInQueue);
+    }
+
+    private void workerInterrupted(InterruptedException cause) {
+        Thread.currentThread().interrupt();
+        if (!this.finished) {
+            this.scanFailure = Status.CANCELLED.withDescription("Batch scan worker interrupted")
+                                               .withCause(cause).asRuntimeException();
+            this.requestStop();
+        }
     }
 
     private synchronized KVPair<QueryCondition, ScanIterator> getIterator() {

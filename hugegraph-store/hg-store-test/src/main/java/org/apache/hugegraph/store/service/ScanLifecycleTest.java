@@ -1392,6 +1392,9 @@ public class ScanLifecycleTest extends ScanTestSupport {
         Field field = ScanBatchResponse.class.getDeclaredField("iterator");
         field.setAccessible(true);
         field.set(response, iterator);
+        Field limit = ScanBatchResponse.class.getDeclaredField("limit");
+        limit.setAccessible(true);
+        limit.setLong(response, 1L);
         Method send = ScanBatchResponse.class.getDeclaredMethod("sendEntries");
         send.setAccessible(true);
         try {
