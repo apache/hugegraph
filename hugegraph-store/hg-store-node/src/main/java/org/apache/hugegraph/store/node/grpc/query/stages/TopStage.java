@@ -20,7 +20,6 @@ package org.apache.hugegraph.store.node.grpc.query.stages;
 import java.util.Iterator;
 import java.util.List;
 import java.util.PriorityQueue;
-import java.util.concurrent.PriorityBlockingQueue;
 
 import org.apache.hugegraph.store.business.itrv2.TypeTransIterator;
 import org.apache.hugegraph.store.node.grpc.query.QueryStage;
@@ -34,14 +33,13 @@ import com.google.protobuf.ByteString;
 
 public class TopStage implements QueryStage {
 
-    private PriorityBlockingQueue<BaseElement> queue;
+    private PriorityQueue<BaseElement> queue;
 
     private BaseElementComparator comparator;
     private boolean isAsc;
 
     private int limit;
 
-    // todo: check concurrency
     @Override
     public void init(Object... objects) {
         this.limit = (int) objects[0];
@@ -51,7 +49,7 @@ public class TopStage implements QueryStage {
         this.comparator =
                 new BaseElementComparator(QueryUtil.fromStringBytes((List<ByteString>) objects[1]),
                                           !isAsc);
-        this.queue = new PriorityBlockingQueue<>(limit, this.comparator);
+        this.queue = new PriorityQueue<>(this.limit, this.comparator);
     }
 
     @Override
@@ -60,17 +58,16 @@ public class TopStage implements QueryStage {
     }
 
     @Override
-    public Iterator<PipelineResult> handleIterator(PipelineResult result) {
+    public synchronized Iterator<PipelineResult> handleIterator(PipelineResult result) {
         if (result == null) {
             return null;
         }
 
         if (result.isEmpty()) {
 
-            this.comparator.reverseOrder();
-            var reverseQueue = new PriorityQueue<>(this.comparator);
+            var reverseQueue = new PriorityQueue<>(this.comparator.reversed());
             reverseQueue.addAll(this.queue);
-            queue.clear();
+            this.queue.clear();
 
             return new TypeTransIterator<>(new Iterator<BaseElement>() {
                 @Override
@@ -86,6 +83,7 @@ public class TopStage implements QueryStage {
         }
 
         if (result.getResultType() == PipelineResultType.HG_ELEMENT) {
+            // Partition workers must compare and replace the same heap head.
             if (this.queue.size() < this.limit) {
                 this.queue.add(result.getElement());
             } else {
@@ -107,7 +105,7 @@ public class TopStage implements QueryStage {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
         this.queue.clear();
     }
 }

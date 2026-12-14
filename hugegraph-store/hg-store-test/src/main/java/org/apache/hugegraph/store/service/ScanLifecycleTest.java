@@ -1633,7 +1633,20 @@ public class ScanLifecycleTest extends ScanTestSupport {
 
     @Test(timeout = 5000)
     public void testReceivePreservesExternalInterrupt() throws Exception {
-        ThreadPoolExecutor executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(1);
+        AtomicReference<Thread> worker = new AtomicReference<>();
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS,
+                                                            new SynchronousQueue<>(), task -> {
+            Thread thread = new Thread(task, "scan-interrupt-handoff-worker");
+            worker.set(thread);
+            return thread;
+        }) {
+            @Override
+            public void execute(Runnable task) {
+                super.execute(task);
+                // If the scan starts, make its empty page available before receive polls.
+                awaitTimedWaiting(worker.get());
+            }
+        };
         HgStoreWrapperEx wrapper = mock(HgStoreWrapperEx.class);
         AppConfig config = mock(AppConfig.class);
         when(config.getServerWaitTime()).thenReturn(60);
@@ -1650,7 +1663,9 @@ public class ScanLifecycleTest extends ScanTestSupport {
             caller.start();
             assertTrue(request.get(1, TimeUnit.SECONDS));
             assertCancelled(output);
+            verify(output, never()).onNext(any(KvPageRes.class));
             verify(output, never()).onCompleted();
+            verifyNoInteractions(wrapper);
             executor.shutdown();
             assertTrue(executor.awaitTermination(1, TimeUnit.SECONDS));
         } finally {

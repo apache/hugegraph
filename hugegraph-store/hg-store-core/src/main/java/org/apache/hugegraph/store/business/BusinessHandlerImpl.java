@@ -138,6 +138,7 @@ public class BusinessHandlerImpl implements BusinessHandler {
     private static final int batchSize = 10000;
     private static Long indexDataSize = 50 * 1024L;
     private static final RocksDBFactory factory = RocksDBFactory.getInstance();
+    private static final DirectBinarySerializer INDEX_TTL_SERIALIZER = new DirectBinarySerializer();
     private static final HashMap<ScanType, String> tableMapping = new HashMap<>() {{
         put(ScanType.SCAN_VERTEX, VERTEX_TABLE);
         put(ScanType.SCAN_EDGE, OUT_EDGE_TABLE);
@@ -163,7 +164,6 @@ public class BusinessHandlerImpl implements BusinessHandler {
                                         compactionMaxThreadCount, compactionQueueSize);
     private static final int timeoutMillis = 6 * 3600 * 1000;
     private final BinaryElementSerializer serializer = BinaryElementSerializer.getInstance();
-    private final DirectBinarySerializer directBinarySerializer = new DirectBinarySerializer();
     private final PartitionManager partitionManager;
     private final PdProvider provider;
     private final InnerKeyCreator keyCreator;
@@ -580,6 +580,16 @@ public class BusinessHandlerImpl implements BusinessHandler {
     public ScanIterator scanIndex(String graph, String table, List<List<QueryTypeParam>> params,
                                   DeDupOption dedupOption, boolean lookupBack, boolean transKey,
                                   boolean filterTTL, int limit) throws HgStoreException {
+        return this.scanIndex(graph, table, params, dedupOption, lookupBack, transKey, filterTTL,
+                              limit, false, ignored -> { });
+    }
+
+    @Override
+    public ScanIterator scanIndex(String graph, String table, List<List<QueryTypeParam>> params,
+                                  DeDupOption dedupOption, boolean lookupBack, boolean transKey,
+                                  boolean filterTTL, int limit, boolean strictElementDecoding,
+                                  Consumer<Throwable> recordCleanupFailure)
+                                  throws HgStoreException {
 
         ScanIterator result;
 
@@ -591,12 +601,13 @@ public class BusinessHandlerImpl implements BusinessHandler {
         if (params.size() == 1) {
             // no union operation
             result = indexIntersection(graph, table, params.get(0), dedupOption, onlyPrimary,
-                                       filterTTL, needLookup, limit);
+                                       filterTTL, needLookup, limit, strictElementDecoding);
         } else {
             // Multiple Index
             var sub = params.stream()
                             .map(p2 -> indexIntersection(graph, table, p2, dedupOption, onlyPrimary,
-                                                         filterTTL, needLookup, limit))
+                                                         filterTTL, needLookup, limit,
+                                                         strictElementDecoding))
                             .collect(Collectors.toList());
 
             switch (dedupOption) {
@@ -628,7 +639,19 @@ public class BusinessHandlerImpl implements BusinessHandler {
                             result = new MultiListIterator(sub);
                             var wrapper = new IntersectionWrapper<>(result,
                                                                     BusinessHandlerImpl::getColumnByteHash);
-                            wrapper.proc();
+                            try {
+                                wrapper.proc();
+                            } catch (RuntimeException | Error failure) {
+                                try {
+                                    result.close();
+                                } catch (RuntimeException | Error cleanupFailure) {
+                                    recordCleanupFailure.accept(cleanupFailure);
+                                    if (cleanupFailure != failure) {
+                                        failure.addSuppressed(cleanupFailure);
+                                    }
+                                }
+                                throw failure;
+                            }
 
                             var round2 = new MultiListIterator();
                             for (int i = 0; i < params.size(); i++) {
@@ -641,7 +664,8 @@ public class BusinessHandlerImpl implements BusinessHandler {
                                     round2.addIterator(
                                             indexIntersection(graph, table, params.get(i),
                                                               dedupOption, onlyPrimary, filterTTL,
-                                                              needLookup, limit));
+                                                              needLookup, limit,
+                                                              strictElementDecoding));
                                 }
                             }
                             result = new UnionFilterIterator<>(round2, wrapper,
@@ -744,64 +768,26 @@ public class BusinessHandlerImpl implements BusinessHandler {
                                           DeDupOption dedupOption, boolean onlyPrimary,
                                           boolean filterTTL, boolean lookup, int limit) throws
                                                                                         HgStoreException {
+        return indexIntersection(graph, table, params, dedupOption, onlyPrimary, filterTTL, lookup,
+                                 limit, false);
+    }
+
+    private ScanIterator indexIntersection(String graph, String table, List<QueryTypeParam> params,
+                                           DeDupOption dedupOption, boolean onlyPrimary,
+                                           boolean filterTTL, boolean lookup, int limit,
+                                           boolean strictElementDecoding) throws HgStoreException {
 
         // Primary key queries do not require deduplication and only support a single primary key,
         // For other index queries, deduplication should be performed based on BackendColumn,
         // removing the value.
         if (params.size() == 1 && !params.get(0).isIndexScan()) {
             var iterator = scan(graph, table, params);
-            // need to remove value and index to dedup
-            return onlyPrimary ? iterator : new TypeTransIterator<>(iterator,
-                                                                    (Function<RocksDBSession.BackendColumn, RocksDBSession.BackendColumn>) column -> {
-                                                                        // todo: from key
-                                                                        //  to owner key
-                                                                        BaseElement element;
-                                                                        try {
-                                                                            if (IN_EDGE_TABLE.equals(
-                                                                                    table) ||
-                                                                                OUT_EDGE_TABLE.equals(
-                                                                                        table)) {
-                                                                                element =
-                                                                                        serializer.parseSchemaEdge(
-                                                                                                getGraphSupplier(
-                                                                                                        graph),
-                                                                                                BackendColumn.of(
-                                                                                                        column.name,
-                                                                                                        column.value),
-                                                                                                null,
-                                                                                                false);
-                                                                            } else {
-                                                                                element =
-                                                                                        serializer.parseSchemaVertex(
-                                                                                                getGraphSupplier(
-                                                                                                        graph),
-                                                                                                BackendColumn.of(
-                                                                                                        column.name,
-                                                                                                        column.value),
-                                                                                                null);
-                                                                            }
-                                                                        } catch (Exception e) {
-                                                                            log.error("parse " +
-                                                                                      "element " +
-                                                                                      "error, " +
-                                                                                      "graph" +
-                                                                                      " " +
-                                                                                      "{}, table," +
-                                                                                      " {}", graph,
-                                                                                      table, e);
-                                                                            return null;
-                                                                        }
-                                                                        // column.value =
-                                                                        // KeyUtil
-                                                                        // .idToBytes
-                                                                        // (BinaryElementSerializer.ownerId
-                                                                        // (element));
-                                                                        column.value =
-                                                                                BinaryElementSerializer.ownerId(
-                                                                                                               element)
-                                                                                                       .asBytes();
-                                                                        return column;
-                                                                    }, "replace-pk");
+            if (onlyPrimary) {
+                return iterator;
+            }
+            return new TypeTransIterator<RocksDBSession.BackendColumn, RocksDBSession.BackendColumn>(
+                    iterator, column -> indexPrimaryOwner(graph, table, column,
+                                                          strictElementDecoding), "replace-pk");
         }
 
         var iterators =
@@ -859,6 +845,29 @@ public class BusinessHandlerImpl implements BusinessHandler {
         }
     }
 
+    private RocksDBSession.BackendColumn indexPrimaryOwner(String graph, String table,
+                                                           RocksDBSession.BackendColumn column,
+                                                           boolean strictElementDecoding) {
+        BaseElement element;
+        try {
+            var schema = getGraphSupplier(graph);
+            var entry = BackendColumn.of(column.name, column.value);
+            if (IN_EDGE_TABLE.equals(table) || OUT_EDGE_TABLE.equals(table)) {
+                element = this.serializer.parseSchemaEdge(schema, entry, null, false);
+            } else {
+                element = this.serializer.parseSchemaVertex(schema, entry, null);
+            }
+        } catch (Exception failure) {
+            if (strictElementDecoding) {
+                throw new HgStoreException("Failed to decode element for TTL count", failure);
+            }
+            log.error("parse element error, graph {}, table, {}", graph, table, failure);
+            return null;
+        }
+        column.value = BinaryElementSerializer.ownerId(element).asBytes();
+        return column;
+    }
+
     private long getQueryFileSize(String graph, String table, List<Integer> partitions,
                                   List<List<QueryTypeParam>> params) {
         long total = 0;
@@ -900,7 +909,7 @@ public class BusinessHandlerImpl implements BusinessHandler {
                      param.getBoundary()) :
                 scanPrefix(graph, param.getCode(), INDEX_TABLE, param.getStart(),
                            param.getBoundary()), column -> {
-            if (filterTTL && isIndexExpire(graph, column, now)) {
+            if (filterTTL && isIndexExpire(getGraphSupplier(graph), column, now)) {
                 return null;
             }
 
@@ -938,7 +947,7 @@ public class BusinessHandlerImpl implements BusinessHandler {
                      param.getBoundary()) :
                 scanPrefix(graph, param.getCode(), INDEX_TABLE, param.getStart(),
                            param.getBoundary()), column -> {
-            if (filterTTL && isIndexExpire(graph, column, now)) {
+            if (filterTTL && isIndexExpire(getGraphSupplier(graph), column, now)) {
                 return null;
             }
 
@@ -956,9 +965,10 @@ public class BusinessHandlerImpl implements BusinessHandler {
         }, "trans-index-to-base-element");
     }
 
-    private boolean isIndexExpire(String graph, RocksDBSession.BackendColumn column, long now) {
-        var e = directBinarySerializer.parseSchemaIndex(getGraphSupplier(graph), column.name, column.value);
-        return e.expiredTime() > 0 && e.expiredTime() < now;
+    public static boolean isIndexExpire(HugeGraphSupplier graph, RocksDBSession.BackendColumn column,
+                                        long now) {
+        var index = INDEX_TTL_SERIALIZER.parseSchemaIndex(graph, column.name, column.value);
+        return index.expiredTime() > 0 && index.expiredTime() < now;
     }
 
     @Override

@@ -34,6 +34,7 @@ import org.apache.hugegraph.backend.BackendColumn;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.common.PartitionUtils;
+import org.apache.hugegraph.pd.grpc.Pdpb;
 import org.apache.hugegraph.serializer.BinaryElementSerializer;
 import org.apache.hugegraph.serializer.BytesBuffer;
 import org.apache.hugegraph.store.HgKvIterator;
@@ -273,35 +274,31 @@ public class QueryExecutor {
     private List<Tuple2<String, QueryRequest.Builder>> getNodeTasks(StoreQueryParam query) throws
                                                                                            PDException {
         var graph = query.getGraph();
-        var stores = this.nodePartitioner.getStores(graph);
-
-        if (stores.isEmpty()) {
-            log.warn("no stores found, query: {}", query);
-        }
-
         Map<String, QueryRequest.Builder> tasks = new HashMap<>();
 
         if (query.getQueryType() == StoreQueryType.PRIMARY_SCAN) {
-            // The primary operation is to split the query parameters, primarily focusing on the
-            // id scan
-            for (var param : query.getQueryParam()) {
+            var params = query.getQueryParam();
+            List<String> stores = params.stream().anyMatch(param -> param.getCode() == -1) ?
+                                  this.getBroadcastStores(graph) : List.of();
+            for (var param : params) {
                 if (param.getCode() != -1) {
                     var addr = this.nodePartitioner.partition(graph, param.getCode());
-                    if (!tasks.containsKey(addr)) {
-                        tasks.put(addr, fromQuery(query));
+                    if (isMissingStoreAddress(addr)) {
+                        throw new PDException(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE,
+                                              "No active Store for partition code " +
+                                              param.getCode());
                     }
-                    tasks.get(addr).addScanTypeParam(fromParam(query.getTable(), param));
+                    tasks.computeIfAbsent(addr, key -> fromQuery(query))
+                         .addScanTypeParam(fromParam(query.getTable(), param));
                 } else {
+                    var scan = fromParam(query.getTable(), param);
                     for (String addr : stores) {
-                        if (!tasks.containsKey(addr)) {
-                            tasks.put(addr, fromQuery(query));
-                        }
-                        tasks.get(addr).addScanTypeParam(fromParam(query.getTable(), param));
+                        tasks.computeIfAbsent(addr, key -> fromQuery(query)).addScanTypeParam(scan);
                     }
                 }
             }
         } else {
-            for (String addr : stores) {
+            for (String addr : this.getBroadcastStores(graph)) {
                 tasks.computeIfAbsent(addr, t -> fromQuery(query));
             }
         }
@@ -315,6 +312,19 @@ public class QueryExecutor {
         return tasks.entrySet().stream()
                     .map(entry -> Tuple2.of(entry.getKey(), entry.getValue()))
                     .collect(Collectors.toList());
+    }
+
+    private List<String> getBroadcastStores(String graph) throws PDException {
+        var stores = this.nodePartitioner.getStores(graph);
+        if (isEmpty(stores) || stores.stream().anyMatch(QueryExecutor::isMissingStoreAddress)) {
+            throw new PDException(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE,
+                                  "Missing active Store addresses for broadcast query");
+        }
+        return stores;
+    }
+
+    private static boolean isMissingStoreAddress(String address) {
+        return address == null || address.isBlank();
     }
 
     /**
