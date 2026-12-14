@@ -489,10 +489,11 @@ public class PartitionManager extends GlobalMetaStore {
         writeLock.lock();
         try {
             Partition partition = findPartition(req.getGraphName(), req.getPartitionId());
-            if (req.getStartKey() >= 0 && req.getEndKey() > 0
-                && partition.getStartKey() != req.getStartKey() &&
-                partition.getEndKey() != req.getEndKey()) {
-                changeKeyRange(partition, req.getStartKey(), req.getEndKey());
+            int startKey = req.getStartKey();
+            int endKey = req.getEndKey();
+            if (startKey >= 0 && endKey > 0 &&
+                (partition.getStartKey() != startKey || partition.getEndKey() != endKey)) {
+                changeKeyRange(partition, startKey, endKey);
             }
             if (req.getWorkState() != null) {
                 changeState(partition, req.getWorkState());

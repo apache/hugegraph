@@ -18,60 +18,51 @@
 package org.apache.hugegraph.store.util;
 
 import java.util.List;
+import java.util.function.Supplier;
 
-import org.apache.hugegraph.rocksdb.access.RocksDBSession;
 import org.apache.hugegraph.store.HgStoreEngine;
-import org.apache.hugegraph.store.meta.base.MetaStoreBase;
+import org.apache.hugegraph.store.meta.base.DBSessionBuilder;
+import org.apache.hugegraph.store.meta.base.PartitionMetaStore;
+
+import com.google.protobuf.Parser;
 
 public class PartitionMetaStoreWrapper {
 
-    private static final InnerMetaStore store = new InnerMetaStore();
+    private final Supplier<DBSessionBuilder> sessionBuilder;
 
-    public void put(int partitionId, byte[] key, byte[] value) {
-        store.setPartitionId(partitionId);
-        store.put(key, value);
+    public PartitionMetaStoreWrapper() {
+        this(() -> HgStoreEngine.getInstance().getBusinessHandler());
     }
 
-    public <T> T get(int partitionId, byte[] key, com.google.protobuf.Parser<T> parser) {
-        store.setPartitionId(partitionId);
-        return store.get(parser, key);
+    PartitionMetaStoreWrapper(Supplier<DBSessionBuilder> sessionBuilder) {
+        this.sessionBuilder = sessionBuilder;
+    }
+
+    public void put(int partitionId, byte[] key, byte[] value) {
+        this.store(partitionId).put(key, value);
+    }
+
+    public <T> T get(int partitionId, byte[] key, Parser<T> parser) {
+        return this.store(partitionId).get(parser, key);
     }
 
     public byte[] get(int partitionId, byte[] key) {
-        store.setPartitionId(partitionId);
-        return store.get(key);
+        return this.store(partitionId).get(key);
     }
 
     public void delete(int partitionId, byte[] key) {
-        store.setPartitionId(partitionId);
-        store.delete(key);
+        this.store(partitionId).delete(key);
     }
 
-    public <T> List<T> scan(int partitionId, com.google.protobuf.Parser<T> parser, byte[] prefix) {
-        store.setPartitionId(partitionId);
-        return store.scan(parser, prefix);
+    public <T> List<T> scan(int partitionId, Parser<T> parser, byte[] prefix) {
+        return this.store(partitionId).scan(parser, prefix);
     }
 
     public void close(int partitionId) {
-        HgStoreEngine.getInstance().getBusinessHandler().getSession(partitionId).close();
+        this.sessionBuilder.get().getSession(partitionId).close();
     }
 
-    private static class InnerMetaStore extends MetaStoreBase {
-
-        private int partitionId;
-
-        private void setPartitionId(int partitionId) {
-            this.partitionId = partitionId;
-        }
-
-        @Override
-        protected RocksDBSession getRocksDBSession() {
-            return HgStoreEngine.getInstance().getBusinessHandler().getSession(this.partitionId);
-        }
-
-        @Override
-        protected String getCFName() {
-            return "default";
-        }
+    private PartitionMetaStore store(int partitionId) {
+        return new PartitionMetaStore(this.sessionBuilder.get(), partitionId);
     }
 }
