@@ -41,79 +41,29 @@ fail() {
     exit 1
 }
 
-# Property reading/writing goes through props.awk: it handles java.util.Properties
-# escapes, separators and CR/CRLF/LF, which grep/sed do not.
-#
-# props.awk is packaged in this same bin/ directory by the release assembly, so
-# it is present in the tarball and in the image.  PROPS_AWK lets a caller point
-# at a different copy; the entrypoint reads that same variable for itself.
-for candidate in "${PROPS_AWK:-}" "${BIN}/props.awk" "${TOP}/props.awk"; do
-    if [[ -n "${candidate}" && -f "${candidate}" ]]; then
-        PROPS_AWK="${candidate}"
-        break
-    fi
-done
-[[ -n "${PROPS_AWK:-}" ]] || fail "props.awk not found beside this script"
-
-# Use the same Gremlin configuration reader as the entrypoint. Current
-# distributions ship it in bin/; older images placed it in the install home.
-YAMLSCAN=""
-for candidate in "${YAMLSCAN_AWK:-}" "${BIN}/yamlscan.awk" "${TOP}/yamlscan.awk"; do
-    if [[ -n "${candidate}" && -f "${candidate}" ]]; then
-        YAMLSCAN="${candidate}"
-        break
-    fi
-done
+# Authentication properties are read and written by AuthConfigTool, the
+# small Java helper shipped in bin/ next to this script. It uses the same
+# parsers as the server (HugeConfig for .properties, Settings.read() plus
+# the SnakeYAML node tree for gremlin-server.yaml), so what this script
+# sees is what the server will read. Layouts without the helper are
+# refused rather than guessed at with grep.
+AUTH_CONFIG="${BIN}/auth-config.sh"
+[[ -x "${AUTH_CONFIG}" ]] || fail "auth-config.sh not found beside this script"
 
 # props_get is the only reader used here, and it treats any nonzero status from
 # props.awk as an error: 2 means the file could not be read at all, which must
 # not be mistaken for "the key is not there" and answered with a write.
 props_get() {
     local status=0 value
-    value=$(PROPS_MODE=get PROPS_DECODED=1 PROPS_KEY="$1" PROPS_FILE="$2" \
-        awk -f "${PROPS_AWK}" /dev/null) || status=$?
+    value=$("${AUTH_CONFIG}" get "$2" "$1") || status=$?
     if (( status > 0 )); then
         fail "cannot read $2"
     fi
     printf '%s' "${value}"
 }
 
-# How many logical definitions a key carries, `0` when it has none.  Like
-# props_get, a nonzero status means the file could not be read rather than the
-# key being absent, so the status has to survive to the caller instead of
-# collapsing into an empty string that reads as "nothing there".
-props_count() {
-    local status=0 value
-    value=$(PROPS_MODE=count PROPS_KEY="$1" PROPS_FILE="$2" \
-        awk -f "${PROPS_AWK}" /dev/null) || status=$?
-    if (( status > 0 )); then
-        return "${status}"
-    fi
-    printf '%s' "${value}"
-}
-
-# Whether a key's repeated definitions disagree on a non-empty value.  `count`
-# cannot tell an older image's identical leftovers from two different classes,
-# and that difference decides between collapsing and refusing.
-props_conflict() {
-    local status=0 value
-    value=$(PROPS_MODE=conflict PROPS_KEY="$1" PROPS_FILE="$2" \
-        awk -f "${PROPS_AWK}" /dev/null) || status=$?
-    if (( status > 0 )); then
-        fail "cannot read $2"
-    fi
-    printf '%s' "${value}"
-}
-
-# Collapse a key to its first definition, dropping the rest, keeping the bytes
-# the server has already been reading.  Going through props_set with a value
-# from props_get is not the same thing: props_get decodes, and a decoded value
-# containing `=`, `:` or a leading blank does not come back off the encoder
-# byte-identical.
-props_keep_first() {
-    PROPS_MODE=set PROPS_KEEP_FIRST=1 PROPS_KEY="$1" PROPS_FILE="$2" \
-        awk -f "${PROPS_AWK}" /dev/null || fail "cannot update $2"
-}
+# Duplicate counting, conflict detection and keep-first collapsing now
+# live in AuthConfigTool ensure.
 
 # The character check for every class this script writes.  Java class names need
 # no properties escaping; anything else would have to go through the entrypoint's
@@ -127,8 +77,7 @@ check_class_name() {
 
 props_set() {
     check_class_name "$2"
-    PROPS_MODE=set PROPS_KEY="$1" PROPS_VALUE_ENCODED="$2" PROPS_FILE="$3" \
-        awk -f "${PROPS_AWK}" /dev/null || fail "cannot update $3"
+    "${AUTH_CONFIG}" set "$3" "$1" "$2" || fail "cannot update $3"
 }
 
 # Give `$3` its default `$2` for key `$1`, in place, unless it already has a
@@ -154,36 +103,16 @@ props_set() {
 # subshell, the guard saw an empty string, and props_set then tried to write
 # that same unreadable file.
 ensure_rest_prop() {
-    if [[ -z "$4" ]]; then
-        props_set "$1" "$2" "$3"
-        return 0
+    # $4 (the pre-read current value) is no longer needed: the helper reads
+    # the file itself and applies the same set-if-empty and
+    # collapse-duplicates rules, refusing conflicting duplicates when $5
+    # marks the key the yaml side also reads.
+    if [[ "${5:-}" == "1" ]]; then
+        "${AUTH_CONFIG}" ensure "$3" "$1" "$2" strict || \
+            fail "cannot update $3"
+    else
+        "${AUTH_CONFIG}" ensure "$3" "$1" "$2" || fail "cannot update $3"
     fi
-    # `$4` non-empty only ever spoke about the FIRST definition, so an older
-    # image that appended on every restart left the key defined two or three
-    # times and this guard let all of them stand.  HugeConfig then reads the key
-    # as a list, `InitStore` fails with "Invalid value for key
-    # 'auth.authenticator'", and the upgraded container never boots.  Collapsing
-    # to the first definition is the answer that changes nothing the server has
-    # already been reading.
-    local definitions
-    definitions=$(props_count "$1" "$3") || fail "cannot read $3"
-    if (( definitions > 1 )); then
-        # `$5` marks the key the yaml side also reads.  Only there is a repeated
-        # definition with different values something other than a legacy
-        # duplicate: this reader keeps the first and the yaml reader keeps the
-        # last, so the two servers would enforce different authenticators and
-        # neither file looks wrong on its own.  No collapse keeps what the
-        # operator configured, so refuse and name the file.  A key only this
-        # file carries, like auth.graph_store, has one reader and collapses.
-        if [[ "${5:-}" == "1" && "$(props_conflict "$1" "$3")" == "1" ]]; then
-            fail "$3 defines $1 more than once with different values; the" \
-                "properties reader keeps the first and gremlin-server.yaml keeps" \
-                "the last. Keep the intended definition and remove any" \
-                "extra authentication mapping appended to ${GREMLIN_SERVER_CONF}"
-        fi
-        props_keep_first "$1" "$3"
-    fi
-    return 0
 }
 
 # make a backup
@@ -242,34 +171,21 @@ check_class_name "${AUTHENTICATOR_CLASS}"
 # block was appended beside it, after which the two servers can resolve the key
 # in opposite directions while REST keeps its existing authenticator.
 #
-# The answer lands in GREMLIN_AUTH, and there are three of them because two
-# were not enough: whether a mapping exists says nothing about whether it
-# names a class, and only the second one decides what is safe to write.
+# The answer lands in GREMLIN_AUTH: whether a mapping exists says nothing
+# about whether it names a class, and only the second one decides what is
+# safe to write.
 #   none          no mapping, so the default block below is ours to append;
 #   named         the operator's mapping names a different class;
 #   matching      its class matches the class this script configures for REST;
 #   nameless      a mapping that names none, or a document the reader refuses
-#                 rather than guess about -- yamlscan.awk reports both as
-#                 nameless and check_auth_sides stops the boot on them.
-#   unverifiable  only the fallback for older installations can produce this: grep saw the key
-#                 but has no reader to tell the three cases apart.
-GREMLIN_AUTH=""
+#                 rather than guess about -- check_auth_sides stops the boot
+#                 on those.
 gremlin_auth_state() {
     local file="$1"
     GREMLIN_AUTH="none"
     [[ -f "${file}" ]] || return 0
-    if [[ -n "${YAMLSCAN}" ]]; then
-        GREMLIN_AUTH=$(awk -v expected_class="${AUTHENTICATOR_CLASS}" \
-            -f "${YAMLSCAN}" "${file}") || fail "cannot read ${file}"
-        return 0
-    fi
-    # No parser in this older layout.  Match what grep can
-    # honestly answer here: a column-0 key in either quote style or none.  The
-    # nested-mapping and comment cases are the ones that need the real reader,
-    # and the image, where the entrypoint runs this script, always has it.
-    if grep -Eq "^[\"']?authentication[\"']?[[:blank:]]*:" "${file}"; then
-        GREMLIN_AUTH="unverifiable"
-    fi
+    GREMLIN_AUTH=$("${AUTH_CONFIG}" yaml-auth "${file}" \
+        "${AUTHENTICATOR_CLASS}") || fail "cannot read ${file}"
 }
 
 # Writing `auth.authenticator` is the one-way door: REST starts enforcing on
@@ -333,19 +249,7 @@ if [[ "${GRAPH_FACTORY}" == "org.apache.hugegraph.HugeFactory" ]] &&
 fi
 
 if [[ "${GREMLIN_AUTH}" == "named" ]] && [[ -z "${REST_AUTHENTICATOR}" ]]; then
-    scanner_match=$(printf '%s\n' "authentication: {authenticator: ${AUTHENTICATOR_CLASS}}" | \
-        awk -v expected_class="${AUTHENTICATOR_CLASS}" -f "${YAMLSCAN}") || scanner_match=""
-    if [[ "${scanner_match}" != "matching" ]]; then
-        fail "The installed yamlscan.awk cannot verify the Gremlin class. Use bin/yamlscan.awk from the current distribution or configure the matching auth.authenticator in ${REST_SERVER_CONF}."
-    fi
     fail "${GREMLIN_SERVER_CONF} names an authenticator while ${REST_SERVER_CONF} names none. Configure both files consistently before restarting."
-fi
-
-if [[ "${GREMLIN_AUTH}" == "unverifiable" ]] && [[ -z "${REST_AUTHENTICATOR}" ]]; then
-    # The operator already naming a class on the REST side is the one answer
-    # this layout can act on without a reader: ensure_rest_prop then has
-    # nothing to write, so both sides stay as the operator left them.
-    fail "${GREMLIN_SERVER_CONF} has a top-level authentication mapping and this layout has no yaml reader to tell whether it names an authenticator, while ${REST_SERVER_CONF} names none. Set auth.authenticator there yourself, or run this from the server image, which ships the reader."
 fi
 
 # Only a column-0 `authentication` mapping is the Gremlin server's, which is the
