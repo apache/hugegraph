@@ -186,6 +186,77 @@ public class RpcConfigTest extends BaseUnitTest {
             control.disarm();
             owner.destroy();
             Assert.assertFalse(control.retained());
+            Assert.assertTrue(configs.isEmpty());
+        } finally {
+            control.close();
+        }
+    }
+
+    @Test
+    public void testRemoveConsumerRetryAfterClusterFailurePreservesProxyIdentity() {
+        RpcConsumerConfig owner = new RpcConsumerConfig(new HugeConfig(Collections.emptyMap()),
+                                                       "127.0.0.1:1");
+        ConsumerFailure control = new ConsumerFailure(owner, null);
+        control.failUnrefer = false;
+        control.clusterFailure = new IllegalStateException("cluster failure");
+        try {
+            HelloService proxy = owner.serviceProxy(HELLO);
+            Assert.assertSame(control.clusterFailure, captureFailure(() -> {
+                owner.removeServiceProxy(null, HELLO, proxy);
+            }));
+            Assert.assertNull(control.bootstrap.getProxyIns());
+            Assert.assertFalse(owner.removeServiceProxy(null, HELLO, null));
+            Assert.assertTrue(control.retained());
+            Map<String, ConsumerConfig<?>> configs = Whitebox.getInternalState(owner, "configs");
+            Assert.assertSame(control.bootstrap.getConsumerConfig(), configs.get(HELLO));
+
+            control.disarm();
+            Assert.assertTrue(owner.removeServiceProxy(null, HELLO, proxy));
+            Assert.assertFalse(control.retained());
+            Assert.assertTrue(configs.isEmpty());
+            Map<?, ?> proxies = Whitebox.getInternalState(owner, "proxies");
+            Assert.assertTrue(proxies.isEmpty());
+            Assert.assertFalse(owner.removeServiceProxy(null, HELLO, proxy));
+        } finally {
+            control.close();
+        }
+    }
+
+    @Test
+    public void testRemoveConsumerAfterUnreferAllDestroysEachClusterByIdentity() {
+        RpcConsumerConfig owner = new RpcConsumerConfig(new HugeConfig(Collections.emptyMap()),
+                                                       "127.0.0.1:1");
+        ConsumerFailure control = new ConsumerFailure(owner, null);
+        control.disarm();
+        try {
+            HelloService firstProxy = owner.serviceProxy(HELLO);
+            CleanupBootstrap firstBootstrap = control.bootstrap;
+            HelloService secondProxy = owner.serviceProxy(HELLO);
+            CleanupBootstrap secondBootstrap = control.bootstrap;
+            Assert.assertNotSame(firstProxy, secondProxy);
+            Assert.assertNotSame(firstBootstrap, secondBootstrap);
+
+            owner.removeAllServiceProxy();
+            Assert.assertNull(firstBootstrap.getProxyIns());
+            Assert.assertNull(secondBootstrap.getProxyIns());
+            Assert.assertFalse(owner.removeServiceProxy(null, HELLO, null));
+            List<?> bootstraps = Whitebox.getInternalState(owner, "bootstraps");
+            Assert.assertEquals(2, bootstraps.size());
+
+            int beforeRemove = control.destroyCalls.get();
+            Assert.assertTrue(owner.removeServiceProxy(null, HELLO, secondProxy));
+            Assert.assertTrue(bootstraps.contains(firstBootstrap));
+            Assert.assertFalse(bootstraps.contains(secondBootstrap));
+            Assert.assertFalse(owner.removeServiceProxy(null, HELLO, secondProxy));
+            Map<String, ConsumerConfig<?>> configs = Whitebox.getInternalState(owner, "configs");
+            Assert.assertNotNull(configs.get(HELLO));
+
+            Assert.assertTrue(owner.removeServiceProxy(null, HELLO, firstProxy));
+            Assert.assertTrue(bootstraps.isEmpty());
+            Assert.assertTrue(configs.isEmpty());
+            Map<?, ?> proxies = Whitebox.getInternalState(owner, "proxies");
+            Assert.assertTrue(proxies.isEmpty());
+            Assert.assertGte(beforeRemove + 2, control.destroyCalls.get());
         } finally {
             control.close();
         }
