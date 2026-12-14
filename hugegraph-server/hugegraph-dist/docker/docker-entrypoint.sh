@@ -37,128 +37,51 @@ run_startup_step() {
     return "$status"
 }
 
-# Property reading/writing goes through props.awk, which implements the
-# java.util.Properties grammar HugeConfig applies (escapes, `:`/whitespace
-# separators, CR/CRLF/LF line terminators, continuations, first-definition-wins
-# duplicates).  grep/sed rewrites disagree with it on mounted or upgraded
-# configs, silently producing two definitions of one key.  Values move through
-# environment variables rather than argv so a PASSWORD never shows up in `ps`
-# output.
-#
-# props.awk lives in the packaged bin/ directory because bin/enable-auth.sh
-# reads properties with it too, and that assembly fileSet is what both the
-# release tarball and this image are built from.  Beside the entrypoint is only
-# where the source tree and the tests put it.
+# Authentication and server properties are read and written by
+# AuthConfigTool, the small Java helper shipped in bin/ (see
+# bin/auth-config.sh). It uses the same parsers as the server
+# (HugeConfig for .properties, Settings.read() plus the SnakeYAML node
+# tree for gremlin-server.yaml), so what this script sees is what the
+# server will read. Values move through environment variables rather
+# than argv so a PASSWORD never shows up in `ps` output.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-props_from_env="${PROPS_AWK:-}"
-yaml_from_env="${YAMLSCAN_AWK:-}"
-PROPS_AWK=""
-for candidate in "${props_from_env}" "${HERE}/props.awk" "${HERE}/bin/props.awk"; do
-    if [[ -n "${candidate}" && -f "${candidate}" ]]; then
-        PROPS_AWK="${candidate}"
+auth_cfg_from_env="${AUTH_CONFIG:-}"
+AUTH_CONFIG=""
+for candidate in "${auth_cfg_from_env}" "${HERE}/bin/auth-config.sh" "${HERE}/auth-config.sh"; do
+    if [[ -n "${candidate}" && -x "${candidate}" ]]; then
+        AUTH_CONFIG="${candidate}"
         break
     fi
 done
-if [[ -z "${PROPS_AWK}" ]]; then
-    log "ERROR: props.awk not found beside the entrypoint or in bin/"
+if [[ -z "${AUTH_CONFIG}" ]]; then
+    log "ERROR: auth-config.sh not found in bin/ or beside the entrypoint"
     exit 1
 fi
-
-YAMLSCAN=""
-for candidate in "${yaml_from_env}" "${HERE}/bin/yamlscan.awk" "${HERE}/yamlscan.awk"; do
-    if [[ -n "${candidate}" && -f "${candidate}" ]]; then
-        YAMLSCAN="${candidate}"
-        break
-    fi
-done
-if [[ -z "${YAMLSCAN}" ]]; then
-    log "ERROR: yamlscan.awk not found in bin/ or beside the entrypoint"
-    exit 1
-fi
-
-# Auth strings and typed/list values share this encoder.
-# TODO: relax Helm's password-space guard once its minimum Server image includes this auth encoder.
-encode_prop_value() {
-    local value="$1" encoded="" char
-    local i
-
-    local LC_ALL=C
-    for ((i = 0; i < ${#value}; i++)); do
-        char="${value:i:1}"
-        case "${char}" in
-            "\\") encoded+="\\\\" ;;
-# \u0020 survives right-trimming before continuation detection; `\ ` does not.
-            " ") encoded+="\\u0020" ;;
-            $'\t') encoded+="\\t" ;;
-            $'\n') encoded+="\\n" ;;
-            $'\r') encoded+="\\r" ;;
-            $'\f') encoded+="\\f" ;;
-            *) encoded+="${char}" ;;
-        esac
-    done
-    printf '%s' "${encoded}"
-}
-
-set_prop_encoded() {
-    local key="$1" encoded_val="$2" file="$3"
-
-    PROPS_MODE=set PROPS_KEY="${key}" \
-        PROPS_VALUE_ENCODED="${encoded_val}" PROPS_FILE="${file}" \
-        awk -f "${PROPS_AWK}" /dev/null
-}
 
 set_prop() {
     local key="$1" val="$2" file="$3"
 
-    set_prop_encoded "$key" "$(encode_prop_value "$val")" "$file"
+    "${AUTH_CONFIG}" set "${file}" "${key}" "${val}"
 }
 
-# Auth values are strings, not typed/list options. Commons keeps escaped spaces
-# and trims a physical trailing space before detecting line continuation.
-encode_auth_prop_value() {
-    local value="$1" encoding=UTF-8
-    if (( $(printf '%s' "${value}" | LC_ALL=C tr -d '\040-\176' | wc -c) > 0 )); then
-        # Retain legacy byte values that the ISO-8859-1 reader already accepted.
-        if ! printf '%s' "${value}" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
-            encoding=ISO-8859-1
-        fi
-        # The Server properties reader is ISO-8859-1. Standard UTF-16 escapes
-        # preserve UTF-8 input and prevent trimming boundary control characters.
-        printf '%s' "${value}" | iconv -f "${encoding}" -t UTF-16BE | od -An -v -tx1 | \
-            tr -d ' \n' | sed 's/..../\\u&/g'
-    else
-        encode_prop_value "${value}"
-    fi
-}
-
-get_prop_encoded() {
+get_prop() {
     local key="$1" file="$2"
 
-    PROPS_MODE=get PROPS_KEY="${key}" PROPS_FILE="${file}" \
-        awk -f "${PROPS_AWK}" /dev/null
-}
-
-# The value as java.util.Properties hands it to the server, escapes resolved.
-# Compare against this, not the on-disk bytes: `backend=h\u0073tore` is a legal
-# spelling of hstore that the JVM reads as hstore and a string compare against
-# the raw text does not.
-get_prop_decoded() {
-    local key="$1" file="$2"
-
-    PROPS_MODE=get PROPS_DECODED=1 PROPS_KEY="${key}" PROPS_FILE="${file}" \
-        awk -f "${PROPS_AWK}" /dev/null
+    "${AUTH_CONFIG}" get "${file}" "${key}"
 }
 
 # What the top-level authentication mapping of gremlin-server.yaml says about
-# authentication, as one of three states: none, named, nameless.
+# authentication, as one of: none, named, matching, nameless.
 #
-# yamlscan.awk answers the server's question: root authentication mapping,
-# direct authenticator child, comments ignored, nested config excluded.
+# AuthConfigTool answers the server's question with the real parsers:
+# Settings.read() validates the document and the SnakeYAML node tree says
+# whether the mapping and its authenticator child are present at all.
 yaml_auth_state() {
     local yaml="./conf/gremlin-server.yaml"
 
     [[ -f "${yaml}" ]] || { echo "none"; return 0; }
-    awk -f "${YAMLSCAN}" "${yaml}"
+    "${AUTH_CONFIG}" yaml-auth "${yaml}" \
+        "org.apache.hugegraph.auth.StandardAuthenticator"
 }
 
 # Authentication has to be configured on both sides or on neither.  A mounted
@@ -183,7 +106,7 @@ check_auth_sides() {
     # commons-configuration `include`.  Calling that "configured on one side"
     # would send the operator to the wrong file, and calling it absent is the
     # direction that lets REST start open beside a Gremlin that authenticates.
-    if ! rest_value=$(get_prop_encoded "auth.authenticator" "${REST_SERVER_CONF}"); then
+    if ! rest_value=$(get_prop "auth.authenticator" "${REST_SERVER_CONF}"); then
         log "ERROR: cannot read auth.authenticator from ${REST_SERVER_CONF};" \
             "see the reason above, fix it, then restart."
         return 1
@@ -191,7 +114,7 @@ check_auth_sides() {
     if [[ -n "${rest_value}" ]]; then
         rest=1
     fi
-    if [[ "${state}" == "named" ]]; then
+    if [[ "${state}" == "named" || "${state}" == "matching" ]]; then
         yaml=1
     fi
     if (( rest == yaml )); then
@@ -275,30 +198,22 @@ if [[ -n "${PASSWORD:-}" &&
     exit 1
 fi
 
-AUTH_TOKEN_SECRET_ENCODED=""
 if [[ -n "${PASSWORD:-}" && -z "${HG_SERVER_AUTH_TOKEN_SECRET:-}" ]]; then
-    rest_secret=$(get_prop_encoded "auth.token_secret" "${REST_SERVER_CONF}")
-    graph_secret=$(get_prop_encoded "auth.token_secret" "${GRAPH_CONF}")
+    rest_secret=$(get_prop "auth.token_secret" "${REST_SERVER_CONF}")
+    graph_secret=$(get_prop "auth.token_secret" "${GRAPH_CONF}")
     if [[ -n "${rest_secret}" ]]; then
-        AUTH_TOKEN_SECRET_ENCODED="${rest_secret}"
+        HG_SERVER_AUTH_TOKEN_SECRET="${rest_secret}"
         if [[ -n "${graph_secret}" && "${graph_secret}" != "${rest_secret}" ]]; then
             log "WARN: authentication token secrets differ; using REST secret"
         fi
     elif [[ -n "${graph_secret}" ]]; then
-        AUTH_TOKEN_SECRET_ENCODED="${graph_secret}"
+        HG_SERVER_AUTH_TOKEN_SECRET="${graph_secret}"
     else
         HG_SERVER_AUTH_TOKEN_SECRET=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
         log "generated a shared authentication token secret"
     fi
-fi
-
-# Encode authentication strings before changing either configuration file.
-if [[ -n "${HG_SERVER_AUTH_TOKEN_SECRET:-}" ]]; then
-    AUTH_TOKEN_SECRET_ENCODED=$(encode_auth_prop_value "${HG_SERVER_AUTH_TOKEN_SECRET}")
-fi
-AUTH_ADMIN_PASSWORD_ENCODED=""
-if [[ -n "${PASSWORD:-}" ]]; then
-    AUTH_ADMIN_PASSWORD_ENCODED=$(encode_auth_prop_value "${PASSWORD}")
+    # set-from-env reads the variable from the helper process environment.
+    export HG_SERVER_AUTH_TOKEN_SECRET
 fi
 
 # Same accepted spellings as HG_SERVER_INIT_STORE_ENABLED below, checked
@@ -333,8 +248,7 @@ esac
 if [[ -n "${HG_SERVER_SERVICE_ID:-}" ]]; then
     # Service names can contain spaces. Commons Configuration keeps a backslash
     # before a literal space, but decodes Unicode escapes, including at the edges.
-    service_id_encoded=$(encode_prop_value "${HG_SERVER_SERVICE_ID}")
-    set_prop_encoded "server.service_id" "${service_id_encoded}" "${REST_SERVER_CONF}"
+    set_prop "server.service_id" "${HG_SERVER_SERVICE_ID}" "${REST_SERVER_CONF}"
 fi
 [[ -n "${HG_SERVER_GRAPHSPACE:-}" ]] && \
     set_prop "server.graphspace" "${HG_SERVER_GRAPHSPACE}" "${REST_SERVER_CONF}"
@@ -348,11 +262,11 @@ fi
     "${DEPLOY_IN_K8S}" "${REST_SERVER_CONF}"
 [[ -n "${HG_SERVER_MIN_FREE_MEMORY:-}" ]] && set_prop "restserver.min_free_memory" \
     "${HG_SERVER_MIN_FREE_MEMORY}" "${REST_SERVER_CONF}"
-if [[ -n "${AUTH_TOKEN_SECRET_ENCODED}" ]]; then
-    set_prop_encoded "auth.token_secret" "${AUTH_TOKEN_SECRET_ENCODED}" \
-        "${REST_SERVER_CONF}"
-    set_prop_encoded "auth.token_secret" "${AUTH_TOKEN_SECRET_ENCODED}" \
-        "${GRAPH_CONF}"
+if [[ -n "${HG_SERVER_AUTH_TOKEN_SECRET:-}" ]]; then
+    "${AUTH_CONFIG}" set-from-env "${REST_SERVER_CONF}" \
+        "auth.token_secret" HG_SERVER_AUTH_TOKEN_SECRET
+    "${AUTH_CONFIG}" set-from-env "${GRAPH_CONF}" \
+        "auth.token_secret" HG_SERVER_AUTH_TOKEN_SECRET
 fi
 # Both sides have to agree whether authentication is on, whatever the reason
 # the container was started for.  Running this only inside the PASSWORD branch
@@ -363,7 +277,7 @@ fi
 check_auth_sides
 
 if [[ -n "${PASSWORD:-}" ]]; then
-    set_prop_encoded "auth.admin_pa" "${AUTH_ADMIN_PASSWORD_ENCODED}" "${REST_SERVER_CONF}"
+    "${AUTH_CONFIG}" set-from-env "${REST_SERVER_CONF}" "auth.admin_pa" PASSWORD
     # This script is idempotent and must run outside the initialization guard:
     # an upgrade can preserve the marker from an unauthenticated deployment.
     ./bin/enable-auth.sh
@@ -507,7 +421,7 @@ fi
 # wait-partition.sh is how startup continued before partitions were assigned.
 # Trailing whitespace is dropped here rather than in the reader, which reports
 # the value verbatim apart from the escapes java.util.Properties resolves.
-ACTUAL_BACKEND=$(get_prop_decoded "backend" "${GRAPH_CONF}" | tr -d '[:space:]' || true)
+ACTUAL_BACKEND=$(get_prop "backend" "${GRAPH_CONF}" | tr -d '[:space:]' || true)
 if [[ "${ACTUAL_BACKEND}" == "hstore" ]]; then
     STORE_REST="${STORE_REST:-store:8520}"
     export STORE_REST
