@@ -103,6 +103,18 @@ public class CypherApiTest extends BaseApiTest {
     }
 
     @Test
+    public void testIntegerModuloRendersAsInteger() {
+        // age is INT and marko is 20, so 20 % 3 is the integer 2,
+        // not 2.0. A map key or float divisor stays double.
+        assertColumn(query("MATCH (n:cypher_person) WHERE n.name = 'marko' " +
+                           "RETURN n.age % 3 AS v"), "v", 2);
+        assertColumn(query("WITH {age: 20.0} AS m RETURN m.age % 3 AS v"),
+                     "v", 2.0D);
+        assertColumn(query("MATCH (n:cypher_person) WHERE n.name = 'marko' " +
+                           "RETURN n.age % 3.0 AS v"), "v", 2.0D);
+    }
+
+    @Test
     public void testRejectPlainTextPost() {
         Response response = client().post(PATH, Entity.entity(QUERY, MediaType.TEXT_PLAIN_TYPE));
         assertResponseStatus(415, response);

@@ -50,6 +50,7 @@ import org.apache.hugegraph.meta.MetaManagerSchemaCacheClearEventTest;
 import org.apache.hugegraph.meta.PdMetaDriverTest;
 import org.apache.hugegraph.meta.managers.AuthMetaManagerTest;
 import org.apache.hugegraph.meta.managers.SchemaTemplateMetaManagerTest;
+import org.apache.hugegraph.opencypher.CypherModuloNormalizerTest;
 import org.apache.hugegraph.opencypher.CypherOpProcessorTest;
 import org.apache.hugegraph.store.client.OrderedScanSecurityTest;
 import org.apache.hugegraph.tinkerpop.HugeGraphTestInfrastructureTest;
@@ -188,6 +189,7 @@ import org.junit.runners.Suite;
         CypherClientTest.class,
         CypherGremlinPredicatesTest.class,
         CypherOpProcessorTest.class,
+        CypherModuloNormalizerTest.class,
         WsAndHttpBasicAuthHandlerTest.class,
         HttpGremlinRequestHandlerTest.class,
         EmbeddedGremlinRestExecutorTest.class,
