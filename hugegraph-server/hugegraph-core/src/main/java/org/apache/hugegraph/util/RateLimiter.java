@@ -17,6 +17,8 @@
 
 package org.apache.hugegraph.util;
 
+import com.google.common.base.Ticker;
+
 // TODO: Move to common module (concurrent package)
 public interface RateLimiter {
 
@@ -41,6 +43,9 @@ public interface RateLimiter {
      * TODO: refactor it to make method unchangeable
      */
     static RateLimiter create(double ratePerSecond) {
+        if (ratePerSecond > 0.0 && ratePerSecond < 1.0) {
+            return new FractionalRateLimiter(ratePerSecond, Ticker.systemTicker());
+        }
         return new FixedTimerWindowRateLimiter((int) ratePerSecond);
     }
 }

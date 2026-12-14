@@ -80,8 +80,11 @@ public class AuthOptions extends OptionHolder {
     public static final ConfigOption<Double> AUTH_AUDIT_LOG_RATE =
             new ConfigOption<>(
                     "auth.audit_log_rate",
-                    "The max rate of audit log output per user, " +
-                    "default value is 1000 records per second.",
+                    "The maximum rate of audit log output per user. " +
+                    "Zero disables audit output. While the user's limiter remains cached, " +
+                    "a positive rate below one spaces records at the configured interval " +
+                    "(for example, one every two seconds for 0.5). " +
+                    "The default rate is 1000.",
                     rangeDouble(0.0, Double.MAX_VALUE),
                     1000.0
             );
