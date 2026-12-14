@@ -17,6 +17,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
@@ -40,42 +41,52 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           set -euo pipefail
-          runs=$(gh api \
+          if [ -z "$HEAD_REPO" ] || [ -z "$HEAD_REF" ]; then
+            echo "::error::PR head repository or branch is unavailable; cannot verify the recorded CI plan."
+            exit 1
+          fi
+          # Fork PR runs report an empty pull_requests list, so bind runs to the
+          # event PR head repository and branch instead. Keep tab-delimited
+          # fields with a placeholder conclusion so read preserves every field.
+          run=$(gh api \
             "repos/$GITHUB_REPOSITORY/actions/workflows/server-ci.yml/runs?head_sha=$HEAD_SHA&per_page=100" \
-            --jq '[.workflow_runs[] | select(.event == "pull_request")] | sort_by(.created_at) | reverse | .[0:10][] | "\(.id) \(.status) \(.conclusion // "") \([.pull_requests[]?.number] | join(","))"')
-          plan=""
-          while read -r run_id status conclusion prs; do
-            [ -z "$run_id" ] && continue
-            case ",$prs," in
-              *",$PR_NUMBER,"*) ;;
-              *) continue ;;
-            esac
-            if [ "$status" != "completed" ]; then
-              # The plan artifact does not exist until Server CI finishes.
-              echo "HugeGraph-Server CI is still running for $HEAD_SHA; nothing to verify yet."
-              exit 0
-            fi
-            dir="$RUNNER_TEMP/plan-$run_id"
-            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
-                --name ci-plan --dir "$dir" 2>/dev/null && \
-                jq -e --argjson pr "$PR_NUMBER" '.pr == $pr' "$dir/ci-plan.json" >/dev/null; then
-              plan="$dir/ci-plan.json"
-              break
-            fi
-          done < <(printf '%s\n' "$runs")
-          if [ -z "$plan" ]; then
-            if [ -n "$runs" ]; then
-              echo "::error::Server CI runs are recorded for $HEAD_SHA, but none has a readable ci-plan artifact for this PR."
-              exit 1
-            fi
+            | jq -r --arg head_repo "$HEAD_REPO" --arg head_ref "$HEAD_REF" '
+              [.workflow_runs[]
+               | select(.event == "pull_request")
+               | select(.head_repository.full_name == $head_repo and .head_branch == $head_ref)]
+              | sort_by(.created_at, .id) | reverse
+              | .[0] // empty
+              | [.id, .status, (.conclusion // "none")] | @tsv')
+          IFS=$'\t' read -r run_id run_status conclusion <<< "$run" || true
+          if [ -z "$run_id" ]; then
             echo "No HugeGraph-Server CI plan is recorded for $HEAD_SHA; nothing to invalidate."
             exit 0
           fi
-          status=0
-          python3 .github/scripts/ci-policy.py verify --plan "$plan" --pr "$PR_NUMBER" || status=$?
-          if [ "$status" -ne 0 ]; then
+          if [ "$run_status" != "completed" ]; then
+            # A pending run belongs to this PR; its server-result job validates it.
+            echo "HugeGraph-Server CI run $run_id for this PR is $run_status; nothing to verify yet."
+            exit 0
+          fi
+          if [ "$conclusion" = "action_required" ]; then
+            # An unapproved fork run has not produced a plan yet.
+            echo "HugeGraph-Server CI run $run_id for this PR awaits approval; nothing to verify yet."
+            exit 0
+          fi
+          dir="$RUNNER_TEMP/plan-$run_id"
+          plan="$dir/ci-plan.json"
+          if ! gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+              --name ci-plan --dir "$dir" 2>/dev/null || \
+              ! jq -e --argjson pr "$PR_NUMBER" '.pr == $pr' "$plan" >/dev/null 2>&1; then
+            echo "::error::HugeGraph-Server CI run $run_id for $HEAD_SHA has no readable ci-plan artifact for PR #$PR_NUMBER; it may have expired after 7 days. Push a commit (or reopen the PR) so HugeGraph-Server CI runs and uploads a fresh plan."
+            exit 1
+          fi
+          verify_status=0
+          python3 .github/scripts/ci-policy.py verify --plan "$plan" --pr "$PR_NUMBER" || verify_status=$?
+          if [ "$verify_status" -ne 0 ]; then
             echo "::error::The recorded CI plan no longer matches the live PR target. Push a commit (or reopen the PR) so HugeGraph-Server CI runs against the new base."
-            exit "$status"
+            exit "$verify_status"
           fi
