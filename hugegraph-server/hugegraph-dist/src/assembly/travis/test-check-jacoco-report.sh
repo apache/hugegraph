@@ -489,7 +489,7 @@ assert_order(store_job, [
     "mvn clean package",
     "mvn editorconfig:check -pl hugegraph-store/hg-store-test -am -ntp",
     "-Dtest=StoredRowIngressTest,HgTestControllerRegistrationTest,ArthasSecurityTest,"
-    "HgStoreMetricsControllerTest,PdConfigureListenerLogTest",
+    "HgStoreMetricsControllerTest,PdConfigureListenerYamlTest,PdConfigureListenerLogTest",
     "-P store-common-test -Djacoco.sessionId=store-common-test",
     "-P store-client-test -Djacoco.sessionId=store-client-test",
     "-P store-rocksdb-test -Djacoco.sessionId=store-rocksdb-test",
