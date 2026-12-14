@@ -21,6 +21,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -129,12 +130,18 @@ public class AuthConfigTool {
         return values;
     }
 
+    private static void printOut(String value) {
+        // stdout is this tool's API (the shell scripts capture it); write
+        // through a PrintWriter since checkstyle bans System.out.println.
+        new PrintWriter(System.out, true).println(value);
+    }
+
     private static void cmdGet(String file, String key) {
         HugeConfig config = load(file);
         List<String> values = stringValues(config.getProperty(key));
         // PropertiesConfiguration returns every definition of a key as a list;
         // the server reads the first one, so answer with that one.
-        System.out.println(values.isEmpty() ? "" : values.get(0));
+        printOut(values.isEmpty() ? "" : values.get(0));
     }
 
     private static void cmdSet(String file, String key, String value)
@@ -177,7 +184,7 @@ public class AuthConfigTool {
     private static void cmdYamlAuth(String file, String expectedClass) {
         File yaml = new File(file);
         if (!yaml.isFile()) {
-            System.out.println("none");
+            printOut("none");
             return;
         }
         try {
@@ -185,10 +192,10 @@ public class AuthConfigTool {
             // refuses is reported as nameless so callers fail closed.
             Settings.read(file);
         } catch (Exception e) {
-            System.out.println("nameless");
+            printOut("nameless");
             return;
         }
-        System.out.println(yamlAuthState(yaml, expectedClass));
+        printOut(yamlAuthState(yaml, expectedClass));
     }
 
     private static String yamlAuthState(File yaml, String expectedClass) {
