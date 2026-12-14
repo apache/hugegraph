@@ -18,7 +18,12 @@
 package org.apache.hugegraph.store.node.controller;
 
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -28,9 +33,12 @@ import java.util.Map;
 import org.apache.hugegraph.store.HgStoreEngine;
 import org.apache.hugegraph.store.PartitionEngine;
 import org.apache.hugegraph.store.business.BusinessHandler;
+import org.apache.hugegraph.store.meta.Partition;
 import org.apache.hugegraph.store.node.grpc.HgStoreNodeService;
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import com.alipay.sofa.jraft.Node;
 import com.alipay.sofa.jraft.conf.Configuration;
@@ -51,19 +59,19 @@ public class PartitionAPITest {
         List<PartitionAPI.Raft> rafts =
                 (List<PartitionAPI.Raft>) api.getPartitions("").get("partitions");
 
-        Assert.assertEquals(2, rafts.size());
+        Assertions.assertEquals(2, rafts.size());
         PartitionAPI.Raft followerRaft = rafts.get(0);
-        Assert.assertEquals(1, followerRaft.getGroupId());
-        Assert.assertEquals(State.STATE_FOLLOWER.name(), followerRaft.getRole());
-        Assert.assertNull(followerRaft.getConf());
-        Assert.assertNull(followerRaft.getPeers());
-        Assert.assertNull(followerRaft.getLearners());
+        Assertions.assertEquals(1, followerRaft.getGroupId());
+        Assertions.assertEquals(State.STATE_FOLLOWER.name(), followerRaft.getRole());
+        Assertions.assertNull(followerRaft.getConf());
+        Assertions.assertNull(followerRaft.getPeers());
+        Assertions.assertNull(followerRaft.getLearners());
 
         PartitionAPI.Raft leaderRaft = rafts.get(1);
-        Assert.assertEquals(2, leaderRaft.getGroupId());
-        Assert.assertEquals(State.STATE_LEADER.name(), leaderRaft.getRole());
-        Assert.assertEquals("127.0.0.1:8510", leaderRaft.getConf());
-        Assert.assertEquals(Collections.singletonList(PeerId.parsePeer("127.0.0.1:8510")),
+        Assertions.assertEquals(2, leaderRaft.getGroupId());
+        Assertions.assertEquals(State.STATE_LEADER.name(), leaderRaft.getRole());
+        Assertions.assertEquals("127.0.0.1:8510", leaderRaft.getConf());
+        Assertions.assertEquals(Collections.singletonList(PeerId.parsePeer("127.0.0.1:8510")),
                             leaderRaft.getPeers());
     }
 
@@ -77,12 +85,70 @@ public class PartitionAPITest {
         List<PartitionAPI.Raft> rafts =
                 (List<PartitionAPI.Raft>) api.getPartitions("").get("partitions");
 
-        Assert.assertEquals(1, rafts.size());
+        Assertions.assertEquals(1, rafts.size());
         PartitionAPI.Raft raft = rafts.get(0);
-        Assert.assertEquals(1, raft.getGroupId());
-        Assert.assertNull(raft.getConf());
-        Assert.assertNull(raft.getPeers());
-        Assert.assertNull(raft.getLearners());
+        Assertions.assertEquals(1, raft.getGroupId());
+        Assertions.assertNull(raft.getConf());
+        Assertions.assertNull(raft.getPeers());
+        Assertions.assertNull(raft.getLearners());
+    }
+
+    @Test
+    public void testGetPartitionOnLeader() throws Exception {
+        PartitionEngine leader = mockEngine(2, true);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(newApi(leader)).build();
+
+        mvc.perform(get("/v1/partition/2"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.groupId").value(2))
+           .andExpect(jsonPath("$.role").value(State.STATE_LEADER.name()))
+           .andExpect(jsonPath("$.peers.length()").value(1))
+           .andExpect(jsonPath("$.learners.length()").value(0))
+           .andExpect(jsonPath("$.conf").doesNotExist());
+    }
+
+    @Test
+    public void testGetPartitionOnFollower() throws Exception {
+        PartitionEngine follower = mockEngine(1, false);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(newApi(follower)).build();
+
+        mvc.perform(get("/v1/partition/1"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.groupId").value(1))
+           .andExpect(jsonPath("$.role").value(State.STATE_FOLLOWER.name()))
+           .andExpect(jsonPath("$.peers").doesNotExist())
+           .andExpect(jsonPath("$.learners").doesNotExist());
+        verify(follower.getRaftNode(), never()).listPeers();
+        verify(follower.getRaftNode(), never()).listLearners();
+    }
+
+    @Test
+    public void testGetPartitionWhenLeaderStepsDownBetweenMembershipReads() throws Exception {
+        PartitionEngine steppedDown = mockEngine(1, true);
+        when(steppedDown.getRaftNode().listLearners())
+                .thenThrow(new IllegalStateException(NOT_LEADER));
+        when(steppedDown.getCommittedIndex()).thenReturn(23L);
+        Partition partition = mock(Partition.class);
+        when(partition.getId()).thenReturn(1);
+        when(partition.getGraphName()).thenReturn("g");
+        when(steppedDown.getPartitions()).thenReturn(Collections.singletonMap("g", partition));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(newApi(steppedDown)).build();
+
+        mvc.perform(get("/v1/partition/1"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.groupId").value(1))
+           .andExpect(jsonPath("$.logIndex").value(23))
+           .andExpect(jsonPath("$.partitions[0].graphName").value("g"))
+           .andExpect(jsonPath("$.peers").doesNotExist())
+           .andExpect(jsonPath("$.learners").doesNotExist());
+    }
+
+    @Test
+    public void testGetMissingPartition() throws Exception {
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(newApi()).build();
+
+        mvc.perform(get("/v1/partition/1"))
+           .andExpect(status().isNotFound());
     }
 
     private static PartitionAPI newApi(PartitionEngine... engines) {
@@ -93,6 +159,8 @@ public class PartitionAPITest {
         HgStoreEngine storeEngine = mock(HgStoreEngine.class);
         when(storeEngine.getBusinessHandler()).thenReturn(mock(BusinessHandler.class));
         when(storeEngine.getPartitionEngines()).thenReturn(partitionEngines);
+        partitionEngines.forEach((id, engine) ->
+                                 when(storeEngine.getPartitionEngine(id)).thenReturn(engine));
         HgStoreNodeService nodeService = mock(HgStoreNodeService.class);
         when(nodeService.getStoreEngine()).thenReturn(storeEngine);
 
