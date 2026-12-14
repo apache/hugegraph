@@ -1824,6 +1824,9 @@ public final class GraphManager {
             }
         }
         this.destroyRpcServer();
+        if (this.metaManager.metaDriver() instanceof PdMetaDriver) {
+            ((PdMetaDriver) this.metaManager.metaDriver()).close();
+        }
         this.unlistenChanges();
     }
 
