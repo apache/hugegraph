@@ -18,11 +18,13 @@
 package org.apache.hugegraph.store.client.query;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.apache.hugegraph.store.HgKvIterator;
+import org.apache.hugegraph.store.client.type.HgStoreClientException;
 import org.apache.hugegraph.store.query.func.AggregationFunction;
 import org.apache.hugegraph.store.query.func.AggregationFunctionParam;
 import org.apache.hugegraph.store.query.func.AggregationFunctions;
@@ -87,7 +89,7 @@ public class StreamFinalAggregationIterator<E> implements HgKvIterator<E> {
                 continue;
             }
 
-            if (keyEquals(next.getKeys(), prev.getKeys())) {
+            if (Objects.equals(next.getKeys(), prev.getKeys())) {
                 merge(next.getValues());
             } else {
                 // Generate result
@@ -110,7 +112,11 @@ public class StreamFinalAggregationIterator<E> implements HgKvIterator<E> {
 
     private void merge(List<Object> values) {
         for (int i = 0; i < functions.size(); i++) {
-            functions.get(i).merge(values.get(i));
+            try {
+                functions.get(i).merge(values.get(i));
+            } catch (ClassCastException | IllegalArgumentException | NullPointerException failure) {
+                throw new HgStoreClientException("Failed to decode a Store aggregate value", failure);
+            }
         }
     }
 
@@ -125,22 +131,6 @@ public class StreamFinalAggregationIterator<E> implements HgKvIterator<E> {
         var rst = data;
         data = null;
         return (E) rst;
-    }
-
-    private boolean keyEquals(List l1, List l2) {
-        if (l1 == null && l2 == null) {
-            return true;
-        }
-        if (l1 != null && l2 == null || l1 == null || l1.size() != l2.size()) {
-            return false;
-        }
-
-        for (int i = 0; i < l1.size(); i++) {
-            if (!l1.get(i).equals(l2.get(i))) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private List<AggregationFunction> getAggregationList() {

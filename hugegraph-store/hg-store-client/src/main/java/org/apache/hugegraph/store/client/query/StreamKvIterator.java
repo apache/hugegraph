@@ -24,6 +24,7 @@ import org.apache.hugegraph.store.HgKvIterator;
 import org.apache.hugegraph.store.client.type.HgStoreClientException;
 
 import java.util.Iterator;
+import java.util.NoSuchElementException;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -44,6 +45,7 @@ public class StreamKvIterator<E> implements HgKvIterator<E> {
      * Operation that closing iterator, clear server cache
      */
     private final Consumer<Boolean> closeOp;
+    private volatile boolean closed;
 
     @Setter
     @Getter
@@ -76,6 +78,12 @@ public class StreamKvIterator<E> implements HgKvIterator<E> {
 
     @Override
     public void close() {
+        synchronized (this) {
+            if (this.closed) {
+                return;
+            }
+            this.closed = true;
+        }
         this.closeOp.accept(true);
     }
 
@@ -91,14 +99,23 @@ public class StreamKvIterator<E> implements HgKvIterator<E> {
 
     @Override
     public boolean hasNext() {
-        if (this.iterator == null || !this.iterator.hasNext()) {
+        while (!this.closed) {
+            if (this.iterator != null && this.iterator.hasNext()) {
+                return !this.closed;
+            }
             this.iterator = this.iteratorSupplier.get();
+            if (this.iterator == null) {
+                return false;
+            }
         }
-        return this.iterator != null && this.iterator.hasNext();
+        return false;
     }
 
     @Override
     public E next() {
+        if (!this.hasNext()) {
+            throw new NoSuchElementException();
+        }
         return this.iterator.next();
     }
 }
