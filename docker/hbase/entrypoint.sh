@@ -57,6 +57,7 @@ echo "HBase advertised regionserver hostname: ${HBASE_REGIONSERVER_HOSTNAME}"
 
 
 # Start services explicitly to avoid SSH-based helper assumptions in containers
+startup_deadline=$((SECONDS + 720))
 ${HBASE_HOME}/bin/hbase-daemon.sh start zookeeper
 ${HBASE_HOME}/bin/hbase-daemon.sh start master
 ${HBASE_HOME}/bin/hbase-daemon.sh start regionserver
@@ -74,11 +75,9 @@ until nc -z localhost 2181; do
 done
 echo "ZooKeeper is ready."
 
-echo "Waiting for HBase Master..."
-master_attempts=0
-until echo "status 'simple'" | ${HBASE_HOME}/bin/hbase shell -n 2>/dev/null | grep -E -q "([1-9][0-9]*[[:space:]]+live[[:space:]]+servers|[1-9][0-9]*[[:space:]]+servers|servers:[[:space:]]*[1-9])"; do
-    master_attempts=$((master_attempts + 1))
-    if [ "$master_attempts" -ge 180 ]; then
+echo "Waiting for HBase Master and RegionServer..."
+until bash /healthcheck.sh; do
+    if (( SECONDS >= startup_deadline )); then
         echo "Timed out waiting for HBase master/regionserver readiness"
         ${HBASE_HOME}/bin/hbase-daemon.sh status || true
         tail -n 80 ${HBASE_HOME}/logs/hbase-*.out ${HBASE_HOME}/logs/hbase-*.log \
