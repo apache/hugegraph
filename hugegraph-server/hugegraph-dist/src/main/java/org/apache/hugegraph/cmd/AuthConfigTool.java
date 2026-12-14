@@ -132,7 +132,7 @@ public class AuthConfigTool {
 
     private static void printOut(String value) {
         // stdout is this tool's API (the shell scripts capture it); write
-        // through a PrintWriter since checkstyle bans System.out.println.
+        // through a PrintWriter, as checkstyle bans direct println calls.
         new PrintWriter(System.out, true).println(value);
     }
 
