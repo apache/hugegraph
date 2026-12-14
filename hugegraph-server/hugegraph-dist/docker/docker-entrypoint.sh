@@ -413,7 +413,7 @@ if [[ "$READY_STATUS" -ne 0 ]]; then
 fi
 
 # Post-startup cluster stabilization check (hstore only — rocksdb has no partitions)
-# Read through props.awk so a mounted config using the `:` or bare-whitespace
+# Read through AuthConfigTool so a mounted config using the `:` or bare-whitespace
 # separator is seen at all, and first-definition-wins matches HugeConfig; the
 # grep this replaces only ever accepted `=`.  Decoded, because this is compared
 # against a literal: the JVM reads `backend=h\u0073tore` as hstore while the

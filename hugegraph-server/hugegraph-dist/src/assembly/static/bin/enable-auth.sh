@@ -51,7 +51,7 @@ AUTH_CONFIG="${BIN}/auth-config.sh"
 [[ -x "${AUTH_CONFIG}" ]] || fail "auth-config.sh not found beside this script"
 
 # props_get is the only reader used here, and it treats any nonzero status from
-# props.awk as an error: 2 means the file could not be read at all, which must
+# AuthConfigTool as an error: 2 means the file could not be read at all, which must
 # not be mistaken for "the key is not there" and answered with a write.
 props_get() {
     local status=0 value
@@ -99,7 +99,7 @@ props_set() {
 # `$4` is the key's current value, read before the first write.  Reading it
 # here instead -- `[[ -n "$(props_get "$1" "$3")" ]]` -- discarded the status of
 # the command substitution, because `[[` only looks at the text, so props_get's
-# refusal of a file props.awk cannot read (an `include` directive) exited the
+# refusal of a file AuthConfigTool cannot read (an `include` directive) exited the
 # subshell, the guard saw an empty string, and props_set then tried to write
 # that same unreadable file.
 ensure_rest_prop() {
@@ -253,7 +253,7 @@ if [[ "${GREMLIN_AUTH}" == "named" ]] && [[ -z "${REST_AUTHENTICATOR}" ]]; then
 fi
 
 # Only a column-0 `authentication` mapping is the Gremlin server's, which is the
-# rule yamlscan.awk applies to decide the same thing for check_auth_sides.  With
+# rule the yaml reader applies to decide the same thing for check_auth_sides.  With
 # a guard that disagreed on nesting, the entrypoint read the file as `none`, so
 # parity held and it called this script, but the guard saw the nested key and
 # skipped the append, writing the REST side only -- StandardAuthenticator on
