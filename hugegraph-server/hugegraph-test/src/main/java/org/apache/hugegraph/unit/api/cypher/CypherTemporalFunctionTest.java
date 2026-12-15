@@ -520,19 +520,24 @@ public class CypherTemporalFunctionTest {
         Map.Entry<String, Map<String, Object>> equality = translate(
                 "RETURN [true, null] = [true, null] AS v", Collections.emptyMap());
 
-        Assert.assertTrue(equality.getKey(), equality.getKey().contains("null"));
-        Assert.assertFalse(equality.getKey(), equality.getKey().contains("cypherEquals"));
+        Assert.assertTrue(equality.getKey(),
+                          equality.getKey().contains(
+                                  "project('v').by(__.constant('  cypher.null'))"));
     }
 
     @Test
     public void testListEqualityWithBooleanLiteralsFoldsToBoolean() {
         Map.Entry<String, Map<String, Object>> different = translate(
                 "RETURN [true, false] = [true, true] AS v", Collections.emptyMap());
-        Assert.assertTrue(different.getKey(), different.getKey().contains("false"));
+        Assert.assertTrue(different.getKey(),
+                          different.getKey().contains(
+                                  "project('v').by(__.constant(false))"));
 
         Map.Entry<String, Map<String, Object>> equal = translate(
                 "RETURN [true, false] = [true, false] AS v", Collections.emptyMap());
-        Assert.assertTrue(equal.getKey(), equal.getKey().contains("true"));
+        Assert.assertTrue(equal.getKey(),
+                          equal.getKey().contains(
+                                  "project('v').by(__.constant(true))"));
     }
 
     @Test
