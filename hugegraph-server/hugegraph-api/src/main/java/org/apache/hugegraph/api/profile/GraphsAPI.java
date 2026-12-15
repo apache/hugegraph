@@ -131,7 +131,14 @@ public class GraphsAPI extends API {
                                                HugePermission.READ);
             if (adminManager || sc.isUserInRole(role)) {
                 try {
-                    graph(manager, graphSpace, graph);
+                    HugeGraph g = graph(manager, graphSpace, graph);
+                    // Only an external authorizer (e.g. Ranger) can narrow the
+                    // role check above; without one, or for an admin manager,
+                    // keep the plain role-based listing
+                    if (!adminManager && HugeGraphAuthProxy.hasResourceAuthorizer() &&
+                        g instanceof HugeGraphAuthProxy) {
+                        ((HugeGraphAuthProxy) g).verifyReadPermission();
+                    }
                     filterGraphs.add(graph);
                 } catch (ForbiddenException ignored) {
                     // ignore
