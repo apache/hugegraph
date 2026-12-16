@@ -391,7 +391,9 @@ public final class CypherLiteralFunctions {
                 return null;
             }
             if (value == null) {
-                return new Null(call.position());
+                // A Null literal in WHERE/WITH is compared as a constant and
+                // can pass every row; only fold size(null) in RETURN items.
+                return this.inReturnClause ? new Null(call.position()) : null;
             }
             if (value instanceof String string) {
                 return binding(SIZE, (long) string.codePointCount(0, string.length()), call.position());

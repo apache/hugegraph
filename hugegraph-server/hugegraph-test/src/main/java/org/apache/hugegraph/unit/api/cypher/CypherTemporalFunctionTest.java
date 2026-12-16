@@ -415,6 +415,21 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
+    public void testSizeOfNullInWhereAndWithIsLeftToTranslator() {
+        Map<String, Object> parameters = new HashMap<>();
+        parameters.put("a", "  cypher.null");
+        Map.Entry<String, Map<String, Object>> where = translate(
+                "MATCH (n) WHERE size($a) <> 13 DETACH DELETE n",
+                parameters, Set.of("a"));
+        Assert.assertFalse(where.getKey(), where.getKey().contains("constant(null)"));
+
+        Map.Entry<String, Map<String, Object>> with = translate(
+                "MATCH (n) WITH n, size(null) AS s WHERE s <> 13 DETACH DELETE n",
+                Collections.emptyMap());
+        Assert.assertFalse(with.getKey(), with.getKey().contains("constant(null)"));
+    }
+
+    @Test
     public void testListEqualityWithUnknownInWhereIsLeftToTranslator() {
         Map.Entry<String, Map<String, Object>> equality = translate(
                 "MATCH (n) WHERE [$a] = [1] RETURN n", Collections.singletonMap("a", null));
