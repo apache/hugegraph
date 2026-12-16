@@ -41,25 +41,71 @@ YAMLSCAN_AWK="${HERE}/yamlscan.awk"
 [[ -f "${YAMLSCAN_AWK}" ]] || YAMLSCAN_AWK="${HERE}/../yamlscan.awk"
 
 encode_value() {
-    printf '%s' "$1" | awk '
-{
-    line = $0
-    n = length(line)
-    last = n
-    while (last > 0 && substr(line, last, 1) == " ") last--
-    out = ""
-    for (i = 1; i <= n; i++) {
-        c = substr(line, i, 1)
-        if (c == "\\") out = out "\\\\"
-        else if (c == "\t") out = out "\\t"
-        else if (c == "\r") out = out "\\r"
-        else if (c == "\f") out = out "\\f"
-        else if (c == " " && (i == 1 || i > last)) out = out "\\u0020"
-        else out = out c
+    printf '%s' "$1" | LC_ALL=C awk '
+BEGIN {
+    bytes = ""
+    for (n = 1; n < 256; n++) bytes = bytes sprintf("%c", n)
+    all = ""
+    recno = 0
+}
+function ord(ch) { return index(bytes, ch) }
+function encode_record(line,    count, i, v, v2, v3, v4, adv, cp, codes, last, out, j, rest) {
+    count = 0
+    i = 1
+    while (i <= length(line)) {
+        v = ord(substr(line, i, 1))
+        adv = 1
+        cp = v
+        if (v >= 194 && v <= 223 && i + 1 <= length(line)) {
+            v2 = ord(substr(line, i + 1, 1))
+            if (v2 >= 128 && v2 <= 191) { cp = (v - 192) * 64 + v2 - 128; adv = 2 }
+        } else if (v >= 224 && v <= 239 && i + 2 <= length(line)) {
+            v2 = ord(substr(line, i + 1, 1)); v3 = ord(substr(line, i + 2, 1))
+            if (v2 >= 128 && v2 <= 191 && v3 >= 128 && v3 <= 191) {
+                cp = (v - 224) * 4096 + (v2 - 128) * 64 + v3 - 128; adv = 3
+            }
+        } else if (v >= 240 && v <= 247 && i + 3 <= length(line)) {
+            v2 = ord(substr(line, i + 1, 1)); v3 = ord(substr(line, i + 2, 1))
+            v4 = ord(substr(line, i + 3, 1))
+            if (v2 >= 128 && v2 <= 191 && v3 >= 128 && v3 <= 191 && v4 >= 128 && v4 <= 191) {
+                cp = (v - 240) * 262144 + (v2 - 128) * 4096 + (v3 - 128) * 64 + v4 - 128; adv = 4
+            }
+        }
+        count++
+        codes[count] = cp
+        i += adv
     }
-    printf "%s", out
+    last = count
+    while (last > 0 && codes[last] == 32) last--
+    out = ""
+    for (j = 1; j <= count; j++) {
+        cp = codes[j]
+        if (cp == 92) out = out "\\\\"
+        else if (cp == 9) out = out "\\t"
+        else if (cp == 10) out = out "\\n"
+        else if (cp == 13) out = out "\\r"
+        else if (cp == 12) out = out "\\f"
+        else if (cp == 32 && (j == 1 || j > last)) out = out "\\u0020"
+        else if (cp < 32 || cp > 126) {
+            if (cp > 65535) {
+                rest = cp - 65536
+                out = out sprintf("\\u%04x\\u%04x", 55296 + int(rest / 1024), 56320 + (rest % 1024))
+            } else {
+                out = out sprintf("\\u%04x", cp)
+            }
+        }
+        else out = out sprintf("%c", cp)
+    }
+    return out
+}
+{
+    if (++recno > 1) all = all "\\n"
+    all = all encode_record($0)
+}
+END { printf "%s", all }
 }'
 }
+
 
 props_get_decoded() {
     PROPS_MODE=get PROPS_DECODED=1 PROPS_KEY="$2" PROPS_FILE="$1" \

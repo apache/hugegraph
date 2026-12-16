@@ -29,8 +29,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import org.apache.commons.configuration2.PropertiesConfiguration;
+import org.apache.commons.configuration2.builder.fluent.Configurations;
 import org.apache.commons.configuration2.ex.ConfigurationException;
-import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.dist.RegisterUtil;
 import org.apache.hugegraph.util.E;
 import org.apache.tinkerpop.gremlin.server.Settings;
@@ -43,7 +44,7 @@ import org.yaml.snakeyaml.nodes.ScalarNode;
 /**
  * Reads and updates the authentication properties of the shipped server
  * configurations with the same parsers the server itself uses:
- * {@link HugeConfig} for {@code .properties} files and SnakeYAML (through
+ * PropertiesConfiguration for {@code .properties} files and SnakeYAML (through
  * {@link Settings#read(String)}) for {@code gremlin-server.yaml}. The entrypoint
  * and {@code enable-auth.sh} call this instead of maintaining custom AWK
  * grammars that drift from those parsers.
@@ -107,11 +108,18 @@ public class AuthConfigTool {
                         "Usage: AuthConfigTool " + usage);
     }
 
-    private static HugeConfig load(String file) {
+    private static PropertiesConfiguration load(String file) {
         RegisterUtil.registerServer();
+        // Load through a plain PropertiesConfiguration -- the parser
+        // HugeConfig wraps -- rather than HugeConfig itself. HugeConfig
+        // validates every registered option while loading and rejects a
+        // file that defines a string option twice, which is exactly the
+        // mounted-config state get/ensure exist to read and repair
+        // (first definition wins, duplicates collapse). The server still
+        // validates on startup; this tool only reads and rewrites.
         try {
-            return new HugeConfig(file);
-        } catch (RuntimeException e) {
+            return new Configurations().properties(new File(file));
+        } catch (ConfigurationException | RuntimeException e) {
             System.err.println("AuthConfigTool: cannot read " + file +
                                ": " + e.getMessage());
             System.exit(EXIT_UNREADABLE);
@@ -141,7 +149,7 @@ public class AuthConfigTool {
     }
 
     private static void cmdGet(String file, String key) {
-        HugeConfig config = load(file);
+        PropertiesConfiguration config = load(file);
         List<String> values = stringValues(config.getProperty(key));
         // PropertiesConfiguration returns every definition of a key as a list;
         // the server reads the first one, so answer with that one.
@@ -150,19 +158,19 @@ public class AuthConfigTool {
 
     private static void cmdSet(String file, String key, String value)
             throws ConfigurationException {
-        HugeConfig config = load(file);
+        PropertiesConfiguration config = load(file);
         config.setProperty(key, value);
-        config.save(new File(file));
+        config.write();
     }
 
     private static void cmdEnsure(String file, String key, String value,
                                   boolean strict)
             throws ConfigurationException {
-        HugeConfig config = load(file);
+        PropertiesConfiguration config = load(file);
         List<String> values = stringValues(config.getProperty(key));
         if (values.isEmpty() || values.get(0).isEmpty()) {
             config.setProperty(key, value);
-            config.save(new File(file));
+            config.write();
             return;
         }
         if (values.size() > 1) {
@@ -181,7 +189,7 @@ public class AuthConfigTool {
             }
             // Collapse to the first definition: the value the server reads.
             config.setProperty(key, values.get(0));
-            config.save(new File(file));
+            config.write();
         }
     }
 
