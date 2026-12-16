@@ -489,7 +489,7 @@ assert_order(store_job, [
     "mvn clean package",
     "mvn editorconfig:check -pl hugegraph-store/hg-store-test -am -ntp",
     "-Dtest=StoredRowIngressTest,HgTestControllerRegistrationTest,ArthasSecurityTest,"
-    "HgStoreMetricsControllerTest,PdConfigureListenerLogTest",
+    "HgStoreMetricsControllerTest,PdConfigureListenerYamlTest,PdConfigureListenerLogTest",
     "-P store-common-test -Djacoco.sessionId=store-common-test",
     "-P store-client-test -Djacoco.sessionId=store-client-test",
     "-P store-rocksdb-test -Djacoco.sessionId=store-rocksdb-test",
@@ -522,6 +522,7 @@ assert reports_for_option(store_job, "--require-test-report") == {
     "TEST-org.apache.hugegraph.store.node.listener.PdConfigureListenerLogTest.xml",
     "TEST-org.apache.hugegraph.store.business.StoredRowIngressTest.xml",
     "TEST-org.apache.hugegraph.store.node.controller.ArthasSecurityTest.xml",
+    "TEST-org.apache.hugegraph.store.node.listener.PdConfigureListenerYamlTest.xml",
     "TEST-org.apache.hugegraph.store.node.controller.HgTestControllerRegistrationTest.xml",
 }
 assert not reports_for_option(store_job, "--require-suite-report")
