@@ -85,11 +85,13 @@ public class AuthConfigTool {
                             "Environment variable %s is not set", args[3]);
             cmdSet(args[1], args[2], value);
         } else if ("ensure".equals(command)) {
-            checkArgs(args, 4,
-                      "ensure <properties-file> <key> <value> [strict]");
+            E.checkArgument(args.length == 4 || args.length == 5,
+                            "Usage: AuthConfigTool ensure " +
+                            "<properties-file> <key> <value> [strict]");
             boolean strict = args.length == 5 && "strict".equals(args[4]);
             E.checkArgument(args.length == 4 || strict,
-                            "ensure <properties-file> <key> <value> [strict]");
+                            "Usage: AuthConfigTool ensure " +
+                            "<properties-file> <key> <value> [strict]");
             cmdEnsure(args[1], args[2], args[3], strict);
         } else if ("yaml-auth".equals(command)) {
             checkArgs(args, 3,
