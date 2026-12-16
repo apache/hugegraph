@@ -39,6 +39,11 @@ cp "${SCRIPT_DIR}/docker-entrypoint.sh" "${TEST_HOME}/docker-entrypoint.sh"
 # the entrypoint accepts it beside itself so this harness can stage either.
 cp "${SCRIPT_DIR}/../src/assembly/static/bin/props.awk" "${TEST_HOME}/props.awk"
 cp "${SCRIPT_DIR}/../src/assembly/static/bin/yamlscan.awk" "${TEST_HOME}/bin/yamlscan.awk"
+# The entrypoint reads and writes auth properties through
+# bin/auth-config.sh (AuthConfigTool); stage the test stub in bin/
+# beside the readers it delegates to so discovery finds it there.
+cp "${SCRIPT_DIR}/test/auth-config-stub.sh" "${TEST_HOME}/bin/auth-config.sh"
+cp "${SCRIPT_DIR}/../src/assembly/static/bin/props.awk" "${TEST_HOME}/bin/props.awk"
 touch "${TEST_HOME}/docker/init_complete"
 
 cat > "${TEST_HOME}/conf/rest-server.properties" <<'EOF'
@@ -255,7 +260,7 @@ reused_complex_secret=$(sed -n 's/^auth\.token_secret=//p' \
     "${TEST_HOME}/conf/rest-server.properties")
 [[ "${reused_complex_secret}" == "${complex_secret}" ]]
 [[ "${reused_complex_secret}" == \
-   'Strong\\Secret\u00209!0123456789abcdef' ]]
+   'Strong\\Secret 9!0123456789abcdef' ]]
 
 (
     cd "${TEST_HOME}"
@@ -272,7 +277,7 @@ trailing_space_secret=$(sed -n 's/^auth\.token_secret=//p' \
 reused_trailing_space_secret=$(sed -n 's/^auth\.token_secret=//p' \
     "${TEST_HOME}/conf/rest-server.properties")
 [[ "${trailing_space_secret}" == \
-   'SecretEnds\u00200123456789abcdefABCDE\u0020' ]]
+   'SecretEnds 0123456789abcdefABCDE\u0020' ]]
 [[ "${reused_trailing_space_secret}" == "${trailing_space_secret}" ]]
 grep -Fqx 'auth.admin_pa=pa' \
     "${TEST_HOME}/conf/rest-server.properties"
@@ -282,7 +287,7 @@ grep -Fqx 'auth.admin_pa=pa' \
 # under it into the password -- that is how a file that plainly carried
 # auth.admin_pa next to it would reach the server as one long secret.  \u0020
 # leaves the trimmer nothing to take.
-grep -Fqx 'auth.token_secret=SecretEnds\u00200123456789abcdefABCDE\u0020' \
+grep -Fqx 'auth.token_secret=SecretEnds 0123456789abcdefABCDE\u0020' \
     "${TEST_HOME}/conf/rest-server.properties" || {
     echo "a trailing space must not be written as a backslash-space" >&2
     sed -n 's/^auth\.token_secret=/written: [&]/p' \
@@ -311,7 +316,7 @@ grep -Fqx 'auth.admin_pa=pa' \
     cd "${TEST_HOME}"
     PASSWORD='Strong\Pass 9!' bash ./docker-entrypoint.sh
 )
-grep -Fqx 'auth.admin_pa=Strong\\Pass\u00209!' \
+grep -Fqx 'auth.admin_pa=Strong\\Pass 9!' \
     "${TEST_HOME}/conf/rest-server.properties"
 
 rm -f "${TEST_HOME}/docker/init_complete"
@@ -444,13 +449,13 @@ grep -qx 'server.graphspace=legacy_empty' "${identity_conf}"
 
 # Service permits spaces; Unicode escapes round-trip through the Server parser.
 (cd "${TEST_HOME}"; HG_SERVER_SERVICE_ID='ops team' bash ./docker-entrypoint.sh)
-grep -Fxq 'server.service_id=ops\u0020team' "${identity_conf}"
+grep -Fxq 'server.service_id=ops team' "${identity_conf}"
 assert_service_readback 'ops team'
 (cd "${TEST_HOME}"; HG_SERVER_SERVICE_ID=' ops team ' bash ./docker-entrypoint.sh)
-grep -Fxq 'server.service_id=\u0020ops\u0020team\u0020' "${identity_conf}"
+grep -Fxq 'server.service_id=\u0020ops team\u0020' "${identity_conf}"
 assert_service_readback ' ops team '
 (cd "${TEST_HOME}"; HG_SERVER_SERVICE_ID='ops\ team' bash ./docker-entrypoint.sh)
-grep -Fxq 'server.service_id=ops\\\u0020team' "${identity_conf}"
+grep -Fxq 'server.service_id=ops\\ team' "${identity_conf}"
 assert_service_readback 'ops\ team'
 
 (cd "${TEST_HOME}"; HG_SERVER_SERVICE_ID=' ops\ team ' bash ./docker-entrypoint.sh)

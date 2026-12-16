@@ -95,6 +95,12 @@ with tempfile.TemporaryDirectory(prefix='hugegraph-entrypoint-process-') as dire
         shutil.copy(entrypoint, work / 'entrypoint.sh')
         for name in ['start-hugegraph.sh', 'util.sh', 'props.awk', 'yamlscan.awk']:
             shutil.copy(static / name, work / 'bin' / name)
+        # The entrypoint reads auth properties through bin/auth-config.sh;
+        # stage the test stub beside the readers it delegates to.
+        stub = work / 'bin/auth-config.sh'
+        shutil.copy(repo / 'hugegraph-server/hugegraph-dist/docker/test/'
+                    'auth-config-stub.sh', stub)
+        stub.chmod(0o755)
         (work / 'docker/init_complete').touch()
         if mode == 'early42-stale-file':
             stale = work / 'logs/hs_err_pid1.log'
