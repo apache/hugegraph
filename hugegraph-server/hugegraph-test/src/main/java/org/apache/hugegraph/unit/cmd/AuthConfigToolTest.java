@@ -41,8 +41,8 @@ public class AuthConfigToolTest {
     private static final String STANDARD =
             "org.apache.hugegraph.auth.StandardAuthenticator";
     private static final String ALLOW_ALL =
-            "org.apache.tinkerpop.gremlin.server.auth"
-            + ".AllowAllAuthenticator";
+            "org.apache.tinkerpop.gremlin.server.auth" +
+            ".AllowAllAuthenticator";
 
     private Path workDir;
 
