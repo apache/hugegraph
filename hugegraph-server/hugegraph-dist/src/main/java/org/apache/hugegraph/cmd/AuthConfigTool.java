@@ -21,6 +21,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -201,7 +203,8 @@ public class AuthConfigTool {
     private static String yamlAuthState(File yaml, String expectedClass) {
         Node root;
         try (InputStream input = new FileInputStream(yaml)) {
-            root = new Yaml().compose(input);
+            root = new Yaml().compose(
+                    new InputStreamReader(input, StandardCharsets.UTF_8));
         } catch (IOException | RuntimeException e) {
             return "nameless";
         }
