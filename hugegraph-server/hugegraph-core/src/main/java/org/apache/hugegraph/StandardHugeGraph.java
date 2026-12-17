@@ -238,71 +238,83 @@ public class StandardHugeGraph implements HugeGraph {
         // failures won't leave stale lock groups in LockManager.
         boolean explicitBufferCapacity = config.containsKey(
                 CoreOptions.SERIALIZER_BUFFER_MAX_CAPACITY.name());
-        BytesBuffer.initMaxBufferCapacity(
-                config.get(CoreOptions.SERIALIZER_BUFFER_MAX_CAPACITY),
-                explicitBufferCapacity);
         boolean explicitDefaultCapacity = config.containsKey(
                 CoreOptions.QUERY_DEFAULT_CAPACITY.name());
-        Query.initDefaultCapacity(config.get(CoreOptions.QUERY_DEFAULT_CAPACITY),
-                                  explicitDefaultCapacity);
-        MemoryManager.setMemoryMode(
-                MemoryManager.MemoryMode.fromValue(config.get(CoreOptions.MEMORY_MODE)));
-        MemoryManager.setMaxMemoryCapacityInBytes(config.get(CoreOptions.MAX_MEMORY_CAPACITY));
-        MemoryManager.setMaxMemoryCapacityForOneQuery(
-                config.get(CoreOptions.ONE_QUERY_MAX_MEMORY_CAPACITY));
-        RoundUtil.setAlignment(config.get(CoreOptions.MEMORY_ALIGNMENT));
-
-        LockUtil.init(this.spaceGraphName());
-
+        Query.DefaultCapacityReservation capacityReservation =
+                Query.reserveDefaultCapacity(
+                        config.get(CoreOptions.QUERY_DEFAULT_CAPACITY),
+                        explicitDefaultCapacity);
+        boolean initialized = false;
         try {
-            this.storeProvider = this.loadStoreProvider();
-        } catch (Exception e) {
-            LockUtil.destroy(this.spaceGraphName());
-            String message = "Failed to load backend store provider";
-            LOG.error("{}: {}", message, e.getMessage());
-            throw new HugeException(message);
-        }
+            BytesBuffer.initMaxBufferCapacity(
+                    config.get(CoreOptions.SERIALIZER_BUFFER_MAX_CAPACITY),
+                    explicitBufferCapacity);
+            MemoryManager.setMemoryMode(
+                    MemoryManager.MemoryMode.fromValue(config.get(CoreOptions.MEMORY_MODE)));
+            MemoryManager.setMaxMemoryCapacityInBytes(config.get(CoreOptions.MAX_MEMORY_CAPACITY));
+            MemoryManager.setMaxMemoryCapacityForOneQuery(
+                    config.get(CoreOptions.ONE_QUERY_MAX_MEMORY_CAPACITY));
+            RoundUtil.setAlignment(config.get(CoreOptions.MEMORY_ALIGNMENT));
 
-        if (isHstore()) {
-            MetaManager meta = MetaManager.instance();
-            String cluster = config.get(CoreOptions.PD_CLUSTER);
-            if (!meta.isReady()) {
-                // Fallback for usePD=false: with usePD=true the server has
-                // already connected the MetaManager under ServerOptions.CLUSTER
-                // (the meta keys are prefixed with the cluster name)
-                // TODO: parameterize the remaining configurations
-                meta.connect(cluster, MetaManager.MetaDriverType.PD,
-                             "ca", "ca", "ca", config.get(CoreOptions.PD_PEERS));
-            } else if (config.containsKey(CoreOptions.PD_CLUSTER.name()) &&
-                       !cluster.equals(meta.cluster())) {
-                // The prefix is bound once per process: the server's 'cluster'
-                // or the first hstore graph opened wins, a later different
-                // 'pd.cluster' would otherwise be dropped silently
-                LOG.warn("Graph '{}' sets pd.cluster='{}' but the meta cluster is " +
-                         "already bound to '{}' (keys under HUGEGRAPH/{}/); the " +
-                         "graph's value is ignored", this.name(), cluster,
-                         meta.cluster(), meta.cluster());
+            LockUtil.init(this.spaceGraphName());
+
+            try {
+                this.storeProvider = this.loadStoreProvider();
+            } catch (Exception e) {
+                LockUtil.destroy(this.spaceGraphName());
+                String message = "Failed to load backend store provider";
+                LOG.error("{}: {}", message, e.getMessage());
+                throw new HugeException(message);
             }
-        }
 
-        try {
-            this.tx = new TinkerPopTransaction(this);
-            boolean supportsPersistence = this.backendStoreFeatures().supportsPersistence();
-            this.features = new HugeFeatures(this, supportsPersistence);
-
-            SnowflakeIdGenerator.init(this.params);
-
-            this.taskManager.addScheduler(this.params);
             if (isHstore()) {
-                this.authManager = new StandardAuthManagerV2((this.params));
-            } else {
-                this.authManager = new StandardAuthManager(this.params);
+                MetaManager meta = MetaManager.instance();
+                String cluster = config.get(CoreOptions.PD_CLUSTER);
+                if (!meta.isReady()) {
+                    // Fallback for usePD=false: with usePD=true the server has
+                    // already connected the MetaManager under ServerOptions.CLUSTER
+                    // (the meta keys are prefixed with the cluster name)
+                    // TODO: parameterize the remaining configurations
+                    meta.connect(cluster, MetaManager.MetaDriverType.PD,
+                                 "ca", "ca", "ca", config.get(CoreOptions.PD_PEERS));
+                } else if (config.containsKey(CoreOptions.PD_CLUSTER.name()) &&
+                           !cluster.equals(meta.cluster())) {
+                    // The prefix is bound once per process: the server's 'cluster'
+                    // or the first hstore graph opened wins, a later different
+                    // 'pd.cluster' would otherwise be dropped silently
+                    LOG.warn("Graph '{}' sets pd.cluster='{}' but the meta cluster is " +
+                             "already bound to '{}' (keys under HUGEGRAPH/{}/); the " +
+                             "graph's value is ignored", this.name(), cluster,
+                             meta.cluster(), meta.cluster());
+                }
             }
-            this.variables = null;
-        } catch (Exception e) {
-            this.storeProvider.close();
-            LockUtil.destroy(this.spaceGraphName());
-            throw e;
+
+            try {
+                this.tx = new TinkerPopTransaction(this);
+                boolean supportsPersistence = this.backendStoreFeatures().supportsPersistence();
+                this.features = new HugeFeatures(this, supportsPersistence);
+
+                SnowflakeIdGenerator.init(this.params);
+
+                this.taskManager.addScheduler(this.params);
+                if (isHstore()) {
+                    this.authManager = new StandardAuthManagerV2((this.params));
+                } else {
+                    this.authManager = new StandardAuthManager(this.params);
+                }
+                this.variables = null;
+            } catch (Exception e) {
+                this.storeProvider.close();
+                LockUtil.destroy(this.spaceGraphName());
+                throw e;
+            }
+            initialized = true;
+        } finally {
+            if (initialized) {
+                capacityReservation.commit();
+            } else {
+                capacityReservation.cancel();
+            }
         }
     }
 

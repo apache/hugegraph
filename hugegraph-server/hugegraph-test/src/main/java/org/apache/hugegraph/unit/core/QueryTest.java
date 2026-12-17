@@ -65,6 +65,15 @@ public class QueryTest {
         global.setAccessible(true);
         global.set(null, null);
 
+        Field pending = Query.class.getDeclaredField("pendingDefaultCapacity");
+        pending.setAccessible(true);
+        pending.set(null, null);
+
+        Field pendingCount = Query.class.getDeclaredField(
+                "pendingDefaultCapacityCount");
+        pendingCount.setAccessible(true);
+        pendingCount.setInt(null, 0);
+
         Field context = Query.class.getDeclaredField("CAPACITY_CONTEXT");
         context.setAccessible(true);
         ((ThreadLocal<?>) context.get(null)).remove();
@@ -424,13 +433,110 @@ public class QueryTest {
     }
 
     @Test
-    public void testCheckForceCapacityUsesConfiguredCapacity() {
+    public void testDefaultCapacityRestoreAfterConfiguredDefault() {
+        long previous = Query.defaultCapacity(123L);
+        Query.initDefaultCapacity(4321L, true);
+        Assert.assertEquals(123L, Query.defaultCapacity());
+        Assert.assertEquals(4321L, Query.processDefaultCapacity());
+
+        Query.defaultCapacity(previous);
+        Assert.assertEquals(4321L, Query.defaultCapacity());
+        Assert.assertEquals(4321L,
+                            new Query(HugeType.VERTEX).capacity());
+    }
+
+    @Test
+    public void testDefaultCapacityReservations() {
+        Query.DefaultCapacityReservation first =
+                Query.reserveDefaultCapacity(1111L, true);
+        Query.DefaultCapacityReservation same =
+                Query.reserveDefaultCapacity(1111L, true);
+        Assert.assertThrows(IllegalArgumentException.class, () -> {
+            Query.reserveDefaultCapacity(2222L, true);
+        }, e -> Assert.assertContains("conflicting value 2222", e.getMessage()));
+        Assert.assertEquals(Query.DEFAULT_CAPACITY, Query.defaultCapacity());
+
+        first.cancel();
+        Assert.assertEquals(Query.DEFAULT_CAPACITY, Query.defaultCapacity());
+        Assert.assertThrows(IllegalArgumentException.class, () -> {
+            Query.reserveDefaultCapacity(2222L, true);
+        });
+
+        same.cancel();
+        Query.DefaultCapacityReservation retry =
+                Query.reserveDefaultCapacity(2222L, true);
+        Assert.assertEquals(Query.DEFAULT_CAPACITY, Query.defaultCapacity());
+        retry.commit();
+        Assert.assertEquals(2222L, Query.defaultCapacity());
+
+        Query.DefaultCapacityReservation duplicate =
+                Query.reserveDefaultCapacity(2222L, true);
+        duplicate.cancel();
+        Assert.assertEquals(2222L, Query.defaultCapacity());
+    }
+
+    @Test
+    public void testCheckForceCapacityUsesProcessDefaultCapacity() {
         Query.initDefaultCapacity(3L, true);
 
         Query.checkForceCapacity(3L);
         Assert.assertThrows(LimitExceedException.class, () -> {
             Query.checkForceCapacity(4L);
         }, e -> Assert.assertContains("must <= 3", e.getMessage()));
+
+        long previous = Query.defaultCapacity(Query.NO_CAPACITY);
+        try {
+            Assert.assertThrows(LimitExceedException.class, () -> {
+                Query.checkForceCapacity(4L);
+            }, e -> Assert.assertContains("must <= 3", e.getMessage()));
+        } finally {
+            Query.defaultCapacity(previous);
+        }
+    }
+
+    @Test
+    public void testBigCapacityUsesProcessDefaultCapacity() {
+        Query.initDefaultCapacity(3L, true);
+        Query query = new Query(HugeType.VERTEX);
+        query.capacity(4L);
+        Assert.assertTrue(query.bigCapacity());
+
+        long previous = Query.defaultCapacity(100L);
+        try {
+            Assert.assertTrue(query.bigCapacity());
+        } finally {
+            Query.defaultCapacity(previous);
+        }
+    }
+
+    @Test
+    public void testFailedGraphOpenDoesNotCommitDefaultCapacity()
+            throws Exception {
+        HugeConfig failedConfig = FakeObjects.newConfig();
+        failedConfig.setProperty(CoreOptions.STORE.name(),
+                                 "query_capacity_failed_open");
+        failedConfig.setProperty(CoreOptions.BACKEND.name(),
+                                 "unregistered_backend");
+        failedConfig.setProperty(CoreOptions.QUERY_DEFAULT_CAPACITY.name(), 1111L);
+
+        Assert.assertThrows(RuntimeException.class, () -> {
+            HugeFactory.open(failedConfig);
+        }, e -> Assert.assertContains("Failed to load backend store provider",
+                                      e.getMessage()));
+        Assert.assertEquals(Query.DEFAULT_CAPACITY, Query.defaultCapacity());
+
+        HugeConfig retryConfig = FakeObjects.newConfig();
+        retryConfig.setProperty(CoreOptions.STORE.name(),
+                                "query_capacity_retry_open");
+        retryConfig.setProperty(CoreOptions.QUERY_DEFAULT_CAPACITY.name(), 2222L);
+        HugeGraph graph = HugeFactory.open(retryConfig);
+        try {
+            Assert.assertEquals(2222L, Query.defaultCapacity());
+            Assert.assertEquals(2222L,
+                                new Query(HugeType.VERTEX).capacity());
+        } finally {
+            graph.close();
+        }
     }
 
     @Test
