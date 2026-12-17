@@ -426,7 +426,7 @@ public class CypherTemporalFunctionTest {
         Map.Entry<String, Map<String, Object>> with = translate(
                 "MATCH (n) WITH n, size(null) AS s WHERE s <> 13 DETACH DELETE n",
                 Collections.emptyMap());
-        Assert.assertFalse(with.getKey(), with.getKey().contains("constant(null)"));
+        Assert.assertTrue(with.getKey(), with.getKey().contains("map(cypherSize())"));
     }
 
     @Test
