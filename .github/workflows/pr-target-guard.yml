@@ -9,9 +9,11 @@ name: "HugeGraph PR Target Guard"
 #
 # The guard runs on pull_request events and again when HugeGraph-Server CI
 # completes, so a run that was still in progress on a PR event is revalidated
-# against the live target after finalization. A target branch force-pushed
-# after CI completes sends no new event, so the check keeps its earlier result
-# until another pull_request event (a push, reopen or retarget) occurs.
+# against the live target after finalization. The completion recheck reports a
+# commit status on the PR head, so its result updates that head check instead of
+# the default branch. A target branch force-pushed after CI completes sends no
+# new event, so the check keeps its earlier result until another pull_request
+# event (a push, reopen or retarget) occurs.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
@@ -23,6 +25,7 @@ permissions:
   contents: read
   actions: read
   pull-requests: read
+  statuses: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.workflow_run.display_title || github.run_id }}
@@ -30,7 +33,7 @@ concurrency:
 
 jobs:
   target:
-    name: check-pr-target
+    name: ${{ github.event_name == 'workflow_run' && 'recheck-pr-target' || 'check-pr-target' }}
     if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.state == 'open') || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -42,26 +45,33 @@ jobs:
           persist-credentials: false
 
       - name: Revalidate the recorded Server CI plan
+        id: verify
+        continue-on-error: ${{ github.event_name == 'workflow_run' }}
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
           PR_NUMBER: ${{ github.event.pull_request.number || '' }}
           RUN_TITLE: ${{ github.event.workflow_run.display_title || '' }}
+          RUN_PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number || '' }}
         run: |
           set -euo pipefail
           if [ -z "$PR_NUMBER" ]; then
-            PR_NUMBER=$(printf '%s\n' "$RUN_TITLE" | sed -n 's/.* PR #\([0-9][0-9]*\)$/\1/p')
+            if [ -n "${RUN_PR_NUMBER:-}" ]; then
+              PR_NUMBER="$RUN_PR_NUMBER"
+            else
+              PR_NUMBER=$(printf '%s\n' "$RUN_TITLE" | sed -n 's/.* PR #\([0-9][0-9]*\)$/\1/p')
+            fi
           fi
           if [ -z "$HEAD_SHA" ] || [ -z "$PR_NUMBER" ]; then
-            echo "::error::PR head and number are unavailable; cannot verify the recorded CI plan."
+            echo "::error::PR head and number are unavailable; cannot verify the recorded CI plan. Push a commit (or reopen the PR) so HugeGraph-Server CI runs and uploads a fresh plan."
             exit 1
           fi
           # The Server CI run name records the PR number, so two PRs from the
           # same head branch cannot share runs. Keep tab-delimited fields with
           # a placeholder conclusion so read preserves every field.
-          run=$(gh api \
-            "repos/$GITHUB_REPOSITORY/actions/workflows/server-ci.yml/runs?head_sha=$HEAD_SHA&per_page=100" \
-            | jq -r --arg pr "$PR_NUMBER" '
+          runs=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/server-ci.yml/runs?head_sha=$HEAD_SHA&per_page=100")
+          run=$(printf '%s\n' "$runs" | jq -r --arg pr "$PR_NUMBER" '
               [.workflow_runs[]
                | select(.event == "pull_request")
                | select((.display_title // "") | endswith("PR #" + $pr))]
@@ -70,6 +80,15 @@ jobs:
               | [.id, .status, (.conclusion // "none")] | @tsv')
           IFS=$'\t' read -r run_id run_status conclusion <<< "$run" || true
           if [ -z "$run_id" ]; then
+            legacy=$(printf '%s\n' "$runs" | jq -r '
+              [.workflow_runs[]
+               | select(.event == "pull_request")
+               | select((.display_title // "") | test("PR #[0-9]+$") | not)]
+              | length')
+            if [ "${legacy:-0}" != "0" ]; then
+              echo "::error::HugeGraph-Server CI has only legacy runs for $HEAD_SHA that do not record PR #$PR_NUMBER. Push a commit (or reopen the PR) so HugeGraph-Server CI runs and uploads a fresh plan."
+              exit 1
+            fi
             echo "No HugeGraph-Server CI plan is recorded for $HEAD_SHA; nothing to invalidate."
             exit 0
           fi
@@ -107,3 +126,23 @@ jobs:
             fi
             exit "$verify_status"
           fi
+
+      - name: Report recheck result on the PR head
+        if: ${{ always() && github.event_name == 'workflow_run' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$VERIFY_OUTCOME" = "success" ]; then
+            state=success
+            description="PR target guard passed"
+          else
+            state=failure
+            description="PR target guard failed; see the run log"
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state="$state" -f context="check-pr-target" \
+            -f description="$description" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null

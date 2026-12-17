@@ -547,9 +547,10 @@ class PolicyTest(unittest.TestCase):
         types = re.search(r"^on:\n  pull_request:\n    types: \[(.+)\]$", guard, re.M).group(1)
         self.assertEqual(["opened", "synchronize", "reopened", "edited"],
                          [value.strip() for value in types.split(",")])
-        self.assertIn("name: check-pr-target", guard)
+        self.assertIn("name: ${{ github.event_name == 'workflow_run' && 'recheck-pr-target' || 'check-pr-target' }}", guard)
         self.assertIn("actions: read", guard)
         self.assertIn("pull-requests: read", guard)
+        self.assertIn("statuses: write", guard)
         self.assertIn("ci-policy.py verify", guard)
         self.assertIn('--name ci-plan', guard)
         self.assertIn("workflows/server-ci.yml/runs", guard)
@@ -558,7 +559,10 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("types: [completed]", guard)
         self.assertIn("display_title", guard)
         self.assertIn('endswith("PR #" + $pr)', guard)
-        self.assertNotIn(".pull_requests", guard)
+        self.assertIn("legacy runs", guard)
+        self.assertIn("Report recheck result on the PR head", guard)
+        self.assertIn("repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA", guard)
+        self.assertIn("context=\"check-pr-target\"", guard)
         self.assertIn('.conclusion // "none"', guard)
         self.assertIn("Push a commit (or reopen the PR)", guard)
         # The guard must not borrow the Server CI check names, or an edit would shadow them.
@@ -610,6 +614,7 @@ class PolicyTest(unittest.TestCase):
                 "GH_TOKEN": "token", "GITHUB_REPOSITORY": "apache/hugegraph",
                 "HEAD_SHA": "head", "PR_NUMBER": "7",
                 "HEAD_REPO": "alice/hugegraph", "HEAD_REF": "feature",
+                "RUN_PR_NUMBER": "",
                 "RUNNER_TEMP": str(runner), "RUNS_JSON": json.dumps({"workflow_runs": runs}),
                 "PLANS": json.dumps(plans or {}), "GH_CALLS": str(calls),
                 "VERIFY_CALLS": str(verify_calls), "VERIFY_EXIT": str(verify_exit),
@@ -751,6 +756,73 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(1, len(verifies))
         self.assertIn("plan-114", verifies[0])
         self.assertIn("--pr 7", verifies[0])
+
+    def test_target_guard_handles_legacy_runs_and_reports_on_the_pr_head(self):
+        def run(run_id, **fields):
+            value = {"id": run_id, "status": "completed", "conclusion": "success",
+                     "event": "pull_request", "head_branch": "feature",
+                     "display_title": "HugeGraph-Server CI PR #7",
+                     "head_repository": {"full_name": "alice/hugegraph"},
+                     "pull_requests": [], "created_at": "2026-12-13T00:00:00Z"}
+            value.update(fields)
+            return value
+
+        # A fresh PR with no Server CI run yet passes without needing a plan.
+        result, _, verifies = self.run_target_guard([])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([], verifies)
+        self.assertIn("No HugeGraph-Server CI plan is recorded", result.stdout)
+
+        # A legacy run without the PR suffix cannot be attributed to a PR; fail closed.
+        legacy = run(120, display_title="fix table: keep legacy run title")
+        result, gh_calls, verifies = self.run_target_guard([legacy], {"120": json.dumps({"pr": 7})})
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([], verifies)
+        self.assertFalse(any(call[:2] == ["run", "download"] for call in gh_calls))
+        self.assertIn("legacy runs", result.stdout)
+        self.assertIn("Push a commit (or reopen the PR)", result.stdout)
+
+        # A matching run newer than a legacy run remains usable.
+        matching = run(121, created_at="2026-12-13T01:00:00Z")
+        result, _, verifies = self.run_target_guard(
+            [matching, legacy], {"121": json.dumps({"pr": 7})})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn("plan-121", verifies[0])
+
+        guard = (Path(__file__).resolve().parents[1] / "workflows/pr-target-guard.yml").read_text()
+        step = next(step for step in guard.split("\n      - ") if step.startswith(
+            "name: Report recheck result on the PR head\n"))
+        code = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        for outcome, state in (("success", "success"), ("failure", "failure")):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                binary = root / "bin"
+                binary.mkdir()
+                calls = root / "gh-calls.jsonl"
+                gh = binary / "gh"
+                gh.write_text(
+                    f"#!{sys.executable}\n"
+                    "import json, os, sys\n"
+                    "with open(os.environ['GH_CALLS'], 'a') as output:\n"
+                    "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n")
+                gh.chmod(0o755)
+                environment = {
+                    **os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"],
+                    "GH_TOKEN": "token", "GITHUB_REPOSITORY": "apache/hugegraph",
+                    "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "99",
+                    "HEAD_SHA": "head", "VERIFY_OUTCOME": outcome, "GH_CALLS": str(calls)}
+                result = subprocess.run(["bash", "-c", code], capture_output=True, text=True,
+                                        env=environment)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                logged = [json.loads(line) for line in calls.read_text().splitlines()]
+                self.assertEqual(1, len(logged))
+                call = logged[0]
+                self.assertEqual(["api", "-X", "POST", "repos/apache/hugegraph/statuses/head"],
+                                 call[:4])
+                self.assertIn(f"state={state}", call)
+                self.assertIn("context=check-pr-target", call)
+                self.assertIn("target_url=https://github.com/apache/hugegraph/actions/runs/99", call)
 
     def test_distributed_checks_keep_exactly_one_host_and_preserve_struct_fallback(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/pd-store-ci.yml").read_text()
