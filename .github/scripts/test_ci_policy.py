@@ -539,6 +539,7 @@ class PolicyTest(unittest.TestCase):
         preflight = re.search(r"^  preflight:\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S).group(1)
         # Skipping preflight on an edit would re-create every Server check as skipped.
         self.assertNotRegex(preflight, r"(?m)^    if:")
+        self.assertRegex(workflow, r"(?m)^run-name: .*PR #\{0\}.*github\.event\.pull_request\.number")
 
     def test_target_guard_revalidates_retargets_under_its_own_check_name(self):
         workflows = Path(__file__).resolve().parents[1] / "workflows"
@@ -552,8 +553,11 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("ci-policy.py verify", guard)
         self.assertIn('--name ci-plan', guard)
         self.assertIn("workflows/server-ci.yml/runs", guard)
-        self.assertIn("head_repository.full_name", guard)
-        self.assertIn("head_branch", guard)
+        self.assertIn("workflow_run:", guard)
+        self.assertIn('workflows: ["HugeGraph-Server CI"]', guard)
+        self.assertIn("types: [completed]", guard)
+        self.assertIn("display_title", guard)
+        self.assertIn('endswith("PR #" + $pr)', guard)
         self.assertNotIn(".pull_requests", guard)
         self.assertIn('.conclusion // "none"', guard)
         self.assertIn("Push a commit (or reopen the PR)", guard)
@@ -598,6 +602,7 @@ class PolicyTest(unittest.TestCase):
             python.write_text(
                 "#!/bin/sh\n"
                 "printf '%s\\n' \"$*\" >> \"$VERIFY_CALLS\"\n"
+                "if [ -n \"${VERIFY_OUTPUT:-}\" ]; then printf '%s\\n' \"$VERIFY_OUTPUT\" >&2; fi\n"
                 "exit \"${VERIFY_EXIT:-0}\"\n")
             python.chmod(0o755)
             environment = {**os.environ,
@@ -608,7 +613,7 @@ class PolicyTest(unittest.TestCase):
                 "RUNNER_TEMP": str(runner), "RUNS_JSON": json.dumps({"workflow_runs": runs}),
                 "PLANS": json.dumps(plans or {}), "GH_CALLS": str(calls),
                 "VERIFY_CALLS": str(verify_calls), "VERIFY_EXIT": str(verify_exit),
-                **(env or {})}
+                "VERIFY_OUTPUT": "", **(env or {})}
             result = subprocess.run(["bash", "-c", code], capture_output=True, text=True, env=environment)
             gh_calls = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
             verifies = verify_calls.read_text().splitlines() if verify_calls.exists() else []
@@ -618,6 +623,7 @@ class PolicyTest(unittest.TestCase):
         def run(run_id, **fields):
             value = {"id": run_id, "status": "completed", "conclusion": "success",
                      "event": "pull_request", "head_branch": "feature",
+                     "display_title": "HugeGraph-Server CI PR #7",
                      "head_repository": {"full_name": "alice/hugegraph"},
                      "pull_requests": [], "created_at": "2026-12-13T00:00:00Z"}
             value.update(fields)
@@ -633,11 +639,9 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("--pr 7", verifies[0])
         self.assertIn("head_sha=head", gh_calls[0][1])
 
-        # Same-repo PR runs match the base repository and branch as well.
-        same_repo = run(101, head_repository={"full_name": "apache/hugegraph"},
-                        pull_requests=[{"number": 7}])
-        result, _, verifies = self.run_target_guard(
-            [same_repo], {"101": plan7}, env={"HEAD_REPO": "apache/hugegraph"})
+        # Same-repo PR runs match the PR number recorded in the run name as well.
+        same_repo = run(101, head_branch="shared", pull_requests=[{"number": 7}])
+        result, _, verifies = self.run_target_guard([same_repo], {"101": plan7})
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual(1, len(verifies))
 
@@ -648,18 +652,44 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual([], verifies)
         self.assertFalse(any(call[:2] == ["run", "download"] for call in gh_calls))
         self.assertIn("run 102 for this PR is in_progress", result.stdout)
+        self.assertIn("runs again when the workflow completes", result.stdout)
 
-        # Another PR's pending run on the same head cannot skip this PR's stale plan.
-        other_pending = run(103, status="queued", conclusion=None,
-                            head_repository={"full_name": "bob/hugegraph"},
-                            head_branch="other", created_at="2026-12-13T02:00:00Z")
+        # Another PR's pending run on the same head branch cannot skip this PR's stale plan.
+        other_pending = run(103, status="queued", conclusion=None, head_branch="shared",
+                            display_title="HugeGraph-Server CI PR #8",
+                            created_at="2026-12-13T02:00:00Z")
         stale = run(104, created_at="2026-12-13T01:00:00Z")
+        retarget = "ci_policy.StaleInputError: PR inputs changed; refresh the branch and start a new PR run"
         result, _, verifies = self.run_target_guard(
-            [other_pending, stale], {"103": plan7, "104": plan7}, verify_exit=3)
+            [other_pending, stale], {"103": plan7, "104": plan7}, verify_exit=3,
+            env={"VERIFY_OUTPUT": retarget})
         self.assertEqual(3, result.returncode, result.stdout + result.stderr)
         self.assertEqual(1, len(verifies))
         self.assertIn("plan-104", verifies[0])
+        self.assertIn("PR inputs changed", result.stdout)
         self.assertIn("Push a commit (or reopen the PR)", result.stdout)
+
+        # Two PRs from one head branch are separated by the PR number in the run name.
+        shared_stale = run(110, head_branch="shared", created_at="2026-12-13T05:00:00Z")
+        other_pr_pending = run(111, status="in_progress", conclusion=None, head_branch="shared",
+                               display_title="HugeGraph-Server CI PR #8",
+                               created_at="2026-12-13T06:00:00Z")
+        result, _, verifies = self.run_target_guard(
+            [other_pr_pending, shared_stale], {"111": plan7, "110": plan7}, verify_exit=3,
+            env={"VERIFY_OUTPUT": retarget})
+        self.assertEqual(3, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn("plan-110", verifies[0])
+
+        # A newer completed run for another PR with the same head cannot shadow this PR's run.
+        other_pr_newer = run(112, head_branch="shared", display_title="HugeGraph-Server CI PR #8",
+                             created_at="2026-12-13T07:00:00Z")
+        result, gh_calls, verifies = self.run_target_guard(
+            [other_pr_newer, shared_stale], {"112": json.dumps({"pr": 8}), "110": plan7})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn("plan-110", verifies[0])
+        self.assertEqual(["110"], [call[2] for call in gh_calls if call[:2] == ["run", "download"]])
 
         # A pending run for another PR only is not this PR's run at all.
         result, _, verifies = self.run_target_guard([other_pending], {"103": plan7})
@@ -697,12 +727,30 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual([], verifies)
 
-        # A retarget or rewrite rejected by verify keeps the actionable remedy.
-        result, _, verifies = self.run_target_guard([run(109)], {"109": plan7}, verify_exit=1)
+        # A retarget or rewrite rejected by verify includes the verify message and remedy.
+        result, _, verifies = self.run_target_guard(
+            [run(109)], {"109": plan7}, verify_exit=1, env={"VERIFY_OUTPUT": retarget})
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
         self.assertEqual(1, len(verifies))
-        self.assertIn("recorded CI plan no longer matches the live PR target", result.stdout)
+        self.assertIn(retarget, result.stdout)
         self.assertIn("Push a commit (or reopen the PR)", result.stdout)
+
+        # A transient verify failure reports its own error instead of asking for a push.
+        transient = "ci_policy.StaleInputError: PR target branch could not be fetched; retry when it is available"
+        result, _, verifies = self.run_target_guard(
+            [run(113)], {"113": plan7}, verify_exit=1, env={"VERIFY_OUTPUT": transient})
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn(transient, result.stdout)
+        self.assertNotIn("Push a commit (or reopen the PR)", result.stdout)
+
+        # A workflow_run completion resolves the PR number from the run name and revalidates.
+        result, _, verifies = self.run_target_guard(
+            [run(114)], {"114": plan7}, env={"PR_NUMBER": "", "RUN_TITLE": "HugeGraph-Server CI PR #7"})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn("plan-114", verifies[0])
+        self.assertIn("--pr 7", verifies[0])
 
     def test_distributed_checks_keep_exactly_one_host_and_preserve_struct_fallback(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/pd-store-ci.yml").read_text()

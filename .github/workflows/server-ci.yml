@@ -1,4 +1,5 @@
 name: "HugeGraph-Server CI"
+run-name: "HugeGraph-Server CI${{ github.event_name == 'pull_request' && format(' PR #{0}', github.event.pull_request.number) || '' }}"
 
 on:
   push:
