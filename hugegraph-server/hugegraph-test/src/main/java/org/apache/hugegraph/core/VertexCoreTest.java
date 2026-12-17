@@ -3685,12 +3685,128 @@ public class VertexCoreTest extends BaseCoreTest {
         List<Vertex> vertices = graph.traversal().V().hasLabel("person").has("age", 21).toList();
         Assert.assertEquals(1, vertices.size());
 
+        vertices = graph.traversal().V().hasLabel("person").has("age", 21.0).toList();
+        Assert.assertEquals(1, vertices.size());
+
         Assert.assertThrows(IllegalArgumentException.class, () -> {
-            graph.traversal().V().hasLabel("person").has("age", 21.0).toList();
+            graph.traversal().V().hasLabel("person").has("age", 21.5).toList();
         });
 
         Assert.assertThrows(IllegalArgumentException.class, () -> {
             graph.traversal().V().hasLabel("person").has("age", "21").toList();
+        });
+    }
+
+    @Test
+    public void testQueryByIntCollectionPropWithDifferentDataType() {
+        SchemaManager schema = graph().schema();
+        schema.propertyKey("scores").asInt().valueList().create();
+        schema.propertyKey("ranks").asInt().valueSet().create();
+        schema.vertexLabel("player").properties("name", "scores", "ranks")
+              .primaryKeys("name").create();
+
+        HugeGraph graph = graph();
+        Vertex vertex = graph.addVertex(T.label, "player", "name", "Tom",
+                                        "scores", ImmutableList.of(1, 2),
+                                        "ranks", ImmutableSet.of(3, 4));
+        this.mayCommitTx();
+
+        GraphTraversalSource g = graph.traversal();
+        List<Vertex> vertices = g.V(vertex.id())
+                                 .has("scores", ImmutableList.of(1.0, 2.0))
+                                 .toList();
+        Assert.assertEquals(1, vertices.size());
+
+        vertices = g.V(vertex.id()).has("ranks", ImmutableSet.of(3.0, 4.0))
+                    .toList();
+        Assert.assertEquals(1, vertices.size());
+
+        Assert.assertEquals(g.V(vertex.id()).has("scores", P.within(1, 2))
+                             .toList(),
+                            g.V(vertex.id()).has("scores", P.within(1.0, 2.0))
+                             .toList());
+
+        Assert.assertThrows(IllegalArgumentException.class, () -> {
+            g.V(vertex.id()).has("scores", ImmutableList.of(1.5, 2.0))
+             .toList();
+        });
+    }
+
+    @Test
+    public void testQueryByIntPropWithLargeFloatValue() {
+        SchemaManager schema = graph().schema();
+        schema.propertyKey("int_value").asInt().create();
+        schema.propertyKey("long_value").asLong().create();
+        schema.vertexLabel("counter")
+              .properties("name", "int_value", "long_value")
+              .primaryKeys("name").create();
+
+        HugeGraph graph = graph();
+        Vertex exact = graph.addVertex(T.label, "counter", "name", "exact",
+                                       "int_value", 1000000064,
+                                       "long_value", 1000000000000000128L);
+        Vertex rounded = graph.addVertex(T.label, "counter", "name", "rounded",
+                                         "int_value", 1000000060,
+                                         "long_value", 1000000000000000130L);
+        this.mayCommitTx();
+
+        GraphTraversalSource g = graph.traversal();
+        // Exactly 1000000064, but its Float.toString() reads 1000000060
+        List<Vertex> vertices = g.V(exact.id(), rounded.id())
+                                 .has("int_value", Math.nextUp(1000000000f))
+                                 .toList();
+        Assert.assertEquals(ImmutableList.of(exact), vertices);
+
+        // Exactly 1000000000000000128, but its Double.toString() reads ...130
+        vertices = g.V(exact.id(), rounded.id())
+                    .has("long_value", Math.nextUp(1e18))
+                    .toList();
+        Assert.assertEquals(ImmutableList.of(exact), vertices);
+    }
+
+    @Test
+    public void testQueryByIntPropWithScaledZeroValue() {
+        SchemaManager schema = graph().schema();
+        schema.propertyKey("int_value").asInt().create();
+        schema.propertyKey("long_value").asLong().create();
+        schema.vertexLabel("counter")
+              .properties("name", "int_value", "long_value")
+              .primaryKeys("name").create();
+
+        HugeGraph graph = graph();
+        Vertex zero = graph.addVertex(T.label, "counter", "name", "zero",
+                                      "int_value", 0, "long_value", 0L);
+        Vertex one = graph.addVertex(T.label, "counter", "name", "one",
+                                     "int_value", 1, "long_value", 1L);
+        this.mayCommitTx();
+
+        GraphTraversalSource g = graph.traversal();
+        // Exactly 0, but its precision() - scale() counts 21 digits
+        List<Vertex> vertices = g.V(zero.id(), one.id())
+                                 .has("int_value", new BigDecimal("0E+20"))
+                                 .toList();
+        Assert.assertEquals(ImmutableList.of(zero), vertices);
+
+        vertices = g.V(zero.id(), one.id())
+                    .has("long_value", new BigDecimal("0E+20"))
+                    .toList();
+        Assert.assertEquals(ImmutableList.of(zero), vertices);
+
+        vertices = g.V(zero.id(), one.id())
+                    .has("int_value", new BigDecimal("0E-20"))
+                    .toList();
+        Assert.assertEquals(ImmutableList.of(zero), vertices);
+
+        // A non-zero value is still rejected, out of range or below 1
+        Assert.assertThrows(IllegalArgumentException.class, () -> {
+            g.V(zero.id(), one.id())
+             .has("int_value", new BigDecimal("1E+20"))
+             .toList();
+        });
+        Assert.assertThrows(IllegalArgumentException.class, () -> {
+            g.V(zero.id(), one.id())
+             .has("int_value", new BigDecimal("1E-100000000"))
+             .toList();
         });
     }
 
