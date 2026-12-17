@@ -2133,8 +2133,13 @@ public final class TraversalUtil {
         } else {
             return value;
         }
-        if (decimal.precision() - decimal.scale() > 19) {
-            return value;
+        // Zero is 0 whatever its scale, like 0E+20
+        if (decimal.signum() != 0) {
+            // Digits before the point: none means a fraction, over 19 exceeds a long
+            long digits = (long) decimal.precision() - decimal.scale();
+            if (digits < 1L || digits > 19L) {
+                return value;
+            }
         }
         // Only exact integers like 1.0 are converted, others are kept as is
         try {

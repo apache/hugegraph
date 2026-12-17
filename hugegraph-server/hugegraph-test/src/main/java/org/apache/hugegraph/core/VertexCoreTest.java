@@ -3765,6 +3765,52 @@ public class VertexCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testQueryByIntPropWithScaledZeroValue() {
+        SchemaManager schema = graph().schema();
+        schema.propertyKey("int_value").asInt().create();
+        schema.propertyKey("long_value").asLong().create();
+        schema.vertexLabel("counter")
+              .properties("name", "int_value", "long_value")
+              .primaryKeys("name").create();
+
+        HugeGraph graph = graph();
+        Vertex zero = graph.addVertex(T.label, "counter", "name", "zero",
+                                      "int_value", 0, "long_value", 0L);
+        Vertex one = graph.addVertex(T.label, "counter", "name", "one",
+                                     "int_value", 1, "long_value", 1L);
+        this.mayCommitTx();
+
+        GraphTraversalSource g = graph.traversal();
+        // Exactly 0, but its precision() - scale() counts 21 digits
+        List<Vertex> vertices = g.V(zero.id(), one.id())
+                                 .has("int_value", new BigDecimal("0E+20"))
+                                 .toList();
+        Assert.assertEquals(ImmutableList.of(zero), vertices);
+
+        vertices = g.V(zero.id(), one.id())
+                    .has("long_value", new BigDecimal("0E+20"))
+                    .toList();
+        Assert.assertEquals(ImmutableList.of(zero), vertices);
+
+        vertices = g.V(zero.id(), one.id())
+                    .has("int_value", new BigDecimal("0E-20"))
+                    .toList();
+        Assert.assertEquals(ImmutableList.of(zero), vertices);
+
+        // A non-zero value is still rejected, out of range or below 1
+        Assert.assertThrows(IllegalArgumentException.class, () -> {
+            g.V(zero.id(), one.id())
+             .has("int_value", new BigDecimal("1E+20"))
+             .toList();
+        });
+        Assert.assertThrows(IllegalArgumentException.class, () -> {
+            g.V(zero.id(), one.id())
+             .has("int_value", new BigDecimal("1E-100000000"))
+             .toList();
+        });
+    }
+
+    @Test
     public void testQueryByIntPropWithNegativeNumber() {
         HugeGraph graph = graph();
         initPersonIndex(false);
