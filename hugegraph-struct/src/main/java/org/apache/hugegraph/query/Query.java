@@ -56,7 +56,12 @@ public class Query implements Cloneable {
     public static final long NO_CAPACITY = -1L;
     public static final long DEFAULT_CAPACITY = 800000L; // HugeGraph-777
 
+    private static final long UNSET_CAPACITY = Long.MIN_VALUE;
+
     private static final ThreadLocal<Long> CAPACITY_CONTEXT = new ThreadLocal<>();
+    private static volatile Long configuredDefaultCapacity = null;
+    private static Long pendingDefaultCapacity = null;
+    private static int pendingDefaultCapacityCount = 0;
 
     protected static final Query NONE = new Query(HugeType.UNKNOWN);
 
@@ -425,7 +430,8 @@ public class Query implements Cloneable {
     }
 
     public boolean bigCapacity() {
-        return this.capacity == NO_CAPACITY || this.capacity > DEFAULT_CAPACITY;
+        return this.capacity == NO_CAPACITY ||
+               this.capacity > processDefaultCapacity();
     }
 
     public void checkCapacity(long count) throws LimitExceedException {
@@ -631,21 +637,126 @@ public class Query implements Cloneable {
 
     public static long defaultCapacity(long capacity) {
         Long old = CAPACITY_CONTEXT.get();
+        if (capacity == UNSET_CAPACITY) {
+            CAPACITY_CONTEXT.remove();
+            return old != null ? old : UNSET_CAPACITY;
+        }
         CAPACITY_CONTEXT.set(capacity);
-        return old != null ? old : DEFAULT_CAPACITY;
+        return old != null ? old : UNSET_CAPACITY;
     }
 
     public static long defaultCapacity() {
         Long capacity = CAPACITY_CONTEXT.get();
-        return capacity != null ? capacity : DEFAULT_CAPACITY;
+        return capacity != null ? capacity : processDefaultCapacity();
+    }
+
+    public static long processDefaultCapacity() {
+        Long configured = configuredDefaultCapacity;
+        return configured != null ? configured : DEFAULT_CAPACITY;
+    }
+
+    public static synchronized DefaultCapacityReservation reserveDefaultCapacity(
+            long capacity, boolean explicit) {
+        E.checkArgument(capacity > 0L,
+                        "The default query capacity must be positive, " +
+                        "but got %s", capacity);
+        if (!explicit) {
+            return new DefaultCapacityReservation(capacity, false);
+        }
+        if (configuredDefaultCapacity != null) {
+            if (configuredDefaultCapacity == capacity) {
+                DefaultCapacityReservation reservation =
+                        new DefaultCapacityReservation(capacity, true);
+                reservation.finalized = true;
+                return reservation;
+            }
+            throw conflictDefaultCapacity(configuredDefaultCapacity, capacity);
+        }
+        if (pendingDefaultCapacity != null &&
+            pendingDefaultCapacity != capacity) {
+            throw new IllegalArgumentException(String.format(
+                    "The process-wide default query capacity is being " +
+                    "initialized to %s, but got conflicting value %s",
+                    pendingDefaultCapacity, capacity));
+        }
+        if (pendingDefaultCapacity == null) {
+            pendingDefaultCapacity = capacity;
+        }
+        pendingDefaultCapacityCount++;
+        return new DefaultCapacityReservation(capacity, true);
+    }
+
+    public static void initDefaultCapacity(long capacity, boolean explicit) {
+        reserveDefaultCapacity(capacity, explicit).commit();
+    }
+
+    private static IllegalArgumentException conflictDefaultCapacity(long configured,
+                                                                   long capacity) {
+        return new IllegalArgumentException(String.format(
+                "The process-wide default query capacity has been " +
+                "initialized to %s, but got conflicting value %s",
+                configured, capacity));
+    }
+
+    public static final class DefaultCapacityReservation {
+
+        private final long capacity;
+        private final boolean explicit;
+        private boolean finalized;
+
+        private DefaultCapacityReservation(long capacity, boolean explicit) {
+            this.capacity = capacity;
+            this.explicit = explicit;
+        }
+
+        public void commit() {
+            if (!this.explicit) {
+                return;
+            }
+            synchronized (Query.class) {
+                if (this.finalized) {
+                    return;
+                }
+                if (configuredDefaultCapacity == null) {
+                    configuredDefaultCapacity = this.capacity;
+                }
+                this.finishPending();
+            }
+        }
+
+        public void cancel() {
+            if (!this.explicit) {
+                return;
+            }
+            synchronized (Query.class) {
+                if (this.finalized) {
+                    return;
+                }
+                this.finishPending();
+            }
+        }
+
+        private void finishPending() {
+            this.finalized = true;
+            if (pendingDefaultCapacity == null ||
+                pendingDefaultCapacity != this.capacity) {
+                return;
+            }
+            pendingDefaultCapacityCount--;
+            if (pendingDefaultCapacityCount <= 0) {
+                pendingDefaultCapacity = null;
+                pendingDefaultCapacityCount = 0;
+            }
+        }
     }
 
     public static void checkForceCapacity(long count)
             throws LimitExceedException {
-        if (count > DEFAULT_CAPACITY) {
+        long capacity = processDefaultCapacity();
+        if (count > capacity) {
             throw new LimitExceedException(
                     "Too many records(must <= %s) for one query",
-                    DEFAULT_CAPACITY);
+                    capacity);
         }
     }
 
