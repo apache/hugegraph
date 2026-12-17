@@ -470,20 +470,33 @@ public abstract class MysqlTable
         try {
             for (StringBuilder selection : selections) {
                 ResultSetWrapper results = session.select(selection.toString());
-                rs.extend(parser.apply(query, results));
+                try {
+                    rs.extend(parser.apply(query, results));
+                } catch (RuntimeException e) {
+                    // The parser failed before the iterator owned this result.
+                    closeOpened(results, query);
+                    throw e;
+                }
             }
         } catch (SQLException e) {
-            // Closing the iterator
-            try {
-                rs.close();
-            } catch (Exception e2) {
-                LOG.error("Got error {} when closing iterator for query {}", e2, query);
-            }
+            closeOpened(rs, query);
             throw new BackendException("Failed to query [%s]", e, query);
+        } catch (RuntimeException e) {
+            closeOpened(rs, query);
+            throw e;
         }
 
         LOG.debug("Return {} for query {}", rs, query);
         return rs;
+    }
+
+    private static void closeOpened(AutoCloseable opened, Query query) {
+        try {
+            opened.close();
+        } catch (Exception e) {
+            LOG.error("Got error {} when closing iterator for query {}",
+                      e, query);
+        }
     }
 
     protected List<StringBuilder> query2Select(String table, Query query) {
