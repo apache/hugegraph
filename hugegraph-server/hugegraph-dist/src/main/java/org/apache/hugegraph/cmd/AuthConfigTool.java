@@ -32,6 +32,7 @@ import java.util.Set;
 import org.apache.commons.configuration2.PropertiesConfiguration;
 import org.apache.commons.configuration2.builder.fluent.Configurations;
 import org.apache.commons.configuration2.ex.ConfigurationException;
+import org.apache.commons.configuration2.io.FileHandler;
 import org.apache.hugegraph.dist.RegisterUtil;
 import org.apache.hugegraph.util.E;
 import org.apache.tinkerpop.gremlin.server.Settings;
@@ -160,7 +161,7 @@ public class AuthConfigTool {
             throws ConfigurationException {
         PropertiesConfiguration config = load(file);
         config.setProperty(key, value);
-        config.write();
+        new FileHandler(config).save(new File(file));
     }
 
     private static void cmdEnsure(String file, String key, String value,
@@ -170,7 +171,7 @@ public class AuthConfigTool {
         List<String> values = stringValues(config.getProperty(key));
         if (values.isEmpty() || values.get(0).isEmpty()) {
             config.setProperty(key, value);
-            config.write();
+            new FileHandler(config).save(new File(file));
             return;
         }
         if (values.size() > 1) {
@@ -189,7 +190,7 @@ public class AuthConfigTool {
             }
             // Collapse to the first definition: the value the server reads.
             config.setProperty(key, values.get(0));
-            config.write();
+            new FileHandler(config).save(new File(file));
         }
     }
 
