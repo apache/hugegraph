@@ -32,6 +32,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
@@ -195,13 +196,21 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
 
         GraphTraversalSource gts = traversal(context);
         DefaultGraphTraversal g = new DefaultGraphTraversal(gts.clone());
-        Map<String, Object> parameters = ParameterNormalizer.normalize(getParameters(args));
+        Map<String, Object> requestParameters = getParameters(args);
+        Set<String> nullParameters = new HashSet<>();
+        for (Map.Entry<String, Object> entry : requestParameters.entrySet()) {
+            if (entry.getValue() == null) {
+                nullParameters.add(entry.getKey());
+            }
+        }
+        Map<String, Object> parameters = ParameterNormalizer.normalize(requestParameters);
         ProcedureContext procedureContext = ProcedureContext.global();
         CypherAst ast = CypherAst.parse(cypher, parameters, procedureContext.getSignatures());
         validateParameters(ast, parameters);
         // The translator has no temporal functions; fold the supported
-        // constructors into bound values before it rejects them.
-        parameters = CypherTemporalFunctions.fold(ast, parameters);
+        // constructors into bound values before it rejects them.  Keep the
+        // original nullness because normalization replaces null with a string.
+        parameters = CypherLiteralFunctions.fold(ast, parameters, nullParameters);
 
         String translatorDefinition = getTranslatorDefinition(context);
 
@@ -219,7 +228,7 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
                                             strTranslator.features(), procedureContext);
 
         Map<String, Object> explainParameters =
-                CypherTemporalFunctions.explainParameters(parameters);
+                CypherLiteralFunctions.explainParameters(parameters);
         String gremlin = TranslationWriter.write(ir, strTranslator, explainParameters);
         logger.trace("Gremlin: {}", gremlin);
 
