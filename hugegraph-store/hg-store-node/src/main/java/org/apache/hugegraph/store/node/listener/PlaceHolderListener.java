@@ -53,8 +53,9 @@ public class PlaceHolderListener implements ApplicationListener<ApplicationReady
                             for (int j = 0; j < size; j++) {
                                 FileUtils.writeByteArrayToFile(ph, tmp, true);
                             }
-                            RandomAccessFile raf = new RandomAccessFile(ph, "rw");
-                            raf.setLength(size * FileUtils.ONE_GB);
+                            try (RandomAccessFile raf = new RandomAccessFile(ph, "rw")) {
+                                raf.setLength(size * FileUtils.ONE_GB);
+                            }
                         } catch (Exception e) {
                             log.info("creating placeholder file got exception:", e);
                         }
