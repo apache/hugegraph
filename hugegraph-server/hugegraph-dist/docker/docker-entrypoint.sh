@@ -37,76 +37,95 @@ run_startup_step() {
     return "$status"
 }
 
-# Keep typed/list mappings on their existing encoder; auth strings use native-reader escapes below.
-# TODO: relax Helm's password-space guard once its minimum Server image includes this auth encoder.
-encode_prop_value() {
-    local value="$1" encoded="" char
-    local i
-
-    local LC_ALL=C
-    for ((i = 0; i < ${#value}; i++)); do
-        char="${value:i:1}"
-        case "${char}" in
-            "\\") encoded+="\\\\" ;;
-            " ") encoded+="\\ " ;;
-            $'\t') encoded+="\\t" ;;
-            $'\n') encoded+="\\n" ;;
-            $'\r') encoded+="\\r" ;;
-            $'\f') encoded+="\\f" ;;
-            *) encoded+="${char}" ;;
-        esac
-    done
-    printf '%s' "${encoded}"
-}
-
-set_prop_encoded() {
-    local key="$1" encoded_val="$2" file="$3"
-    local esc_key esc_val key_re
-
-    esc_key=$(printf '%s' "$key" | sed -e 's/[][(){}.^$*+?|\\/]/\\&/g')
-    esc_val=$(printf '%s' "$encoded_val" | sed -e 's/[&|\\~]/\\&/g')
-    key_re="^[[:space:]]*${esc_key}([[:space:]]*[:=]|[[:space:]]+|[[:space:]]*$)"
-
-    if grep -qE "${key_re}" "${file}"; then
-        sed -ri "0,/${key_re}/!{/${key_re}/d;}" "${file}"
-        sed -ri "0,/${key_re}/s~${key_re}.*~${key}=${esc_val}~" "${file}"
-    else
-        printf '%s=%s\n' "$key" "$encoded_val" >> "${file}"
+# Authentication and server properties are read and written by
+# AuthConfigTool, the small Java helper shipped in bin/ (see
+# bin/auth-config.sh). It uses the same parsers as the server
+# (HugeConfig for .properties, Settings.read() plus the SnakeYAML node
+# tree for gremlin-server.yaml), so what this script sees is what the
+# server will read. Values move through environment variables rather
+# than argv so a PASSWORD never shows up in `ps` output.
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+auth_cfg_from_env="${AUTH_CONFIG:-}"
+AUTH_CONFIG=""
+for candidate in "${auth_cfg_from_env}" "${HERE}/bin/auth-config.sh" "${HERE}/auth-config.sh"; do
+    if [[ -n "${candidate}" && -x "${candidate}" ]]; then
+        AUTH_CONFIG="${candidate}"
+        break
     fi
-}
+done
+if [[ -z "${AUTH_CONFIG}" ]]; then
+    log "ERROR: auth-config.sh not found in bin/ or beside the entrypoint"
+    exit 1
+fi
 
 set_prop() {
     local key="$1" val="$2" file="$3"
 
-    set_prop_encoded "$key" "$(encode_prop_value "$val")" "$file"
+    "${AUTH_CONFIG}" set "${file}" "${key}" "${val}"
 }
 
-# Auth values are strings, not typed/list options. Commons keeps escaped spaces
-# and trims a physical trailing space before detecting line continuation.
-encode_auth_prop_value() {
-    local value="$1" encoding=UTF-8
-    if (( $(printf '%s' "${value}" | LC_ALL=C tr -d '\040-\176' | wc -c) > 0 )); then
-        # Retain legacy byte values that the ISO-8859-1 reader already accepted.
-        if ! printf '%s' "${value}" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
-            encoding=ISO-8859-1
-        fi
-        # The Server properties reader is ISO-8859-1. Standard UTF-16 escapes
-        # preserve UTF-8 input and prevent trimming boundary control characters.
-        printf '%s' "${value}" | iconv -f "${encoding}" -t UTF-16BE | od -An -v -tx1 | \
-            tr -d ' \n' | sed 's/..../\\u&/g'
-    else
-        encode_prop_value "${value}" | sed 's/\\ /\\u0020/g'
-    fi
-}
-
-get_prop_encoded() {
+get_prop() {
     local key="$1" file="$2"
-    local esc_key
 
-    esc_key=$(printf '%s' "$key" | sed -e 's/[][(){}.^$*+?|\\/]/\\&/g')
-    sed -nE \
-        "s~^[[:space:]]*${esc_key}([[:space:]]*[:=][[:space:]]*|[[:space:]]+)(.*)$~\\2~p" \
-        "${file}" | head -n 1
+    "${AUTH_CONFIG}" get "${file}" "${key}"
+}
+
+# What the top-level authentication mapping of gremlin-server.yaml says about
+# authentication, as one of: none, named, matching, nameless.
+#
+# AuthConfigTool answers the server's question with the real parsers:
+# Settings.read() validates the document and the SnakeYAML node tree says
+# whether the mapping and its authenticator child are present at all.
+yaml_auth_state() {
+    local yaml="./conf/gremlin-server.yaml"
+
+    [[ -f "${yaml}" ]] || { echo "none"; return 0; }
+    "${AUTH_CONFIG}" yaml-auth "${yaml}" \
+        "org.apache.hugegraph.auth.StandardAuthenticator"
+}
+
+# Authentication has to be configured on both sides or on neither.  A mounted
+# config carrying only one is refused rather than completed: the entrypoint
+# cannot know which class the operator means, and finishing the other side from
+# a guessed default is how Gremlin ends up on AllowAllAuthenticator while REST
+# enforces StandardAuthenticator.  A mapping that names no authenticator is
+# refused by itself, because enable-auth.sh guards on the presence of that
+# mapping and would otherwise write only the REST side.
+check_auth_sides() {
+    local rest=0 yaml=0 state rest_value
+
+    state=$(yaml_auth_state)
+    if [[ "${state}" == "nameless" ]]; then
+        log "ERROR: gremlin-server.yaml carries a top-level authentication" \
+            "mapping that names no authenticator; add an authenticator entry" \
+            "to it or remove the mapping, then restart."
+        return 1
+    fi
+    # A nonzero status here means the reader could not answer at all --
+    # AuthConfigTool exits 2 rather than guess, e.g. for a file that splices
+    # another one with a commons-configuration `include`.  Calling that
+    # "configured on one side"
+    # would send the operator to the wrong file, and calling it absent is the
+    # direction that lets REST start open beside a Gremlin that authenticates.
+    if ! rest_value=$(get_prop "auth.authenticator" "${REST_SERVER_CONF}"); then
+        log "ERROR: cannot read auth.authenticator from ${REST_SERVER_CONF};" \
+            "see the reason above, fix it, then restart."
+        return 1
+    fi
+    if [[ -n "${rest_value}" ]]; then
+        rest=1
+    fi
+    if [[ "${state}" == "named" || "${state}" == "matching" ]]; then
+        yaml=1
+    fi
+    if (( rest == yaml )); then
+        return 0
+    fi
+    log "ERROR: authentication is configured in only one of" \
+        "rest-server.properties (auth.authenticator) and" \
+        "gremlin-server.yaml (authentication.authenticator);" \
+        "configure both or neither, then restart."
+    return 1
 }
 
 migrate_env() {
@@ -180,30 +199,22 @@ if [[ -n "${PASSWORD:-}" &&
     exit 1
 fi
 
-AUTH_TOKEN_SECRET_ENCODED=""
 if [[ -n "${PASSWORD:-}" && -z "${HG_SERVER_AUTH_TOKEN_SECRET:-}" ]]; then
-    rest_secret=$(get_prop_encoded "auth.token_secret" "${REST_SERVER_CONF}")
-    graph_secret=$(get_prop_encoded "auth.token_secret" "${GRAPH_CONF}")
+    rest_secret=$(get_prop "auth.token_secret" "${REST_SERVER_CONF}")
+    graph_secret=$(get_prop "auth.token_secret" "${GRAPH_CONF}")
     if [[ -n "${rest_secret}" ]]; then
-        AUTH_TOKEN_SECRET_ENCODED="${rest_secret}"
+        HG_SERVER_AUTH_TOKEN_SECRET="${rest_secret}"
         if [[ -n "${graph_secret}" && "${graph_secret}" != "${rest_secret}" ]]; then
             log "WARN: authentication token secrets differ; using REST secret"
         fi
     elif [[ -n "${graph_secret}" ]]; then
-        AUTH_TOKEN_SECRET_ENCODED="${graph_secret}"
+        HG_SERVER_AUTH_TOKEN_SECRET="${graph_secret}"
     else
         HG_SERVER_AUTH_TOKEN_SECRET=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
         log "generated a shared authentication token secret"
     fi
-fi
-
-# Encode authentication strings before changing either configuration file.
-if [[ -n "${HG_SERVER_AUTH_TOKEN_SECRET:-}" ]]; then
-    AUTH_TOKEN_SECRET_ENCODED=$(encode_auth_prop_value "${HG_SERVER_AUTH_TOKEN_SECRET}")
-fi
-AUTH_ADMIN_PASSWORD_ENCODED=""
-if [[ -n "${PASSWORD:-}" ]]; then
-    AUTH_ADMIN_PASSWORD_ENCODED=$(encode_auth_prop_value "${PASSWORD}")
+    # set-from-env reads the variable from the helper process environment.
+    export HG_SERVER_AUTH_TOKEN_SECRET
 fi
 
 # Same accepted spellings as HG_SERVER_INIT_STORE_ENABLED below, checked
@@ -238,8 +249,7 @@ esac
 if [[ -n "${HG_SERVER_SERVICE_ID:-}" ]]; then
     # Service names can contain spaces. Commons Configuration keeps a backslash
     # before a literal space, but decodes Unicode escapes, including at the edges.
-    service_id_encoded=$(encode_prop_value "${HG_SERVER_SERVICE_ID}" | sed 's/\\ /\\u0020/g')
-    set_prop_encoded "server.service_id" "${service_id_encoded}" "${REST_SERVER_CONF}"
+    set_prop "server.service_id" "${HG_SERVER_SERVICE_ID}" "${REST_SERVER_CONF}"
 fi
 [[ -n "${HG_SERVER_GRAPHSPACE:-}" ]] && \
     set_prop "server.graphspace" "${HG_SERVER_GRAPHSPACE}" "${REST_SERVER_CONF}"
@@ -253,14 +263,22 @@ fi
     "${DEPLOY_IN_K8S}" "${REST_SERVER_CONF}"
 [[ -n "${HG_SERVER_MIN_FREE_MEMORY:-}" ]] && set_prop "restserver.min_free_memory" \
     "${HG_SERVER_MIN_FREE_MEMORY}" "${REST_SERVER_CONF}"
-if [[ -n "${AUTH_TOKEN_SECRET_ENCODED}" ]]; then
-    set_prop_encoded "auth.token_secret" "${AUTH_TOKEN_SECRET_ENCODED}" \
-        "${REST_SERVER_CONF}"
-    set_prop_encoded "auth.token_secret" "${AUTH_TOKEN_SECRET_ENCODED}" \
-        "${GRAPH_CONF}"
+if [[ -n "${HG_SERVER_AUTH_TOKEN_SECRET:-}" ]]; then
+    "${AUTH_CONFIG}" set-from-env "${REST_SERVER_CONF}" \
+        "auth.token_secret" HG_SERVER_AUTH_TOKEN_SECRET
+    "${AUTH_CONFIG}" set-from-env "${GRAPH_CONF}" \
+        "auth.token_secret" HG_SERVER_AUTH_TOKEN_SECRET
 fi
+# Both sides have to agree whether authentication is on, whatever the reason
+# the container was started for.  Running this only inside the PASSWORD branch
+# below left a mounted rest-server.properties that carried auth.authenticator
+# with no matching yaml mapping completely unvalidated: with no PASSWORD the
+# entrypoint skipped the check, enable-auth.sh never ran, and the server came
+# up with REST enforcing and Gremlin open.  A refusal exits under set -e.
+check_auth_sides
+
 if [[ -n "${PASSWORD:-}" ]]; then
-    set_prop_encoded "auth.admin_pa" "${AUTH_ADMIN_PASSWORD_ENCODED}" "${REST_SERVER_CONF}"
+    "${AUTH_CONFIG}" set-from-env "${REST_SERVER_CONF}" "auth.admin_pa" PASSWORD
     # This script is idempotent and must run outside the initialization guard:
     # an upgrade can preserve the marker from an unauthenticated deployment.
     ./bin/enable-auth.sh
@@ -396,7 +414,15 @@ if [[ "$READY_STATUS" -ne 0 ]]; then
 fi
 
 # Post-startup cluster stabilization check (hstore only — rocksdb has no partitions)
-ACTUAL_BACKEND=$(grep -E '^[[:space:]]*backend[[:space:]]*=' "${GRAPH_CONF}" | head -n 1 | sed 's/.*=//' | tr -d '[:space:]' || true)
+# Read through AuthConfigTool so a mounted config using the `:` or bare-whitespace
+# separator is seen at all, and first-definition-wins matches HugeConfig; the
+# grep this replaces only ever accepted `=`.  Decoded, because this is compared
+# against a literal: the JVM reads `backend=h\u0073tore` as hstore while the
+# on-disk bytes are not that string, and the comparison deciding to skip
+# wait-partition.sh is how startup continued before partitions were assigned.
+# Trailing whitespace is dropped here rather than in the reader, which reports
+# the value verbatim apart from the escapes java.util.Properties resolves.
+ACTUAL_BACKEND=$(get_prop "backend" "${GRAPH_CONF}" | tr -d '[:space:]' || true)
 if [[ "${ACTUAL_BACKEND}" == "hstore" ]]; then
     STORE_REST="${STORE_REST:-store:8520}"
     export STORE_REST
