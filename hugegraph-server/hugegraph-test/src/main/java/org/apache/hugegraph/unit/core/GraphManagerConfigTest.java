@@ -76,11 +76,11 @@ import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.event.EventHub;
 import org.apache.hugegraph.event.EventListener;
 import org.apache.hugegraph.exception.HugeException;
+import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.rpc.RpcClientProvider;
 import org.apache.hugegraph.rpc.RpcServer;
 import org.apache.hugegraph.rpc.RpcServiceConfig4Client;
 import org.apache.hugegraph.rpc.RpcServiceConfig4Server;
-import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.space.GraphSpace;
 import org.apache.hugegraph.task.TaskManager;
 import org.apache.hugegraph.testutil.Assert;
@@ -3515,7 +3515,7 @@ public class GraphManagerConfigTest {
             super(config);
         }
 
-        public static HugeGraph open(Configuration config) {
+        public static FailingCreateGraph open(Configuration config) {
             return new FailingCreateGraph(new HugeConfig(config));
         }
 
