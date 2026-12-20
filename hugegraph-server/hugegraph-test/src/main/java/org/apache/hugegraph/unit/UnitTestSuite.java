@@ -57,6 +57,7 @@ import org.apache.hugegraph.traversal.optimize.TraversalUtilOptimizeTest;
 import org.apache.hugegraph.task.TaskCallableTest;
 import org.apache.hugegraph.unit.api.auth.LoginAPITest;
 import org.apache.hugegraph.unit.api.cypher.CypherErrorTest;
+import org.apache.hugegraph.unit.api.cypher.CypherSimpleCaseTest;
 import org.apache.hugegraph.unit.api.cypher.CypherTemporalFunctionTest;
 import org.apache.hugegraph.unit.api.filter.AccessLogFilterTest;
 import org.apache.hugegraph.unit.api.filter.CompressInterceptorTest;
@@ -181,6 +182,7 @@ import org.junit.runners.Suite;
 
         /* api cypher */
         CypherErrorTest.class,
+        CypherSimpleCaseTest.class,
         CypherTemporalFunctionTest.class,
 
         /* api gremlin */

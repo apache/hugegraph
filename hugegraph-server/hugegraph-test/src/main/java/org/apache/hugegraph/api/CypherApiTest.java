@@ -316,6 +316,35 @@ public class CypherApiTest extends BaseApiTest {
     }
 
     @Test
+    public void testSimpleCaseExpressions() {
+        // #3569: simple CASE once failed with ClassNotFoundException on TinkerPop 3.8's
+        // removed TraversalOptionParent$Pick and hung the REST worker thread indefinitely.
+        assertSingleMapRow(query(
+                "MATCH (n:cypher_person) WHERE CASE n.age WHEN 20 THEN false ELSE true END " +
+                "RETURN count(*) AS n"));
+        assertSingleMapRow(query(
+                "MATCH (n:cypher_person) WHERE CASE n.name WHEN 'marko' THEN false ELSE true END " +
+                "RETURN count(*) AS n"));
+        assertColumn(query(
+                "MATCH (n:cypher_person) WHERE (CASE n.age WHEN 20 THEN false ELSE true END) = true " +
+                "RETURN n.name AS name ORDER BY name"),
+                "name", "alice", "dave", "peter");
+        assertColumn(query(
+                "MATCH (n:cypher_person) RETURN " +
+                "CASE n.age WHEN 20 THEN 'young' WHEN 30 THEN 'mid' ELSE 'senior' END AS bucket " +
+                "ORDER BY n.name"),
+                "bucket", "senior", "mid", "young", "mid");
+        assertColumn(query(
+                "MATCH (n:cypher_person) RETURN CASE n.age WHEN 20 THEN 'marko-age' END AS tag " +
+                "ORDER BY n.name"),
+                "tag", null, null, "marko-age", null);
+        assertColumn(query(
+                "MATCH (n:cypher_person) RETURN CASE n.note WHEN null THEN 'hit' ELSE 'else' END AS res " +
+                "ORDER BY n.name"),
+                "res", "else", "else", "else", "else");
+    }
+
+    @Test
     public void testOrderByNullableBooleanGroupingKey() {
         // #3319: sorting a Boolean-or-null grouping key once crashed with a
         // ClassCastException when the translator null marker met ordered values
