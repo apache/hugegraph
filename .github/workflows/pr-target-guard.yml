@@ -9,11 +9,15 @@ name: "HugeGraph PR Target Guard"
 #
 # The guard runs on pull_request events and again when HugeGraph-Server CI
 # completes, so a run that was still in progress on a PR event is revalidated
-# against the live target after finalization. The completion recheck reports a
-# commit status on the PR head, so its result updates that head check instead of
-# the default branch. A target branch force-pushed after CI completes sends no
-# new event, so the check keeps its earlier result until another pull_request
-# event (a push, reopen or retarget) occurs.
+# against the live target after finalization. Results are written on the PR head
+# as a per-PR commit status (check-pr-target/pr-<number>) plus an aggregate
+# check-pr-target status that only passes when every PR sharing the head passes,
+# so one PR's recheck cannot overwrite another PR's failure. Both pull_request
+# events and completion rechecks report through that step, so a later successful
+# edit recheck clears a stale failed completion status too. A target branch
+# force-pushed after CI completes sends no new event, so the check keeps its
+# earlier result until another pull_request event (a push, reopen or retarget)
+# occurs.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
@@ -56,10 +60,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$PR_NUMBER" ]; then
-            if [ -n "${RUN_PR_NUMBER:-}" ]; then
+            PR_NUMBER=$(printf '%s\n' "$RUN_TITLE" | sed -n 's/.* PR #\([0-9][0-9]*\)$/\1/p')
+            if [ -z "$PR_NUMBER" ] && [ -n "${RUN_PR_NUMBER:-}" ]; then
               PR_NUMBER="$RUN_PR_NUMBER"
-            else
-              PR_NUMBER=$(printf '%s\n' "$RUN_TITLE" | sed -n 's/.* PR #\([0-9][0-9]*\)$/\1/p')
             fi
           fi
           if [ -z "$HEAD_SHA" ] || [ -z "$PR_NUMBER" ]; then
@@ -128,13 +131,26 @@ jobs:
           fi
 
       - name: Report recheck result on the PR head
-        if: ${{ always() && github.event_name == 'workflow_run' }}
+        if: ${{ always() }}
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          RUN_TITLE: ${{ github.event.workflow_run.display_title || '' }}
+          RUN_PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number || '' }}
           VERIFY_OUTCOME: ${{ steps.verify.outcome }}
         run: |
           set -euo pipefail
+          if [ -z "$PR_NUMBER" ]; then
+            PR_NUMBER=$(printf '%s\n' "$RUN_TITLE" | sed -n 's/.* PR #\([0-9][0-9]*\)$/\1/p')
+            if [ -z "$PR_NUMBER" ] && [ -n "${RUN_PR_NUMBER:-}" ]; then
+              PR_NUMBER="$RUN_PR_NUMBER"
+            fi
+          fi
+          if [ -z "$PR_NUMBER" ]; then
+            echo "::error::PR number is unavailable; cannot report the PR target guard result."
+            exit 1
+          fi
           if [ "$VERIFY_OUTCOME" = "success" ]; then
             state=success
             description="PR target guard passed"
@@ -142,7 +158,23 @@ jobs:
             state=failure
             description="PR target guard failed; see the run log"
           fi
+          target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
-            -f state="$state" -f context="check-pr-target" \
-            -f description="$description" \
-            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+            -f state="$state" -f context="check-pr-target/pr-$PR_NUMBER" \
+            -f description="$description" -f target_url="$target_url" >/dev/null
+          statuses=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100")
+          aggregate_state=$(printf '%s\n' "$statuses" | jq -r '
+            sort_by(.context, .created_at, .id)
+            | group_by(.context)
+            | map(last)
+            | map(select(.context | startswith("check-pr-target/pr-")))
+            | if length > 0 and all(.state == "success") then "success" else "failure" end')
+          if [ "$aggregate_state" = "success" ]; then
+            aggregate_description="PR target guard passed"
+          else
+            aggregate_description="PR target guard failed; see the run log"
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state="$aggregate_state" -f context="check-pr-target" \
+            -f description="$aggregate_description" \
+            -f target_url="$target_url" >/dev/null

@@ -751,10 +751,22 @@ class PolicyTest(unittest.TestCase):
 
         # A workflow_run completion resolves the PR number from the run name and revalidates.
         result, _, verifies = self.run_target_guard(
-            [run(114)], {"114": plan7}, env={"PR_NUMBER": "", "RUN_TITLE": "HugeGraph-Server CI PR #7"})
+            [run(114)], {"114": plan7},
+            env={"PR_NUMBER": "", "RUN_TITLE": "HugeGraph-Server CI PR #7",
+                 "RUN_PR_NUMBER": "177"})
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual(1, len(verifies))
         self.assertIn("plan-114", verifies[0])
+        self.assertIn("--pr 7", verifies[0])
+
+        # The pull_requests fallback applies only when the title has no PR suffix.
+        result, _, verifies = self.run_target_guard(
+            [run(115)], {"115": plan7},
+            env={"PR_NUMBER": "", "RUN_TITLE": "HugeGraph-Server CI",
+                 "RUN_PR_NUMBER": "7"})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn("plan-115", verifies[0])
         self.assertIn("--pr 7", verifies[0])
 
     def test_target_guard_handles_legacy_runs_and_reports_on_the_pr_head(self):
@@ -791,38 +803,94 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("plan-121", verifies[0])
 
         guard = (Path(__file__).resolve().parents[1] / "workflows/pr-target-guard.yml").read_text()
+        self.assertIn("if: ${{ always() }}", guard)
+        for outcome, state in (("success", "success"), ("failure", "failure")):
+            result, logged, statuses = self.run_target_guard_report(outcome, "7", [])
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertEqual(3, len(logged))
+            posts = [call for call in logged if call[:2] == ["api", "-X"]]
+            self.assertEqual(2, len(posts))
+            per_pr, aggregate = posts
+            self.assertEqual(["api", "-X", "POST", "repos/apache/hugegraph/statuses/head"],
+                             per_pr[:4])
+            self.assertIn(f"state={state}", per_pr)
+            self.assertIn("context=check-pr-target/pr-7", per_pr)
+            self.assertIn("target_url=https://github.com/apache/hugegraph/actions/runs/99", per_pr)
+            self.assertIn(f"state={state}", aggregate)
+            self.assertIn("context=check-pr-target", aggregate)
+            self.assertEqual(state, statuses[-1]["state"])
+            self.assertEqual("check-pr-target", statuses[-1]["context"])
+
+    def run_target_guard_report(self, outcome, pr_number, statuses):
+        workflows = Path(__file__).resolve().parents[1] / "workflows"
+        guard = (workflows / "pr-target-guard.yml").read_text()
         step = next(step for step in guard.split("\n      - ") if step.startswith(
             "name: Report recheck result on the PR head\n"))
         code = textwrap.dedent(step.split("        run: |\n", 1)[1])
-        for outcome, state in (("success", "success"), ("failure", "failure")):
-            with tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                binary = root / "bin"
-                binary.mkdir()
-                calls = root / "gh-calls.jsonl"
-                gh = binary / "gh"
-                gh.write_text(
-                    f"#!{sys.executable}\n"
-                    "import json, os, sys\n"
-                    "with open(os.environ['GH_CALLS'], 'a') as output:\n"
-                    "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n")
-                gh.chmod(0o755)
-                environment = {
-                    **os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"],
-                    "GH_TOKEN": "token", "GITHUB_REPOSITORY": "apache/hugegraph",
-                    "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "99",
-                    "HEAD_SHA": "head", "VERIFY_OUTCOME": outcome, "GH_CALLS": str(calls)}
-                result = subprocess.run(["bash", "-c", code], capture_output=True, text=True,
-                                        env=environment)
-                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-                logged = [json.loads(line) for line in calls.read_text().splitlines()]
-                self.assertEqual(1, len(logged))
-                call = logged[0]
-                self.assertEqual(["api", "-X", "POST", "repos/apache/hugegraph/statuses/head"],
-                                 call[:4])
-                self.assertIn(f"state={state}", call)
-                self.assertIn("context=check-pr-target", call)
-                self.assertIn("target_url=https://github.com/apache/hugegraph/actions/runs/99", call)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "bin"
+            binary.mkdir()
+            calls = root / "gh-calls.jsonl"
+            state = root / "statuses.json"
+            state.write_text(json.dumps(statuses))
+            gh = binary / "gh"
+            gh.write_text(
+                f"#!{sys.executable}\n"
+                "import json, os, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "with open(os.environ['GH_CALLS'], 'a') as output:\n"
+                "    output.write(json.dumps(args) + '\\n')\n"
+                "path = pathlib.Path(os.environ['GH_STATUSES'])\n"
+                "items = json.loads(path.read_text())\n"
+                "if args[0] == 'api' and 'POST' in args:\n"
+                "    fields = {args[i + 1].split('=', 1)[0]: args[i + 1].split('=', 1)[1]\n"
+                "              for i in range(len(args) - 1) if args[i] == '-f'}\n"
+                "    next_id = max([item.get('id', 0) for item in items] + [0]) + 1\n"
+                "    items.append({'context': fields['context'], 'state': fields['state'],\n"
+                "                  'id': next_id, 'created_at': '2026-12-20T00:00:%02dZ' % next_id,\n"
+                "                  'description': fields.get('description', ''),\n"
+                "                  'target_url': fields.get('target_url', '')})\n"
+                "    path.write_text(json.dumps(items))\n"
+                "elif args[0] == 'api':\n"
+                "    sys.stdout.write(json.dumps(items))\n"
+                "else:\n"
+                "    sys.exit(2)\n")
+            gh.chmod(0o755)
+            environment = {
+                **os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"],
+                "GH_TOKEN": "token", "GITHUB_REPOSITORY": "apache/hugegraph",
+                "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "99",
+                "HEAD_SHA": "head", "PR_NUMBER": pr_number,
+                "RUN_TITLE": "", "RUN_PR_NUMBER": "",
+                "VERIFY_OUTCOME": outcome, "GH_CALLS": str(calls), "GH_STATUSES": str(state)}
+            result = subprocess.run(["bash", "-c", code], capture_output=True, text=True,
+                                    env=environment)
+            logged = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+            return result, logged, json.loads(state.read_text())
+
+    def test_target_guard_keeps_shared_head_aggregate_failed_until_fixed(self):
+        # PR 7 fails on a shared head: the aggregate required status fails.
+        result, _, statuses = self.run_target_guard_report("failure", "7", [])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        aggregate = next(s for s in reversed(statuses) if s["context"] == "check-pr-target")
+        self.assertEqual("failure", aggregate["state"])
+
+        # PR 8 then passes on the same head: its success must not clear PR 7's failure.
+        result, _, statuses = self.run_target_guard_report("success", "8", statuses)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        aggregate = next(s for s in reversed(statuses) if s["context"] == "check-pr-target")
+        self.assertEqual("failure", aggregate["state"])
+        pr8 = next(s for s in reversed(statuses) if s["context"] == "check-pr-target/pr-8")
+        self.assertEqual("success", pr8["state"])
+
+        # A later successful check for PR 7 clears the failed status on both contexts.
+        result, _, statuses = self.run_target_guard_report("success", "7", statuses)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        aggregate = next(s for s in reversed(statuses) if s["context"] == "check-pr-target")
+        self.assertEqual("success", aggregate["state"])
+        pr7 = next(s for s in reversed(statuses) if s["context"] == "check-pr-target/pr-7")
+        self.assertEqual("success", pr7["state"])
 
     def test_distributed_checks_keep_exactly_one_host_and_preserve_struct_fallback(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/pd-store-ci.yml").read_text()
