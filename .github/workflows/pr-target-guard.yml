@@ -12,18 +12,24 @@ name: "HugeGraph PR Target Guard"
 # against the live target after finalization. Results are written on the PR head
 # as a per-PR commit status (check-pr-target/pr-<number>) plus an aggregate
 # check-pr-target status that only passes when every PR sharing the head passes,
-# so one PR's recheck cannot overwrite another PR's failure. Both pull_request
-# events and completion rechecks report through that step, so a later successful
-# edit recheck clears a stale failed completion status too. A target branch
-# force-pushed after CI completes sends no new event, so the check keeps its
-# earlier result until another pull_request event (a push, reopen or retarget)
-# occurs.
+# so one PR's recheck cannot overwrite another PR's failure. Completion
+# rechecks and manual workflow_dispatch retries report through that step, so a
+# retry can clear a stale failed completion status without waiting for another
+# Server CI run. A target branch force-pushed after CI completes sends no new
+# event, so the check keeps its earlier result until another pull_request event
+# (a push, reopen or retarget) occurs.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
   workflow_run:
     workflows: ["HugeGraph-Server CI"]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "PR number whose recorded Server CI plan should be revalidated"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -38,7 +44,7 @@ concurrency:
 jobs:
   target:
     name: ${{ github.event_name == 'workflow_run' && 'recheck-pr-target' || 'check-pr-target' }}
-    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.state == 'open') || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') }}
+    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.state == 'open') || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -53,8 +59,8 @@ jobs:
         continue-on-error: ${{ github.event_name == 'workflow_run' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || '' }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr_number || '' }}
           RUN_TITLE: ${{ github.event.workflow_run.display_title || '' }}
           RUN_PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number || '' }}
         run: |
@@ -64,6 +70,9 @@ jobs:
             if [ -z "$PR_NUMBER" ] && [ -n "${RUN_PR_NUMBER:-}" ]; then
               PR_NUMBER="$RUN_PR_NUMBER"
             fi
+          fi
+          if [ -z "$HEAD_SHA" ] && [ -n "$PR_NUMBER" ]; then
+            HEAD_SHA=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)
           fi
           if [ -z "$HEAD_SHA" ] || [ -z "$PR_NUMBER" ]; then
             echo "::error::PR head and number are unavailable; cannot verify the recorded CI plan. Push a commit (or reopen the PR) so HugeGraph-Server CI runs and uploads a fresh plan."
@@ -131,11 +140,11 @@ jobs:
           fi
 
       - name: Report recheck result on the PR head
-        if: ${{ always() }}
+        if: ${{ always() && github.event_name != 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || '' }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr_number || '' }}
           RUN_TITLE: ${{ github.event.workflow_run.display_title || '' }}
           RUN_PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number || '' }}
           VERIFY_OUTCOME: ${{ steps.verify.outcome }}
@@ -147,8 +156,11 @@ jobs:
               PR_NUMBER="$RUN_PR_NUMBER"
             fi
           fi
-          if [ -z "$PR_NUMBER" ]; then
-            echo "::error::PR number is unavailable; cannot report the PR target guard result."
+          if [ -z "$HEAD_SHA" ] && [ -n "$PR_NUMBER" ]; then
+            HEAD_SHA=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)
+          fi
+          if [ -z "$PR_NUMBER" ] || [ -z "$HEAD_SHA" ]; then
+            echo "::error::PR number or head is unavailable; cannot report the PR target guard result."
             exit 1
           fi
           if [ "$VERIFY_OUTCOME" = "success" ]; then

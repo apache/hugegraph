@@ -803,7 +803,9 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("plan-121", verifies[0])
 
         guard = (Path(__file__).resolve().parents[1] / "workflows/pr-target-guard.yml").read_text()
-        self.assertIn("if: ${{ always() }}", guard)
+        self.assertIn("workflow_dispatch:", guard)
+        self.assertIn("pr_number:", guard)
+        self.assertIn("if: ${{ always() && github.event_name != 'pull_request' }}", guard)
         for outcome, state in (("success", "success"), ("failure", "failure")):
             result, logged, statuses = self.run_target_guard_report(outcome, "7", [])
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
