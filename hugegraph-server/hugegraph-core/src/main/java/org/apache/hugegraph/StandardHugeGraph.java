@@ -178,6 +178,7 @@ public class StandardHugeGraph implements HugeGraph {
     private final HugeFeatures features;
     private final BackendStoreProvider storeProvider;
     private final TinkerPopTransaction tx;
+    private final Query.DefaultCapacityReservation capacityReservation;
     private final RamTable ramtable;
     private volatile boolean started;
     private volatile boolean closed;
@@ -240,10 +241,9 @@ public class StandardHugeGraph implements HugeGraph {
                 CoreOptions.SERIALIZER_BUFFER_MAX_CAPACITY.name());
         boolean explicitDefaultCapacity = config.containsKey(
                 CoreOptions.QUERY_DEFAULT_CAPACITY.name());
-        Query.DefaultCapacityReservation capacityReservation =
-                Query.reserveDefaultCapacity(
-                        config.get(CoreOptions.QUERY_DEFAULT_CAPACITY),
-                        explicitDefaultCapacity);
+        this.capacityReservation = Query.reserveDefaultCapacity(
+                config.get(CoreOptions.QUERY_DEFAULT_CAPACITY),
+                explicitDefaultCapacity);
         boolean initialized = false;
         try {
             BytesBuffer.initMaxBufferCapacity(
@@ -310,12 +310,18 @@ public class StandardHugeGraph implements HugeGraph {
             }
             initialized = true;
         } finally {
-            if (initialized) {
-                capacityReservation.commit();
-            } else {
-                capacityReservation.cancel();
+            if (!initialized) {
+                this.capacityReservation.cancel();
             }
         }
+    }
+
+    public void commitQueryDefaultCapacity() {
+        this.capacityReservation.commit();
+    }
+
+    public void cancelQueryDefaultCapacity() {
+        this.capacityReservation.cancel();
     }
 
     @Override
@@ -1180,6 +1186,7 @@ public class StandardHugeGraph implements HugeGraph {
         }
 
         LOG.info("Close graph {}", this);
+        this.capacityReservation.cancel();
         Throwable failure = null;
         for (Runnable close : new Runnable[]{() -> {
             if (StandardAuthManager.isLocal(this.authManager)) {

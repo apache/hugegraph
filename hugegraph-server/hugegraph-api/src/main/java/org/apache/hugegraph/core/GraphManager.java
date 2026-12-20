@@ -1513,6 +1513,29 @@ public final class GraphManager {
         }
     }
 
+    private static StandardHugeGraph queryCapacityGraph(HugeGraph graph) {
+        HugeGraph current = graph;
+        while (current instanceof HugeGraphAuthProxy) {
+            current = ((HugeGraphAuthProxy) current).hugegraph();
+        }
+        return current instanceof StandardHugeGraph ?
+               (StandardHugeGraph) current : null;
+    }
+
+    private static void commitQueryDefaultCapacity(HugeGraph graph) {
+        StandardHugeGraph standard = queryCapacityGraph(graph);
+        if (standard != null) {
+            standard.commitQueryDefaultCapacity();
+        }
+    }
+
+    private static void cancelQueryDefaultCapacity(HugeGraph graph) {
+        StandardHugeGraph standard = queryCapacityGraph(graph);
+        if (standard != null) {
+            standard.cancelQueryDefaultCapacity();
+        }
+    }
+
     public HugeGraph createGraphLocal(String name, String configText) {
         E.checkArgument(this.conf.get(ServerOptions.ENABLE_DYNAMIC_CREATE_DROP),
                         "Not allowed to create graph '%s' dynamically, " +
@@ -1542,10 +1565,12 @@ public final class GraphManager {
             // Complete RPC registration before Gremlin listeners expose the graph.
             this.publishGraph(graph);
             this.notifyEvent(Events.GRAPH_CREATE, graph);
+            commitQueryDefaultCapacity(graph);
         } catch (Throwable e) {
             LOG.error("Failed to create graph '{}' due to: {}",
                       name, e.getMessage(), e);
             if (graph != null) {
+                cancelQueryDefaultCapacity(graph);
                 synchronized (this) {
                     if (this.graphs.get(graph.spaceGraphName()) == graph) {
                         this.rpcRemovingOwners.add(graph);
@@ -1728,12 +1753,12 @@ public final class GraphManager {
         if (init) {
             String schema = propConfig.getString(
                     CoreOptions.SCHEMA_INIT_TEMPLATE.name());
-            if (schema == null || schema.isEmpty()) {
-                return graph;
+            if (schema != null && !schema.isEmpty()) {
+                String schemas = this.schemaTemplate(graphSpace, schema).schema();
+                prepareSchema(graph, schemas);
             }
-            String schemas = this.schemaTemplate(graphSpace, schema).schema();
-            prepareSchema(graph, schemas);
         }
+        commitQueryDefaultCapacity(graph);
         return graph;
     }
 
@@ -1978,6 +2003,7 @@ public final class GraphManager {
                  name, graphConfPath);
 
         this.bindLocalGraph(name, (HugeGraph) graph);
+        commitQueryDefaultCapacity(graph);
 
         if (this.requireAuthentication() &&
             !(graph instanceof HugeGraphAuthProxy)) {
@@ -1987,6 +2013,7 @@ public final class GraphManager {
     }
 
     private void rollbackGraph(String graphName, HugeGraph graph, Throwable failure) {
+        cancelQueryDefaultCapacity(graph);
         synchronized (this) {
             if (this.graphs.get(graphName) == graph) {
                 this.rpcRemovingOwners.add(graph);
@@ -2328,6 +2355,7 @@ public final class GraphManager {
                 graph.initBackend();
                 graph.serverStarted(globalNodeRoleInfo);
             } catch (BackendException e) {
+                cancelQueryDefaultCapacity(graph);
                 try {
                     graph.close();
                     HugeFactory.remove(graph);

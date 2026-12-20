@@ -269,7 +269,7 @@ public class QueryResults<R> {
     public static <T> ListIterator<T> toList(Iterator<T> iterator) {
         Throwable failure = null;
         try {
-            return new ListIterator<>(Query.defaultCapacity(), iterator);
+            return new ListIterator<>(Query.processDefaultCapacity(), iterator);
         } catch (Throwable e) {
             failure = e;
             throw QueryBatch.propagate(e);
