@@ -189,49 +189,72 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
     }
 
     private void evalCypher(Context context) throws OpProcessorException {
-        Map<String, Object> args = context.getRequestMessage().getArgs();
-        String cypher = (String) args.get(Tokens.ARGS_GREMLIN);
-        logger.trace("Cypher: {}", cypher.replaceAll("\n", " "));
+        RequestMessage msg = context.getRequestMessage();
+        CypherAst ast;
+        String gremlin;
+        GraphTraversal<?, ?> traversal = null;
+        Iterator normalizedTraversal = null;
+        try {
+            Map<String, Object> args = msg.getArgs();
+            String cypher = (String) args.get(Tokens.ARGS_GREMLIN);
+            logger.trace("Cypher: {}", cypher.replaceAll("\n", " "));
 
-        GraphTraversalSource gts = traversal(context);
-        DefaultGraphTraversal g = new DefaultGraphTraversal(gts.clone());
-        Map<String, Object> parameters = ParameterNormalizer.normalize(getParameters(args));
-        ProcedureContext procedureContext = ProcedureContext.global();
-        CypherAst ast = CypherAst.parse(cypher, parameters, procedureContext.getSignatures());
-        validateParameters(ast, parameters);
-        // The translator has no temporal functions; fold the supported
-        // constructors into bound values before it rejects them.
-        parameters = CypherTemporalFunctions.fold(ast, parameters);
+            GraphTraversalSource gts = traversal(context);
+            DefaultGraphTraversal g = new DefaultGraphTraversal(gts.clone());
+            Map<String, Object> parameters = ParameterNormalizer.normalize(getParameters(args));
+            ProcedureContext procedureContext = ProcedureContext.global();
+            ast = CypherAst.parse(cypher, parameters, procedureContext.getSignatures());
+            validateParameters(ast, parameters);
+            // The translator has no temporal functions; fold the supported
+            // constructors into bound values before it rejects them.
+            parameters = CypherTemporalFunctions.fold(ast, parameters);
+            // Rewrite simple CASE expressions to searched CASE before translation so
+            // translation-1.0.4 never references TinkerPop's removed TraversalOptionParent$Pick.
+            CypherSimpleCaseRewrites.rewrite(ast);
 
-        String translatorDefinition = getTranslatorDefinition(context);
+            String translatorDefinition = getTranslatorDefinition(context);
 
-        Translator<String, GroovyPredicate> strTranslator = Translator.builder()
-                                                                      .gremlinGroovy()
-                                                                      .build(translatorDefinition);
+            Translator<String, GroovyPredicate> strTranslator = Translator.builder()
+                                                                          .gremlinGroovy()
+                                                                          .build(translatorDefinition);
 
-        Translator<GraphTraversal, P> traversalTranslator = Translator.builder()
-                                                                      .custom(new TraversalGremlinSteps(g),
-                                                                              new CypherGremlinPredicates(),
-                                                                              new TraversalGremlinBindings())
-                                                                      .build(translatorDefinition);
+            Translator<GraphTraversal, P> traversalTranslator = Translator.builder()
+                                                                          .custom(new TraversalGremlinSteps(g),
+                                                                                  new CypherGremlinPredicates(),
+                                                                                  new TraversalGremlinBindings())
+                                                                          .build(translatorDefinition);
 
-        Seq<GremlinStep> ir = ast.translate(strTranslator.flavor(),
-                                            strTranslator.features(), procedureContext);
+            Seq<GremlinStep> ir = ast.translate(strTranslator.flavor(),
+                                                strTranslator.features(), procedureContext);
 
-        Map<String, Object> explainParameters =
-                CypherTemporalFunctions.explainParameters(parameters);
-        String gremlin = TranslationWriter.write(ir, strTranslator, explainParameters);
-        logger.trace("Gremlin: {}", gremlin);
+            Map<String, Object> explainParameters =
+                    CypherTemporalFunctions.explainParameters(parameters);
+            gremlin = TranslationWriter.write(ir, strTranslator, explainParameters);
+            logger.trace("Gremlin: {}", gremlin);
+
+            if (!ast.getOptions().contains(EXPLAIN)) {
+                traversal = TranslationWriter.write(ir, traversalTranslator, parameters);
+                ReturnNormalizer returnNormalizer = ReturnNormalizer.create(ast.getReturnTypes());
+                normalizedTraversal = returnNormalizer.normalize(traversal);
+            }
+        } catch (Error error) {
+            // OpExecutorHandler only catches OpProcessorException and Exception.
+            // Send a terminal response before rethrowing so clients and REST
+            // worker threads do not hang waiting for a response that never arrives.
+            logger.error("Fatal error during Cypher evaluation", error);
+            context.writeAndFlush(ResponseMessage.build(msg)
+                                                 .code(SERVER_ERROR)
+                                                 .statusMessage(errorMessage(error))
+                                                 .statusAttributeException(error)
+                                                 .create());
+            throw error;
+        }
 
         if (ast.getOptions().contains(EXPLAIN)) {
             explainQuery(context, ast, gremlin);
             return;
         }
 
-        GraphTraversal<?, ?> traversal = TranslationWriter.write(ir, traversalTranslator,
-                                                                 parameters);
-        ReturnNormalizer returnNormalizer = ReturnNormalizer.create(ast.getReturnTypes());
-        Iterator normalizedTraversal = returnNormalizer.normalize(traversal);
         handleTraversal(context, normalizedTraversal, traversal);
     }
 
@@ -328,7 +351,7 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
                 logger.error("Fatal error during traversal iteration", error);
                 context.writeAndFlush(ResponseMessage.build(msg)
                                                      .code(SERVER_ERROR)
-                                                     .statusMessage(error.getMessage())
+                                                     .statusMessage(errorMessage(error))
                                                      .statusAttributeException(error)
                                                      .create());
                 throw error;
@@ -352,13 +375,27 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
         }
         );
 
-        context.getGremlinExecutor().getExecutorService().execute(evalFuture);
+        try {
+            context.getGremlinExecutor().getExecutorService().execute(evalFuture);
+        } catch (Error error) {
+            logger.error("Fatal error submitting Cypher traversal", error);
+            context.writeAndFlush(ResponseMessage.build(msg)
+                                                 .code(SERVER_ERROR)
+                                                 .statusMessage(errorMessage(error))
+                                                 .statusAttributeException(error)
+                                                 .create());
+            throw error;
+        }
         if (timeout > 0) {
             context.getScheduledExecutorService().schedule(
                     () -> evalFuture.cancel(true)
                     , timeout, TimeUnit.MILLISECONDS);
         }
 
+    }
+
+    private static String errorMessage(Error error) {
+        return error.getMessage() != null ? error.getMessage() : error.toString();
     }
 
     private String getErrorMessage(RequestMessage msg, Exception ex) {
