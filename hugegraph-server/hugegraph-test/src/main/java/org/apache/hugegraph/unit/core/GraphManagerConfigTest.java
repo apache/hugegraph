@@ -18,6 +18,7 @@
 package org.apache.hugegraph.unit.core;
 
 import java.io.File;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -79,12 +80,14 @@ import org.apache.hugegraph.rpc.RpcClientProvider;
 import org.apache.hugegraph.rpc.RpcServer;
 import org.apache.hugegraph.rpc.RpcServiceConfig4Client;
 import org.apache.hugegraph.rpc.RpcServiceConfig4Server;
+import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.space.GraphSpace;
 import org.apache.hugegraph.task.TaskManager;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.Events;
+import org.apache.hugegraph.masterelection.GlobalMasterInfo;
 import org.apache.hugegraph.meta.MetaManager;
 import org.apache.hugegraph.meta.PdMetaDriver;
 import org.apache.hugegraph.pd.client.PDClient;
@@ -3462,6 +3465,64 @@ public class GraphManagerConfigTest {
         List<?> bootstraps = Whitebox.getInternalState(client.config(), "bootstraps");
         Assert.assertEquals(count, configs.size());
         Assert.assertEquals(count, bootstraps.size());
+    }
+
+    @Test
+    public void testFailedCreateReleasesReservedQueryDefaultCapacity() throws Exception {
+        GraphManager manager = this.dropManager("capacity_failed_create");
+        try {
+            String failedFactory = "gremlin.graph=" + FailingCreateGraph.class.getName() +
+                                   "\nbackend=memory\nstore=";
+            String failedConfig = failedFactory + "capacity_failed_create\n" +
+                                  CoreOptions.QUERY_DEFAULT_CAPACITY.name() + "=1111\n";
+            Assert.assertThrows(IllegalStateException.class,
+                                () -> manager.createGraphLocal("capacity_failed_create", failedConfig),
+                                e -> Assert.assertContains("create failed", e.getMessage()));
+            Assert.assertEquals(Query.DEFAULT_CAPACITY, Query.defaultCapacity());
+
+            String retryConfig = "gremlin.graph=" + SharedMemoryGraph.class.getName() +
+                                 "\nbackend=memory\nstore=capacity_retry\n" +
+                                 CoreOptions.QUERY_DEFAULT_CAPACITY.name() + "=2222\n";
+            HugeGraph graph = manager.createGraphLocal("capacity_retry", retryConfig);
+            Assert.assertEquals(2222L, Query.defaultCapacity());
+            Assert.assertEquals(2222L, new Query(org.apache.hugegraph.type.HugeType.VERTEX).capacity());
+            manager.close();
+            HugeFactory.remove(graph);
+        } finally {
+            manager.close();
+            resetQueryDefaultCapacity();
+        }
+    }
+
+    private static void resetQueryDefaultCapacity() throws Exception {
+        Field configured = Query.class.getDeclaredField("configuredDefaultCapacity");
+        configured.setAccessible(true);
+        configured.set(null, null);
+        Field pending = Query.class.getDeclaredField("pendingDefaultCapacity");
+        pending.setAccessible(true);
+        pending.set(null, null);
+        Field pendingCount = Query.class.getDeclaredField("pendingDefaultCapacityCount");
+        pendingCount.setAccessible(true);
+        pendingCount.setInt(null, 0);
+        Field context = Query.class.getDeclaredField("CAPACITY_CONTEXT");
+        context.setAccessible(true);
+        ((ThreadLocal<?>) context.get(null)).remove();
+    }
+
+    public static class FailingCreateGraph extends SharedMemoryGraph {
+
+        public FailingCreateGraph(HugeConfig config) {
+            super(config);
+        }
+
+        public static HugeGraph open(Configuration config) {
+            return new FailingCreateGraph(new HugeConfig(config));
+        }
+
+        @Override
+        public void create(String configPath, GlobalMasterInfo nodeInfo) {
+            throw new IllegalStateException("create failed");
+        }
     }
 
     private static String sharedMemoryConfig(String name) {

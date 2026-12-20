@@ -23,6 +23,8 @@ import java.util.List;
 
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.StandardHugeGraph;
+import org.apache.hugegraph.backend.query.QueryResults;
 import org.apache.hugegraph.config.CoreOptions;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.exception.LimitExceedException;
@@ -531,11 +533,26 @@ public class QueryTest {
         retryConfig.setProperty(CoreOptions.QUERY_DEFAULT_CAPACITY.name(), 2222L);
         HugeGraph graph = HugeFactory.open(retryConfig);
         try {
+            Assert.assertEquals(Query.DEFAULT_CAPACITY, Query.defaultCapacity());
+            ((StandardHugeGraph) graph).commitQueryDefaultCapacity();
             Assert.assertEquals(2222L, Query.defaultCapacity());
             Assert.assertEquals(2222L,
                                 new Query(HugeType.VERTEX).capacity());
         } finally {
             graph.close();
+        }
+    }
+
+    @Test
+    public void testToIListUsesProcessDefaultCapacityUnderJobOverride() {
+        Query.initDefaultCapacity(2L, true);
+        long previous = Query.defaultCapacity(Query.NO_CAPACITY);
+        try {
+            Assert.assertThrows(IllegalArgumentException.class, () -> {
+                QueryResults.toList(ImmutableList.of(1, 2, 3).iterator());
+            }, e -> Assert.assertContains("exceeded capacity 2", e.getMessage()));
+        } finally {
+            Query.defaultCapacity(previous);
         }
     }
 
