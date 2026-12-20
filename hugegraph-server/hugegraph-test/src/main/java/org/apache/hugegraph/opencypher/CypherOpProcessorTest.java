@@ -121,6 +121,57 @@ public class CypherOpProcessorTest {
         assertRollbackOnTraversalError(true);
     }
 
+    @Test
+    public void testEvalErrorSendsTerminalServerErrorResponse() {
+        Context context = Mockito.mock(Context.class);
+        GraphManager manager = Mockito.mock(GraphManager.class);
+        RequestMessage msg = request("RETURN 1", Collections.emptyMap());
+        Mockito.when(context.getRequestMessage()).thenReturn(msg);
+        Mockito.when(context.getGraphManager()).thenReturn(manager);
+        NoClassDefFoundError failure = new NoClassDefFoundError(
+                "org/apache/tinkerpop/gremlin/process/traversal/step/TraversalOptionParent$Pick");
+        Mockito.when(manager.getGraphNames()).thenThrow(failure);
+
+        AtomicReference<ResponseMessage> response = new AtomicReference<>();
+        Mockito.doAnswer(invocation -> {
+            response.set(invocation.getArgument(0));
+            return null;
+        }).when(context).writeAndFlush(Mockito.any(ResponseMessage.class));
+
+        NoClassDefFoundError thrown = Assert.assertThrows(NoClassDefFoundError.class,
+                () -> this.processor.getEvalOp().accept(context));
+        Assert.assertSame(failure, thrown);
+        Assert.assertNotNull("Fatal errors during evalCypher must send a terminal response",
+                             response.get());
+        Assert.assertEquals(ResponseStatusCode.SERVER_ERROR, response.get().getStatus().getCode());
+        Assert.assertEquals(failure.getMessage(), response.get().getStatus().getMessage());
+        Assert.assertNull(response.get().getResult().getData());
+    }
+
+    @Test
+    public void testEvalErrorWithNullMessageUsesFallbackStatusMessage() {
+        Context context = Mockito.mock(Context.class);
+        GraphManager manager = Mockito.mock(GraphManager.class);
+        RequestMessage msg = request("RETURN 1", Collections.emptyMap());
+        Mockito.when(context.getRequestMessage()).thenReturn(msg);
+        Mockito.when(context.getGraphManager()).thenReturn(manager);
+        AssertionError failure = new AssertionError();
+        Mockito.when(manager.getGraphNames()).thenThrow(failure);
+
+        AtomicReference<ResponseMessage> response = new AtomicReference<>();
+        Mockito.doAnswer(invocation -> {
+            response.set(invocation.getArgument(0));
+            return null;
+        }).when(context).writeAndFlush(Mockito.any(ResponseMessage.class));
+
+        AssertionError thrown = Assert.assertThrows(AssertionError.class,
+                () -> this.processor.getEvalOp().accept(context));
+        Assert.assertSame(failure, thrown);
+        Assert.assertNotNull(response.get());
+        Assert.assertEquals(ResponseStatusCode.SERVER_ERROR, response.get().getStatus().getCode());
+        Assert.assertEquals(failure.toString(), response.get().getStatus().getMessage());
+    }
+
     private void assertRollbackOnTraversalError(boolean failRollback) throws Exception {
         Context context = Mockito.mock(Context.class);
         GraphManager manager = Mockito.mock(GraphManager.class);

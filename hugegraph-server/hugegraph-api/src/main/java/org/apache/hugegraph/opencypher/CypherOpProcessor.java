@@ -196,6 +196,28 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
     }
 
     private void evalCypher(Context context) throws OpProcessorException {
+        try {
+            this.translateAndSubmit(context);
+        } catch (Error error) {
+            // OpExecutorHandler only catches OpProcessorException and Exception.
+            // Send a terminal response before rethrowing so clients and REST
+            // worker threads do not hang waiting for a response that never arrives.
+            logger.error("Fatal error during Cypher evaluation", error);
+            this.writeError(context, error);
+            throw error;
+        }
+    }
+
+    private void writeError(Context context, Error error) {
+        String message = error.getMessage() != null ? error.getMessage() : error.toString();
+        context.writeAndFlush(ResponseMessage.build(context.getRequestMessage())
+                                             .code(SERVER_ERROR)
+                                             .statusMessage(message)
+                                             .statusAttributeException(error)
+                                             .create());
+    }
+
+    private void translateAndSubmit(Context context) throws OpProcessorException {
         Map<String, Object> args = context.getRequestMessage().getArgs();
         String cypher = (String) args.get(Tokens.ARGS_GREMLIN);
         logger.trace("Cypher: {}", cypher.replaceAll("\n", " "));
@@ -352,11 +374,7 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
                 // FutureTask retains the error, so send a terminal response here as well.
                 // This also covers errors raised after a timeout has cancelled the task.
                 logger.error("Fatal error during traversal iteration", error);
-                context.writeAndFlush(ResponseMessage.build(msg)
-                                                     .code(SERVER_ERROR)
-                                                     .statusMessage(error.getMessage())
-                                                     .statusAttributeException(error)
-                                                     .create());
+                this.writeError(context, error);
                 throw error;
             } catch (Exception ex) {
                 try {
