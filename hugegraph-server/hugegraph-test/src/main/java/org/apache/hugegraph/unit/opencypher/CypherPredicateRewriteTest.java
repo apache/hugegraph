@@ -126,6 +126,22 @@ public class CypherPredicateRewriteTest extends BaseUnitTest {
     }
 
     @Test
+    public void testNotOverJunctionKeepsNullRowsDropped() throws Exception {
+        // The outer NOT stays Gremlin not(), so its operands must not be
+        // rewritten: flag = false would turn the null for x:1 into no match
+        // and not() would then keep the row.
+        Assert.assertEquals(Arrays.asList("x:2", "x:3"),
+                            uids("MATCH (a:T) WHERE NOT (a.uid = 'x:1' AND NOT a.flag) " +
+                                 "RETURN a.uid AS uid"));
+        // Same fallback under a rewritten OR: the XOR side is rewritten,
+        // the NOT subtree is not.
+        Assert.assertEquals(Arrays.asList("x:2", "x:3"),
+                            uids("MATCH (a:T) WHERE (a.k > 3) XOR false OR " +
+                                 "NOT (a.uid = 'x:1' AND NOT a.flag) " +
+                                 "RETURN a.uid AS uid"));
+    }
+
+    @Test
     public void testXorInReturnValueUnchanged() throws Exception {
         List<Map<?, ?>> rows = query(
                 "MATCH (a:T) RETURN a.uid AS uid, (a.k > 3) XOR false AS flag");

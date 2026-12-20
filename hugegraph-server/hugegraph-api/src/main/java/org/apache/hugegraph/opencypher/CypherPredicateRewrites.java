@@ -77,7 +77,9 @@ import scala.collection.Seq;
  * as a value with XOR instead of using Gremlin {@code not()}.
  * Value position is left alone, because the translator already evaluates
  * boolean values with three-valued logic there. Other NOT forms are also
- * left alone.
+ * left alone, including their operands: rewriting inside a NOT that stays
+ * Gremlin {@code not()} would turn a null operand into no match, and
+ * {@code not()} would then keep the row.
  */
 public final class CypherPredicateRewrites {
 
@@ -234,8 +236,11 @@ public final class CypherPredicateRewrites {
                 child instanceof CaseExpression) {
                 return equalsValue((Expression) copy(child, false), false, not.position());
             }
-            // Other NOT forms keep the translator's not() lowering.
-            Expression copied = (Expression) copy(child, true);
+            // Other NOT forms keep the translator's not() lowering, so the
+            // child is copied as a value: rewriting its operands with
+            // = true / = false would turn null into no match, which not()
+            // then inverts into keeping the row.
+            Expression copied = (Expression) copy(child, false);
             return copied == child ? not : new Not(copied, not.position());
         }
 
