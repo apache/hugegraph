@@ -202,6 +202,9 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
         // The translator has no temporal functions; fold the supported
         // constructors into bound values before it rejects them.
         parameters = CypherTemporalFunctions.fold(ast, parameters);
+        // The translator's WHERE walker does not preserve three-valued logic
+        // for XOR and NOT, so rewrite those predicates before translation.
+        CypherPredicateRewrites.rewrite(ast);
 
         String translatorDefinition = getTranslatorDefinition(context);
 
