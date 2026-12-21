@@ -2003,7 +2003,7 @@ public final class GraphManager {
                  name, graphConfPath);
 
         this.bindLocalGraph(name, (HugeGraph) graph);
-        commitQueryDefaultCapacity(graph);
+        commitQueryDefaultCapacity((HugeGraph) graph);
 
         if (this.requireAuthentication() &&
             !(graph instanceof HugeGraphAuthProxy)) {
