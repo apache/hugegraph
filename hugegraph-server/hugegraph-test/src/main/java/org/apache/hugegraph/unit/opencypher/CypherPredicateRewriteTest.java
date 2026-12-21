@@ -116,6 +116,32 @@ public class CypherPredicateRewriteTest extends BaseUnitTest {
     }
 
     @Test
+    public void testBareBooleanPropertyDoesNotBecomeIndexLookup() throws Exception {
+        // a.flag = true folds to has('flag', eq(true)), which throws
+        // NoIndexException on HugeGraph when flag has no secondary index.
+        // The XOR form stays an in-memory where() filter.
+        String bare = gremlin("MATCH (a:T) WHERE a.flag RETURN a.uid AS uid");
+        Assert.assertFalse(bare, bare.contains("has('flag'"));
+        Assert.assertTrue(bare, bare.contains(".where("));
+        String negated = gremlin("MATCH (a:T) WHERE NOT (a.flag) " +
+                                 "RETURN a.uid AS uid");
+        Assert.assertFalse(negated, negated.contains("has('flag'"));
+        Assert.assertTrue(negated, negated.contains(".where("));
+        // Double negation and AND/OR operands reach the same rewrite
+        // through different branches.
+        String[] shapes = {
+            "MATCH (a:T) WHERE NOT (NOT (a.flag)) RETURN a.uid AS uid",
+            "MATCH (a:T) WHERE a.flag AND a.k < 10 RETURN a.uid AS uid",
+            "MATCH (a:T) WHERE a.flag OR a.k > 100 RETURN a.uid AS uid",
+            "MATCH (a:T) WHERE NOT (a.flag) AND a.k < 10 RETURN a.uid AS uid"
+        };
+        for (String shape : shapes) {
+            String translated = gremlin(shape);
+            Assert.assertFalse(translated, translated.contains("has('flag'"));
+        }
+    }
+
+    @Test
     public void testNotComparisonRejectsNullRows() throws Exception {
         Assert.assertEquals(Collections.singletonList("x:3"),
                             uids("MATCH (a:T) WHERE NOT (a.k > 3) " +
@@ -149,6 +175,21 @@ public class CypherPredicateRewriteTest extends BaseUnitTest {
         Assert.assertEquals(null, flag(rows, "x:1"));
         Assert.assertEquals(true, flag(rows, "x:2"));
         Assert.assertEquals(false, flag(rows, "x:3"));
+    }
+
+    private static String gremlin(String cypher) throws Exception {
+        Map<String, Object> parameters =
+                ParameterNormalizer.normalize(Collections.emptyMap());
+        CypherAst ast = CypherAst.parse(cypher, parameters,
+                                        ProcedureContext.global().getSignatures());
+        CypherPredicateRewrites.rewrite(ast);
+        Translator<String, GroovyPredicate> translator = Translator.builder()
+                .gremlinGroovy()
+                .build("gremlin+cfog_server_extensions+inline_parameters");
+        Seq<GremlinStep> ir = ast.translate(translator.flavor(),
+                                            translator.features(),
+                                            ProcedureContext.global());
+        return TranslationWriter.write(ir, translator, parameters);
     }
 
     private static Object flag(List<Map<?, ?>> rows, String uid) {

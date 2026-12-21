@@ -70,9 +70,13 @@ import scala.collection.Seq;
  * AND/OR/NOT operands), where a row is kept exactly when the predicate is
  * {@code true}: XOR becomes {@code XOR = true}, NOT over XOR becomes
  * {@code XOR = false}, and double negation is eliminated. A bare boolean
- * property, variable or CASE in predicate position has the same non-null
- * fallback, so it becomes {@code = true}, and NOT over it becomes
- * {@code = false}. The parser normalizes double negation over an ordering
+ * variable or CASE in predicate position has the same non-null fallback,
+ * so it becomes {@code = true}, and NOT over it becomes {@code = false}.
+ * A bare boolean property takes the XOR flip instead,
+ * {@code (a.flag XOR false) = true} and {@code (a.flag XOR true) = true}
+ * under NOT, because {@code a.flag = true} folds into a
+ * {@code has('flag', eq(true))} index lookup that throws when the property
+ * has no secondary index. The parser normalizes double negation over an ordering
  * comparison to NOT over the inverse comparison, so that form is flipped
  * as a value with XOR instead of using Gremlin {@code not()}.
  * Value position is left alone, because the translator already evaluates
@@ -168,7 +172,11 @@ public final class CypherPredicateRewrites {
             if (predicate && node instanceof Xor xor) {
                 return equalsValue((Expression) copy(xor, false), true, xor.position());
             }
-            if (predicate && (node instanceof Property || node instanceof Variable ||
+            if (predicate && node instanceof Property property) {
+                return xorFlip((Expression) copy(property, false), false,
+                               property.position());
+            }
+            if (predicate && (node instanceof Variable ||
                               node instanceof CaseExpression)) {
                 return equalsValue((Expression) copy(node, false), true,
                                    ((Expression) node).position());
@@ -227,13 +235,12 @@ public final class CypherPredicateRewrites {
                 // value in the translator, and an inverse comparison would
                 // change the NaN case, where Cypher comparisons are false
                 // rather than null.
-                Xor flipped = new Xor((Expression) copy(child, false),
-                                      new True(not.position()), not.position());
-                this.synthetic.add(flipped);
-                return equalsValue(flipped, true, not.position());
+                return xorFlip((Expression) copy(child, false), true, not.position());
             }
-            if (child instanceof Property || child instanceof Variable ||
-                child instanceof CaseExpression) {
+            if (child instanceof Property) {
+                return xorFlip((Expression) copy(child, false), true, not.position());
+            }
+            if (child instanceof Variable || child instanceof CaseExpression) {
                 return equalsValue((Expression) copy(child, false), false, not.position());
             }
             // Other NOT forms keep the translator's not() lowering, so the
@@ -244,6 +251,18 @@ public final class CypherPredicateRewrites {
             return copied == child ? not : new Not(copied, not.position());
         }
 
+        // (value XOR flip) = true keeps a row exactly when value is true
+        // (flip=false) or false (flip=true), and drops it when value is
+        // null, without folding a bare property into an index lookup.
+        private Expression xorFlip(Expression value, boolean flip,
+                                   InputPosition position) {
+            Expression literal = flip ? new True(position) : new False(position);
+            Xor xor = new Xor(value, literal, position);
+            this.synthetic.add(xor);
+            this.synthetic.add(literal);
+            return equalsValue(xor, true, position);
+        }
+
         private Expression equalsValue(Expression value, boolean expected,
                                        InputPosition position) {
             Expression literal = expected ? new True(position) : new False(position);
@@ -252,7 +271,6 @@ public final class CypherPredicateRewrites {
             this.synthetic.add(literal);
             return equals;
         }
-
 
         private Object rebuildJunction(Product node) throws Exception {
             int arity = node.productArity();
