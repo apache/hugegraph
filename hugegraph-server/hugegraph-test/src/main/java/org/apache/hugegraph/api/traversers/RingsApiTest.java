@@ -17,14 +17,18 @@
 
 package org.apache.hugegraph.api.traversers;
 
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.hugegraph.api.BaseApiTest;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 
 import jakarta.ws.rs.core.Response;
@@ -32,6 +36,9 @@ import jakarta.ws.rs.core.Response;
 public class RingsApiTest extends BaseApiTest {
 
     static final String PATH = TRAVERSERS_API + "/rings";
+
+    static final String EDGE_PATH = URL_PREFIX + "/graph/edges";
+    static final String[] DIRECTIONS = {"OUT", "IN", "BOTH"};
 
     @Before
     public void prepareSchema() {
@@ -54,5 +61,52 @@ public class RingsApiTest extends BaseApiTest {
         List<Map<String, List<String>>> rings = assertJsonContains(content,
                                                                    "rings");
         Assert.assertEquals(1, rings.size());
+    }
+
+    @Test
+    public void testGetWithSourceSelfLoop() {
+        Map<String, String> name2Ids = listAllVertexName2Ids();
+        String markoId = name2Ids.get("marko");
+        Map<String, Set<Object>> expected = new HashMap<>();
+        for (String direction : DIRECTIONS) {
+            Set<Object> rings = this.rings(markoId, direction);
+            rings.add(ImmutableMap.of("objects",
+                                      ImmutableList.of(markoId, markoId)));
+            expected.put(direction, rings);
+        }
+
+        // A self-loop on the source is a ring, with source_in_ring
+        // defaulting to true
+        this.createSelfLoop(markoId);
+        for (String direction : DIRECTIONS) {
+            Assert.assertEquals(expected.get(direction),
+                                this.rings(markoId, direction));
+        }
+    }
+
+    private Set<Object> rings(String sourceId, String direction) {
+        Response r = client().get(PATH, ImmutableMap.of("source",
+                                                        id2Json(sourceId),
+                                                        "direction", direction,
+                                                        "max_depth", 10));
+        String content = assertResponseStatus(200, r);
+        List<Map<String, List<String>>> rings = assertJsonContains(content,
+                                                                   "rings");
+        return new HashSet<>(rings);
+    }
+
+    private void createSelfLoop(String vertexId) {
+        String edge = String.format("{" +
+                                    "\"label\": \"knows\"," +
+                                    "\"outV\": \"%s\"," +
+                                    "\"inV\": \"%s\"," +
+                                    "\"outVLabel\": \"person\"," +
+                                    "\"inVLabel\": \"person\"," +
+                                    "\"properties\": {" +
+                                    " \"date\": \"2021-01-02\"," +
+                                    " \"weight\": 0.6}}",
+                                    vertexId, vertexId);
+        Response r = client().post(EDGE_PATH, edge);
+        assertResponseStatus(201, r);
     }
 }
