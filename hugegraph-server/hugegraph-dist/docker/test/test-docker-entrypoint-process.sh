@@ -67,8 +67,7 @@ for message in ['unrelated I/O failed (EAGAIN)', 'Resource temporarily unavailab
 def await_file(path, process):
     deadline = time.monotonic() + 5
     while not path.exists():
-        assert process.poll() is None, (path.name, process.returncode,
-                                        (path.parent / 'output').read_text())
+        assert process.poll() is None, 'entrypoint exited before ' + str(path)
         assert time.monotonic() < deadline, 'fixture did not reach ' + str(path)
         time.sleep(0.02)
 
@@ -93,14 +92,8 @@ with tempfile.TemporaryDirectory(prefix='hugegraph-entrypoint-process-') as dire
         for name in ['bin', 'tools', 'conf/graphs', 'docker', 'logs']:
             (work / name).mkdir(parents=True)
         shutil.copy(entrypoint, work / 'entrypoint.sh')
-        for name in ['start-hugegraph.sh', 'util.sh', 'props.awk', 'yamlscan.awk']:
+        for name in ['start-hugegraph.sh', 'util.sh']:
             shutil.copy(static / name, work / 'bin' / name)
-        # The entrypoint reads auth properties through bin/auth-config.sh;
-        # stage the test stub beside the readers it delegates to.
-        stub = work / 'bin/auth-config.sh'
-        shutil.copy(repo / 'hugegraph-server/hugegraph-dist/docker/test/'
-                    'auth-config-stub.sh', stub)
-        stub.chmod(0o755)
         (work / 'docker/init_complete').touch()
         if mode == 'early42-stale-file':
             stale = work / 'logs/hs_err_pid1.log'
