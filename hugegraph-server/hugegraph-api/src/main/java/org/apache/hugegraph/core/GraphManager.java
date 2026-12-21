@@ -1514,12 +1514,24 @@ public final class GraphManager {
     }
 
     private static StandardHugeGraph queryCapacityGraph(HugeGraph graph) {
-        HugeGraph current = graph;
-        while (current instanceof HugeGraphAuthProxy) {
-            current = ((HugeGraphAuthProxy) current).hugegraph();
+        if (!(graph instanceof HugeGraphAuthProxy)) {
+            return graph instanceof StandardHugeGraph ?
+                   (StandardHugeGraph) graph : null;
         }
-        return current instanceof StandardHugeGraph ?
-               (StandardHugeGraph) current : null;
+        // Unwrapping an authenticated proxy requires admin permission; the
+        // process-wide capacity reservation belongs to the graph itself, not
+        // to the caller's auth scope.
+        StandardHugeGraph[] standard = new StandardHugeGraph[1];
+        HugeGraphAuthProxy.runAsAdmin(() -> {
+            HugeGraph current = graph;
+            while (current instanceof HugeGraphAuthProxy proxy) {
+                current = proxy.hugegraph();
+            }
+            if (current instanceof StandardHugeGraph) {
+                standard[0] = (StandardHugeGraph) current;
+            }
+        });
+        return standard[0];
     }
 
     private static void commitQueryDefaultCapacity(HugeGraph graph) {
