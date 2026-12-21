@@ -507,6 +507,24 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
+    public void testSplitInListComprehensionIsLeftToTranslator() {
+        Exception resultFailure = Assert.assertThrows(
+                Exception.class,
+                () -> translate("RETURN [x IN split('a,b', ',') WHERE x = 'a'] AS v",
+                                Collections.emptyMap()));
+        Assert.assertTrue(resultFailure.getMessage(),
+                          resultFailure.getMessage().contains("Unsupported value expression"));
+
+        Exception deleteFailure = Assert.assertThrows(
+                Exception.class,
+                () -> translate("MATCH (n) WHERE n.name IN [x IN split('marko,josh', ',') "
+                                + "WHERE x <> 'marko'] DETACH DELETE n",
+                                Collections.emptyMap()));
+        Assert.assertTrue(deleteFailure.getMessage(),
+                          deleteFailure.getMessage().contains("Unsupported value expression"));
+    }
+
+    @Test
     public void testSubstringClampsOutOfRangeAndUsesCodePoints() {
         Map.Entry<String, Map<String, Object>> pastEnd = translate(
                 "RETURN substring(\"a\", 2, 1) AS v", Collections.emptyMap());

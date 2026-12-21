@@ -237,6 +237,7 @@ public final class CypherLiteralFunctions {
         private final Instant now = Instant.now();
         private boolean changed = false;
         private boolean inReturnClause = false;
+        private boolean inListComprehension = false;
         private int counter = 0;
 
         private LiteralFold(Map<String, Object> parameters, Set<String> nullParameters) {
@@ -286,11 +287,19 @@ public final class CypherLiteralFunctions {
                 // a folded list equality there can turn into a pass-through
                 // filter in the translator.
                 boolean previous = this.inReturnClause;
+                boolean previousInListComprehension = this.inListComprehension;
                 this.inReturnClause = false;
+                if (node instanceof ListComprehension) {
+                    // Folding split() as the list of a comprehension turns it
+                    // into a parameter list whose WHERE the translator drops;
+                    // keep split() unfolded inside list comprehensions.
+                    this.inListComprehension = true;
+                }
                 try {
                     return copyGeneric(node);
                 } finally {
                     this.inReturnClause = previous;
+                    this.inListComprehension = previousInListComprehension;
                 }
             }
             if (node instanceof Equals equals) {
@@ -353,7 +362,7 @@ public final class CypherLiteralFunctions {
                 return foldSize(call);
             }
             if (SPLIT.equals(name)) {
-                return foldSplit(call);
+                return this.inListComprehension ? null : foldSplit(call);
             }
             if (SUBSTRING.equals(name)) {
                 return foldSubstring(call);
