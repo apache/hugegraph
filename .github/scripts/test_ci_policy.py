@@ -563,6 +563,8 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("Report recheck result on the PR head", guard)
         self.assertIn("repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA", guard)
         self.assertIn("context=\"check-pr-target\"", guard)
+        self.assertIn("pulls/$pr", guard)
+        self.assertIn(".head.sha", guard)
         self.assertIn('.conclusion // "none"', guard)
         self.assertIn("Push a commit (or reopen the PR)", guard)
         # The guard must not borrow the Server CI check names, or an edit would shadow them.
@@ -809,7 +811,9 @@ class PolicyTest(unittest.TestCase):
         for outcome, state in (("success", "success"), ("failure", "failure")):
             result, logged, statuses = self.run_target_guard_report(outcome, "7", [])
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-            self.assertEqual(3, len(logged))
+            lookups = [call for call in logged
+                       if call[:2] == ["api", "repos/apache/hugegraph/pulls/7"]]
+            self.assertEqual(1, len(lookups))
             posts = [call for call in logged if call[:2] == ["api", "-X"]]
             self.assertEqual(2, len(posts))
             per_pr, aggregate = posts
@@ -823,7 +827,7 @@ class PolicyTest(unittest.TestCase):
             self.assertEqual(state, statuses[-1]["state"])
             self.assertEqual("check-pr-target", statuses[-1]["context"])
 
-    def run_target_guard_report(self, outcome, pr_number, statuses):
+    def run_target_guard_report(self, outcome, pr_number, statuses, pulls=None):
         workflows = Path(__file__).resolve().parents[1] / "workflows"
         guard = (workflows / "pr-target-guard.yml").read_text()
         step = next(step for step in guard.split("\n      - ") if step.startswith(
@@ -854,6 +858,19 @@ class PolicyTest(unittest.TestCase):
                 "                  'description': fields.get('description', ''),\n"
                 "                  'target_url': fields.get('target_url', '')})\n"
                 "    path.write_text(json.dumps(items))\n"
+                "elif args[0] == 'api' and '/pulls/' in args[1]:\n"
+                "    pulls = json.loads(os.environ['GH_PULLS'])\n"
+                "    pr = args[1].rsplit('/', 1)[1]\n"
+                "    if pr not in pulls:\n"
+                "        value = {'state': 'open', 'head': {'sha': 'head'}}\n"
+                "    elif pulls[pr] is None:\n"
+                "        sys.exit(1)\n"
+                "    else:\n"
+                "        value = pulls[pr]\n"
+                "    if '--jq' in args:\n"
+                "        sys.stdout.write('%s\\t%s' % (value['state'], value['head']['sha']))\n"
+                "    else:\n"
+                "        sys.stdout.write(json.dumps(value))\n"
                 "elif args[0] == 'api':\n"
                 "    sys.stdout.write(json.dumps(items))\n"
                 "else:\n"
@@ -865,7 +882,8 @@ class PolicyTest(unittest.TestCase):
                 "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "99",
                 "HEAD_SHA": "head", "PR_NUMBER": pr_number,
                 "RUN_TITLE": "", "RUN_PR_NUMBER": "",
-                "VERIFY_OUTCOME": outcome, "GH_CALLS": str(calls), "GH_STATUSES": str(state)}
+                "VERIFY_OUTCOME": outcome, "GH_CALLS": str(calls), "GH_STATUSES": str(state),
+                "GH_PULLS": json.dumps(pulls or {})}
             result = subprocess.run(["bash", "-c", code], capture_output=True, text=True,
                                     env=environment)
             logged = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
@@ -893,6 +911,37 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual("success", aggregate["state"])
         pr7 = next(s for s in reversed(statuses) if s["context"] == "check-pr-target/pr-7")
         self.assertEqual("success", pr7["state"])
+
+    def test_target_guard_ignores_closed_and_retargeted_pr_statuses(self):
+        # PR 7 fails on the shared head, then closes; PR 8 passing clears the aggregate.
+        result, _, statuses = self.run_target_guard_report("failure", "7", [])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        result, _, statuses = self.run_target_guard_report(
+            "success", "8", statuses,
+            {"7": {"state": "closed", "head": {"sha": "head"}}})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        aggregate = next(s for s in reversed(statuses) if s["context"] == "check-pr-target")
+        self.assertEqual("success", aggregate["state"])
+
+        # A failure from another PR no longer on this head does not block this head.
+        result, _, statuses = self.run_target_guard_report("failure", "7", [])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        result, _, statuses = self.run_target_guard_report(
+            "success", "8", statuses,
+            {"7": {"state": "open", "head": {"sha": "old-head"}}})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        aggregate = next(s for s in reversed(statuses) if s["context"] == "check-pr-target")
+        self.assertEqual("success", aggregate["state"])
+
+        # If a PR lookup fails, the aggregate fails closed instead of dropping it.
+        result, _, statuses = self.run_target_guard_report("failure", "7", [])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        result, _, statuses = self.run_target_guard_report(
+            "success", "8", statuses,
+            {"7": None})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        aggregate = next(s for s in reversed(statuses) if s["context"] == "check-pr-target")
+        self.assertEqual("failure", aggregate["state"])
 
     def test_distributed_checks_keep_exactly_one_host_and_preserve_struct_fallback(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/pd-store-ci.yml").read_text()

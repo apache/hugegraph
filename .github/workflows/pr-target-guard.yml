@@ -175,12 +175,30 @@ jobs:
             -f state="$state" -f context="check-pr-target/pr-$PR_NUMBER" \
             -f description="$description" -f target_url="$target_url" >/dev/null
           statuses=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100")
-          aggregate_state=$(printf '%s\n' "$statuses" | jq -r '
-            sort_by(.context, .created_at, .id)
-            | group_by(.context)
-            | map(last)
-            | map(select(.context | startswith("check-pr-target/pr-")))
-            | if length > 0 and all(.state == "success") then "success" else "failure" end')
+          active_statuses=$(
+            printf '%s\n' "$statuses" | jq -r '
+              sort_by(.context, .created_at, .id)
+              | group_by(.context)
+              | map(last)
+              | map(select(.context | startswith("check-pr-target/pr-")))
+              | .[]
+              | "\(.state)\t\(.context | ltrimstr("check-pr-target/pr-"))"' |
+            while IFS=$'\t' read -r state pr; do
+              [ -n "$pr" ] || continue
+              if ! info=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" \
+                  --jq '[.state, .head.sha] | @tsv' 2>/dev/null); then
+                printf 'failure\t%s\n' "$pr"
+                continue
+              fi
+              IFS=$'\t' read -r pr_state pr_head <<< "$info"
+              if [ "$pr_state" = "open" ] && [ "$pr_head" = "$HEAD_SHA" ]; then
+                printf '%s\t%s\n' "$state" "$pr"
+              fi
+            done
+          )
+          aggregate_state=$(printf '%s\n' "$active_statuses" | jq -Rrs '
+            split("\n") | map(select(length > 0)) | map(split("\t")[0])
+            | if length > 0 and all(. == "success") then "success" else "failure" end')
           if [ "$aggregate_state" = "success" ]; then
             aggregate_description="PR target guard passed"
           else
