@@ -17,7 +17,9 @@
 
 package org.apache.hugegraph.core;
 
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +50,10 @@ import org.apache.hugegraph.testutil.Whitebox;
 import org.junit.Before;
 import org.junit.Test;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 
@@ -799,7 +805,7 @@ public class TaskCoreTest extends BaseCoreTest {
                                  "\"type\":\"vertex\"," +
                                  "\"properties\":{\"name\":\"B\"}},\"value\":[]}]}]}]]",
                                  edgeLabelId, edgeLabelId);
-        Assert.assertEquals(expected, task.result());
+        assertSameTree(expected, task.result());
 
         script = "g.V(1).out().out().tree()";
         task = runGremlinJob(script);
@@ -814,7 +820,7 @@ public class TaskCoreTest extends BaseCoreTest {
                    "{\"name\":\"C\"}},\"value\":[]}," +
                    "{\"key\":{\"id\":4,\"label\":\"char\",\"type\":\"vertex\",\"properties\":" +
                    "{\"name\":\"D\"}},\"value\":[]}]}]}]]";
-        Assert.assertEquals(expected, task.result());
+        assertSameTree(expected, task.result());
     }
 
     @Test
@@ -1105,6 +1111,40 @@ public class TaskCoreTest extends BaseCoreTest {
             Assert.assertNotNull(recovered);
             Assert.assertEquals(TaskStatus.CANCELLED, recovered.status());
         }
+    }
+
+    /**
+     * A Gremlin tree() is a HashMap from each element to its subtree, so the
+     * serialized children of a node come in hash order, which is unspecified.
+     * Compare the two results with the elements of every JSON array sorted.
+     */
+    private static void assertSameTree(String expected, String actual) {
+        try {
+            ObjectMapper mapper = new ObjectMapper();
+            Assert.assertEquals(sortArrays(mapper.readTree(expected)),
+                                sortArrays(mapper.readTree(actual)));
+        } catch (IOException e) {
+            throw new AssertionError("invalid JSON: " + actual, e);
+        }
+    }
+
+    private static JsonNode sortArrays(JsonNode node) {
+        if (node.isArray()) {
+            List<JsonNode> elements = new ArrayList<>();
+            node.forEach(element -> elements.add(sortArrays(element)));
+            elements.sort(Comparator.comparing(JsonNode::toString));
+            ArrayNode sorted = ((ArrayNode) node).arrayNode();
+            sorted.addAll(elements);
+            return sorted;
+        }
+        if (node.isObject()) {
+            ObjectNode copy = ((ObjectNode) node).objectNode();
+            node.fields().forEachRemaining(field -> {
+                copy.set(field.getKey(), sortArrays(field.getValue()));
+            });
+            return copy;
+        }
+        return node;
     }
 
     private HugeTask<Object> runGremlinJob(String gremlin) {
