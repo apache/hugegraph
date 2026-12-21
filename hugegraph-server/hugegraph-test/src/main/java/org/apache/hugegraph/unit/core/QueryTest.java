@@ -557,13 +557,15 @@ public class QueryTest {
     }
 
     @Test
-    public void testDefaultCapacityFromGraphConfig() throws Exception {
+    public void testGraphConfigCapacityAppliesOnCommit() throws Exception {
         HugeConfig config = FakeObjects.newConfig();
         config.setProperty(CoreOptions.STORE.name(), "query_default_capacity");
         config.setProperty(CoreOptions.QUERY_DEFAULT_CAPACITY.name(), 4321L);
 
         HugeGraph graph = HugeFactory.open(config);
         try {
+            Assert.assertEquals(Query.DEFAULT_CAPACITY, Query.defaultCapacity());
+            ((StandardHugeGraph) graph).commitQueryDefaultCapacity();
             Assert.assertEquals(4321L, Query.defaultCapacity());
             Assert.assertEquals(4321L, new Query(HugeType.VERTEX).capacity());
         } finally {
