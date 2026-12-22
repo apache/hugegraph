@@ -281,9 +281,10 @@ public class LegacyCoreRowCodecTest {
     }
 
     /*
-     * The serializer writes properties in the iteration order of BaseElement#getProperties(), a HashMap
-     * whose order is unspecified, so a re-encoded value may list the same properties in another order.
-     * Compare length and the decoded element instead of the raw bytes.
+     * The SET property "groups" is stored in a HashSet (BaseElement#addProperty), and the serializer
+     * writes its elements in the set's iteration order, which is unspecified, so a re-encoded value may
+     * list the same elements in another order. Compare length and the decoded element instead of the
+     * raw bytes.
      */
     private void assertSameValue(byte[] expected, byte[] actual,
                                  Function<byte[], BaseElement> parse) {
