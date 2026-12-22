@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -64,31 +65,29 @@ class BatchGrpcClosure<V> {
     }
 
     public RaftClosure newRaftClosure() {
-        return new GrpcClosure<V>() {
-            @Override
-            public void run(Status status) {
-                countDownLatch.countDown();
-                if (status.isOk()) {
-                    results.add(this.getResult());
-                } else {
-                    leaderMap.putAll(this.getLeaderMap());
-                    errorStatus.add(status);
-                }
-            }
-        };
+        return this.newRaftClosure(status -> {
+        });
     }
 
     public RaftClosure newRaftClosure(Consumer<Status> ok) {
         return new GrpcClosure<V>() {
+
+            private final AtomicBoolean finished = new AtomicBoolean();
+
             @Override
             public void run(Status status) {
-                countDownLatch.countDown();
+                // A repeated callback must not stand in for another partition
+                if (!this.finished.compareAndSet(false, true)) {
+                    return;
+                }
                 if (status.isOk()) {
                     results.add(this.getResult());
                 } else {
                     leaderMap.putAll(this.getLeaderMap());
                     errorStatus.add(status);
                 }
+                // Record the outcome before releasing the waiter, or it may miss a failure
+                countDownLatch.countDown();
                 ok.accept(status);
             }
         };
@@ -158,11 +157,20 @@ class BatchGrpcClosure<V> {
     }
 
     /**
-     * Wait for the raft execution to complete, return the result to grpc
+     * Wait for the raft execution to complete, return the result to grpc. If the wait times out
+     * or is interrupted, the call ends with an error, since raft may still apply the operation.
      */
     public void waitFinish(StreamObserver<V> observer, Function<List<V>, V> ok, long timeout) {
         try {
-            countDownLatch.await(timeout, TimeUnit.MILLISECONDS);
+            if (!countDownLatch.await(timeout, TimeUnit.MILLISECONDS)) {
+                log.warn("Raft did not finish in {} ms, {} partition(s) pending", timeout,
+                         countDownLatch.getCount());
+                observer.onError(io.grpc.Status.DEADLINE_EXCEEDED
+                                         .withDescription("Raft did not finish in " + timeout +
+                                                          " ms, the outcome is unknown")
+                                         .asRuntimeException());
+                return;
+            }
 
             if (errorStatus.isEmpty()) {  // No error, merge results
                 observer.onNext(ok.apply(results));
@@ -176,11 +184,12 @@ class BatchGrpcClosure<V> {
             }
         } catch (InterruptedException e) {
             log.error("waitFinish exception: ", e);
-            observer.onNext((V) FeedbackRes.newBuilder()
-                                           .setStatus(ResStatus.newBuilder()
-                                                               .setCode(ResCode.RES_CODE_FAIL)
-                                                               .setMsg(e.getLocalizedMessage())
-                                                               .build()).build());
+            Thread.currentThread().interrupt();
+            observer.onError(io.grpc.Status.CANCELLED
+                                     .withDescription("Interrupted while waiting for raft, " +
+                                                      "the outcome is unknown")
+                                     .withCause(e).asRuntimeException());
+            return;
         }
         observer.onCompleted();
     }

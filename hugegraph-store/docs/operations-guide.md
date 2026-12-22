@@ -458,6 +458,15 @@ restarting the Store process. Restarting without repairing the cause may replay
 the same failing entry. This protection does not undo writes already performed
 by the failed entry.
 
+### Raft Completion Timeouts
+
+A write, table, graph or partition clean request waits up to `raft.rpc-timeout`
+(10000 ms by default) for Raft. If Raft has not finished by then, the Store logs
+`Raft did not finish in ... ms` and ends the call with the gRPC status
+`DEADLINE_EXCEEDED`. The outcome is unknown: the change may still be applied
+later, and other partitions in the same request may already have applied it.
+Check the data before repeating a request that is not safe to run twice.
+
 ## Backup and Recovery
 
 ### Backup Strategies
