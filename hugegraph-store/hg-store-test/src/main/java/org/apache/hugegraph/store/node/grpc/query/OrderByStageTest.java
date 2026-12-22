@@ -44,6 +44,7 @@ import org.apache.hugegraph.store.business.itrv2.io.SortShuffleSerializer;
 import org.apache.hugegraph.store.grpc.query.QueryRequest;
 import org.apache.hugegraph.store.node.grpc.query.model.PipelineResult;
 import org.apache.hugegraph.store.node.grpc.query.model.QueryPlan;
+import org.apache.hugegraph.store.node.grpc.query.stages.LimitStage;
 import org.apache.hugegraph.store.node.grpc.query.stages.OrderByStage;
 import org.apache.hugegraph.store.util.MultiKv;
 import org.apache.hugegraph.store.util.SortShuffle;
@@ -169,6 +170,53 @@ public class OrderByStageTest extends AggregativeQueryTestSupport {
             assertEquals(0, this.folder.getRoot().list().length);
         } finally {
             stage.close();
+        }
+    }
+
+    @Test
+    public void testGroupsWithEqualOrderKeysFollowTheRemainingGroupKeys() {
+        OrderByStage stage = new OrderByStage();
+        ByteString first = ByteString.copyFrom(IdUtil.asBytes(IdGenerator.of("first")));
+        ByteString second = ByteString.copyFrom(IdUtil.asBytes(IdGenerator.of("second")));
+        stage.init(List.of(second), List.of(first, second), true, true);
+        try {
+            for (List<Object> keys : List.<List<Object>>of(List.of(3, 2), List.of(1, 2),
+                                                           List.of(2, 1))) {
+                assertNull(stage.handleIterator(
+                        new PipelineResult(MultiKv.of(keys, List.of(1L)))));
+            }
+            Iterator<PipelineResult> iterator = stage.handleIterator(PipelineResult.EMPTY);
+
+            assertEquals(List.of(2, 1), iterator.next().getKv().getKeys());
+            assertEquals(List.of(1, 2), iterator.next().getKv().getKeys());
+            assertEquals(List.of(3, 2), iterator.next().getKv().getKeys());
+        } finally {
+            stage.close();
+        }
+    }
+
+    @Test
+    public void testFinalizedLimitKeepsRowsBeforeEarlyStop() throws Exception {
+        OrderByStage order = new OrderByStage();
+        ByteString key = ByteString.copyFrom(IdUtil.asBytes(IdGenerator.of("key")));
+        order.init(List.of(key), List.of(key), true, true);
+        LimitStage limit = new LimitStage();
+        limit.init(2);
+        QueryPlan plan = new QueryPlan();
+        plan.addStage(order);
+        plan.addStage(limit);
+        try {
+            plan.execute(result(3));
+            plan.execute(result(1));
+            plan.execute(result(2));
+
+            Iterator<PipelineResult> rows = plan.finishResults();
+            assertEquals(List.of(1), rows.next().getKv().getKeys());
+            assertTrue(rows.hasNext());
+            assertEquals(List.of(2), rows.next().getKv().getKeys());
+            assertFalse(rows.hasNext());
+        } finally {
+            plan.clear();
         }
     }
 

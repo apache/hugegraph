@@ -22,6 +22,7 @@ import static org.apache.hugegraph.store.constant.HugeServerTables.OUT_EDGE_TABL
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -34,6 +35,7 @@ import org.apache.hugegraph.backend.BackendColumn;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.common.PartitionUtils;
+import org.apache.hugegraph.pd.grpc.Pdpb;
 import org.apache.hugegraph.serializer.BinaryElementSerializer;
 import org.apache.hugegraph.serializer.BytesBuffer;
 import org.apache.hugegraph.store.HgKvIterator;
@@ -49,6 +51,7 @@ import org.apache.hugegraph.store.grpc.query.QueryResultFormat;
 import org.apache.hugegraph.store.grpc.query.ScanType;
 import org.apache.hugegraph.store.grpc.query.ScanTypeParam;
 import org.apache.hugegraph.store.query.BaseElementComparator;
+import org.apache.hugegraph.store.query.GroupKeyOrder;
 import org.apache.hugegraph.store.query.KvSerializer;
 import org.apache.hugegraph.store.query.QueryTypeParam;
 import org.apache.hugegraph.store.query.StoreQueryParam;
@@ -125,13 +128,14 @@ public class QueryExecutor {
 
         if (!isEmpty(query.getFuncList())) {
             // agg: sort first, and then calculate
+            var groupOrder = groupOrder(query);
             iterator = new StreamSortedIterator<>(iterators, (o1, o2) -> {
                 if (o1 == null && o2 == null) {
                     return 0;
                 }
                 if (o1 != null && o2 != null) {
                     if (o1 instanceof KvElement first && o2 instanceof KvElement second) {
-                        return first.compareTo(second);
+                        return groupOrder.compare(first, second);
                     }
                     if (!(o1 instanceof KvElement)) {
                         throw new IllegalStateException(
@@ -171,6 +175,27 @@ public class QueryExecutor {
         }
 
         return List.of(iterator);
+    }
+
+    /**
+     * Groups must be merged in the order the Stores sorted them, or equal groups are not adjacent.
+     */
+    private static Comparator<KvElement> groupOrder(StoreQueryParam query) {
+        if (isEmpty(query.getOrderBy())) {
+            return KvElement::compareTo;
+        }
+        var order = GroupKeyOrder.of(query.getGroupBy(), query.getOrderBy());
+        Comparator<Comparable> keyOrder = Comparator.nullsFirst(Comparator.naturalOrder());
+        return (first, second) -> {
+            for (int index : order) {
+                int result = keyOrder.compare(first.getKeys().get(index),
+                                              second.getKeys().get(index));
+                if (result != 0) {
+                    return result;
+                }
+            }
+            return 0;
+        };
     }
 
     /**
@@ -273,35 +298,31 @@ public class QueryExecutor {
     private List<Tuple2<String, QueryRequest.Builder>> getNodeTasks(StoreQueryParam query) throws
                                                                                            PDException {
         var graph = query.getGraph();
-        var stores = this.nodePartitioner.getStores(graph);
-
-        if (stores.isEmpty()) {
-            log.warn("no stores found, query: {}", query);
-        }
-
         Map<String, QueryRequest.Builder> tasks = new HashMap<>();
 
         if (query.getQueryType() == StoreQueryType.PRIMARY_SCAN) {
-            // The primary operation is to split the query parameters, primarily focusing on the
-            // id scan
-            for (var param : query.getQueryParam()) {
+            var params = query.getQueryParam();
+            List<String> stores = params.stream().anyMatch(param -> param.getCode() == -1) ?
+                                  this.getBroadcastStores(graph) : List.of();
+            for (var param : params) {
                 if (param.getCode() != -1) {
                     var addr = this.nodePartitioner.partition(graph, param.getCode());
-                    if (!tasks.containsKey(addr)) {
-                        tasks.put(addr, fromQuery(query));
+                    if (isMissingStoreAddress(addr)) {
+                        throw new PDException(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE,
+                                              "No active Store for partition code " +
+                                              param.getCode());
                     }
-                    tasks.get(addr).addScanTypeParam(fromParam(query.getTable(), param));
+                    tasks.computeIfAbsent(addr, key -> fromQuery(query))
+                         .addScanTypeParam(fromParam(query.getTable(), param));
                 } else {
+                    var scan = fromParam(query.getTable(), param);
                     for (String addr : stores) {
-                        if (!tasks.containsKey(addr)) {
-                            tasks.put(addr, fromQuery(query));
-                        }
-                        tasks.get(addr).addScanTypeParam(fromParam(query.getTable(), param));
+                        tasks.computeIfAbsent(addr, key -> fromQuery(query)).addScanTypeParam(scan);
                     }
                 }
             }
         } else {
-            for (String addr : stores) {
+            for (String addr : this.getBroadcastStores(graph)) {
                 tasks.computeIfAbsent(addr, t -> fromQuery(query));
             }
         }
@@ -315,6 +336,19 @@ public class QueryExecutor {
         return tasks.entrySet().stream()
                     .map(entry -> Tuple2.of(entry.getKey(), entry.getValue()))
                     .collect(Collectors.toList());
+    }
+
+    private List<String> getBroadcastStores(String graph) throws PDException {
+        var stores = this.nodePartitioner.getStores(graph);
+        if (isEmpty(stores) || stores.stream().anyMatch(QueryExecutor::isMissingStoreAddress)) {
+            throw new PDException(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE,
+                                  "Missing active Store addresses for broadcast query");
+        }
+        return stores;
+    }
+
+    private static boolean isMissingStoreAddress(String address) {
+        return address == null || address.isBlank();
     }
 
     /**

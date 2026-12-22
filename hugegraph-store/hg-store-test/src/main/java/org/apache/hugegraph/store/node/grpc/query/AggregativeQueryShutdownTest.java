@@ -52,7 +52,6 @@ import org.apache.hugegraph.store.grpc.query.QueryRequest;
 import org.apache.hugegraph.store.grpc.query.QueryResponse;
 import org.apache.hugegraph.store.node.grpc.GrpcShutdownBarrier;
 import org.apache.hugegraph.store.node.grpc.HgStoreStreamImpl;
-import org.apache.hugegraph.store.node.grpc.query.model.PipelineResult;
 import org.apache.hugegraph.store.node.grpc.query.model.QueryPlan;
 import org.apache.hugegraph.store.node.listener.ContextClosedListener;
 import org.apache.hugegraph.store.node.task.TTLCleaner;
@@ -469,7 +468,7 @@ public class AggregativeQueryShutdownTest extends AggregativeQueryTestSupport {
             service.query(response).onNext(QueryRequest.newBuilder().setQueryId("child-query").build());
             assertTrue(response.finished.await(1, TimeUnit.SECONDS));
             assertError(response, "child-query");
-            verify(plan, never()).execute(PipelineResult.EMPTY);
+            verify(plan, never()).finishResults();
             verify(plan).clear();
             verify(iterator).close();
             verify(child).close();

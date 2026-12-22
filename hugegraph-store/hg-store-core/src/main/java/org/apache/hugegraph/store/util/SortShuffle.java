@@ -30,8 +30,6 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Queue;
-import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.hugegraph.store.business.itrv2.FileObjectIterator;
@@ -51,7 +49,9 @@ public class SortShuffle<T extends Serializable> implements AutoCloseable {
 
     private final String path;
 
-    private final Queue<T> queue = new ConcurrentLinkedDeque<>();
+    private final int batchSize;
+
+    private final List<T> queue = new ArrayList<>();
 
     private final Comparator<T> comparator;
 
@@ -62,7 +62,12 @@ public class SortShuffle<T extends Serializable> implements AutoCloseable {
     private final List<FileObjectIterator<T>> iterators = new ArrayList<>();
 
     public SortShuffle(Comparator<T> comparator, SortShuffleSerializer<T> serializer) {
+        this(comparator, serializer, BATCH_SIZE);
+    }
+
+    SortShuffle(Comparator<T> comparator, SortShuffleSerializer<T> serializer, int batchSize) {
         this.comparator = comparator;
+        this.batchSize = batchSize;
         path = basePath + Thread.currentThread().getId() + "-" +
                System.currentTimeMillis() % 10000 + "/";
         new File(path).mkdirs();
@@ -84,14 +89,12 @@ public class SortShuffle<T extends Serializable> implements AutoCloseable {
      * @param t Object to append
      * @throws IOException
      */
-    public void append(T t) throws IOException {
-        if (queue.size() >= BATCH_SIZE) {
-            synchronized (this) {
-                if (queue.size() >= BATCH_SIZE) {
-                    writeToFile();
-                    queue.clear();
-                }
-            }
+    public synchronized void append(T t) throws IOException {
+        // Partition workers share this buffer. A row added between the spill snapshot and the
+        // clear would belong to neither batch, so adding and spilling use the same lock.
+        if (queue.size() >= this.batchSize) {
+            writeToFile();
+            queue.clear();
         }
         queue.add(t);
     }

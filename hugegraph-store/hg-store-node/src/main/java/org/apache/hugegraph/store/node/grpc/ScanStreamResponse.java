@@ -252,6 +252,10 @@ public class ScanStreamResponse implements StreamObserver<ScanStreamReq> {
     }
 
     private void next(ScanStreamReq request) {
+        if (Thread.currentThread().isInterrupted()) {
+            this.failServer(HgGrpc.toErr(Status.Code.CANCELLED, "Scanning interrupted"));
+            return;
+        }
         this.initIterator(request);
         KvPageRes.Builder resBuilder;
 

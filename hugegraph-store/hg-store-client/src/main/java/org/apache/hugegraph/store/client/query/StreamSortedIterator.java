@@ -19,6 +19,7 @@ package org.apache.hugegraph.store.client.query;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -125,8 +126,10 @@ public class StreamSortedIterator<E> implements HgKvIterator<E> {
 
     @Override
     public E next() {
+        if (!this.hasNext()) {
+            throw new NoSuchElementException();
+        }
         var pair = this.pq.poll();
-        assert pair != null;
         if (iterators.get(pair.getV2()).hasNext()) {
             this.pq.offer(Tuple2.of(iterators.get(pair.getV2()).next(), pair.getV2()));
         }

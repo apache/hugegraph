@@ -19,11 +19,9 @@ package org.apache.hugegraph.store.node.grpc.query.stages;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 
-import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.store.business.itrv2.TypeTransIterator;
 import org.apache.hugegraph.store.business.itrv2.io.SortShuffleSerializer;
 import org.apache.hugegraph.store.node.grpc.query.MultiKeyComparator;
@@ -32,6 +30,7 @@ import org.apache.hugegraph.store.node.grpc.query.QueryUtil;
 import org.apache.hugegraph.store.node.grpc.query.model.PipelineResult;
 import org.apache.hugegraph.store.node.grpc.query.model.PipelineResultType;
 import org.apache.hugegraph.store.query.BaseElementComparator;
+import org.apache.hugegraph.store.query.GroupKeyOrder;
 import org.apache.hugegraph.store.util.MultiKv;
 import org.apache.hugegraph.store.util.SortShuffle;
 import org.apache.hugegraph.structure.BaseElement;
@@ -63,11 +62,8 @@ public class OrderByStage implements QueryStage {
                 sortShuffle = new SortShuffle<>(MultiKv::compareTo,
                                                 SortShuffleSerializer.ofMultiKvSerializer());
             } else {
-                List<Integer> orders = new ArrayList<>();
-                for (Id id : orderBys) {
-                    orders.add(groupBys.indexOf(id));
-                }
-                sortShuffle = new SortShuffle<>(new MultiKeyComparator(orders),
+                sortShuffle = new SortShuffle<>(new MultiKeyComparator(
+                                                        GroupKeyOrder.of(groupBys, orderBys)),
                                                 SortShuffleSerializer.ofMultiKvSerializer());
             }
             resultType = PipelineResultType.MKV;
