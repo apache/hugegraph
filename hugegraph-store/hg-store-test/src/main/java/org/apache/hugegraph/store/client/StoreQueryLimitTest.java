@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.hugegraph.HugeGraphSupplier;
 import org.apache.hugegraph.id.IdGenerator;
@@ -51,10 +52,13 @@ import org.apache.hugegraph.store.grpc.query.QueryRequest;
 import org.apache.hugegraph.store.grpc.query.QueryResponse;
 import org.apache.hugegraph.store.grpc.query.QueryServiceGrpc;
 import org.apache.hugegraph.store.grpc.query.ScanTypeParam;
+import org.apache.hugegraph.store.query.KvSerializer;
 import org.apache.hugegraph.store.query.QueryTypeParam;
 import org.apache.hugegraph.store.query.StoreQueryParam;
 import org.apache.hugegraph.store.query.StoreQueryType;
+import org.apache.hugegraph.store.query.func.AggregationFunctionParam;
 import org.apache.hugegraph.structure.BaseElement;
+import org.apache.hugegraph.structure.KvElement;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -81,6 +85,10 @@ public class StoreQueryLimitTest {
     private HgStoreNodePartitioner partitioner;
     private String address;
     private volatile int responseRows = 3;
+    /**
+     * Keys of the groups that every Store returns, each counted once.
+     */
+    private volatile List<List<Object>> responseGroups = List.of();
 
     @Before
     public void startQueryService() throws Exception {
@@ -318,6 +326,46 @@ public class StoreQueryLimitTest {
         this.assertQueryLimit(query(), 0, List.of());
     }
 
+    @Test(timeout = 5000)
+    public void testOrderedGroupsAreMergedAcrossStores() throws Exception {
+        // Stores sort by the second group key, so (2, 1) comes before (1, 2).
+        this.responseGroups = List.of(List.of(2, 1), List.of(1, 2), List.of(3, 2));
+
+        assertEquals(List.of("[2, 1]=[2]", "[1, 2]=[2]", "[3, 2]=[2]"),
+                     this.countOnTwoStores(countQuery(List.of(1L, 2L), List.of(2L))));
+        StoreQueryParam limited = countQuery(List.of(1L, 2L), List.of(2L));
+        limited.setLimit(2);
+        assertEquals(List.of("[2, 1]=[2]", "[1, 2]=[2]"), this.countOnTwoStores(limited));
+    }
+
+    @Test(timeout = 5000)
+    public void testOrderedCountWithoutGroupsIsMergedAcrossStores() throws Exception {
+        this.responseGroups = List.of(List.of());
+
+        assertEquals(List.of("[]=[2]"), this.countOnTwoStores(countQuery(null, List.of(2L))));
+    }
+
+    @Test(timeout = 5000)
+    public void testDefaultLimitAllowsDirectNextOnSortedAndCountedResults() throws Exception {
+        StoreQueryParam sorted = query();
+        sorted.setOrderBy(List.of(IdGenerator.of(1L)));
+        try (HgKvIterator<BaseElement> result =
+                     this.session.query(sorted, mock(HugeGraphSupplier.class)).get(0)) {
+            assertEquals(1L, result.next().id().asLong());
+            assertEquals(2L, result.next().id().asLong());
+            assertEquals(3L, result.next().id().asLong());
+            assertThrows(NoSuchElementException.class, result::next);
+        }
+
+        this.responseGroups = List.of(List.of(1), List.of(2));
+        try (HgKvIterator<BaseElement> result =
+                     this.session.query(countQuery(List.of(1L), null), null).get(0)) {
+            assertEquals("[1]=[1]", describe(result.next()));
+            assertEquals("[2]=[1]", describe(result.next()));
+            assertThrows(NoSuchElementException.class, result::next);
+        }
+    }
+
     @Test
     public void testInvalidLimitsNeverReachStore() {
         StoreQueryParam query = query();
@@ -349,6 +397,21 @@ public class StoreQueryLimitTest {
         assertEquals(requestLimits, List.copyOf(this.limits));
     }
 
+    private List<String> countOnTwoStores(StoreQueryParam query) throws Exception {
+        when(this.partitioner.getStores(GRAPH)).thenReturn(
+                List.of(this.address, this.address + "-second"));
+        List<String> groups = new ArrayList<>();
+        try (HgKvIterator<BaseElement> result = this.session.query(query, null).get(0)) {
+            result.forEachRemaining(group -> groups.add(describe(group)));
+        }
+        return groups;
+    }
+
+    private static String describe(BaseElement group) {
+        KvElement element = (KvElement) group;
+        return element.getKeys() + "=" + element.getValues();
+    }
+
     private void assertNoRoute(StoreQueryParam query) {
         PDException error = assertThrows(PDException.class,
                                          () -> this.session.query(query, null));
@@ -361,6 +424,14 @@ public class StoreQueryLimitTest {
         query.setGraph(GRAPH);
         query.setTable("g+v");
         query.setQueryType(StoreQueryType.TABLE_SCAN);
+        return query;
+    }
+
+    private static StoreQueryParam countQuery(List<Long> groupBy, List<Long> orderBy) {
+        StoreQueryParam query = query();
+        query.setFuncList(List.of(AggregationFunctionParam.ofCount()));
+        query.setGroupBy(groupBy == null ? null : groupBy.stream().map(IdGenerator::of).toList());
+        query.setOrderBy(orderBy == null ? null : orderBy.stream().map(IdGenerator::of).toList());
         return query;
     }
 
@@ -393,6 +464,15 @@ public class StoreQueryLimitTest {
                                                           .setQueryId(request.getQueryId())
                                                           .setIsOk(true)
                                                           .setIsFinished(true);
+            if (request.getFunctionsCount() > 0) {
+                for (List<Object> group : StoreQueryLimitTest.this.responseGroups) {
+                    byte[] count = KvSerializer.toBytes(List.of(new AtomicLong(1L)));
+                    response.addData(Kv.newBuilder()
+                                       .setKey(ByteString.copyFrom(KvSerializer.toBytes(group)))
+                                       .setValue(ByteString.copyFrom(count)));
+                }
+                return response.build();
+            }
             for (long id = 1; id <= StoreQueryLimitTest.this.responseRows; id++) {
                 response.addData(Kv.newBuilder()
                                    .setKey(QueryExecutor.idToBytes(IdGenerator.of(id))));

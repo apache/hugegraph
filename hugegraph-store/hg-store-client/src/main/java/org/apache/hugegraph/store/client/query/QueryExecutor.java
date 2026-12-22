@@ -22,6 +22,7 @@ import static org.apache.hugegraph.store.constant.HugeServerTables.OUT_EDGE_TABL
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -50,6 +51,7 @@ import org.apache.hugegraph.store.grpc.query.QueryResultFormat;
 import org.apache.hugegraph.store.grpc.query.ScanType;
 import org.apache.hugegraph.store.grpc.query.ScanTypeParam;
 import org.apache.hugegraph.store.query.BaseElementComparator;
+import org.apache.hugegraph.store.query.GroupKeyOrder;
 import org.apache.hugegraph.store.query.KvSerializer;
 import org.apache.hugegraph.store.query.QueryTypeParam;
 import org.apache.hugegraph.store.query.StoreQueryParam;
@@ -126,13 +128,14 @@ public class QueryExecutor {
 
         if (!isEmpty(query.getFuncList())) {
             // agg: sort first, and then calculate
+            var groupOrder = groupOrder(query);
             iterator = new StreamSortedIterator<>(iterators, (o1, o2) -> {
                 if (o1 == null && o2 == null) {
                     return 0;
                 }
                 if (o1 != null && o2 != null) {
                     if (o1 instanceof KvElement first && o2 instanceof KvElement second) {
-                        return first.compareTo(second);
+                        return groupOrder.compare(first, second);
                     }
                     if (!(o1 instanceof KvElement)) {
                         throw new IllegalStateException(
@@ -172,6 +175,27 @@ public class QueryExecutor {
         }
 
         return List.of(iterator);
+    }
+
+    /**
+     * Groups must be merged in the order the Stores sorted them, or equal groups are not adjacent.
+     */
+    private static Comparator<KvElement> groupOrder(StoreQueryParam query) {
+        if (isEmpty(query.getOrderBy())) {
+            return KvElement::compareTo;
+        }
+        var order = GroupKeyOrder.of(query.getGroupBy(), query.getOrderBy());
+        Comparator<Comparable> keyOrder = Comparator.nullsFirst(Comparator.naturalOrder());
+        return (first, second) -> {
+            for (int index : order) {
+                int result = keyOrder.compare(first.getKeys().get(index),
+                                              second.getKeys().get(index));
+                if (result != 0) {
+                    return result;
+                }
+            }
+            return 0;
+        };
     }
 
     /**

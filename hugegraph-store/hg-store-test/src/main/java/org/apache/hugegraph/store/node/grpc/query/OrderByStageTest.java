@@ -174,6 +174,28 @@ public class OrderByStageTest extends AggregativeQueryTestSupport {
     }
 
     @Test
+    public void testGroupsWithEqualOrderKeysFollowTheRemainingGroupKeys() {
+        OrderByStage stage = new OrderByStage();
+        ByteString first = ByteString.copyFrom(IdUtil.asBytes(IdGenerator.of("first")));
+        ByteString second = ByteString.copyFrom(IdUtil.asBytes(IdGenerator.of("second")));
+        stage.init(List.of(second), List.of(first, second), true, true);
+        try {
+            for (List<Object> keys : List.<List<Object>>of(List.of(3, 2), List.of(1, 2),
+                                                           List.of(2, 1))) {
+                assertNull(stage.handleIterator(
+                        new PipelineResult(MultiKv.of(keys, List.of(1L)))));
+            }
+            Iterator<PipelineResult> iterator = stage.handleIterator(PipelineResult.EMPTY);
+
+            assertEquals(List.of(2, 1), iterator.next().getKv().getKeys());
+            assertEquals(List.of(1, 2), iterator.next().getKv().getKeys());
+            assertEquals(List.of(3, 2), iterator.next().getKv().getKeys());
+        } finally {
+            stage.close();
+        }
+    }
+
+    @Test
     public void testFinalizedLimitKeepsRowsBeforeEarlyStop() throws Exception {
         OrderByStage order = new OrderByStage();
         ByteString key = ByteString.copyFrom(IdUtil.asBytes(IdGenerator.of("key")));
