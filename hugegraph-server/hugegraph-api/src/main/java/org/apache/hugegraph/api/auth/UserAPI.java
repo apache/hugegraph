@@ -18,6 +18,8 @@
 package org.apache.hugegraph.api.auth;
 
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hugegraph.api.API;
@@ -31,6 +33,7 @@ import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.Log;
 import org.apache.hugegraph.util.StringEncoding;
+import org.apache.tinkerpop.gremlin.structure.Graph.Hidden;
 import org.slf4j.Logger;
 
 import com.codahale.metrics.annotation.Timed;
@@ -74,7 +77,7 @@ public class UserAPI extends API {
 
         HugeUser user = jsonUser.build();
         user.id(manager.authManager().createUser(user));
-        return manager.serializer().writeAuthElement(user);
+        return manager.serializer().writeMap(toResponse(user));
     }
 
     @PUT
@@ -99,7 +102,7 @@ public class UserAPI extends API {
         }
         user = jsonUser.build(user);
         manager.authManager().updateUser(user);
-        return manager.serializer().writeAuthElement(user);
+        return manager.serializer().writeMap(toResponse(user));
     }
 
     @GET
@@ -120,11 +123,15 @@ public class UserAPI extends API {
                 throw new NotFoundException("Can't find user with name '%s'",
                                             name);
             }
-            return manager.serializer().writeAuthElement(user);
+            // Check the read permission in the same way as getting by id
+            user = manager.authManager().getUser(user.id());
+            return manager.serializer().writeMap(toResponse(user));
         }
 
         List<HugeUser> users = manager.authManager().listAllUsers(limit);
-        return manager.serializer().writeAuthElements("users", users);
+        return manager.serializer().writeList("users", users.stream()
+                                                            .map(UserAPI::toResponse)
+                                                            .collect(Collectors.toList()));
     }
 
     @GET
@@ -139,7 +146,7 @@ public class UserAPI extends API {
         LOG.debug("GraphSpace [{}] get user: {}", graphSpace, id);
 
         HugeUser user = manager.authManager().getUser(IdGenerator.of(id));
-        return manager.serializer().writeAuthElement(user);
+        return manager.serializer().writeMap(toResponse(user));
     }
 
     @GET
@@ -177,6 +184,13 @@ public class UserAPI extends API {
 
     protected static Id parseId(String id) {
         return IdGenerator.of(id);
+    }
+
+    private static Map<String, Object> toResponse(HugeUser user) {
+        // HugeUser.asMap() is also the stored form, so drop the password here
+        Map<String, Object> map = user.asMap();
+        map.remove(Hidden.unHide(HugeUser.P.PASSWORD));
+        return map;
     }
 
     @JsonIgnoreProperties(value = {"id", "user_creator",
