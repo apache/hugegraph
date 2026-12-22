@@ -87,6 +87,15 @@ public class LoginApiTest extends BaseApiTest {
         r = client().delete(path, headers);
         assertResponseStatus(204, r);
 
+        // The token is refused from now on, and a new login still works
+        assertResponseStatus(401, client().get(Paths.get(PATH, "verify").toString(), headers));
+        assertResponseStatus(401, client().delete(path, headers));
+        String newToken = this.tokenFromResponse(assertResponseStatus(200, this.login("test",
+                                                                                      "test")));
+        MultivaluedMap<String, Object> newHeaders = new MultivaluedHashMap<>();
+        newHeaders.add(HttpHeaders.AUTHORIZATION, "Bearer " + newToken);
+        assertResponseStatus(200, client().get(Paths.get(PATH, "verify").toString(), newHeaders));
+
         String invalidToken = "eyJhbGciOiJIUzI1NiJ9.eyJ1caVyX25hb" +
                               "WUiOiJ0ZXN0IiwidXNlcl9pZCI6Ii02Mzp0ZXN0I" +
                               "iwiZXhwIjoxNjI0MzUzMjUyfQ.kYot-3mSGlfSbE" +

@@ -31,6 +31,7 @@ import org.apache.hugegraph.auth.HttpGremlinRequestHandlerTest;
 import org.apache.hugegraph.auth.EmbeddedGremlinRestExecutorTest;
 import org.apache.hugegraph.auth.ContextTaskTest;
 import org.apache.hugegraph.auth.StandardAuthManagerV2Test;
+import org.apache.hugegraph.auth.StandardAuthManagerV2TokenTest;
 import org.apache.hugegraph.auth.WsAndHttpBasicAuthHandlerTest;
 import org.apache.hugegraph.backend.page.QueryListTest;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBIteratorPoolTest;
@@ -195,6 +196,7 @@ import org.junit.runners.Suite;
         GraphSpaceGroupAPITest.class,
         GraphSpaceAuthPayloadTest.class,
         StandardAuthManagerV2Test.class,
+        StandardAuthManagerV2TokenTest.class,
         ContextTaskTest.class,
         HugeFactoryTest.class,
         LoadingModeTest.class,

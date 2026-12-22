@@ -20,10 +20,13 @@ package org.apache.hugegraph.core;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
+import javax.crypto.SecretKey;
 import javax.security.sasl.AuthenticationException;
 
 import org.apache.commons.collections.CollectionUtils;
@@ -42,9 +45,9 @@ import org.apache.hugegraph.auth.HugeTarget;
 import org.apache.hugegraph.auth.HugeUser;
 import org.apache.hugegraph.auth.RolePermission;
 import org.apache.hugegraph.auth.StandardAuthManager;
+import org.apache.hugegraph.auth.StandardAuthManagerV2;
 import org.apache.hugegraph.auth.TokenGenerator;
 import org.apache.hugegraph.auth.UserWithRole;
-import org.apache.hugegraph.backend.cache.Cache;
 import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.id.Id;
@@ -52,6 +55,7 @@ import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
+import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.util.JsonUtil;
 import org.apache.hugegraph.util.StringEncoding;
 import org.junit.After;
@@ -61,6 +65,8 @@ import org.junit.Test;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+
+import io.jsonwebtoken.Jwts;
 
 public class AuthTest extends BaseCoreTest {
 
@@ -1650,18 +1656,6 @@ public class AuthTest extends BaseCoreTest {
         Assert.assertEquals("test", userWithRole.username());
         Assert.assertEquals("{\"roles\":{}}", userWithRole.role().toJson());
 
-        // Token cache missed
-        Cache<Id, String> tokenCache = Whitebox.getInternalState(authManager,
-                                                                 "tokenCache");
-        tokenCache.invalidate(IdGenerator.of(token));
-        Assert.assertFalse(tokenCache.containsKey(IdGenerator.of(token)));
-
-        userWithRole = authManager.validateUser(token);
-        Assert.assertEquals(userId, userWithRole.userId());
-        Assert.assertEquals("test", userWithRole.username());
-        Assert.assertEquals("{\"roles\":{}}", userWithRole.role().toJson());
-        Assert.assertTrue(tokenCache.containsKey(IdGenerator.of(token)));
-
         // User deleted after login and token not expire
         authManager.deleteUser(userId);
         userWithRole = authManager.validateUser(token);
@@ -1690,22 +1684,156 @@ public class AuthTest extends BaseCoreTest {
     }
 
     @Test
-    public void testLogout() throws AuthenticationException {
+    public void testLogoutRejectsReusedToken() throws AuthenticationException {
         AuthManager authManager = graph().authManager();
+        authManager.createUser(makeUser("test", StringEncoding.hashPassword("pass")));
 
-        HugeUser user = makeUser("test", StringEncoding.hashPassword("pass"));
-        @SuppressWarnings("unused")
-        Id userId = authManager.createUser(user);
+        String token = authManager.loginUser("test", "pass");
+        Assert.assertNotNull(authManager.validateUser(token).role());
 
-        // Login
-        String token = authManager.loginUser("test", "pass", 10080L);
-
-        // Logout
-        Cache<Id, String> tokenCache = Whitebox.getInternalState(authManager,
-                                                                 "tokenCache");
-        Assert.assertTrue(tokenCache.containsKey(IdGenerator.of(token)));
         authManager.logoutUser(token);
-        Assert.assertFalse(tokenCache.containsKey(IdGenerator.of(token)));
+        assertTokenRejected(authManager, token);
+        // Repeated logout is harmless
+        authManager.logoutUser(token);
+        assertTokenRejected(authManager, token);
+    }
+
+    @Test
+    public void testLogoutHoldsForReopenedAuthManager() throws AuthenticationException {
+        AuthManager authManager = graph().authManager();
+        authManager.createUser(makeUser("test", StringEncoding.hashPassword("pass")));
+        String token = authManager.loginUser("test", "pass");
+
+        // Another manager on the same storage, like a restarted or a second Server
+        AuthManager other = authManager instanceof StandardAuthManager ?
+                            new StandardAuthManager(params()) :
+                            new StandardAuthManagerV2(params());
+        Assert.assertNotNull(other.validateUser(token).role());
+
+        authManager.logoutUser(token);
+        assertTokenRejected(other, token);
+    }
+
+    @Test
+    public void testLogoutKeepsOtherLoginsOfSameUser() throws AuthenticationException {
+        AuthManager authManager = graph().authManager();
+        authManager.createUser(makeUser("test", StringEncoding.hashPassword("pass")));
+
+        // These logins normally share one second, the precision of the token expiration
+        String first = authManager.loginUser("test", "pass");
+        String second = authManager.loginUser("test", "pass");
+        authManager.logoutUser(first);
+        String third = authManager.loginUser("test", "pass");
+
+        assertTokenRejected(authManager, first);
+        Assert.assertNotNull(authManager.validateUser(second).role());
+        Assert.assertNotNull(authManager.validateUser(third).role());
+    }
+
+    @Test
+    public void testLogoutRejectsOtherSpellingsOfToken() throws AuthenticationException {
+        AuthManager authManager = graph().authManager();
+        authManager.createUser(makeUser("test", StringEncoding.hashPassword("pass")));
+        String token = authManager.loginUser("test", "pass");
+        // The parser trims the parts, and the last character has two unused bits
+        String padded = " " + token.replace(".", " . ") + " ";
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        int last = alphabet.indexOf(token.charAt(token.length() - 1));
+        String respelled = token.substring(0, token.length() - 1) + alphabet.charAt(last ^ 1);
+        Assert.assertNotNull(authManager.validateUser(padded).role());
+        Assert.assertNotNull(authManager.validateUser(respelled).role());
+
+        authManager.logoutUser(token);
+        assertTokenRejected(authManager, padded);
+        assertTokenRejected(authManager, respelled);
+    }
+
+    @Test
+    public void testLogoutTokenOfEarlierVersion() {
+        AuthManager authManager = graph().authManager();
+        authManager.createUser(makeUser("test", StringEncoding.hashPassword("pass")));
+        SecretKey key = Whitebox.getInternalState(authManager, "tokenGenerator.key");
+        Map<String, Object> claims = ImmutableMap.of(AuthConstant.TOKEN_USER_NAME, "test");
+        // No token id
+        String token = Jwts.builder().setClaims(claims)
+                           .setExpiration(new Date(System.currentTimeMillis() + 60000L))
+                           .signWith(key).compact();
+        Assert.assertNotNull(authManager.validateUser(token).role());
+
+        authManager.logoutUser(token);
+        assertTokenRejected(authManager, token);
+    }
+
+    @Test
+    public void testLogoutIgnoresInvalidToken() {
+        AuthManager authManager = graph().authManager();
+        authManager.logoutUser("123.ansfaf");
+        assertTokenRejected(authManager, "123.ansfaf");
+    }
+
+    @Test
+    public void testLogoutCleansRecordsOfExpiredTokens() throws AuthenticationException {
+        AuthManager authManager = graph().authManager();
+        Assume.assumeTrue(authManager instanceof StandardAuthManager);
+        authManager.createUser(makeUser("test", StringEncoding.hashPassword("pass")));
+        String token = authManager.loginUser("test", "pass");
+        authManager.logoutUser(token);
+
+        Object records = Whitebox.getInternalState(authManager, "revokedTokens");
+        long now = System.currentTimeMillis();
+        addRevokedToken(records, "long-expired", now - 3600 * 1000L);
+        addRevokedToken(records, "just-expired", now - 1000L);
+        Assert.assertEquals(ImmutableSet.of("long-expired", "just-expired"),
+                            revokedTokens(records, "long-expired", "just-expired"));
+
+        // The first logout of a manager cleans the records
+        AuthManager other = new StandardAuthManager(params());
+        String token2 = other.loginUser("test", "pass");
+        other.logoutUser(token2);
+        Assert.assertEquals(ImmutableSet.of("just-expired"),
+                            revokedTokens(records, "long-expired", "just-expired"));
+        assertTokenRejected(other, token);
+        assertTokenRejected(other, token2);
+    }
+
+    @Test
+    public void testRevokedTokenSchemaKeepsOtherSystemSchemaIds() {
+        Assume.assumeTrue(graph().authManager() instanceof StandardAuthManager);
+        Assert.assertEquals(-127L, graph().vertexLabel("~revoked_token").id().asLong());
+        Assert.assertEquals(-126L, graph().propertyKey("~revoked_token_expire").id().asLong());
+
+        // Neither id was taken from the counter, and the counter is far from them
+        long last = params().counter().getCounter(HugeType.SYS_SCHEMA);
+        graph().variables();
+        Assert.assertTrue(last < 100L);
+        long project = graph().vertexLabel("~project").id().asLong();
+        long variables = graph().vertexLabel("~variables").id().asLong();
+        Assert.assertTrue(variables < project && variables > -100L);
+    }
+
+    private static void addRevokedToken(Object records, String id, long expireAt) {
+        Whitebox.invoke(records.getClass(), new Class<?>[]{String.class, long.class},
+                        "add", records, id, expireAt);
+    }
+
+    private static Set<String> revokedTokens(Object records, String... ids) {
+        Set<String> found = new HashSet<>();
+        for (String id : ids) {
+            boolean contains = Whitebox.invoke(records.getClass(), new Class<?>[]{String.class},
+                                               "contains", records, id);
+            if (contains) {
+                found.add(id);
+            }
+        }
+        return found;
+    }
+
+    private static void assertTokenRejected(AuthManager authManager, String token) {
+        UserWithRole rejected = authManager.validateUser(token);
+        Assert.assertEquals("", rejected.username());
+        Assert.assertNull(rejected.userId());
+        Assert.assertNull(rejected.role());
+        Assert.assertFalse(authManager.isTokenValid(token));
     }
 
     @Test

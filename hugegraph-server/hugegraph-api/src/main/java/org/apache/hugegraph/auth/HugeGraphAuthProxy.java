@@ -2126,6 +2126,13 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
             try {
                 Id userKey = IdGenerator.of(token);
+                UserWithRole cached =
+                        HugeGraphAuthProxy.this.usersRoleCache.get(userKey);
+                // The token may have expired or been logged out, maybe on another Server
+                if (cached != null && cached.role() != null &&
+                    !this.authManager.isTokenValid(token)) {
+                    HugeGraphAuthProxy.this.usersRoleCache.invalidate(userKey);
+                }
                 UserWithRole user =
                         HugeGraphAuthProxy.this.usersRoleCache.getOrFetch(
                                 userKey,
@@ -2135,6 +2142,18 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             } catch (Exception e) {
                 LOG.error("Failed to validate token with error: ", e);
                 throw e;
+            } finally {
+                setContext(context);
+            }
+        }
+
+        @Override
+        public boolean isTokenValid(String token) {
+            // Called before the user is known, like validateUser()
+            Context context = setContext(Context.admin());
+
+            try {
+                return this.authManager.isTokenValid(token);
             } finally {
                 setContext(context);
             }
@@ -2350,9 +2369,13 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public void logoutUser(String token) {
+            // Any user can log out, but not write the record of it
+            Context context = setContext(Context.admin());
+
             try {
                 this.authManager.logoutUser(token);
             } finally {
+                setContext(context);
                 HugeGraphAuthProxy.this.usersRoleCache.invalidate(
                         IdGenerator.of(token));
             }

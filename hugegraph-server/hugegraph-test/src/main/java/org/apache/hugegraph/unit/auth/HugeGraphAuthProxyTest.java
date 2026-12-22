@@ -526,6 +526,7 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
                .thenReturn(new UserWithRole(
                            storedUserId, "cache_user",
                            RolePermission.all("hugegraph")));
+        Mockito.when(authManager.isTokenValid(token)).thenReturn(true);
         Mockito.when(authManager.validateUser("invalid-token"))
                .thenReturn(new UserWithRole(""));
 
@@ -542,7 +543,17 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
         proxyAuthManager.validateUser(token);
         Mockito.verify(authManager, Mockito.times(1)).validateUser(token);
 
+        // An ordinary user can log out, although only an admin can write the storage
+        HugeGraphAuthProxy.Context userContext = new HugeGraphAuthProxy.Context(
+                new HugeAuthenticator.User("cache_user", RolePermission.none()));
+        Mockito.doAnswer(call -> {
+            Assert.assertEquals(HugeAuthenticator.USER_ADMIN,
+                                HugeGraphAuthProxy.getContext().user().username());
+            return null;
+        }).when(authManager).logoutUser(token);
+        setContext(userContext);
         proxyAuthManager.logoutUser(token);
+        Assert.assertSame(userContext, HugeGraphAuthProxy.getContext());
         proxyAuthManager.validateUser(token);
 
         Mockito.verify(authManager).logoutUser(token);
@@ -649,6 +660,48 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
             Assert.assertNotNull(proxy.getClass().getDeclaredMethod(
                                  method.getName(), parameters));
         }
+    }
+
+    @Test
+    public void testCachedTokenIsCheckedOnEveryRequest() {
+        String token = "token-checked-on-every-request";
+        String token2 = "token-checked-while-storage-is-down";
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        HugeConfig config = Mockito.mock(HugeConfig.class);
+        AuthManager authManager = Mockito.mock(AuthManager.class);
+        TaskScheduler scheduler = Mockito.mock(TaskScheduler.class);
+
+        Mockito.when(graph.spaceGraphName()).thenReturn("hugegraph");
+        Mockito.when(graph.configuration()).thenReturn(config);
+        Mockito.when(graph.authManager()).thenReturn(authManager);
+        Mockito.when(graph.taskScheduler()).thenReturn(scheduler);
+        Mockito.when(config.get(AuthOptions.AUTH_CACHE_EXPIRE)).thenReturn(3600L);
+        Mockito.when(config.get(AuthOptions.AUTH_CACHE_CAPACITY)).thenReturn(100L);
+        Mockito.when(config.get(AuthOptions.AUTH_AUDIT_LOG_RATE)).thenReturn(1000D);
+        UserWithRole user = new UserWithRole(IdGenerator.of("id"), "cache_user",
+                                             RolePermission.all("hugegraph"));
+        Mockito.when(authManager.validateUser(token)).thenReturn(user);
+        Mockito.when(authManager.validateUser(token2)).thenReturn(user);
+        Mockito.when(authManager.isTokenValid(Mockito.anyString())).thenReturn(true);
+
+        AuthManager proxy = new HugeGraphAuthProxy(graph).authManager();
+        proxy.validateUser(token);
+        proxy.validateUser(token2);
+        Assert.assertEquals("cache_user", proxy.validateUser(token).username());
+        // The role comes from the cache
+        Mockito.verify(authManager, Mockito.times(1)).validateUser(token);
+
+        // Another Server logs the token out, this one only sees the storage change
+        Mockito.when(authManager.isTokenValid(token)).thenReturn(false);
+        Mockito.when(authManager.validateUser(token)).thenReturn(new UserWithRole(""));
+        UserWithRole rejected = proxy.validateUser(token);
+        Assert.assertEquals("", rejected.username());
+        Assert.assertNull(rejected.role());
+
+        // Don't fall back to the cached role if the check fails
+        Mockito.when(authManager.isTokenValid(token2))
+               .thenThrow(new HugeException("The storage is down"));
+        Assert.assertThrows(HugeException.class, () -> proxy.validateUser(token2));
     }
 
     @Test

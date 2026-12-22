@@ -66,6 +66,30 @@ public class TokenGeneratorTest {
     }
 
     @Test
+    public void testTokensOfSameSecondDiffer() {
+        TokenGenerator generator = new TokenGenerator(SECRET);
+        Map<String, String> payload = Collections.singletonMap("user_name", "alice");
+        String first = generator.create(payload, 60000L);
+        String second = generator.create(payload, 60000L);
+
+        Assert.assertNotEquals(first, second);
+        Assert.assertNotEquals(TokenGenerator.fingerprint(generator.verify(first)),
+                               TokenGenerator.fingerprint(generator.verify(second)));
+    }
+
+    @Test
+    public void testFingerprintIgnoresTokenSpelling() {
+        TokenGenerator generator = new TokenGenerator(SECRET);
+        String token = generator.create(Collections.singletonMap("user_name", "alice"), 60000L);
+        String fingerprint = TokenGenerator.fingerprint(generator.verify(token));
+
+        Assert.assertEquals(64, fingerprint.length());
+        Assert.assertFalse(token.contains(fingerprint));
+        String padded = " " + token.replace(".", " . ") + " ";
+        Assert.assertEquals(fingerprint, TokenGenerator.fingerprint(generator.verify(padded)));
+    }
+
+    @Test
     public void testRejectExpiredToken() {
         TokenGenerator generator = new TokenGenerator(SECRET);
         String token = generator.create(Collections.singletonMap("user_name", "alice"),
