@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
+import org.apache.hugegraph.store.options.RocksdbMemoryBudget;
 import org.apache.hugegraph.store.upgrade.LegacyGraphIdChecker;
 import org.apache.hugegraph.util.RocksDBRuntime;
 import org.springframework.beans.factory.config.YamlPropertiesFactoryBean;
@@ -90,6 +91,7 @@ public final class GraphIdCheckCommand {
                     options.put(key.toString(), value.toString());
                 }
             });
+            resolveMemoryOptions(options);
             RocksDBRuntime.verify(String.valueOf(options.getOrDefault("rocksdb.provider", "rocksdb")));
             LegacyGraphIdChecker.InspectionResult result =
                     LegacyGraphIdChecker.checkOffline(data, LegacyGraphIdChecker.configuration(options));
@@ -112,6 +114,15 @@ public final class GraphIdCheckCommand {
             System.err.println("No data was converted. Preserve the complete 1.7 backup; see docs/graphid-upgrade.md.");
             return 2;
         }
+    }
+
+    /** The Store accepts "auto" and 0 here and resolves them at startup, HugeConfig does not. */
+    private static void resolveMemoryOptions(Map<String, Object> options) {
+        String memoryKey = "rocksdb." + RocksdbMemoryBudget.KEY;
+        long totalMemory = RocksdbMemoryBudget.resolve((String) options.get(memoryKey));
+        options.put(memoryKey, Long.toString(totalMemory));
+        options.replace("rocksdb.write_buffer_size", "0",
+                        Long.toString(AppConfig.writeBufferSize(totalMemory)));
     }
 
     private static Properties configuration(Path directory) {

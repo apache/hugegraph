@@ -61,6 +61,38 @@ public class GraphIdCheckCommandTest {
     }
 
     @Test
+    public void testShippedConfiguration() throws Exception {
+        Path config = Path.of("..", "hg-store-dist", "src", "assembly", "static", "conf");
+        assertTrue(Files.isRegularFile(config.resolve("application-pd.yml")));
+        Path root = this.temporary.newFolder("shipped-data").toPath();
+
+        assertEquals(0, GraphIdCheckCommand.run("--check", "--config", config.toString(),
+                                              "--data-path", root.toString()));
+    }
+
+    @Test
+    public void testZeroMemorySizesAreResolvedLikeStoreStartup() throws Exception {
+        Path config = this.temporary.newFolder("zero-conf").toPath();
+        Path root = this.temporary.newFolder("zero-data").toPath();
+        Files.writeString(config.resolve("application.yml"),
+                          "rocksdb:\n  total_memory_size: 0\n  write_buffer_size: 0\n");
+
+        assertEquals(0, GraphIdCheckCommand.run("--check", "--config", config.toString(),
+                                              "--data-path", root.toString()));
+    }
+
+    @Test
+    public void testInvalidMemorySizeIsRejected() throws Exception {
+        Path config = this.temporary.newFolder("memory-conf").toPath();
+        Path root = this.temporary.newFolder("memory-data").toPath();
+        Files.writeString(config.resolve("application.yml"),
+                          "rocksdb:\n  total_memory_size: plenty\n");
+
+        assertEquals(2, GraphIdCheckCommand.run("--check", "--config", config.toString(),
+                                              "--data-path", root.toString()));
+    }
+
+    @Test
     public void testEmptyRootReportsZeroInspection() throws Exception {
         Path config = this.temporary.newFolder("empty-conf").toPath();
         Path root = this.temporary.newFolder("empty-data").toPath();
