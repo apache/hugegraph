@@ -29,6 +29,7 @@ import org.apache.commons.codec.digest.DigestUtils;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.Jws;
+import io.jsonwebtoken.JwsHeader;
 import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
@@ -66,13 +67,17 @@ public class TokenGenerator {
 
     /**
      * Verify the signature of a token and return its claims, even if the token
-     * has expired. The signature is checked before the expiration.
+     * has expired. An unsigned token is rejected, expired or not.
      */
     public Claims verifySignature(String token) {
         try {
             return this.verify(token);
         } catch (ExpiredJwtException e) {
-            return e.getClaims();
+            // Only a signed token has its signature checked before the expiration
+            if (e.getHeader() instanceof JwsHeader) {
+                return e.getClaims();
+            }
+            throw e;
         }
     }
 

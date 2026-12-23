@@ -123,6 +123,17 @@ public class TokenGeneratorTest {
     }
 
     @Test
+    public void testRejectExpiredUnsignedToken() {
+        TokenGenerator generator = new TokenGenerator(SECRET);
+        String token = generator.create(Collections.singletonMap("user_name", "alice"),
+                                        -60000L);
+        String unsigned = "eyJhbGciOiJub25lIn0." + token.split("\\.")[1] + ".";
+        Assert.assertThrows(JwtException.class, () -> generator.verifySignature(unsigned));
+        String stripped = token.substring(0, token.lastIndexOf('.') + 1);
+        Assert.assertThrows(JwtException.class, () -> generator.verifySignature(stripped));
+    }
+
+    @Test
     public void testRejectWeakKey() {
         Assert.assertThrows(WeakKeyException.class, () -> new TokenGenerator("short-key"));
     }

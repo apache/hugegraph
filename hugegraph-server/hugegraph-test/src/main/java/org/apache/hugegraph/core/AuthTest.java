@@ -1828,10 +1828,13 @@ public class AuthTest extends BaseCoreTest {
         // Still valid on a Server whose clock is behind
         String token = generator.create(ImmutableMap.of(AuthConstant.TOKEN_USER_NAME, "test"),
                                         -1000L);
-        authManager.logoutUser(token);
-
         String fingerprint = TokenGenerator.fingerprint(generator.verifySignature(token));
         Object records = Whitebox.getInternalState(authManager, "revokedTokens");
+        // The same claims without a signature are ignored
+        authManager.logoutUser(token.substring(0, token.lastIndexOf('.') + 1));
+        Assert.assertEquals(ImmutableSet.of(), revokedTokens(records, fingerprint));
+
+        authManager.logoutUser(token);
         Assert.assertEquals(ImmutableSet.of(fingerprint), revokedTokens(records, fingerprint));
     }
 

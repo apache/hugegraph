@@ -124,9 +124,12 @@ public class StandardAuthManagerV2TokenTest {
         TokenGenerator generator = Whitebox.getInternalState(auth, "tokenGenerator");
         // Still valid on a Server whose clock is behind
         String token = generator.create(Map.of(AuthConstant.TOKEN_USER_NAME, "admin"), -1000L);
-        auth.logoutUser(token);
-
         String fingerprint = TokenGenerator.fingerprint(generator.verifySignature(token));
+        // The same claims without a signature are ignored
+        auth.logoutUser(token.substring(0, token.lastIndexOf('.') + 1));
+        Assert.assertFalse(MetaManager.instance().tokenRevoked(fingerprint));
+
+        auth.logoutUser(token);
         Assert.assertTrue(MetaManager.instance().tokenRevoked(fingerprint));
     }
 
