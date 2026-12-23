@@ -18,6 +18,7 @@
 package org.apache.hugegraph.unit.serializer;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -57,6 +58,35 @@ public class SerializerFactoryTest extends BaseUnitTest {
         }, e -> {
             Assert.assertContains("Not exists serializer:", e.getMessage());
         });
+    }
+
+    @Test
+    public void testSerializerAcrossLocales() {
+        HugeConfig config = FakeObjects.newConfig();
+        assertAcrossLocales(() -> {
+            Assert.assertEquals(BinarySerializer.class,
+                                SerializerFactory.serializer(config, "BINARY").getClass());
+            Assert.assertEquals(BinaryScatterSerializer.class,
+                                SerializerFactory.serializer(config, "BINARYSCATTER").getClass());
+            Assert.assertEquals(TextSerializer.class,
+                                SerializerFactory.serializer(config, "TEXT").getClass());
+        });
+    }
+
+    private static void assertAcrossLocales(Runnable assertions) {
+        Locale original = Locale.getDefault();
+        Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale format = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            Locale.setDefault(Locale.ROOT);
+            assertions.run();
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            assertions.run();
+        } finally {
+            Locale.setDefault(original);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
+        }
     }
 
     @Test

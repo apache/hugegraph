@@ -33,6 +33,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -2107,7 +2108,7 @@ public final class GraphManager {
         E.checkArgument(StringUtils.isNotEmpty(role),
                         "The server role can't be null or empty");
 
-        NodeRole nodeRole = NodeRole.valueOf(role.toUpperCase());
+        NodeRole nodeRole = NodeRole.valueOf(role.toUpperCase(Locale.ROOT));
         this.globalNodeRoleInfo.initNodeRole(nodeRole);
     }
 

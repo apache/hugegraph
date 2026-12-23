@@ -22,6 +22,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -126,7 +127,7 @@ public class GraphSpaceAPI extends API {
         String graph = jsonRole.graph;
         HugeDefaultRole role;
         try {
-            role = HugeDefaultRole.valueOf(jsonRole.role.toUpperCase());
+            role = HugeDefaultRole.valueOf(jsonRole.role.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             E.checkArgument(false, "Invalid role value '%s'", jsonRole.role);
             role = null; // unreachable, satisfies compiler
@@ -186,7 +187,7 @@ public class GraphSpaceAPI extends API {
 
         HugeDefaultRole defaultRole;
         try {
-            defaultRole = HugeDefaultRole.valueOf(role.toUpperCase());
+            defaultRole = HugeDefaultRole.valueOf(role.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             E.checkArgument(false, "Invalid role value '%s'", role);
             defaultRole = null; // unreachable, satisfies compiler
@@ -250,7 +251,7 @@ public class GraphSpaceAPI extends API {
 
         HugeDefaultRole defaultRole;
         try {
-            defaultRole = HugeDefaultRole.valueOf(role.toUpperCase());
+            defaultRole = HugeDefaultRole.valueOf(role.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             E.checkArgument(false, "Invalid role value '%s'", role);
             defaultRole = null; // unreachable, satisfies compiler
