@@ -1615,6 +1615,12 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             return null;
         }
 
+        private boolean isRequestSpaceManager(String username) {
+            String graphSpace = getRequestGraphSpace();
+            return graphSpace != null &&
+                   this.authManager.isSpaceManager(graphSpace, username);
+        }
+
         @Override
         public void init() {
             verifyAdminPermission();
@@ -1631,6 +1637,15 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         public Id createUser(HugeUser user) {
             E.checkArgument(!HugeAuthenticator.USER_ADMIN.equals(user.name()),
                             "Invalid user name '%s'", user.name());
+            String username = currentUsername();
+            // Don't call verifyUserPermission() with a user that isn't stored yet:
+            // the auth manager may cache it as if it was the stored one
+            if (!HugeAuthenticator.USER_ADMIN.equals(username) &&
+                !this.authManager.isAdminManager(username) &&
+                !this.isRequestSpaceManager(username)) {
+                throw new ForbiddenException("Permission denied: only admin or " +
+                                             "space manager can create user");
+            }
             this.updateCreator(user);
             return this.authManager.createUser(user);
         }
@@ -1668,6 +1683,14 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public HugeUser findUser(String name) {
             HugeUser user = this.authManager.findUser(name);
+            String username = currentUsername();
+            // Managers need to look up any user to grant roles. Don't rely on the
+            // role in the context: it's cached and may predate the manager role
+            if (user != null && !user.name().equals(username) &&
+                !this.authManager.isAdminManager(username) &&
+                !this.isRequestSpaceManager(username)) {
+                verifyUserPermission(HugePermission.READ, user);
+            }
             return user;
         }
 

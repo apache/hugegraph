@@ -56,6 +56,7 @@ import org.apache.hugegraph.tinkerpop.HugeGraphTestInfrastructureTest;
 import org.apache.hugegraph.traversal.optimize.TraversalUtilOptimizeTest;
 import org.apache.hugegraph.task.TaskCallableTest;
 import org.apache.hugegraph.unit.api.auth.LoginAPITest;
+import org.apache.hugegraph.unit.api.auth.UserAPITest;
 import org.apache.hugegraph.unit.api.cypher.CypherErrorTest;
 import org.apache.hugegraph.unit.api.cypher.CypherTemporalFunctionTest;
 import org.apache.hugegraph.unit.api.filter.AccessLogFilterTest;
@@ -175,6 +176,7 @@ import org.junit.runners.Suite;
         CompressInterceptorTest.class,
         LoadDetectFilterTest.class,
         LoginAPITest.class,
+        UserAPITest.class,
         PathFilterTest.class,
         ArthasConfigTest.class,
         VertexAuthorizationTest.class,
