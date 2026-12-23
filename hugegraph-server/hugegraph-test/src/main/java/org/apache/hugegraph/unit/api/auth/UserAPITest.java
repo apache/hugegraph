@@ -26,6 +26,7 @@ import java.util.List;
 
 import org.apache.hugegraph.api.auth.UserAPI;
 import org.apache.hugegraph.auth.AuthManager;
+import org.apache.hugegraph.auth.HugeGraphAuthProxy;
 import org.apache.hugegraph.auth.HugeUser;
 import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.id.Id;
@@ -90,12 +91,23 @@ public class UserAPITest extends BaseUnitTest {
     }
 
     @Test
-    public void testFindByNameChecksPermissionLikeGetById() {
+    public void testFindByNameChecksSpaceManagerLikeGetById() {
+        // Others are already checked by findUser(), don't check them twice
+        this.api.list(this.manager, SPACE, "user1", 100L);
+        Mockito.verify(this.authManager, Mockito.never()).getUser(Mockito.any());
+
+        Mockito.when(this.authManager.isSpaceManager("space1", "anonymous"))
+               .thenReturn(true);
         Mockito.when(this.authManager.getUser(this.user.id()))
                .thenThrow(new ForbiddenException("Permission denied"));
-        Assert.assertThrows(ForbiddenException.class, () -> {
-            this.api.list(this.manager, SPACE, "user1", 100L);
-        });
+        HugeGraphAuthProxy.setRequestGraphSpace("space1");
+        try {
+            Assert.assertThrows(ForbiddenException.class, () -> {
+                this.api.list(this.manager, "space1", "user1", 100L);
+            });
+        } finally {
+            HugeGraphAuthProxy.resetContext();
+        }
     }
 
     private static void fillAuditFields(HugeUser user) {
