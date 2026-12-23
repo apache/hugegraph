@@ -9,7 +9,9 @@ name: "HugeGraph PR Target Guard"
 #
 # The guard runs on pull_request events and again when HugeGraph-Server CI
 # completes, so a run that was still in progress on a PR event is revalidated
-# against the live target after finalization. Results are written on the PR head
+# against the live target after finalization. Completion events from legacy
+# runs whose display_title lacks the ` PR #N` suffix are skipped and left to the
+# pull_request path. Results are written on the PR head
 # as a per-PR commit status (check-pr-target/pr-<number>) plus an aggregate
 # check-pr-target status that only passes when every PR sharing the head passes,
 # so one PR's recheck cannot overwrite another PR's failure. Completion
@@ -44,7 +46,7 @@ concurrency:
 jobs:
   target:
     name: ${{ github.event_name == 'workflow_run' && 'recheck-pr-target' || 'check-pr-target' }}
-    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.state == 'open') || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') || github.event_name == 'workflow_dispatch' }}
+    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.state == 'open') || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && contains(github.event.workflow_run.display_title, ' PR #')) || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

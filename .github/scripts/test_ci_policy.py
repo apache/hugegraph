@@ -447,7 +447,8 @@ class PolicyTest(unittest.TestCase):
         expression = expression.replace("&&", "and").replace("||", "or")
         expression = re.sub(r"!(?!=)", "not ", expression)
         return eval(expression, {"__builtins__": {}}, {"true": True, "false": False,
-                    "cancelled": lambda: False, "format": lambda pattern, value: pattern.format(value)})
+                    "cancelled": lambda: False, "format": lambda pattern, value: pattern.format(value),
+                    "contains": lambda text, value: value in text})
 
     def test_shared_dependency_install_preserves_inventory_build_arguments(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/check-dependencies.yml").read_text()
@@ -558,6 +559,7 @@ class PolicyTest(unittest.TestCase):
         self.assertIn('workflows: ["HugeGraph-Server CI"]', guard)
         self.assertIn("types: [completed]", guard)
         self.assertIn("display_title", guard)
+        self.assertIn("contains(github.event.workflow_run.display_title, ' PR #')", guard)
         self.assertIn('endswith("PR #" + $pr)', guard)
         self.assertIn("legacy runs", guard)
         self.assertIn("Report recheck result on the PR head", guard)
@@ -805,6 +807,16 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("plan-121", verifies[0])
 
         guard = (Path(__file__).resolve().parents[1] / "workflows/pr-target-guard.yml").read_text()
+        job_if = re.search(r"^    if: (.+)$", guard, re.M).group(1)
+        base = {"github.event_name": "workflow_run",
+                "github.event.pull_request.state": "open",
+                "github.event.workflow_run.event": "pull_request"}
+        self.assertFalse(self.workflow_expression(job_if, {
+            **base, "github.event.workflow_run.display_title": "fix table: keep legacy run title"}))
+        self.assertFalse(self.workflow_expression(job_if, {
+            **base, "github.event.workflow_run.display_title": "PR # note before title"}))
+        self.assertTrue(self.workflow_expression(job_if, {
+            **base, "github.event.workflow_run.display_title": "HugeGraph-Server CI PR #7"}))
         self.assertIn("workflow_dispatch:", guard)
         self.assertIn("pr_number:", guard)
         self.assertIn("if: ${{ always() && github.event_name != 'pull_request' }}", guard)
