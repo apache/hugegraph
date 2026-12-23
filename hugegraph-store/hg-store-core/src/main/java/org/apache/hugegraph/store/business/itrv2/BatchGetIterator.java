@@ -18,6 +18,7 @@
 package org.apache.hugegraph.store.business.itrv2;
 
 import java.util.Iterator;
+import java.util.NoSuchElementException;
 import java.util.function.Function;
 
 import org.apache.hugegraph.rocksdb.access.RocksDBSession;
@@ -36,6 +37,11 @@ public class BatchGetIterator implements ScanIterator {
 
     private byte[] pos;
 
+    /**
+     * the record hasNext() has read and next() has not returned yet
+     */
+    private RocksDBSession.BackendColumn nextColumn;
+
     public BatchGetIterator(Iterator<QueryTypeParam> iterator,
                             Function<QueryTypeParam, byte[]> retriveFunction) {
         this.iterator = iterator;
@@ -44,21 +50,32 @@ public class BatchGetIterator implements ScanIterator {
 
     @Override
     public boolean hasNext() {
-        return this.iterator.hasNext();
+        // ids without a stored value are skipped, so next() never returns null
+        while (this.nextColumn == null && this.iterator.hasNext()) {
+            var param = this.iterator.next();
+            byte[] key = param.getStart();
+            var value = this.retriveFunction.apply(param);
+            if (value != null) {
+                this.nextColumn = RocksDBSession.BackendColumn.of(key, value);
+            }
+        }
+        return this.nextColumn != null;
     }
 
     @Override
     public boolean isValid() {
-        return this.iterator.hasNext();
+        return hasNext();
     }
 
     @Override
     public RocksDBSession.BackendColumn next() {
-        var param = iterator.next();
-        byte[] key = param.getStart();
-        this.pos = key;
-        var value = retriveFunction.apply(param);
-        return value == null ? null : RocksDBSession.BackendColumn.of(key, value);
+        if (!hasNext()) {
+            throw new NoSuchElementException();
+        }
+        var column = this.nextColumn;
+        this.nextColumn = null;
+        this.pos = column.name;
+        return column;
     }
 
     @Override
@@ -74,8 +91,8 @@ public class BatchGetIterator implements ScanIterator {
     @Override
     public long count() {
         long count = 0L;
-        while (this.iterator.hasNext()) {
-            this.iterator.next();
+        while (hasNext()) {
+            next();
             count += 1;
         }
         return count;

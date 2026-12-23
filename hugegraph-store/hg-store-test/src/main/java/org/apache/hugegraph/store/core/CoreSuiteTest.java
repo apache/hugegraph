@@ -26,6 +26,7 @@ import org.apache.hugegraph.store.node.listener.PdConfigureListenerMemoryOverrid
 import org.apache.hugegraph.store.options.CgroupMemoryLimitTest;
 import org.apache.hugegraph.store.options.RaftRocksdbOptionsTest;
 import org.apache.hugegraph.store.options.RocksdbMemoryBudgetTest;
+import org.apache.hugegraph.store.util.BatchGetIteratorTest;
 import org.apache.hugegraph.store.util.FileObjectIteratorTest;
 import org.apache.hugegraph.store.util.FilterIteratorCleanupTest;
 import org.apache.hugegraph.store.util.FilterIteratorColumnEqualityTest;
@@ -58,6 +59,7 @@ import lombok.extern.slf4j.Slf4j;
 //        HgBusinessImplTest.class
 @RunWith(Suite.class)
 @Suite.SuiteClasses({
+        BatchGetIteratorTest.class,
         FileObjectIteratorTest.class,
         FilterIteratorCleanupTest.class,
         FilterIteratorColumnEqualityTest.class,
