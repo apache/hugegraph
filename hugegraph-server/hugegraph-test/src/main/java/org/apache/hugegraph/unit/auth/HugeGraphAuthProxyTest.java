@@ -596,6 +596,7 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
                .thenReturn(RolePermission.none());
         Mockito.when(origin.isSpaceManager("space1", "space_manager"))
                .thenReturn(true);
+        Mockito.when(origin.isAdminManager("custom_admin")).thenReturn(true);
         AuthManager proxy = mockAuthManagerProxy(origin);
 
         setUserContext("reader", RolePermission.none());
@@ -613,6 +614,10 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
         HugeGraphAuthProxy.setRequestGraphSpace("space1");
         Assert.assertSame(target, proxy.findUser("target"));
         HugeGraphAuthProxy.setRequestGraphSpace(null);
+
+        // The cached role of a user who was just made admin manager is outdated
+        setUserContext("custom_admin", RolePermission.none());
+        Assert.assertSame(target, proxy.findUser("target"));
 
         setUserContext("admin", RolePermission.admin());
         Assert.assertSame(target, proxy.findUser("target"));

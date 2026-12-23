@@ -24,7 +24,6 @@ import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hugegraph.api.API;
 import org.apache.hugegraph.api.filter.StatusFilter.Status;
-import org.apache.hugegraph.auth.HugeGraphAuthProxy;
 import org.apache.hugegraph.auth.HugeUser;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
@@ -123,12 +122,6 @@ public class UserAPI extends API {
             if (user == null) {
                 throw new NotFoundException("Can't find user with name '%s'",
                                             name);
-            }
-            // Space managers can find any user, but reading one needs the same permission
-            // as getting by id
-            if (manager.authManager().isSpaceManager(HugeGraphAuthProxy.getRequestGraphSpace(),
-                                                     HugeGraphAuthProxy.username())) {
-                user = manager.authManager().getUser(user.id());
             }
             return manager.serializer().writeMap(toResponse(user));
         }

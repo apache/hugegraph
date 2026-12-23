@@ -1684,8 +1684,10 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         public HugeUser findUser(String name) {
             HugeUser user = this.authManager.findUser(name);
             String username = currentUsername();
-            // Space managers need to look up any user to grant space roles
+            // Managers need to look up any user to grant roles. Don't rely on the
+            // role in the context: it's cached and may predate the manager role
             if (user != null && !user.name().equals(username) &&
+                !this.authManager.isAdminManager(username) &&
                 !this.isRequestSpaceManager(username)) {
                 verifyUserPermission(HugePermission.READ, user);
             }

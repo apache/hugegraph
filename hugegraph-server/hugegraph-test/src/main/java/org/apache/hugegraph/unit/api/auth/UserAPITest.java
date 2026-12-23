@@ -91,19 +91,17 @@ public class UserAPITest extends BaseUnitTest {
     }
 
     @Test
-    public void testFindByNameChecksSpaceManagerLikeGetById() {
-        // Others are already checked by findUser(), don't check them twice
-        this.api.list(this.manager, SPACE, "user1", 100L);
-        Mockito.verify(this.authManager, Mockito.never()).getUser(Mockito.any());
-
+    public void testFindByNameNeedsNoReadPermissionForSpaceManager() {
         Mockito.when(this.authManager.isSpaceManager("space1", "anonymous"))
                .thenReturn(true);
         Mockito.when(this.authManager.getUser(this.user.id()))
                .thenThrow(new ForbiddenException("Permission denied"));
         HugeGraphAuthProxy.setRequestGraphSpace("space1");
         try {
+            // findUser() has already checked the permission
+            assertNoPassword(this.api.list(this.manager, "space1", "user1", 100L));
             Assert.assertThrows(ForbiddenException.class, () -> {
-                this.api.list(this.manager, "space1", "user1", 100L);
+                this.api.get(this.manager, "space1", "user1");
             });
         } finally {
             HugeGraphAuthProxy.resetContext();
