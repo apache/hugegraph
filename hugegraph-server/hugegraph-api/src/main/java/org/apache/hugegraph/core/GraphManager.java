@@ -1751,6 +1751,10 @@ public final class GraphManager {
             this.rollbackGraph(graphName, graph, e);
             throw e;
         }
+        // The graph is published and later failures no longer roll it back,
+        // so commit the process-wide capacity now for this server and peers
+        // that load the graph configuration.
+        commitQueryDefaultCapacity(graph);
 
         if (init) {
             this.creatingGraphs.add(graphName);
@@ -1770,7 +1774,6 @@ public final class GraphManager {
                 prepareSchema(graph, schemas);
             }
         }
-        commitQueryDefaultCapacity(graph);
         return graph;
     }
 
