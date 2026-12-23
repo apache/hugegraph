@@ -463,6 +463,15 @@ public class CoreOptions extends OptionHolder {
                     disallowEmpty(),
                     false
             );
+    public static final ConfigOption<Long> QUERY_DEFAULT_CAPACITY =
+            new ConfigOption<>(
+                    "query.default_capacity",
+                    "The default maximum number of records a query can " +
+                    "return. A query that exceeds it fails with " +
+                    "LimitExceedException.",
+                    rangeInt(1L, Long.MAX_VALUE),
+                    Query.DEFAULT_CAPACITY
+            );
     public static final ConfigOption<Integer> QUERY_BATCH_SIZE =
             new ConfigOption<>(
                     "query.batch_size",
