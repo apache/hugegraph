@@ -29,6 +29,7 @@ import org.junit.Test;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.security.SignatureException;
 import io.jsonwebtoken.security.WeakKeyException;
 
 public class TokenGeneratorTest {
@@ -95,6 +96,10 @@ public class TokenGeneratorTest {
         String token = generator.create(Collections.singletonMap("user_name", "alice"),
                                         -60000L);
         Assert.assertThrows(ExpiredJwtException.class, () -> generator.verify(token));
+
+        Assert.assertEquals("alice", generator.verifySignature(token).get("user_name"));
+        TokenGenerator other = new TokenGenerator("abcdefghijklmnopqrstuvwxyz012345");
+        Assert.assertThrows(SignatureException.class, () -> other.verifySignature(token));
     }
 
     @Test

@@ -39,6 +39,7 @@ import org.apache.hugegraph.util.Log;
 import org.apache.tinkerpop.gremlin.structure.Graph.Hidden;
 import org.apache.tinkerpop.gremlin.structure.T;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
+import org.apache.tinkerpop.gremlin.structure.util.CloseableIterator;
 import org.slf4j.Logger;
 
 /**
@@ -65,6 +66,8 @@ class RevokedTokens extends SchemaDefine {
     // Outlive the token itself, the clocks of the Servers may differ
     private static final long EXPIRE_MARGIN = TimeUnit.MINUTES.toMillis(10L);
     private static final long CLEAN_INTERVAL = TimeUnit.HOURS.toMillis(1L);
+    // Max records to remove in one logout, each removal is a commit
+    private static final int CLEAN_LIMIT = 100;
 
     private final AtomicLong lastClean = new AtomicLong(0L);
 
@@ -112,14 +115,17 @@ class RevokedTokens extends SchemaDefine {
             return;
         }
         try {
-            this.clean(now - EXPIRE_MARGIN);
+            if (this.clean(now - EXPIRE_MARGIN) >= CLEAN_LIMIT) {
+                // Go on with the rest in the next logout
+                this.lastClean.set(0L);
+            }
         } catch (Throwable e) {
             // The logout itself has succeeded
             LOG.warn("Failed to clean expired token records", e);
         }
     }
 
-    private void clean(long expiredBefore) {
+    private int clean(long expiredBefore) {
         ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
         query.eq(HugeKeys.LABEL, this.graph.graph().vertexLabel(this.label).id());
         query.showHidden(true);
@@ -128,17 +134,19 @@ class RevokedTokens extends SchemaDefine {
         GraphTransaction tx = this.graph.systemTransaction();
         List<HugeVertex> expired = new ArrayList<>();
         Iterator<Vertex> records = tx.queryVertices(query);
-        while (records.hasNext()) {
-            HugeVertex record = (HugeVertex) records.next();
-            if (record.<Date>value(EXPIRE).getTime() < expiredBefore) {
-                expired.add(record);
+        try {
+            while (expired.size() < CLEAN_LIMIT && records.hasNext()) {
+                HugeVertex record = (HugeVertex) records.next();
+                if (record.<Date>value(EXPIRE).getTime() < expiredBefore) {
+                    expired.add(record);
+                }
             }
-        }
-        if (expired.isEmpty()) {
-            return;
+        } finally {
+            CloseableIterator.closeIterator(records);
         }
         expired.forEach(tx::removeVertex);
         tx.commitOrRollback();
         LOG.debug("Cleaned {} expired token records", expired.size());
+        return expired.size();
     }
 }

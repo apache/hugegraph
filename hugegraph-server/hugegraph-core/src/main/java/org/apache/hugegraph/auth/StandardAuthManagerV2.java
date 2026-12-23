@@ -1318,9 +1318,10 @@ public class StandardAuthManagerV2 implements AuthManager {
     public void logoutUser(String token) {
         Claims payload;
         try {
-            payload = this.tokenGenerator.verify(token);
+            // Record a token that expires right now too, another Server's clock may be behind
+            payload = this.tokenGenerator.verifySignature(token);
         } catch (Throwable t) {
-            // An invalid or expired token is already rejected
+            // An invalid token is already rejected
             LOG.debug("Skip logout of an invalid token", t);
             return;
         }

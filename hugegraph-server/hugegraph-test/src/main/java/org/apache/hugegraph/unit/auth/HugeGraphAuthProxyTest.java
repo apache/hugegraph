@@ -705,6 +705,56 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
     }
 
     @Test
+    public void testRoleCachedByConcurrentRequestIsNotUsed() {
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        HugeConfig config = Mockito.mock(HugeConfig.class);
+        AuthManager authManager = Mockito.mock(AuthManager.class);
+        TaskScheduler scheduler = Mockito.mock(TaskScheduler.class);
+
+        Mockito.when(graph.spaceGraphName()).thenReturn("hugegraph");
+        Mockito.when(graph.configuration()).thenReturn(config);
+        Mockito.when(graph.authManager()).thenReturn(authManager);
+        Mockito.when(graph.taskScheduler()).thenReturn(scheduler);
+        Mockito.when(config.get(AuthOptions.AUTH_CACHE_EXPIRE)).thenReturn(3600L);
+        Mockito.when(config.get(AuthOptions.AUTH_CACHE_CAPACITY)).thenReturn(100L);
+        Mockito.when(config.get(AuthOptions.AUTH_AUDIT_LOG_RATE)).thenReturn(1000D);
+        // Both tokens have been logged out
+        Mockito.when(authManager.isTokenValid(Mockito.anyString())).thenReturn(false);
+        Mockito.when(authManager.validateUser(Mockito.anyString()))
+               .thenReturn(new UserWithRole(""));
+
+        HugeGraphAuthProxy proxy = new HugeGraphAuthProxy(graph);
+        Cache<Id, UserWithRole> origin = Whitebox.getInternalState(proxy, "usersRoleCache");
+        Cache<Id, UserWithRole> cache = Mockito.spy(origin);
+        Whitebox.setInternalState(proxy, "usersRoleCache", cache);
+        UserWithRole outdated = new UserWithRole(IdGenerator.of("id"), "cache_user",
+                                                 RolePermission.all("hugegraph"));
+
+        // A validation that began before the logout ends right after the cache is invalidated
+        Id cached = IdGenerator.of("token-cached-again-after-invalidate");
+        cache.update(cached, outdated);
+        Mockito.doAnswer(call -> {
+            call.callRealMethod();
+            cache.update(cached, outdated);
+            return null;
+        }).when(cache).invalidate(cached);
+        UserWithRole rejected = proxy.authManager().validateUser(cached.asString());
+        Assert.assertEquals("", rejected.username());
+        Assert.assertNull(rejected.role());
+
+        // The same right after a cache miss
+        Id missed = IdGenerator.of("token-cached-after-miss");
+        Mockito.doAnswer(call -> {
+            Object value = call.callRealMethod();
+            cache.update(missed, outdated);
+            return value;
+        }).when(cache).get(missed);
+        rejected = proxy.authManager().validateUser(missed.asString());
+        Assert.assertEquals("", rejected.username());
+        Assert.assertNull(rejected.role());
+    }
+
+    @Test
     public void testValidateUserDoesNotLogBearerToken() {
         String token = "secret-proxy-bearer-token";
         HugeGraph graph = Mockito.mock(HugeGraph.class);

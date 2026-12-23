@@ -27,6 +27,7 @@ import javax.crypto.SecretKey;
 import org.apache.commons.codec.digest.DigestUtils;
 
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.Jws;
 import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
@@ -61,6 +62,18 @@ public class TokenGenerator {
     public Claims verify(String token) {
         Jws<Claims> claimsJws = this.parser.parseClaimsJws(token);
         return claimsJws.getBody();
+    }
+
+    /**
+     * Verify the signature of a token and return its claims, even if the token
+     * has expired. The signature is checked before the expiration.
+     */
+    public Claims verifySignature(String token) {
+        try {
+            return this.verify(token);
+        } catch (ExpiredJwtException e) {
+            return e.getClaims();
+        }
     }
 
     /**

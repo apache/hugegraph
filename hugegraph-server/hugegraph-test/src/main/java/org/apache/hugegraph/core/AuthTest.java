@@ -1797,6 +1797,45 @@ public class AuthTest extends BaseCoreTest {
     }
 
     @Test
+    public void testLogoutCleansLimitedRecordsAtOnce() throws AuthenticationException {
+        AuthManager authManager = graph().authManager();
+        Assume.assumeTrue(authManager instanceof StandardAuthManager);
+        authManager.createUser(makeUser("test", StringEncoding.hashPassword("pass")));
+        authManager.logoutUser(authManager.loginUser("test", "pass"));
+
+        Object records = Whitebox.getInternalState(authManager, "revokedTokens");
+        long expireAt = System.currentTimeMillis() - 3600 * 1000L;
+        String[] ids = new String[150];
+        for (int i = 0; i < ids.length; i++) {
+            ids[i] = "long-expired-" + i;
+            addRevokedToken(records, ids[i], expireAt);
+        }
+        Assert.assertEquals(150, revokedTokens(records, ids).size());
+
+        AuthManager other = new StandardAuthManager(params());
+        other.logoutUser(other.loginUser("test", "pass"));
+        Assert.assertEquals(50, revokedTokens(records, ids).size());
+        // The next logout doesn't wait for the clean interval
+        other.logoutUser(other.loginUser("test", "pass"));
+        Assert.assertEquals(0, revokedTokens(records, ids).size());
+    }
+
+    @Test
+    public void testLogoutRecordsTokenThatJustExpired() {
+        AuthManager authManager = graph().authManager();
+        Assume.assumeTrue(authManager instanceof StandardAuthManager);
+        TokenGenerator generator = Whitebox.getInternalState(authManager, "tokenGenerator");
+        // Still valid on a Server whose clock is behind
+        String token = generator.create(ImmutableMap.of(AuthConstant.TOKEN_USER_NAME, "test"),
+                                        -1000L);
+        authManager.logoutUser(token);
+
+        String fingerprint = TokenGenerator.fingerprint(generator.verifySignature(token));
+        Object records = Whitebox.getInternalState(authManager, "revokedTokens");
+        Assert.assertEquals(ImmutableSet.of(fingerprint), revokedTokens(records, fingerprint));
+    }
+
+    @Test
     public void testRevokedTokenSchemaKeepsOtherSystemSchemaIds() {
         Assume.assumeTrue(graph().authManager() instanceof StandardAuthManager);
         Assert.assertEquals(-127L, graph().vertexLabel("~revoked_token").id().asLong());

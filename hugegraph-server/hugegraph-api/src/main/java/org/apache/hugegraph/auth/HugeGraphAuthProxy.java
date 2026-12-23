@@ -2126,17 +2126,17 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
             try {
                 Id userKey = IdGenerator.of(token);
-                UserWithRole cached =
-                        HugeGraphAuthProxy.this.usersRoleCache.get(userKey);
-                // The token may have expired or been logged out, maybe on another Server
-                if (cached != null && cached.role() != null &&
-                    !this.authManager.isTokenValid(token)) {
-                    HugeGraphAuthProxy.this.usersRoleCache.invalidate(userKey);
+                Cache<Id, UserWithRole> cache = HugeGraphAuthProxy.this.usersRoleCache;
+                // Read the cache once, a concurrent request may put an outdated role later
+                UserWithRole user = cache.get(userKey);
+                if (user == null) {
+                    user = this.authManager.validateUser(token);
+                    cache.update(userKey, user);
+                } else if (user.role() != null && !this.authManager.isTokenValid(token)) {
+                    // The token has expired or been logged out, maybe on another Server
+                    cache.invalidate(userKey);
+                    user = new UserWithRole("");
                 }
-                UserWithRole user =
-                        HugeGraphAuthProxy.this.usersRoleCache.getOrFetch(
-                                userKey,
-                                id -> this.authManager.validateUser(token));
                 HugeGraphAuthProxy.this.prepareAuditLimiter(user);
                 return user;
             } catch (Exception e) {

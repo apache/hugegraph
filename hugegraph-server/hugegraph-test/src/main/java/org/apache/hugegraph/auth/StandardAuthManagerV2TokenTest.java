@@ -119,6 +119,18 @@ public class StandardAuthManagerV2TokenTest {
     }
 
     @Test
+    public void testLogoutRecordsTokenThatJustExpired() {
+        AuthManager auth = authManager();
+        TokenGenerator generator = Whitebox.getInternalState(auth, "tokenGenerator");
+        // Still valid on a Server whose clock is behind
+        String token = generator.create(Map.of(AuthConstant.TOKEN_USER_NAME, "admin"), -1000L);
+        auth.logoutUser(token);
+
+        String fingerprint = TokenGenerator.fingerprint(generator.verifySignature(token));
+        Assert.assertTrue(MetaManager.instance().tokenRevoked(fingerprint));
+    }
+
+    @Test
     public void testUnreachableStoreFailsLogoutAndValidation() throws Exception {
         AuthManager auth = authManager();
         String token = auth.loginUser("admin", "pass");
