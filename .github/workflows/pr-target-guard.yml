@@ -46,7 +46,8 @@ concurrency:
 jobs:
   target:
     name: ${{ github.event_name == 'workflow_run' && 'recheck-pr-target' || 'check-pr-target' }}
-    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.state == 'open') || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && contains(github.event.workflow_run.display_title, ' PR #')) || github.event_name == 'workflow_dispatch' }}
+    # Quoted: YAML would read the " #" as the start of a comment otherwise.
+    if: "${{ (github.event_name == 'pull_request' && github.event.pull_request.state == 'open') || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && contains(github.event.workflow_run.display_title, ' PR #')) || github.event_name == 'workflow_dispatch' }}"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

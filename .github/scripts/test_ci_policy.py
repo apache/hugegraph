@@ -27,6 +27,8 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 spec = importlib.util.spec_from_file_location("policy", Path(__file__).with_name("ci-policy.py"))
 policy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(policy)
@@ -559,7 +561,8 @@ class PolicyTest(unittest.TestCase):
         self.assertIn('workflows: ["HugeGraph-Server CI"]', guard)
         self.assertIn("types: [completed]", guard)
         self.assertIn("display_title", guard)
-        self.assertIn("contains(github.event.workflow_run.display_title, ' PR #')", guard)
+        self.assertIn("contains(github.event.workflow_run.display_title, ' PR #')",
+                      yaml.safe_load(guard)["jobs"]["target"]["if"])
         self.assertIn('endswith("PR #" + $pr)', guard)
         self.assertIn("legacy runs", guard)
         self.assertIn("Report recheck result on the PR head", guard)
@@ -807,7 +810,9 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("plan-121", verifies[0])
 
         guard = (Path(__file__).resolve().parents[1] / "workflows/pr-target-guard.yml").read_text()
-        job_if = re.search(r"^    if: (.+)$", guard, re.M).group(1)
+        # Read the value GitHub sees: a regex on the text misses that YAML cuts
+        # an unquoted value at " #".
+        job_if = yaml.safe_load(guard)["jobs"]["target"]["if"]
         base = {"github.event_name": "workflow_run",
                 "github.event.pull_request.state": "open",
                 "github.event.workflow_run.event": "pull_request"}

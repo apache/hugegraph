@@ -309,7 +309,8 @@ def verify_target(plan, live):
     try:
         rewritten = not is_ancestor(plan["base"], target)
     except subprocess.CalledProcessError as error:
-        raise StaleInputError("PR target history could not be verified") from error
+        raise StaleInputError("PR target history could not be verified; push a commit or reopen the PR "
+                              "to record a new plan") from error
     if rewritten:
         raise StaleInputError("PR target history was rewritten; restart the PR run")
 
