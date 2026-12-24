@@ -494,7 +494,9 @@ for auth_secret in "${auth_secrets[@]}"; do
         bash ./docker-entrypoint.sh)
     expected_secret="${auth_secret}"
     if [[ "${auth_secret}" == "${fake_key}"$'\377' ]]; then
-        expected_secret="${fake_key}ÿ"
+        # AuthConfigTool reads the environment through System.getenv(), and
+        # the JVM decodes malformed UTF-8 bytes as U+FFFD.
+        expected_secret="${fake_key}"$'\xef\xbf\xbd'
     fi
     assert_auth_readback "${TEST_HOME}/conf/rest-server.properties" "${expected_secret}" "${fake_admin_password}"
     assert_auth_readback "${TEST_HOME}/conf/graphs/hugegraph.properties" "${expected_secret}"

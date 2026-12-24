@@ -215,11 +215,14 @@ if command == "get" and len(args) == 3:
 elif command == "set" and len(args) == 4:
     cmd_set(args[1], args[2], args[3])
 elif command == "set-from-env" and len(args) == 4:
-    value = os.environ.get(args[3])
-    if value is None:
+    raw = os.environb.get(args[3].encode())
+    if raw is None:
         sys.stderr.write(
             "AuthConfigTool: environment variable %s is not set\n" % args[3])
         sys.exit(1)
+    # Match AuthConfigTool's System.getenv(): the JVM decodes environment
+    # bytes as UTF-8 and replaces malformed sequences with U+FFFD.
+    value = raw.decode("utf-8", "replace")
     cmd_set(args[1], args[2], value)
 elif command == "ensure" and len(args) in (4, 5):
     strict = len(args) == 5 and args[4] == "strict"
