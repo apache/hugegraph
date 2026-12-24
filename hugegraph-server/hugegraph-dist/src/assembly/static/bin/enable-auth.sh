@@ -252,6 +252,16 @@ if [[ "${GREMLIN_AUTH}" == "named" ]] && [[ -z "${REST_AUTHENTICATOR}" ]]; then
     fail "${GREMLIN_SERVER_CONF} names an authenticator while ${REST_SERVER_CONF} names none. Configure both files consistently before restarting."
 fi
 
+# The append below writes AUTHENTICATOR_CLASS into a yaml that has no
+# mapping yet.  When REST already names a different class, that append pairs
+# StandardAuthenticator on Gremlin with the operator's class on REST, and
+# ensure_rest_prop keeps the REST value it found.  Refuse instead of writing
+# an inconsistent tree.
+if [[ "${GREMLIN_AUTH}" == "none" ]] && [[ -n "${REST_AUTHENTICATOR}" ]] &&
+    [[ "${REST_AUTHENTICATOR}" != "${AUTHENTICATOR_CLASS}" ]]; then
+    fail "${REST_SERVER_CONF} names ${REST_AUTHENTICATOR} while ${GREMLIN_SERVER_CONF} has no authentication mapping. Set AUTHENTICATOR_CLASS=${REST_AUTHENTICATOR} to write that class to ${GREMLIN_SERVER_CONF}, or add the mapping yourself."
+fi
+
 # Only a column-0 `authentication` mapping is the Gremlin server's, which is the
 # rule the yaml reader applies to decide the same thing for check_auth_sides.  With
 # a guard that disagreed on nesting, the entrypoint read the file as `none`, so

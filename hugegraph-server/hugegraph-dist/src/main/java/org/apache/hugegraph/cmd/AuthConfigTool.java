@@ -22,8 +22,10 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 import java.io.PrintWriter;
+import java.io.Reader;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -31,6 +33,7 @@ import java.util.Set;
 
 import org.apache.commons.configuration2.PropertiesConfiguration;
 import org.apache.commons.configuration2.builder.fluent.Configurations;
+import org.apache.commons.configuration2.convert.ListDelimiterHandler;
 import org.apache.commons.configuration2.ex.ConfigurationException;
 import org.apache.commons.configuration2.io.FileHandler;
 import org.apache.hugegraph.dist.RegisterUtil;
@@ -41,6 +44,7 @@ import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.NodeTuple;
 import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.nodes.Tag;
 
 /**
  * Reads and updates the authentication properties of the shipped server
@@ -119,13 +123,98 @@ public class AuthConfigTool {
         // (first definition wins, duplicates collapse). The server still
         // validates on startup; this tool only reads and rewrites.
         try {
-            return new Configurations().properties(new File(file));
+            PropertiesConfiguration config =
+                    new Configurations().properties(new File(file));
+            config.setIOFactory(SAFE_IO);
+            return config;
         } catch (ConfigurationException | RuntimeException e) {
             System.err.println("AuthConfigTool: cannot read " + file +
                                ": " + e.getMessage());
             System.exit(EXIT_UNREADABLE);
             throw new AssertionError("unreachable");
         }
+    }
+
+    // The default writer joins keys and values with " = " and escapes a
+    // supplementary character as a single unicode escape of its code point,
+    // which every properties reader turns into two unrelated chars. Writing
+    // "=" separated lines and escaping each UTF-16 unit (the shape
+    // java.util.Properties reads back exactly) keeps a saved value equal to
+    // the value the server held, and keeps keys the entrypoint greps for
+    // ("restserver.url=") in the form it expects.
+    private static final PropertiesConfiguration.IOFactory SAFE_IO =
+            new PropertiesConfiguration.IOFactory() {
+                @Override
+                public PropertiesConfiguration.PropertiesReader
+                        createPropertiesReader(Reader reader) {
+                    return new PropertiesConfiguration.PropertiesReader(reader);
+                }
+
+                @Override
+                public PropertiesConfiguration.PropertiesWriter
+                        createPropertiesWriter(Writer writer,
+                                               ListDelimiterHandler handler) {
+                    return new SafePropertiesWriter(writer, handler);
+                }
+            };
+
+    private static final class SafePropertiesWriter
+            extends PropertiesConfiguration.PropertiesWriter {
+
+        SafePropertiesWriter(Writer writer, ListDelimiterHandler handler) {
+            super(writer, handler);
+        }
+
+        @Override
+        public void writeProperty(String key, Object value, boolean escape)
+                throws IOException {
+            writeln((escape ? escapeKey(key) : key) + getGlobalSeparator() +
+                    escapeValue(String.valueOf(value)));
+        }
+
+        private static String escapeValue(String value) {
+            StringBuilder escaped = new StringBuilder(value.length() + 8);
+            for (int i = 0; i < value.length(); i++) {
+                char ch = value.charAt(i);
+                switch (ch) {
+                    case '\\':
+                        escaped.append("\\\\");
+                        break;
+                    case '\t':
+                        escaped.append("\\t");
+                        break;
+                    case '\n':
+                        escaped.append("\\n");
+                        break;
+                    case '\r':
+                        escaped.append("\\r");
+                        break;
+                    case '\f':
+                        escaped.append("\\f");
+                        break;
+                    case ' ':
+                        escaped.append("\\u0020");
+                        break;
+                    default:
+                        if (ch < 0x20 || ch > 0x7e) {
+                            escaped.append(String.format("\\u%04x",
+                                                         (int) ch));
+                        } else {
+                            escaped.append(ch);
+                        }
+                }
+            }
+            return escaped.toString();
+        }
+    }
+
+    private static void save(PropertiesConfiguration config, String file)
+            throws ConfigurationException {
+        // Every save goes out with "=" as the separator, whether the file
+        // on disk used " = " or nothing: read_property() in util.sh only
+        // matches "key=", and a default-loaded layout would write "key = ".
+        config.getLayout().setGlobalSeparator("=");
+        new FileHandler(config).save(new File(file));
     }
 
     private static List<String> stringValues(Object value) {
@@ -161,7 +250,7 @@ public class AuthConfigTool {
             throws ConfigurationException {
         PropertiesConfiguration config = load(file);
         config.setProperty(key, value);
-        new FileHandler(config).save(new File(file));
+        save(config, file);
     }
 
     private static void cmdEnsure(String file, String key, String value,
@@ -171,7 +260,7 @@ public class AuthConfigTool {
         List<String> values = stringValues(config.getProperty(key));
         if (values.isEmpty() || values.get(0).isEmpty()) {
             config.setProperty(key, value);
-            new FileHandler(config).save(new File(file));
+            save(config, file);
             return;
         }
         if (values.size() > 1) {
@@ -190,7 +279,7 @@ public class AuthConfigTool {
             }
             // Collapse to the first definition: the value the server reads.
             config.setProperty(key, values.get(0));
-            new FileHandler(config).save(new File(file));
+            save(config, file);
         }
     }
 
@@ -231,7 +320,12 @@ public class AuthConfigTool {
         }
         Node authenticator = lastValue((MappingNode) authNode,
                                        "authenticator");
-        if (!(authenticator instanceof ScalarNode)) {
+        // `authenticator: null` and `authenticator: ~` parse as scalars whose
+        // text is the null spelling; the tag says they name no class, and
+        // passing the spelling on as a class is what the server then fails
+        // to configure as "null".
+        if (!(authenticator instanceof ScalarNode) ||
+            Tag.NULL.equals(authenticator.getTag())) {
             return "nameless";
         }
         String className = ((ScalarNode) authenticator).getValue();

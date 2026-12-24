@@ -25,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Comparator;
+import java.util.List;
 import java.util.stream.Stream;
 
 import org.apache.hugegraph.cmd.AuthConfigTool;
@@ -162,6 +163,51 @@ public class AuthConfigToolTest {
                             runTool("yaml-auth", copy.toString(), STANDARD));
         Assert.assertEquals("named",
                             runTool("yaml-auth", copy.toString(), ALLOW_ALL));
+    }
+
+    @Test
+    public void testSetKeepsSupplementaryCharactersAndEqualsSeparator()
+            throws IOException {
+        String secret = "s3cret-\uD83D\uDE00-\u65E5\u672C";
+        Path file = writeProps("auth.token_secret=old-secret",
+                               "restserver.url = http://localhost:8180");
+        runTool("set", file.toString(), "auth.token_secret", secret);
+        Assert.assertEquals(secret, runTool("get", file.toString(),
+                                            "auth.token_secret"));
+        List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+        Assert.assertTrue(lines.contains("auth.token_secret=" +
+                                         "s3cret-\\ud83d\\ude00-\\u65e5\\u672c"));
+        // A key the entrypoint reads with read_property("restserver.url=")
+        // has to come back in that shape after any save.
+        Assert.assertTrue(lines.contains("restserver.url=http://localhost:8180"));
+    }
+
+    @Test
+    public void testSetWritesAppendedKeyWithEqualsSeparator()
+            throws IOException {
+        Path file = writeProps("auth.token_secret=old-secret");
+        runTool("set", file.toString(), "restserver.url",
+                "http://localhost:8180");
+        Assert.assertTrue(Files.readAllLines(file, StandardCharsets.UTF_8)
+                               .contains("restserver.url=http://localhost:8180"));
+    }
+
+    @Test
+    public void testYamlAuthNamelessForNullAuthenticator()
+            throws IOException {
+        Path shipped = shippedGremlinYaml();
+        Assume.assumeTrue(Files.isRegularFile(shipped));
+        String text = new String(Files.readAllBytes(shipped),
+                                 StandardCharsets.UTF_8);
+        for (String spelling : new String[]{"null", "~"}) {
+            Path copy = this.workDir.resolve("gremlin-null.yaml");
+            Files.write(copy, (text + "\nauthentication:\n" +
+                             "  authenticator: " + spelling + "\n")
+                            .getBytes(StandardCharsets.UTF_8));
+            Assert.assertEquals("nameless",
+                                runTool("yaml-auth", copy.toString(),
+                                        STANDARD));
+        }
     }
 
     @Test
