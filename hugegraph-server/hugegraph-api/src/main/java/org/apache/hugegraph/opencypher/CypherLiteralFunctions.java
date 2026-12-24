@@ -42,6 +42,7 @@ import java.util.regex.Pattern;
 
 import org.opencypher.gremlin.translation.CypherAst;
 import org.opencypher.v9_0.ast.Return;
+import org.opencypher.v9_0.expressions.CaseExpression;
 import org.opencypher.v9_0.expressions.DoubleLiteral;
 import org.opencypher.v9_0.expressions.Equals;
 import org.opencypher.v9_0.expressions.Expression;
@@ -238,6 +239,7 @@ public final class CypherLiteralFunctions {
         private boolean changed = false;
         private boolean inReturnClause = false;
         private boolean inListComprehension = false;
+        private boolean inSubjectCaseExpression = false;
         private int counter = 0;
 
         private LiteralFold(Map<String, Object> parameters, Set<String> nullParameters) {
@@ -302,6 +304,19 @@ public final class CypherLiteralFunctions {
                     this.inListComprehension = previousInListComprehension;
                 }
             }
+            if (node instanceof CaseExpression caseExpression &&
+                caseExpression.expression().isDefined()) {
+                // Folding a literal inside a simple CASE moves the translator
+                // onto a choose/option path that needs TraversalOptionParent.Pick,
+                // which TinkerPop 3.8 does not provide. Leave the subtree as parsed.
+                boolean previous = this.inSubjectCaseExpression;
+                this.inSubjectCaseExpression = true;
+                try {
+                    return copyGeneric(node);
+                } finally {
+                    this.inSubjectCaseExpression = previous;
+                }
+            }
             if (node instanceof Equals equals) {
                 Object folded = foldListEquality(equals);
                 if (folded != null) {
@@ -359,13 +374,16 @@ public final class CypherLiteralFunctions {
                 return foldTemporal(call, name);
             }
             if (SIZE.equals(name)) {
-                return foldSize(call);
+                return this.inSubjectCaseExpression ? null : foldSize(call);
             }
             if (SPLIT.equals(name)) {
-                return this.inListComprehension ? null : foldSplit(call);
+                if (this.inListComprehension || this.inSubjectCaseExpression) {
+                    return null;
+                }
+                return foldSplit(call);
             }
             if (SUBSTRING.equals(name)) {
-                return foldSubstring(call);
+                return this.inSubjectCaseExpression ? null : foldSubstring(call);
             }
             return null;
         }
@@ -467,7 +485,7 @@ public final class CypherLiteralFunctions {
         }
 
         private Object foldListEquality(Equals equals) {
-            if (!this.inReturnClause) {
+            if (!this.inReturnClause || this.inSubjectCaseExpression) {
                 return null;
             }
             if (!(equals.lhs() instanceof ListLiteral left) ||

@@ -302,6 +302,33 @@ public class CypherTemporalFunctionTest {
     }
 
     @Test
+    public void testFoldInsideSimpleCaseIsLeftToTranslator() {
+        Map.Entry<String, Map<String, Object>> size = translate(
+                "MATCH (n) RETURN CASE n.age WHEN 2 THEN size('ab') ELSE 0 END AS v",
+                Collections.emptyMap());
+        Assert.assertTrue(size.getKey(), size.getKey().contains("cypherSize"));
+        Assert.assertTrue(size.getValue().isEmpty());
+
+        Map.Entry<String, Map<String, Object>> split = translate(
+                "MATCH (n) RETURN CASE n.age WHEN 2 THEN split('a,b', ',') ELSE [] END AS v",
+                Collections.emptyMap());
+        Assert.assertTrue(split.getKey(), split.getKey().contains("cypherSplit"));
+        Assert.assertTrue(split.getValue().isEmpty());
+
+        Map.Entry<String, Map<String, Object>> substring = translate(
+                "MATCH (n) RETURN CASE n.age WHEN 2 THEN substring('abc', 1) ELSE 'x' END AS v",
+                Collections.emptyMap());
+        Assert.assertTrue(substring.getKey(), substring.getKey().contains("cypherSubstring"));
+        Assert.assertTrue(substring.getValue().isEmpty());
+
+        Map.Entry<String, Map<String, Object>> equality = translate(
+                "MATCH (n) RETURN CASE n.age WHEN 2 THEN [1] = [1] ELSE false END AS v",
+                Collections.emptyMap());
+        Assert.assertNotNull(equality.getKey());
+        Assert.assertTrue(equality.getValue().isEmpty());
+    }
+
+    @Test
     public void testSizeFoldsNullAndUnicodeCodePoints() {
         Map.Entry<String, Map<String, Object>> nullSize = translate(
                 "RETURN size(null) AS v", Collections.emptyMap());
