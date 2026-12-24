@@ -94,6 +94,12 @@ with tempfile.TemporaryDirectory(prefix='hugegraph-entrypoint-process-') as dire
         shutil.copy(entrypoint, work / 'entrypoint.sh')
         for name in ['start-hugegraph.sh', 'util.sh']:
             shutil.copy(static / name, work / 'bin' / name)
+        # bin/auth-config.sh (AuthConfigTool) is not built here: use the test
+        # fixture that implements the helper's subcommand contract.
+        fixture = work / 'bin' / 'auth-config.sh'
+        shutil.copy(repo / 'hugegraph-server/hugegraph-dist/docker/test/'
+                    'auth-config-fixture.sh', fixture)
+        fixture.chmod(0o755)
         (work / 'docker/init_complete').touch()
         if mode == 'early42-stale-file':
             stale = work / 'logs/hs_err_pid1.log'

@@ -68,6 +68,9 @@ cat > "${TEST_HOME}/bin/wait-storage.sh" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
+# bin/auth-config.sh (AuthConfigTool) is not built in this harness, so stage
+# the python-based test fixture that implements its subcommand contract.
+cp "${SCRIPT_DIR}/test/auth-config-fixture.sh" "${TEST_HOME}/bin/auth-config.sh"
 chmod +x "${TEST_HOME}/bin/"*.sh
 
 # CI supplies current HugeConfig and the POM-pinned Commons dependency classpath.
