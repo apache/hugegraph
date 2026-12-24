@@ -2103,7 +2103,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             Context context = setContext(Context.admin());
 
             try {
-                Id userKey = IdGenerator.of(username + password);
+                // Not a string id, so it differs from the key of any token
+                Id userKey = IdGenerator.of(List.of(username, password));
                 UserWithRole user =
                         HugeGraphAuthProxy.this.usersRoleCache.getOrFetch(
                                 userKey, id -> this.authManager.validateUser(

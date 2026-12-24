@@ -755,6 +755,63 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
     }
 
     @Test
+    public void testPasswordLoginDoesNotUseCachedTokenRole() {
+        String token = "header.payload.signature";
+        AuthManager authManager = Mockito.mock(AuthManager.class);
+        Mockito.when(authManager.validateUser(token)).thenReturn(cachedUser("cache_user"));
+        Mockito.when(authManager.validateUser("header", ".payload.signature"))
+               .thenReturn(new UserWithRole("header"));
+
+        AuthManager proxy = proxyAuthManager(authManager);
+        Assert.assertNotNull(proxy.validateUser(token).role());
+
+        // The username and password together spell the token
+        UserWithRole rejected = proxy.validateUser("header", ".payload.signature");
+        Assert.assertEquals("header", rejected.username());
+        Assert.assertNull(rejected.role());
+
+        // The rejected login doesn't replace the role of the token
+        Mockito.when(authManager.isTokenValid(token)).thenReturn(true);
+        Assert.assertNotNull(proxy.validateUser(token).role());
+        Mockito.verify(authManager, Mockito.times(1)).validateUser(token);
+    }
+
+    @Test
+    public void testPasswordLoginsDoNotShareCachedRole() {
+        AuthManager authManager = Mockito.mock(AuthManager.class);
+        Mockito.when(authManager.validateUser("ab", "c")).thenReturn(cachedUser("ab"));
+        Mockito.when(authManager.validateUser("a", "bc")).thenReturn(new UserWithRole("a"));
+
+        AuthManager proxy = proxyAuthManager(authManager);
+        Assert.assertNotNull(proxy.validateUser("ab", "c").role());
+        UserWithRole rejected = proxy.validateUser("a", "bc");
+        Assert.assertEquals("a", rejected.username());
+        Assert.assertNull(rejected.role());
+    }
+
+    @Test
+    public void testTokenDoesNotUseCachedPasswordRole() {
+        AuthManager authManager = Mockito.mock(AuthManager.class);
+        Mockito.when(authManager.validateUser("basic_user", "pass"))
+               .thenReturn(cachedUser("basic_user"));
+        Mockito.when(authManager.validateUser(Mockito.anyString()))
+               .thenReturn(new UserWithRole(""));
+        // Accept any cached token, so that only the key keeps the entries apart
+        Mockito.when(authManager.isTokenValid(Mockito.anyString())).thenReturn(true);
+
+        AuthManager proxy = proxyAuthManager(authManager);
+        proxy.validateUser("basic_user", "pass");
+        for (String token : List.of("basic_userpass", "[basic_user, pass]")) {
+            Assert.assertNull(proxy.validateUser(token).role());
+            proxy.logoutUser(token);
+        }
+
+        // Neither the tokens nor their logout touch the entry of the password login
+        Assert.assertNotNull(proxy.validateUser("basic_user", "pass").role());
+        Mockito.verify(authManager, Mockito.times(1)).validateUser("basic_user", "pass");
+    }
+
+    @Test
     public void testValidateUserDoesNotLogBearerToken() {
         String token = "secret-proxy-bearer-token";
         HugeGraph graph = Mockito.mock(HugeGraph.class);
@@ -873,6 +930,27 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
                 managerRole, memberGrant, admin));
         Assert.assertFalse(HugeAuthenticator.RolePerm.match(
                 managerRole, RolePermission.admin(), ownSpace));
+    }
+
+    private static UserWithRole cachedUser(String username) {
+        return new UserWithRole(IdGenerator.of("id"), username,
+                                RolePermission.all("hugegraph"));
+    }
+
+    private static AuthManager proxyAuthManager(AuthManager authManager) {
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        HugeConfig config = Mockito.mock(HugeConfig.class);
+        TaskScheduler scheduler = Mockito.mock(TaskScheduler.class);
+
+        // Caches are shared by graph name, use one that no other test uses
+        Mockito.when(graph.spaceGraphName()).thenReturn("role_cache_key");
+        Mockito.when(graph.configuration()).thenReturn(config);
+        Mockito.when(graph.authManager()).thenReturn(authManager);
+        Mockito.when(graph.taskScheduler()).thenReturn(scheduler);
+        Mockito.when(config.get(AuthOptions.AUTH_CACHE_EXPIRE)).thenReturn(3600L);
+        Mockito.when(config.get(AuthOptions.AUTH_CACHE_CAPACITY)).thenReturn(100L);
+        Mockito.when(config.get(AuthOptions.AUTH_AUDIT_LOG_RATE)).thenReturn(1000D);
+        return new HugeGraphAuthProxy(graph).authManager();
     }
 
     private static class TestAppender extends AbstractAppender {
