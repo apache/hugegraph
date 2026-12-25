@@ -18,9 +18,8 @@ name: "HugeGraph PR Target Guard"
 # written by its own job, one at a time per head: a recheck records its per-PR
 # status before it queues for that job, so the last aggregate always reads every
 # earlier result, also when GitHub replaces a queued job with a newer one.
-# Completion
-# rechecks and manual workflow_dispatch retries report through that step, so a
-# retry can clear a stale failed completion status without waiting for another
+# Completion rechecks and manual workflow_dispatch retries both report this way,
+# so a retry can clear a stale failed completion status without waiting for another
 # Server CI run. A target branch force-pushed after CI completes sends no new
 # event, so the check keeps its earlier result until another pull_request event
 # (a push, reopen or retarget) occurs.
