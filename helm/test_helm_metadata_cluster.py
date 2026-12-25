@@ -126,26 +126,37 @@ class MetadataClusterChartTest(unittest.TestCase):
                 "read_property() { printf 'http://127.0.0.1:8080'; }\n"
                 "wait_for_startup() { :; }\n")
             for name in ("enable-auth.sh", "wait-storage.sh", "init-store.sh",
-                         "start-hugegraph.sh", "wait-partition.sh",
-                         "auth-config.sh"):
+                         "start-hugegraph.sh", "wait-partition.sh"):
                 executable = root / "bin" / name
                 # The entrypoint pipes PASSWORD into init-store. Consume the
                 # stream before returning so scheduler order cannot give its
                 # printf producer SIGPIPE under the real pipefail setting.
-                if name == "init-store.sh":
-                    executable.write_text("#!/bin/sh\ncat >/dev/null\n")
-                elif name == "auth-config.sh":
-                    # The entrypoint refuses to run without the helper and
-                    # asks it only for authentication parity here; answer
-                    # "no authentication configured" like an unconfigured tree.
-                    executable.write_text("#!/bin/sh\n"
-                                          "case \"$1\" in\n"
-                                          "  yaml-auth) echo none ;;\n"
-                                          "  *) exit 0 ;;\n"
-                                          "esac\n")
-                else:
-                    executable.write_text("#!/bin/sh\nexit 0\n")
+                executable.write_text("#!/bin/sh\ncat >/dev/null\n" if name == "init-store.sh"
+                                      else "#!/bin/sh\nexit 0\n")
                 executable.chmod(0o755)
+            # The entrypoint refuses to start without bin/auth-config.sh and
+            # delegates every property write to it, so this stub answers the
+            # two subcommands the run reaches: no authentication, and a set
+            # that rewrites or appends the key in the properties file.
+            auth_config = root / "bin/auth-config.sh"
+            auth_config.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "args = sys.argv[1:]\n"
+                "if args and args[0] == 'yaml-auth':\n"
+                "    print('none')\n"
+                "elif args and args[0] in ('set', 'ensure'):\n"
+                "    path, key, value = args[1], args[2], args[3]\n"
+                "    lines = open(path).read().splitlines()\n"
+                "    for i, line in enumerate(lines):\n"
+                "        if line.split('=', 1)[0].split(':', 1)[0].strip() == key:\n"
+                "            if args[0] == 'set' or line.split('=', 1)[1].strip() == '':\n"
+                "                lines[i] = key + '=' + value\n"
+                "            break\n"
+                "    else:\n"
+                "        lines.append(key + '=' + value)\n"
+                "    open(path, 'w').write('\\n'.join(lines) + '\\n')\n")
+            auth_config.chmod(0o755)
             result = subprocess.run(["bash", "-c", container["args"][0]], cwd=root,
                                     env=environment, capture_output=True, text=True, timeout=15)
             self.assertEqual(0, result.returncode, result.stderr)
