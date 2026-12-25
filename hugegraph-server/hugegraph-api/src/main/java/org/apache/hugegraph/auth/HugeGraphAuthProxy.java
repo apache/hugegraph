@@ -141,7 +141,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         this.taskScheduler = new TaskSchedulerProxy(hugegraph.taskScheduler());
         this.authManager = new AuthManagerProxy(hugegraph.authManager());
         this.auditLimiters = this.cache("audit-log-limiter", capacity, -1L);
-        this.usersRoleCache = this.cache("users-role", capacity, expired);
+        this.usersRoleCache = this.cache(StandardAuthManagerV2.ROLES_CACHE, capacity, expired);
         this.hugegraph.proxy(this);
 
         // TODO: Consider better way to get, use auth client's config now
