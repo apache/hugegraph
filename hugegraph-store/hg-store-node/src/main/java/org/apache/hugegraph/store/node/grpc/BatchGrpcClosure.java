@@ -30,6 +30,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 import org.apache.commons.collections.CollectionUtils;
+import org.apache.hugegraph.store.constant.GrpcTrailers;
 import org.apache.hugegraph.store.grpc.common.ResCode;
 import org.apache.hugegraph.store.grpc.common.ResStatus;
 import org.apache.hugegraph.store.grpc.session.FeedbackRes;
@@ -41,6 +42,7 @@ import org.apache.hugegraph.store.util.HgRaftError;
 
 import com.alipay.sofa.jraft.Status;
 
+import io.grpc.Metadata;
 import io.grpc.stub.StreamObserver;
 import lombok.extern.slf4j.Slf4j;
 
@@ -51,6 +53,9 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Slf4j
 class BatchGrpcClosure<V> {
+
+    private static final Metadata.Key<String> RAFT_PENDING =
+            Metadata.Key.of(GrpcTrailers.RAFT_PENDING, Metadata.ASCII_STRING_MARSHALLER);
 
     private final CountDownLatch countDownLatch;
     private final List<Status> errorStatus;
@@ -165,10 +170,12 @@ class BatchGrpcClosure<V> {
             if (!countDownLatch.await(timeout, TimeUnit.MILLISECONDS)) {
                 log.warn("Raft did not finish in {} ms, {} partition(s) pending", timeout,
                          countDownLatch.getCount());
+                Metadata trailers = new Metadata();
+                trailers.put(RAFT_PENDING, "true");
                 observer.onError(io.grpc.Status.DEADLINE_EXCEEDED
                                          .withDescription("Raft did not finish in " + timeout +
                                                           " ms, the outcome is unknown")
-                                         .asRuntimeException());
+                                         .asRuntimeException(trailers));
                 return;
             }
 

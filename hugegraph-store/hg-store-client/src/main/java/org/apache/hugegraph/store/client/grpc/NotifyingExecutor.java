@@ -30,6 +30,7 @@ import org.apache.hugegraph.store.client.HgStoreNodeSession;
 import org.apache.hugegraph.store.client.HgStoreNotice;
 import org.apache.hugegraph.store.client.type.HgNodeStatus;
 import org.apache.hugegraph.store.client.type.HgStoreClientException;
+import org.apache.hugegraph.store.constant.GrpcTrailers;
 import org.apache.hugegraph.store.grpc.common.ResStatus;
 import org.apache.hugegraph.store.grpc.session.FeedbackRes;
 import org.apache.hugegraph.store.grpc.session.PartitionFaultResponse;
@@ -38,6 +39,7 @@ import org.apache.hugegraph.store.grpc.session.PartitionLeader;
 
 import com.google.protobuf.util.JsonFormat;
 
+import io.grpc.Metadata;
 import io.grpc.Status;
 import lombok.extern.slf4j.Slf4j;
 
@@ -48,6 +50,9 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Slf4j
 final class NotifyingExecutor {
+
+    private static final Metadata.Key<String> RAFT_PENDING =
+            Metadata.Key.of(GrpcTrailers.RAFT_PENDING, Metadata.ASCII_STRING_MARSHALLER);
 
     private final String graphName;
     private final HgStoreNodeManager nodeManager;
@@ -79,7 +84,9 @@ final class NotifyingExecutor {
         } catch (Throwable t) {
             log.error("Failed to invoke: " + supplier.toString() + ", caused " +
                       "by:", t);
-            handleErr(t);
+            if (!isRaftPending(t)) {
+                handleErr(t);
+            }
             throw err(t);
         }
 
@@ -112,6 +119,11 @@ final class NotifyingExecutor {
         }
 
         return option;
+    }
+
+    private static boolean isRaftPending(Throwable t) {
+        Metadata trailers = Status.trailersFromThrowable(t);
+        return trailers != null && trailers.containsKey(RAFT_PENDING);
     }
 
     void handleErr(Throwable t) {

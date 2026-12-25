@@ -42,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 
 import org.apache.hugegraph.pd.grpc.Metapb;
+import org.apache.hugegraph.store.constant.GrpcTrailers;
 import org.apache.hugegraph.store.grpc.common.Header;
 import org.apache.hugegraph.store.grpc.common.Key;
 import org.apache.hugegraph.store.grpc.common.OpType;
@@ -72,6 +73,7 @@ import com.alipay.sofa.jraft.Status;
 import com.alipay.sofa.jraft.error.RaftError;
 
 import io.grpc.ManagedChannel;
+import io.grpc.Metadata;
 import io.grpc.Server;
 import io.grpc.StatusRuntimeException;
 import io.grpc.inprocess.InProcessChannelBuilder;
@@ -301,6 +303,8 @@ public class BatchWriteReceiptTest {
         StatusRuntimeException error = assertThrows(StatusRuntimeException.class, call);
         assertEquals(io.grpc.Status.Code.DEADLINE_EXCEEDED, error.getStatus().getCode());
         assertTrue(error.getStatus().getDescription().contains("outcome is unknown"));
+        assertTrue(error.getTrailers().containsKey(Metadata.Key.of(
+                GrpcTrailers.RAFT_PENDING, Metadata.ASCII_STRING_MARSHALLER)));
     }
 
     private static void await(CountDownLatch latch) {
