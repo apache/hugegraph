@@ -330,8 +330,13 @@ public class MetaManager {
                                                        consumer);
     }
 
-    public <T> void listenAuthEvent(Consumer<T> consumer) {
-        this.authMetaManager.listenAuthEvent(consumer);
+    /**
+     * Listen for auth changes made by any Server. {@code onStarted} runs each
+     * time the watch becomes live, see
+     * {@link MetaDriver#listen(String, Consumer, Runnable)}.
+     */
+    public <T> void listenAuthEvent(Consumer<T> consumer, Runnable onStarted) {
+        this.authMetaManager.listenAuthEvent(consumer, onStarted);
     }
 
     private void putAuthEvent(AuthEvent event) {

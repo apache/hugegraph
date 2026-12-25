@@ -516,6 +516,20 @@ public abstract class CacheTest extends BaseUnitTest {
     }
 
     @Test
+    public void testGetOrFetchWithClearWhileFetching() {
+        Cache<Id, Object> cache = newCache();
+        Id id = IdGenerator.of("1");
+        Assert.assertEquals("value-1", cache.getOrFetch(id, key -> {
+            cache.clear();
+            return "value-1";
+        }));
+        Assert.assertNull(cache.get(id));
+
+        Assert.assertEquals("value-2", cache.getOrFetch(id, key -> "value-2"));
+        Assert.assertEquals("value-2", cache.get(id));
+    }
+
+    @Test
     public void testUpdateIfAbsent() {
         Cache<Id, Object> cache = newCache();
         Id id = IdGenerator.of("1");

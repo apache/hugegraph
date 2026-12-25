@@ -1,0 +1,231 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.hugegraph.auth;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
+import org.apache.commons.configuration2.PropertiesConfiguration;
+import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.HugeGraphParams;
+import org.apache.hugegraph.backend.cache.CacheManager;
+import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.meta.MetaDriver;
+import org.apache.hugegraph.meta.MetaManager;
+import org.apache.hugegraph.meta.managers.AuthMetaManager;
+import org.apache.hugegraph.task.TaskScheduler;
+import org.apache.hugegraph.testutil.Assert;
+import org.apache.hugegraph.testutil.Whitebox;
+import org.apache.hugegraph.util.StringEncoding;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.mockito.Mockito;
+
+/**
+ * The caches of one Server while another Server on the same PD changes a user.
+ */
+public class StandardAuthManagerV2CacheTest {
+
+    // The role of admin needs no graph space listing
+    private static final String NAME = "admin";
+    private static final Id ID = IdGenerator.of(NAME);
+
+    private final Map<String, String> store = new HashMap<>();
+    private final Map<String, Consumer<Object>> listeners = new HashMap<>();
+    private Runnable onStarted;
+    private boolean watchLive = true;
+    private boolean eventFails;
+    private Runnable afterRead;
+
+    private AtomicBoolean listening;
+    private boolean originListening;
+    private Object originMetaManager;
+
+    // Writes to PD like another Server does
+    private AuthMetaManager otherServer;
+    // The one that the requests to this Server use
+    private AuthManager auth;
+
+    @Before
+    public void setup() throws Exception {
+        MetaDriver driver = Mockito.mock(MetaDriver.class);
+        Mockito.when(driver.get(Mockito.anyString())).thenAnswer(call -> {
+            String value = this.store.getOrDefault(call.getArgument(0), "");
+            Runnable action = this.afterRead;
+            this.afterRead = null;
+            if (action != null) {
+                action.run();
+            }
+            return value;
+        });
+        Mockito.doAnswer(call -> {
+            Consumer<Object> listener = this.listeners.get(call.<String>getArgument(0));
+            if (listener != null && this.eventFails) {
+                throw new IllegalStateException("PD is not reachable");
+            }
+            this.store.put(call.getArgument(0), call.getArgument(1));
+            if (listener != null && this.watchLive) {
+                listener.accept(new Object());
+            }
+            return null;
+        }).when(driver).put(Mockito.anyString(), Mockito.anyString());
+        Mockito.doAnswer(call -> this.store.remove(call.<String>getArgument(0)))
+               .when(driver).delete(Mockito.anyString());
+        Mockito.doAnswer(call -> {
+            this.listeners.put(call.getArgument(0), call.getArgument(1));
+            this.onStarted = call.getArgument(2);
+            return null;
+        }).when(driver).listen(Mockito.anyString(), Mockito.any(), Mockito.any());
+
+        this.originMetaManager = Whitebox.getInternalState(MetaManager.instance(),
+                                                           "authMetaManager");
+        this.otherServer = new AuthMetaManager(driver, "cluster");
+        Whitebox.setInternalState(MetaManager.instance(), "authMetaManager", this.otherServer);
+        this.listening = Whitebox.getInternalState(StandardAuthManagerV2.class, "LISTENING");
+        this.originListening = this.listening.getAndSet(false);
+
+        HugeUser user = new HugeUser(NAME);
+        user.password(StringEncoding.hashPassword("old"));
+        user.creator("system");
+        this.otherServer.createUser(user);
+        this.auth = authManager();
+        CacheManager.instance().caches().values().forEach(cache -> cache.clear());
+    }
+
+    @After
+    public void teardown() {
+        HugeGraphAuthProxy.resetContext();
+        CacheManager.instance().caches().values().forEach(cache -> cache.clear());
+        this.listening.set(this.originListening);
+        Whitebox.setInternalState(MetaManager.instance(), "authMetaManager",
+                                  this.originMetaManager);
+    }
+
+    @Test
+    public void testPasswordChangedByOtherServer() throws Exception {
+        Assert.assertTrue(this.accepts("old"));
+        Assert.assertFalse(this.accepts("new"));
+
+        this.changePassword("new");
+        Assert.assertFalse(this.accepts("old"));
+        Assert.assertTrue(this.accepts("new"));
+    }
+
+    @Test
+    public void testUserDeletedAndCreatedByOtherServer() throws Exception {
+        String token = this.auth.loginUser(NAME, "old");
+        Assert.assertTrue(this.accepts("old"));
+        Assert.assertNotNull(this.auth.validateUser(token).role());
+
+        HugeUser user = this.otherServer.deleteUser(ID);
+        Assert.assertFalse(this.accepts("old"));
+        Assert.assertNull(this.auth.validateUser(token).role());
+
+        this.otherServer.createUser(user);
+        Assert.assertTrue(this.accepts("old"));
+    }
+
+    @Test
+    public void testChangeWhileWatchIsDown() throws Exception {
+        Assert.assertTrue(this.accepts("old"));
+        this.watchLive = false;
+        this.changePassword("new");
+        Assert.assertTrue(this.accepts("old"));
+
+        this.watchLive = true;
+        this.onStarted.run();
+        Assert.assertFalse(this.accepts("old"));
+        Assert.assertTrue(this.accepts("new"));
+    }
+
+    @Test
+    public void testChangeWhileUserIsLoaded() {
+        // This login has read the user, but not cached anything yet
+        this.afterRead = () -> this.changePassword("new");
+        Assert.assertTrue(this.accepts("old"));
+
+        Assert.assertFalse(this.accepts("old"));
+        Assert.assertTrue(this.accepts("new"));
+    }
+
+    @Test
+    public void testEditedUserIsNotCached() {
+        Assert.assertTrue(this.accepts("old"));
+        // An edit that is never saved
+        this.auth.getUser(ID).nickname("unsaved");
+        Assert.assertNull(this.auth.findUser(NAME).nickname());
+    }
+
+    @Test
+    public void testOwnChangeWithoutEvent() {
+        Assert.assertTrue(this.accepts("old"));
+        this.eventFails = true;
+        HugeUser user = this.auth.getUser(ID);
+        user.password(StringEncoding.hashPassword("new"));
+        Assert.assertThrows(IllegalStateException.class, () -> this.auth.updateUser(user));
+
+        // The user is stored, only the event is missing
+        Assert.assertFalse(this.accepts("old"));
+        Assert.assertTrue(this.accepts("new"));
+    }
+
+    @Test
+    public void testUserToEditIsNotOutdated() {
+        Assert.assertTrue(this.accepts("old"));
+        this.watchLive = false;
+        this.changePassword("new");
+        // The copy to edit is read from PD, not from the cache
+        Assert.assertTrue(StringEncoding.checkPassword("new",
+                                                       this.auth.getUser(ID).password()));
+    }
+
+    private void changePassword(String password) {
+        try {
+            HugeUser user = this.otherServer.findUser(NAME);
+            user.password(StringEncoding.hashPassword(password));
+            this.otherServer.updateUser(user);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private boolean accepts(String password) {
+        return this.auth.validateUser(NAME, password).role() != null;
+    }
+
+    private static AuthManager authManager() {
+        HugeConfig config = new HugeConfig(new PropertiesConfiguration());
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        Mockito.when(graph.graphSpace()).thenReturn("DEFAULT");
+        Mockito.when(graph.spaceGraphName()).thenReturn("DEFAULT-auth_cache_test");
+        Mockito.when(graph.configuration()).thenReturn(config);
+        Mockito.when(graph.taskScheduler()).thenReturn(Mockito.mock(TaskScheduler.class));
+        HugeGraphParams params = Mockito.mock(HugeGraphParams.class);
+        Mockito.when(params.graph()).thenReturn(graph);
+        Mockito.when(params.configuration()).thenReturn(config);
+        AuthManager manager = new StandardAuthManagerV2(params);
+        Mockito.when(graph.authManager()).thenReturn(manager);
+        HugeGraphAuthProxy.setContext(HugeGraphAuthProxy.Context.admin());
+        return new HugeGraphAuthProxy(graph).authManager();
+    }
+}
