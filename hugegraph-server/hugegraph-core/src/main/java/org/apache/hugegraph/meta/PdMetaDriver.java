@@ -70,6 +70,13 @@ public class PdMetaDriver implements MetaDriver {
     }
 
     @Override
+    public void put(String key, String value, long ttl) {
+        if (!this.putTTL(key, value, ttl)) {
+            throw new HugeException("Failed to put '%s' to pd", key);
+        }
+    }
+
+    @Override
     public String get(String key) {
         try {
             KResponse response = this.client.get(key);

@@ -78,8 +78,6 @@ public class StandardAuthManagerV2 implements AuthManager {
     private final Cache<Id, HugeUser> usersCache;
     // Cache <userId, passwd>
     private final Cache<Id, String> pwdCache;
-    // Cache <token, username>
-    private final Cache<Id, String> tokenCache;
     private final TokenGenerator tokenGenerator;
     private final long tokenExpire;
     private Set<String> ipWhiteList;
@@ -157,7 +155,6 @@ public class StandardAuthManagerV2 implements AuthManager {
 
         this.usersCache = this.cache("users", capacity, expired);
         this.pwdCache = this.cache("users_pwd", capacity, expired);
-        this.tokenCache = this.cache("token", capacity, expired);
 
         this.tokenGenerator = new TokenGenerator(config.get(AuthOptions.AUTH_TOKEN_SECRET));
         LOG.info("Randomly generate a JWT secret key now");
@@ -252,15 +249,13 @@ public class StandardAuthManagerV2 implements AuthManager {
     }
 
     private void invalidatePasswordCache(Id id) {
-        // TODO: invalidate the password and token caches on every Server replica, not only on the
+        // TODO: invalidate the password cache on every Server replica, not only on the
         // one that handled updateUser. AuthMetaManager.updateUser publishes no AuthEvent and
         // nothing calls MetaManager.listenAuthEvent, so the other replicas on the shared PD catalog
         // accept the old password until auth.cache_expire elapses. Publish a USER update event and
         // listen for it here. The Helm chart (helm/hugegraph) documents the per-replica expiry as a
         // limitation of admin password rotation; drop that note once fixed.
         this.pwdCache.invalidate(id);
-        // Clear all tokenCache because can't get userId in it
-        this.tokenCache.clear();
     }
 
     @Override
@@ -1299,9 +1294,7 @@ public class StandardAuthManagerV2 implements AuthManager {
                                 username,
                                 AuthConstant.TOKEN_USER_ID,
                                 user.id.asString());
-        String token = this.tokenGenerator.create(payload, this.tokenExpire);
-        this.tokenCache.update(IdGenerator.of(token), username);
-        return token;
+        return this.tokenGenerator.create(payload, this.tokenExpire);
     }
 
     // TODO: the expire haven't been implemented yet
@@ -1318,15 +1311,22 @@ public class StandardAuthManagerV2 implements AuthManager {
                                                  username,
                                                  AuthConstant.TOKEN_USER_ID,
                                                  user.id.asString());
-        String token = this.tokenGenerator.create(payload, this.tokenExpire);
-
-        this.tokenCache.update(IdGenerator.of(token), username);
-        return token;
+        return this.tokenGenerator.create(payload, this.tokenExpire);
     }
 
     @Override
     public void logoutUser(String token) {
-        this.tokenCache.invalidate(IdGenerator.of(token));
+        Claims payload;
+        try {
+            // Record a token that expires right now too, another Server's clock may be behind
+            payload = this.tokenGenerator.verifySignature(token);
+        } catch (Throwable t) {
+            // An invalid token is already rejected
+            LOG.debug("Skip logout of an invalid token", t);
+            return;
+        }
+        this.metaManager.revokeToken(TokenGenerator.fingerprint(payload),
+                                     payload.getExpiration().getTime());
     }
 
     @Override
@@ -1340,33 +1340,36 @@ public class StandardAuthManagerV2 implements AuthManager {
 
     @Override
     public UserWithRole validateUser(String token) {
-        String username = this.tokenCache.get(IdGenerator.of(token));
-
-        Claims payload = null;
-        boolean needBuildCache = false;
-        if (username == null) {
-            try {
-                payload = this.tokenGenerator.verify(token);
-            } catch (Throwable t) {
-                LOG.error("Failed to verify token", t);
-                return new UserWithRole("");
-            }
-            username = (String) payload.get(AuthConstant.TOKEN_USER_NAME);
-            needBuildCache = true;
+        Claims payload = this.validClaims(token);
+        if (payload == null) {
+            return new UserWithRole("");
         }
 
+        String username = (String) payload.get(AuthConstant.TOKEN_USER_NAME);
         HugeUser user = this.findUser(username);
         if (user == null) {
             return new UserWithRole(username);
-        } else if (needBuildCache) {
-            long expireAt = payload.getExpiration().getTime();
-            long bornTime = this.tokenCache.expire() -
-                            (expireAt - System.currentTimeMillis());
-            this.tokenCache.update(IdGenerator.of(token), username,
-                                   Math.negateExact(bornTime));
         }
 
         return new UserWithRole(user.id(), username, this.rolePermission(user));
+    }
+
+    @Override
+    public boolean isTokenValid(String token) {
+        return this.validClaims(token) != null;
+    }
+
+    private Claims validClaims(String token) {
+        Claims payload;
+        try {
+            payload = this.tokenGenerator.verify(token);
+        } catch (Throwable t) {
+            LOG.error("Failed to verify token", t);
+            return null;
+        }
+        // Fail the request if the storage is unreachable, don't assume the token is still valid
+        boolean revoked = this.metaManager.tokenRevoked(TokenGenerator.fingerprint(payload));
+        return revoked ? null : payload;
     }
 
     @Override

@@ -89,6 +89,7 @@ public class MetaManager {
     public static final String META_PATH_ID = "ID";
     public static final String META_PATH_AUTH = "AUTH";
     public static final String META_PATH_USER = "USER";
+    public static final String META_PATH_REVOKED_TOKEN = "REVOKED_TOKEN";
     public static final String META_PATH_GROUP = "GROUP";
     public static final String META_PATH_ROLE = "ROLE";
     public static final String META_PATH_TARGET = "TARGET";
@@ -901,6 +902,14 @@ public class MetaManager {
     public HugeUser findUser(String name)
             throws IOException, ClassNotFoundException {
         return this.authMetaManager.findUser(name);
+    }
+
+    public void revokeToken(String fingerprint, long expireAt) {
+        this.authMetaManager.revokeToken(fingerprint, expireAt);
+    }
+
+    public boolean tokenRevoked(String fingerprint) {
+        return this.authMetaManager.tokenRevoked(fingerprint);
     }
 
     public List<HugeUser> listUsers(List<Id> ids) throws IOException,

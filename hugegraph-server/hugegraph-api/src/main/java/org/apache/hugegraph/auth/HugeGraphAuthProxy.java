@@ -945,10 +945,16 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         try {
             this.hugegraph.truncateBackend();
         } finally {
-            if (admin != null && userManager.findUser(HugeAuthenticator.USER_ADMIN) == null &&
-                StandardAuthManager.isLocal(userManager)) {
-                // Restore admin user to continue to do any operation
-                userManager.createUser(admin);
+            try {
+                if (admin != null &&
+                    userManager.findUser(HugeAuthenticator.USER_ADMIN) == null &&
+                    StandardAuthManager.isLocal(userManager)) {
+                    // Restore admin user to continue to do any operation
+                    userManager.createUser(admin);
+                }
+            } finally {
+                // Drop the roles that were looked up while there was no admin user
+                this.usersRoleCache.clear();
             }
         }
     }
@@ -2103,7 +2109,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             Context context = setContext(Context.admin());
 
             try {
-                Id userKey = IdGenerator.of(username + password);
+                // Not a string id, so it differs from the key of any token
+                Id userKey = IdGenerator.of(List.of(username, password));
                 UserWithRole user =
                         HugeGraphAuthProxy.this.usersRoleCache.getOrFetch(
                                 userKey, id -> this.authManager.validateUser(
@@ -2126,15 +2133,34 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
             try {
                 Id userKey = IdGenerator.of(token);
-                UserWithRole user =
-                        HugeGraphAuthProxy.this.usersRoleCache.getOrFetch(
-                                userKey,
-                                id -> this.authManager.validateUser(token));
+                Cache<Id, UserWithRole> cache = HugeGraphAuthProxy.this.usersRoleCache;
+                // Read the cache once, a concurrent request may put an outdated role later
+                UserWithRole user = cache.get(userKey);
+                if (user == null) {
+                    user = this.authManager.validateUser(token);
+                    cache.update(userKey, user);
+                } else if (user.role() != null && !this.authManager.isTokenValid(token)) {
+                    // The token has expired or been logged out, maybe on another Server
+                    cache.invalidate(userKey);
+                    user = new UserWithRole("");
+                }
                 HugeGraphAuthProxy.this.prepareAuditLimiter(user);
                 return user;
             } catch (Exception e) {
                 LOG.error("Failed to validate token with error: ", e);
                 throw e;
+            } finally {
+                setContext(context);
+            }
+        }
+
+        @Override
+        public boolean isTokenValid(String token) {
+            // Called before the user is known, like validateUser()
+            Context context = setContext(Context.admin());
+
+            try {
+                return this.authManager.isTokenValid(token);
             } finally {
                 setContext(context);
             }
@@ -2350,9 +2376,13 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public void logoutUser(String token) {
+            // Any user can log out, but not write the record of it
+            Context context = setContext(Context.admin());
+
             try {
                 this.authManager.logoutUser(token);
             } finally {
+                setContext(context);
                 HugeGraphAuthProxy.this.usersRoleCache.invalidate(
                         IdGenerator.of(token));
             }

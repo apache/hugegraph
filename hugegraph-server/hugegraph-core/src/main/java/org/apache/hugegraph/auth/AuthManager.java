@@ -220,6 +220,15 @@ public interface AuthManager {
 
     UserWithRole validateUser(String token);
 
+    /**
+     * Whether a token is still accepted: signed by this deployment, not expired
+     * and not logged out. Unlike {@link #validateUser(String)}, implementations
+     * needn't collect the role of the user, so this can run on every request.
+     */
+    default boolean isTokenValid(String token) {
+        return this.validateUser(token).role() != null;
+    }
+
     Set<String> listWhiteIPs();
 
     void setWhiteIPs(Set<String> whiteIpList);

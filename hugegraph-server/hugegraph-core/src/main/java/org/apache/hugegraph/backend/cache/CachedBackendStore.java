@@ -114,6 +114,11 @@ public class CachedBackendStore implements BackendStore {
     }
 
     @Override
+    public void waitLatest() {
+        this.store.waitLatest();
+    }
+
+    @Override
     public void beginTx() {
         this.store.beginTx();
     }

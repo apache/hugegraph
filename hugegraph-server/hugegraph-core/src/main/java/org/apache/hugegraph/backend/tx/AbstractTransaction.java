@@ -188,6 +188,14 @@ public abstract class AbstractTransaction implements Transaction {
         return this.query(idQuery).one();
     }
 
+    /**
+     * Make the next query see every write finished before this call on any
+     * node, whether `raft.safe_read` is set or not.
+     */
+    public void waitLatest() {
+        this.store.waitLatest();
+    }
+
     public BackendEntry get(HugeType type, Id id) {
         BackendEntry entry = this.query(type, id);
         if (entry == null) {
