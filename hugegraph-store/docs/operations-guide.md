@@ -467,6 +467,16 @@ A write, table, graph or partition clean request waits up to `raft.rpc-timeout`
 later, and other partitions in the same request may already have applied it.
 Check the data before repeating a request that is not safe to run twice.
 
+Except for partition clean, the Java client repeats the whole request or
+transaction before it passes this error on, including partitions and Stores that
+already applied it. A 1.8.0 client stops at the second timeout, a 1.7.0 client
+repeats up to ten times. With the default timeout that takes about 21 and 148
+seconds. After every timeout the client process also drops its cached partition
+routes for all graphs and reads them from PD again.
+
+A repeated graph delete can report success while the first one is still deleting
+data. Check the Store log for `Raft did not finish` before reusing the graph name.
+
 ## Backup and Recovery
 
 ### Backup Strategies

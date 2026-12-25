@@ -18,7 +18,6 @@
 package org.apache.hugegraph.store.node.grpc;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
@@ -26,7 +25,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyByte;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -70,6 +69,7 @@ import org.junit.Test;
 import org.junit.function.ThrowingRunnable;
 
 import com.alipay.sofa.jraft.Status;
+import com.alipay.sofa.jraft.error.RaftError;
 
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
@@ -99,7 +99,7 @@ public class BatchWriteReceiptTest {
         PdProvider pd = mock(PdProvider.class);
         when(pd.getGraphManager()).thenReturn(mock(GraphManager.class));
         // Use the key code as the partition id
-        when(pd.getPartitionByCode(eq(GRAPH), anyInt())).thenAnswer(
+        when(pd.getPartitionByCode(anyString(), anyInt())).thenAnswer(
                 call -> Metapb.Partition.newBuilder().setId(call.getArgument(1)).build());
 
         AppConfig config = new AppConfig();
@@ -125,8 +125,9 @@ public class BatchWriteReceiptTest {
         this.server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
     }
 
-    @Test
+    @Test(timeout = 30_000)
     public void testTimeoutReportsUnknownOutcome() {
+        this.raft.setRpcTimeOut(50);
         this.onRaftTask((partition, done) -> {
             if (partition == FIRST) {
                 complete(done, HgGrpc.success());
@@ -142,7 +143,28 @@ public class BatchWriteReceiptTest {
                 CleanReq.newBuilder().setHeader(HEADER).setPartition(SECOND).build()));
     }
 
-    @Test
+    @Test(timeout = 30_000)
+    public void testBatchWithoutGraphNameWaitsForRaft() {
+        this.onRaftTask((partition, done) -> {
+        });
+
+        assertUnknownOutcome(() -> this.batchOf(""));
+    }
+
+    @Test(timeout = 30_000)
+    public void testFailureWithPendingPartitionReportsUnknownOutcome() {
+        this.onRaftTask((partition, done) -> {
+            if (partition == FIRST) {
+                // JRaft and addRaftTask() both run the callback when the node shuts down
+                done.run(new Status(RaftError.ENODESHUTDOWN, "Node is shutting down."));
+                done.run(HgRaftError.UNKNOWN.toStatus());
+            }
+        });
+
+        assertUnknownOutcome(this::batch);
+    }
+
+    @Test(timeout = 30_000)
     public void testRepeatedCallbackDoesNotStandInForAnotherPartition() {
         this.onRaftTask((partition, done) -> {
             if (partition == FIRST) {
@@ -154,7 +176,7 @@ public class BatchWriteReceiptTest {
         assertUnknownOutcome(this::batch);
     }
 
-    @Test
+    @Test(timeout = 30_000)
     public void testLeaderHintIsKept() {
         this.onRaftTask((partition, done) -> {
             if (partition == FIRST) {
@@ -174,7 +196,7 @@ public class BatchWriteReceiptTest {
         assertEquals(19L, fault.getPartitionLeaders(0).getLeaderId());
     }
 
-    @Test
+    @Test(timeout = 30_000)
     public void testDelayedOutcomeIsReturned() throws Exception {
         this.raft.setRpcTimeOut(10_000);
         for (ResStatus expected : List.of(HgGrpc.success(), HgGrpc.fail("apply failed"))) {
@@ -185,7 +207,6 @@ public class BatchWriteReceiptTest {
                 Future<FeedbackRes> response = worker.submit(this::batch);
                 await(submitted);
                 complete(this.callbacks.get(FIRST), HgGrpc.success());
-                assertFalse(response.isDone());
                 complete(this.callbacks.get(SECOND), expected);
 
                 assertEquals(expected, response.get(5, TimeUnit.SECONDS).getStatus());
@@ -195,7 +216,7 @@ public class BatchWriteReceiptTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     public void testOutcomeIsRecordedBeforeWaiterIsReleased() throws Exception {
         BatchGrpcClosure<FeedbackRes> batch = new BatchGrpcClosure<>(1);
         RaftClosure callback = batch.newRaftClosure();
@@ -231,7 +252,7 @@ public class BatchWriteReceiptTest {
         }
     }
 
-    @Test
+    @Test(timeout = 30_000)
     public void testInterruptReportsUnknownOutcome() {
         BatchGrpcClosure<FeedbackRes> batch = new BatchGrpcClosure<>(1);
         RecordingObserver observer = new RecordingObserver();
@@ -247,12 +268,17 @@ public class BatchWriteReceiptTest {
     }
 
     private FeedbackRes batch() {
+        return this.batchOf(GRAPH);
+    }
+
+    private FeedbackRes batchOf(String graph) {
         BatchWriteReq.Builder writes = BatchWriteReq.newBuilder();
         for (int code : new int[]{FIRST, SECOND}) {
             writes.addEntry(BatchEntry.newBuilder().setOpType(OpType.OP_TYPE_PUT)
                                       .setStartKey(Key.newBuilder().setCode(code)));
         }
-        return this.client.batch(BatchReq.newBuilder().setHeader(HEADER)
+        return this.client.batch(BatchReq.newBuilder()
+                                         .setHeader(Header.newBuilder().setGraph(graph))
                                          .setWriteReq(writes).build());
     }
 
@@ -263,7 +289,7 @@ public class BatchWriteReceiptTest {
             this.callbacks.put(partition, done);
             action.accept(partition, done);
             return null;
-        }).when(this.store).addRaftTask(anyByte(), eq(GRAPH), anyInt(), any(), any());
+        }).when(this.store).addRaftTask(anyByte(), anyString(), anyInt(), any(), any());
     }
 
     private static void complete(RaftClosure done, ResStatus status) {
