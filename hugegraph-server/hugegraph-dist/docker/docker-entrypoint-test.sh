@@ -68,6 +68,9 @@ cat > "${TEST_HOME}/bin/wait-storage.sh" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
+# bin/auth-config.sh (AuthConfigTool) is not built in this harness, so stage
+# the python-based test fixture that implements its subcommand contract.
+cp "${SCRIPT_DIR}/test/auth-config-fixture.sh" "${TEST_HOME}/bin/auth-config.sh"
 chmod +x "${TEST_HOME}/bin/"*.sh
 
 # CI supplies current HugeConfig and the POM-pinned Commons dependency classpath.
@@ -259,6 +262,29 @@ reused_trailing_space_secret=$(sed -n 's/^auth\.token_secret=//p' \
 [[ "${reused_trailing_space_secret}" == "${trailing_space_secret}" ]]
 grep -Fqx 'auth.admin_pa=pa' \
     "${TEST_HOME}/conf/rest-server.properties"
+
+# A stored secret that ends in a newline must come back out of the config
+# intact when it is reused, not shortened by the shell's command substitution.
+(
+    cd "${TEST_HOME}"
+    PASSWORD=pa \
+    HG_SERVER_AUTH_TOKEN_SECRET=$'NewlineEnds 0123456789abcdefABCDE\n' \
+        bash ./docker-entrypoint.sh
+)
+newline_secret=$(sed -n 's/^auth\.token_secret=//p' \
+    "${TEST_HOME}/conf/rest-server.properties")
+(
+    cd "${TEST_HOME}"
+    PASSWORD=pa bash ./docker-entrypoint.sh
+)
+reused_newline_secret=$(sed -n 's/^auth\.token_secret=//p' \
+    "${TEST_HOME}/conf/rest-server.properties")
+[[ "${newline_secret}" == \
+   'NewlineEnds\u00200123456789abcdefABCDE\n' ]]
+[[ "${reused_newline_secret}" == "${newline_secret}" ]]
+graph_newline_secret=$(sed -n 's/^auth\.token_secret=//p' \
+    "${TEST_HOME}/conf/graphs/hugegraph.properties")
+[[ "${graph_newline_secret}" == "${newline_secret}" ]]
 
 (
     cd "${TEST_HOME}"
@@ -491,7 +517,9 @@ for auth_secret in "${auth_secrets[@]}"; do
         bash ./docker-entrypoint.sh)
     expected_secret="${auth_secret}"
     if [[ "${auth_secret}" == "${fake_key}"$'\377' ]]; then
-        expected_secret="${fake_key}ÿ"
+        # AuthConfigTool reads the environment through System.getenv(), and
+        # the JVM decodes malformed UTF-8 bytes as U+FFFD.
+        expected_secret="${fake_key}"$'\xef\xbf\xbd'
     fi
     assert_auth_readback "${TEST_HOME}/conf/rest-server.properties" "${expected_secret}" "${fake_admin_password}"
     assert_auth_readback "${TEST_HOME}/conf/graphs/hugegraph.properties" "${expected_secret}"

@@ -134,6 +134,29 @@ class MetadataClusterChartTest(unittest.TestCase):
                 executable.write_text("#!/bin/sh\ncat >/dev/null\n" if name == "init-store.sh"
                                       else "#!/bin/sh\nexit 0\n")
                 executable.chmod(0o755)
+            # The entrypoint refuses to start without bin/auth-config.sh and
+            # delegates every property write to it, so this stub answers the
+            # two subcommands the run reaches: no authentication, and a set
+            # that rewrites or appends the key in the properties file.
+            auth_config = root / "bin/auth-config.sh"
+            auth_config.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "args = sys.argv[1:]\n"
+                "if args and args[0] == 'yaml-auth':\n"
+                "    print('none')\n"
+                "elif args and args[0] in ('set', 'ensure'):\n"
+                "    path, key, value = args[1], args[2], args[3]\n"
+                "    lines = open(path).read().splitlines()\n"
+                "    for i, line in enumerate(lines):\n"
+                "        if line.split('=', 1)[0].split(':', 1)[0].strip() == key:\n"
+                "            if args[0] == 'set' or line.split('=', 1)[1].strip() == '':\n"
+                "                lines[i] = key + '=' + value\n"
+                "            break\n"
+                "    else:\n"
+                "        lines.append(key + '=' + value)\n"
+                "    open(path, 'w').write('\\n'.join(lines) + '\\n')\n")
+            auth_config.chmod(0o755)
             result = subprocess.run(["bash", "-c", container["args"][0]], cwd=root,
                                     env=environment, capture_output=True, text=True, timeout=15)
             self.assertEqual(0, result.returncode, result.stderr)
