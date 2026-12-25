@@ -44,11 +44,11 @@
         <junit.version>4.13.1</junit.version>
         <tinkerpop.version>3.8.1</tinkerpop.version>
         <commons.io.version>2.7</commons.io.version>
-        <guava.version>25.1-jre</guava.version>
+        <guava.version>32.0.1-jre</guava.version>
         <httpclient.version>4.5.13</httpclient.version>
         <jersey.version>3.0.3</jersey.version>
         <metrics.version>4.2.4</metrics.version>
-        <javassist.version>3.21.0-GA</javassist.version>
+        <javassist.version>3.29.2-GA</javassist.version>
         <checkstyle.plugin.version>3.1.2</checkstyle.plugin.version>
         <checkstyle.version>8.45</checkstyle.version>
         <protobuf.version>3.21.7</protobuf.version>
@@ -221,6 +221,30 @@
                 <groupId>org.javassist</groupId>
                 <artifactId>javassist</artifactId>
                 <version>${javassist.version}</version>
+            </dependency>
+
+            <!-- one version of each SOFA library for both sofa-rpc and jraft -->
+            <dependency>
+                <groupId>com.alipay.sofa</groupId>
+                <artifactId>bolt</artifactId>
+                <version>${sofa-bolt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.alipay.sofa</groupId>
+                <artifactId>hessian</artifactId>
+                <version>${sofa-hessian.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.alipay.sofa.common</groupId>
+                <artifactId>sofa-common-tools</artifactId>
+                <version>${sofa-common-tools.version}</version>
+            </dependency>
+
+            <!-- sofa-common-tools needs the jre flavor, grpc brings the android one -->
+            <dependency>
+                <groupId>com.google.guava</groupId>
+                <artifactId>guava</artifactId>
+                <version>${guava.version}</version>
             </dependency>
 
             <!-- protobuf -->

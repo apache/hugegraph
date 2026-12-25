@@ -35,12 +35,15 @@ import com.alipay.sofa.rpc.client.AbstractCluster;
 import com.alipay.sofa.rpc.client.Cluster;
 import com.alipay.sofa.rpc.client.ProviderInfo;
 import com.alipay.sofa.rpc.config.ConsumerConfig;
+import com.alipay.sofa.rpc.config.RegistryConfig;
 import com.alipay.sofa.rpc.core.exception.RpcErrorType;
 import com.alipay.sofa.rpc.core.exception.SofaRpcException;
 import com.alipay.sofa.rpc.core.request.SofaRequest;
 import com.alipay.sofa.rpc.core.response.SofaResponse;
 import com.alipay.sofa.rpc.ext.Extension;
 import com.alipay.sofa.rpc.ext.ExtensionLoaderFactory;
+import com.alipay.sofa.rpc.registry.Registry;
+import com.alipay.sofa.rpc.registry.local.DomainRegistry;
 
 public class RpcConsumerConfig implements RpcServiceConfig4Client {
 
@@ -52,6 +55,8 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
     static {
         ExtensionLoaderFactory.getExtensionLoader(Cluster.class)
                               .loadExtension(FanoutCluster.class);
+        ExtensionLoaderFactory.getExtensionLoader(Registry.class)
+                              .loadExtension(StableDomainRegistry.class);
     }
 
     public RpcConsumerConfig(HugeConfig config, String remoteUrls) {
@@ -221,6 +226,28 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
                       .setLoadBalancer(loadBalancer);
 
         return consumerConfig;
+    }
+
+    /**
+     * SOFARPC looks up the hosts of the remote urls every 10 seconds. When a lookup fails, it
+     * replaces the known addresses by the bare host name, which closes working connections.
+     * Keep the last known addresses instead.
+     */
+    @Extension(value = "domain", override = true)
+    private static class StableDomainRegistry extends DomainRegistry {
+
+        protected StableDomainRegistry(RegistryConfig config) {
+            super(config);
+        }
+
+        @Override
+        protected List<ProviderInfo> directUrl2IpUrl(ProviderInfo provider,
+                                                     List<ProviderInfo> known) {
+            List<ProviderInfo> current = super.directUrl2IpUrl(provider, known);
+            boolean unresolved = current.size() == 1 &&
+                                 provider.getHost().equals(current.get(0).getHost());
+            return unresolved && known != null ? known : current;
+        }
     }
 
     @Extension("fanout")

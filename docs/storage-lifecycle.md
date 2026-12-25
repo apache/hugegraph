@@ -427,7 +427,8 @@ dependencies, rather than replacing the JAR in an upgraded data directory.
 All components use JRaft 1.3.14. Older JRaft versions call compressed-cache methods removed from RocksDB 8.x, preventing
 Raft storage initialization, including Server when `raft.mode=true`. Treat the JNI and
 JRaft changes as one service upgrade and validate existing Raft logs with the complete
-new package.
+new package. Server runs JRaft with newer Bolt and Hessian versions than PD and Store,
+because it shares them with SOFARPC.
 
 Use the complete matching application package for an upgrade or backup-based rollback.
 Validate service-created data and Raft logs separately from the synthetic JNI check. A
