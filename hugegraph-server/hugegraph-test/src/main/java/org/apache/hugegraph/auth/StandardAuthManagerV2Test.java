@@ -19,12 +19,23 @@ package org.apache.hugegraph.auth;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 
+import org.apache.commons.configuration2.PropertiesConfiguration;
+import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.HugeGraphParams;
+import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.meta.MetaDriver;
+import org.apache.hugegraph.meta.MetaManager;
 import org.apache.hugegraph.testutil.Assert;
+import org.apache.hugegraph.testutil.Whitebox;
 import org.junit.Test;
 import org.mockito.Mockito;
+
+import com.google.common.collect.ImmutableSet;
 
 public class StandardAuthManagerV2Test {
 
@@ -84,6 +95,42 @@ public class StandardAuthManagerV2Test {
                .deleteBelong("SPACE_A", targetCollision.id());
         Mockito.verify(auth).deleteAccess("SPACE_A", access.id());
         Mockito.verifyNoMoreInteractions(auth);
+    }
+
+    @Test
+    public void testWhiteIpListIsSharedThroughPD() {
+        Map<String, String> store = new HashMap<>();
+        MetaDriver driver = Mockito.mock(MetaDriver.class);
+        Mockito.when(driver.get(Mockito.anyString())).thenAnswer(
+                call -> store.getOrDefault(call.<String>getArgument(0), ""));
+        Mockito.doAnswer(call -> store.put(call.getArgument(0), call.getArgument(1)))
+               .when(driver).put(Mockito.anyString(), Mockito.anyString());
+        Object origin = Whitebox.getInternalState(MetaManager.instance(), "metaDriver");
+        Whitebox.setInternalState(MetaManager.instance(), "metaDriver", driver);
+        try {
+            AuthManager server1 = authManager();
+            // Another server, or the same one after a restart
+            AuthManager server2 = authManager();
+            Assert.assertEquals(ImmutableSet.of(), server2.listWhiteIPs());
+            Assert.assertFalse(server2.getWhiteIpStatus());
+
+            server1.setWhiteIPs(ImmutableSet.of("10.0.0.1", "10.0.0.2"));
+            server1.enabledWhiteIpList(true);
+            Assert.assertEquals(ImmutableSet.of("10.0.0.1", "10.0.0.2"), server2.listWhiteIPs());
+            Assert.assertTrue(server2.getWhiteIpStatus());
+        } finally {
+            Whitebox.setInternalState(MetaManager.instance(), "metaDriver", origin);
+        }
+    }
+
+    private static AuthManager authManager() {
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        Mockito.when(graph.graphSpace()).thenReturn("DEFAULT");
+        HugeGraphParams params = Mockito.mock(HugeGraphParams.class);
+        Mockito.when(params.graph()).thenReturn(graph);
+        Mockito.when(params.configuration())
+               .thenReturn(new HugeConfig(new PropertiesConfiguration()));
+        return new StandardAuthManagerV2(params);
     }
 
     private static HugeBelong groupRole(String id, Id group) {

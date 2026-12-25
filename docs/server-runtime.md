@@ -593,6 +593,25 @@ admission leave the counter unchanged. The
 `restserver.max_worker_threads` and `restserver.min_free_memory` settings continue
 to control admission rejections with HTTP 503.
 
+## White IP list
+
+With authentication enabled, `white_ip.status=enable` in `rest-server.properties` makes the
+Server check the address of each REST request against the white IP list. An administrator fills
+the list and turns it on or off with the `/whiteiplist` API. While it is on, requests from other
+addresses get HTTP 403, except for `/versions`, `/openapi.json` and `/whiteiplist` itself. The
+last one still needs the administrator login, so the list can be corrected from any address.
+
+- HStore: the list and its status are kept in PD and shared by all Servers. A change applies at
+  once on the Server that receives it and within about 5 seconds on the others. While PD is
+  unreachable, each Server goes on with the last list it read.
+- Other backends: each Server keeps its list in memory, so a change lasts until it restarts.
+  `white_ip.list=10.0.0.1,10.0.0.2` sets the list a Server starts with and turns it on. With
+  `auth.remote_url`, the list of the auth Server applies.
+
+The list holds single IPv4 addresses. Behind a proxy or load balancer the Server sees the address
+of the proxy instead of the client's. The Gremlin Server port and the static `/swagger-ui` pages
+aren't covered.
+
 ## Cypher HTTP contracts
 
 ### Request forms

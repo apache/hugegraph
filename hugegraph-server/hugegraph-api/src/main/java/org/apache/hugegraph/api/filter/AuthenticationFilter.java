@@ -87,6 +87,7 @@ public class AuthenticationFilter implements ContainerRequestFilter, ContainerRe
     private static final Set<String> FLEXIBLE_WHITE_API_SET = ImmutableSet.of();
 
     private static Boolean enabledWhiteIpCheck;
+    // Stays open for every address, so that an admin can always correct the list
     private static final String STRING_WHITE_IP_LIST = "whiteiplist";
     private static final String STRING_ENABLE = "enable";
 
@@ -160,15 +161,10 @@ public class AuthenticationFilter implements ContainerRequestFilter, ContainerRe
             enabledWhiteIpCheck = Objects.equals(whiteIpStatus, STRING_ENABLE);
         }
 
-        if (enabledWhiteIpCheck && request != null) {
-            peer = request.getRemoteAddr() + ":" + request.getRemotePort();
-            path = request.getRequestURI();
-
+        if (enabledWhiteIpCheck && request != null &&
+            !STRING_WHITE_IP_LIST.equals(context.getUriInfo().getPath())) {
             String remoteIp = request.getRemoteAddr();
-            Set<String> whiteIpList = manager.authManager().listWhiteIPs();
-            boolean whiteIpEnabled = manager.authManager().getWhiteIpStatus();
-            if (!path.contains(STRING_WHITE_IP_LIST) && whiteIpEnabled &&
-                !whiteIpList.contains(remoteIp)) {
+            if (!manager.whiteIpChecker().permits(remoteIp)) {
                 throw new ForbiddenException(String.format("Remote ip '%s' is not permitted",
                                                            remoteIp));
             }
