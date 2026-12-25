@@ -962,4 +962,102 @@ public class ManagerApiTest extends BaseApiTest {
         Assert.assertTrue("Only graphb1 should remain in spaceb",
                           graphsList.contains("graphb1") && !graphsList.contains("graphb2"));
     }
+
+    /**
+     * Test that Gremlin applies the same role rules as the REST APIs
+     */
+    @Test
+    public void testManagerRulesInGremlin() {
+        this.createFixtureSpace("own");
+        this.createFixtureSpace("other");
+        this.createFixtureGraph("own", "graph1");
+        this.createUser("manager");
+        this.createUser("target");
+        assertResponseStatus(201, client().post(this.managerPath("own"),
+                                                this.role("manager", "SPACE")));
+        RestClient manager = this.roleClient("manager");
+        String graph = this.fixtureName("own") + "-graph1";
+        String target = this.fixtureName("target");
+        String other = this.fixtureName("other");
+
+        String member = "graph.authManager().createSpaceMember('%s', '%s'); 1";
+        assertResponseStatus(200, gremlin(manager, graph, member,
+                                          this.fixtureName("own"), target));
+        Assert.assertTrue(this.members("own").contains(target));
+
+        assertResponseStatus(403, gremlin(manager, graph, member, other, target));
+
+        // The same for a graph in DEFAULT
+        String name = this.fixtureName("graph2");
+        try (Response r = createGraph("DEFAULT", name)) {
+            assertResponseStatus(201, r);
+        }
+        try {
+            assertResponseStatus(403, gremlin(manager, "DEFAULT-" + name, member,
+                                              other, target));
+        } finally {
+            client().delete("graphspaces/DEFAULT/graphs/" + name,
+                            ImmutableMap.of("confirm_message", "I'm sure to drop the graph"))
+                    .close();
+        }
+        Assert.assertFalse(this.members("other").contains(target));
+    }
+
+    @Test
+    public void testManagerBecomesMember() {
+        this.createFixtureSpace("own");
+        this.createUser("manager");
+        this.createUser("target");
+        assertResponseStatus(201, client().post(this.managerPath("own"),
+                                                this.role("manager", "SPACE")));
+        RestClient manager = this.roleClient("manager");
+        RestClient target = this.roleClient("target");
+        String templates = "graphspaces/" + this.fixtureName("own") + "/schematemplates";
+
+        assertResponseStatus(403, target.get(templates));
+        assertResponseStatus(201, manager.post(this.managerPath("own"),
+                                               this.role("target", "SPACE_MEMBER")));
+        assertResponseStatus(200, target.get(templates));
+
+        assertResponseStatus(201, manager.post(this.managerPath("own"),
+                                               this.role("manager", "SPACE_MEMBER")));
+        Assert.assertTrue(this.members("own").contains(this.fixtureName("manager")));
+        assertResponseStatus(403, manager.post(this.managerPath("own"),
+                                               this.role("target", "SPACE")));
+    }
+
+    @Test
+    public void testRefusedChangeOfUserHasNoEffect() {
+        this.createUser("manager");
+        this.createUser("target");
+        assertResponseStatus(201, client().post(this.managerPath("DEFAULT"),
+                                                this.role("manager", "SPACE")));
+        String target = this.fixtureName("target");
+
+        assertResponseStatus(400, this.roleClient("manager").put(
+                USER_PATH, target, "{\"user_password\":\"other-password\"}",
+                ImmutableMap.of()));
+        RestClient other = new RestClient(baseUrl(), target, "other-password");
+        try {
+            assertResponseStatus(401, other.get("graphspaces"));
+        } finally {
+            other.close();
+        }
+        assertResponseStatus(200, this.roleClient("target").get("graphspaces"));
+    }
+
+    private String members(String space) {
+        return assertResponseStatus(200, client().get(
+                this.managerPath(space),
+                ImmutableMap.of("type", HugePermission.SPACE_MEMBER)));
+    }
+
+    private static Response gremlin(RestClient client, String graph,
+                                    String script, Object... args) {
+        return client.post("gremlin", JsonUtil.toJson(ImmutableMap.of(
+                "gremlin", String.format(script, args),
+                "bindings", ImmutableMap.of(),
+                "language", "gremlin-groovy",
+                "aliases", ImmutableMap.of("graph", graph, "g", "__g_" + graph))));
+    }
 }

@@ -198,14 +198,14 @@ public class StandardAuthManager implements AuthManager {
         Id username = IdGenerator.of(name);
         HugeUser user = this.usersCache.get(username);
         if (user != null) {
-            return user;
+            return user.copy();
         }
 
         List<HugeUser> users = this.users.query(P.NAME, name, 2L);
         if (!users.isEmpty()) {
             assert users.size() == 1;
             user = users.get(0);
-            this.usersCache.update(username, user);
+            this.usersCache.update(username, user.copy());
         }
         return user;
     }

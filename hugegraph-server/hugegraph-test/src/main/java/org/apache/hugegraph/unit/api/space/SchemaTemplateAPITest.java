@@ -28,6 +28,9 @@ import org.apache.hugegraph.testutil.Whitebox;
 import org.junit.Test;
 import org.mockito.Mockito;
 
+import jakarta.ws.rs.ForbiddenException;
+import jakarta.ws.rs.core.SecurityContext;
+
 public class SchemaTemplateAPITest {
 
     private static final String GRAPHSPACE = "space";
@@ -56,6 +59,22 @@ public class SchemaTemplateAPITest {
     @Test
     public void testUnrelatedUserCannotManageTemplate() {
         Assert.assertFalse(canManage(authManager(false, false), "member"));
+    }
+
+    @Test
+    public void testUserWithoutRoleInSpaceIsRefused() {
+        SecurityContext user = Mockito.mock(SecurityContext.class);
+        Assert.assertThrows(ForbiddenException.class, () -> checkSpaceRole(user));
+
+        // A member, or any user when the space has no role check
+        Mockito.when(user.isUserInRole("space_member")).thenReturn(true);
+        checkSpaceRole(user);
+    }
+
+    private static void checkSpaceRole(SecurityContext user) {
+        Whitebox.invokeStatic(SchemaTemplateAPI.class,
+                              new Class<?>[]{SecurityContext.class, String.class},
+                              "checkSpaceRole", user, GRAPHSPACE);
     }
 
     private static Supplier<AuthManager> authManager(boolean admin,

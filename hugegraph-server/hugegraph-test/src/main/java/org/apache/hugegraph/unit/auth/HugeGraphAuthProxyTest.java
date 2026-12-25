@@ -19,22 +19,33 @@ package org.apache.hugegraph.unit.auth;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.auth.AuthManager;
+import org.apache.hugegraph.auth.HugeAccess;
 import org.apache.hugegraph.auth.HugeAuthenticator;
+import org.apache.hugegraph.auth.HugeBelong;
 import org.apache.hugegraph.auth.HugeDefaultRole;
 import org.apache.hugegraph.auth.HugeGraphAuthProxy;
+import org.apache.hugegraph.auth.HugeGroup;
 import org.apache.hugegraph.auth.HugePermission;
+import org.apache.hugegraph.auth.HugeProject;
+import org.apache.hugegraph.auth.HugeTarget;
 import org.apache.hugegraph.auth.HugeUser;
 import org.apache.hugegraph.auth.ResourceObject;
 import org.apache.hugegraph.auth.RolePermission;
+import org.apache.hugegraph.auth.StandardAuthManager;
+import org.apache.hugegraph.auth.StandardAuthManagerV2;
 import org.apache.hugegraph.auth.UserWithRole;
 import org.apache.hugegraph.backend.cache.Cache;
+import org.apache.hugegraph.backend.cache.RamCache;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.config.AuthOptions;
@@ -217,6 +228,354 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
 
         String username = HugeGraphAuthProxy.username();
         Assert.assertEquals("admin", username);
+    }
+
+    @Test
+    public void testRoleCallsNeedManagerOfTheSpace() throws Throwable {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        AuthManager auth = authProxy(origin).authManager();
+        HugeDefaultRole analyst = HugeDefaultRole.ANALYST;
+
+        for (String space : new String[]{"space-a", "space-b"}) {
+            List<Assert.ThrowableRunnable> calls = List.of(
+                    () -> auth.createSpaceManager(space, "user"),
+                    () -> auth.deleteSpaceManager(space, "user"),
+                    () -> auth.createSpaceMember(space, "user"),
+                    () -> auth.deleteSpaceMember(space, "user"),
+                    () -> auth.createSpaceDefaultRole(space, "user", analyst),
+                    () -> auth.createDefaultRole(space, "user", analyst, "g"),
+                    () -> auth.deleteDefaultRole(space, "user", analyst),
+                    () -> auth.deleteDefaultRole(space, "user", analyst, "g"),
+                    () -> auth.createGroup(scopedGroup(space)),
+                    () -> auth.updateGroup(scopedGroup(space)),
+                    () -> auth.deleteGroup(scopedGroup(space).id()),
+                    () -> auth.deleteGroup(space, scopedGroup(space).id()));
+
+            assertAllowed(HugeAuthenticator.User.ADMIN, calls);
+            assertForbidden(member("space-a"), calls);
+            if ("space-a".equals(space)) {
+                assertAllowed(manager(origin, "space-a"), calls);
+            } else {
+                assertForbidden(manager(origin, "space-a"), calls);
+            }
+        }
+    }
+
+    @Test
+    public void testAdminCallsRefuseSpaceManager() throws Throwable {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        HugeGraphAuthProxy graph = authProxy(origin);
+        AuthManager auth = graph.authManager();
+        HugeDefaultRole space = HugeDefaultRole.SPACE;
+        List<Assert.ThrowableRunnable> calls = List.of(
+                () -> auth.createAdminManager("user"),
+                () -> auth.deleteAdminManager("user"),
+                () -> auth.setWhiteIPs(Collections.emptySet()),
+                () -> auth.enabledWhiteIpList(true),
+                () -> auth.createGroup(new HugeGroup("group")),
+                () -> auth.updateGroup(new HugeGroup("group")),
+                () -> auth.deleteGroup(IdGenerator.of("group")),
+                () -> auth.createSpaceDefaultRole("space-a", "user", space),
+                () -> auth.deleteDefaultRole("space-a", "user", space),
+                () -> graph.hugegraph(),
+                () -> graph.graphSpace("space-b"),
+                () -> graph.switchAuthManager(origin));
+
+        // The graph is in the space that the user manages
+        assertForbidden(manager(origin, "space-a"), calls);
+        assertForbidden(member("space-a"), calls);
+        Mockito.verify(origin, Mockito.never()).createAdminManager("user");
+        graph.graphSpace("space-a");
+
+        assertAllowed(HugeAuthenticator.User.ADMIN, calls);
+        HugeAuthenticator.User promoted = member("space-a");
+        Mockito.when(origin.isAdminManager(promoted.username())).thenReturn(true);
+        assertAllowed(promoted, calls);
+    }
+
+    @Test
+    public void testScopedCallsCheckTheNamedSpace() throws Throwable {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        AuthManager auth = authProxy(origin).authManager();
+        Mockito.when(origin.rolePermission(Mockito.any()))
+               .thenReturn(new RolePermission());
+        Id id = IdGenerator.of("id");
+
+        for (String space : new String[]{"space-a", "space-b"}) {
+            HugeTarget target = new HugeTarget("target", "g", "");
+            HugeBelong belong = new HugeBelong(space, id, id);
+            HugeAccess access = new HugeAccess(space, id, id, HugePermission.READ);
+            Mockito.when(origin.getTarget(space, id)).thenReturn(target);
+            Mockito.when(origin.getBelong(space, id)).thenReturn(belong);
+            Mockito.when(origin.getAccess(space, id)).thenReturn(access);
+            Mockito.when(origin.listAllBelong(space, -1L)).thenReturn(List.of(belong));
+            List<Assert.ThrowableRunnable> calls = List.of(
+                    () -> auth.createTarget(space, target),
+                    () -> auth.updateTarget(space, target),
+                    () -> auth.deleteTarget(space, id),
+                    () -> auth.getTarget(space, id),
+                    () -> auth.createBelong(space, belong),
+                    () -> auth.updateBelong(space, belong),
+                    () -> auth.deleteBelong(space, id),
+                    () -> auth.getBelong(space, id),
+                    () -> auth.createAccess(space, access),
+                    () -> auth.updateAccess(space, access),
+                    () -> auth.deleteAccess(space, id),
+                    () -> auth.getAccess(space, id));
+
+            HugeAuthenticator.User manager = manager(origin, "space-a");
+            if ("space-a".equals(space)) {
+                assertAllowed(manager, calls);
+                Assert.assertEquals(1, auth.listAllBelong(space, -1L).size());
+            } else {
+                assertForbidden(manager, calls);
+                Assert.assertEquals(0, auth.listAllBelong(space, -1L).size());
+            }
+            assertAllowed(HugeAuthenticator.User.ADMIN, calls);
+        }
+    }
+
+    @Test
+    public void testGroupReadsAreLimitedToManagedSpaces() throws Throwable {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        AuthManager auth = authProxy(origin).authManager();
+        HugeGroup own = scopedGroup("space-a");
+        HugeGroup other = scopedGroup("space-b");
+        HugeGroup plain = new HugeGroup("group");
+        plain.id(IdGenerator.of("group"));
+        List<HugeGroup> all = List.of(own, other, plain);
+        List<Id> ids = List.of(own.id(), other.id(), plain.id());
+        Mockito.when(origin.listAllGroups(-1L)).thenReturn(all);
+        Mockito.when(origin.listGroups(ids)).thenReturn(all);
+        for (HugeGroup group : all) {
+            Mockito.when(origin.getGroup(group.id())).thenReturn(group);
+            Mockito.when(origin.findGroup(group.name())).thenReturn(group);
+        }
+
+        setUser(HugeAuthenticator.User.ADMIN);
+        Assert.assertEquals(all, auth.listAllGroups(-1L));
+        Assert.assertEquals(all, auth.listGroups(ids));
+
+        HugeAuthenticator.User manager = manager(origin, "space-a");
+        setUser(manager);
+        Assert.assertEquals(List.of(own), auth.listAllGroups(-1L));
+        Assert.assertEquals(List.of(own), auth.listGroups(ids));
+        Assert.assertSame(own, auth.getGroup(own.id()));
+        // Needed to give a group a role in the own space
+        Assert.assertSame(plain, auth.findGroup("group"));
+        assertForbidden(manager, List.of(() -> auth.getGroup(other.id()),
+                                         () -> auth.getGroup(plain.id())));
+
+        setUser(member("space-a"));
+        Assert.assertEquals(List.of(), auth.listAllGroups(-1L));
+        Assert.assertNull(auth.findGroup("missing"));
+        assertForbidden(member("space-a"),
+                        List.of(() -> auth.getGroup(own.id()),
+                                () -> auth.findGroup("group")));
+    }
+
+    @Test
+    public void testDefaultGraphIsOwnAndInOwnSpace() throws Throwable {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        AuthManager auth = authProxy(origin).authManager();
+        HugeAuthenticator.User member = member("space-a");
+        String name = member.username();
+
+        assertAllowed(member, List.of(
+                () -> auth.setDefaultGraph("space-a", "g", name),
+                () -> auth.unsetDefaultGraph("space-a", "g", name),
+                () -> auth.setDefaultGraph("DEFAULT", "g", name)));
+        List<Assert.ThrowableRunnable> others = List.of(
+                () -> auth.setDefaultGraph("space-a", "g", "user"),
+                () -> auth.unsetDefaultGraph("space-a", "g", "user"),
+                () -> auth.setDefaultGraph("space-b", "g", "user"));
+        assertForbidden(member, others);
+        assertAllowed(HugeAuthenticator.User.ADMIN, others);
+
+        List<Assert.ThrowableRunnable> otherSpace = List.of(
+                () -> auth.setDefaultGraph("space-b", "g", name),
+                () -> auth.unsetDefaultGraph("space-b", "g", name));
+        assertForbidden(member, otherSpace);
+        // The space of a REST request
+        HugeGraphAuthProxy.setRequestGraphSpace("space-b");
+        try {
+            assertAllowed(member, otherSpace);
+        } finally {
+            HugeGraphAuthProxy.setRequestGraphSpace(null);
+        }
+    }
+
+    @Test
+    public void testUserKeepsItsName() {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        AuthManager auth = authProxy(origin).authManager();
+        HugeUser stored = new HugeUser(IdGenerator.of("member"), "member");
+        Mockito.when(origin.getUser(stored.id())).thenReturn(stored);
+
+        setUser(member("space-a"));
+        Assert.assertThrows(IllegalArgumentException.class, () -> {
+            auth.updateUser(new HugeUser(stored.id(), "other"));
+        });
+        Mockito.verify(origin, Mockito.never()).updateUser(Mockito.any());
+
+        auth.updateUser(stored);
+        Mockito.verify(origin).updateUser(stored);
+    }
+
+    @Test
+    public void testFoundUserIsACopy() {
+        HugeUser user = new HugeUser(IdGenerator.of("member"), "member");
+        user.password("password");
+        user.role(RolePermission.admin());
+        Cache<Id, Object> cache = new RamCache(10);
+        cache.update(user.id(), user);
+
+        for (Class<? extends AuthManager> type : List.of(StandardAuthManager.class,
+                                                         StandardAuthManagerV2.class)) {
+            AuthManager auth = Mockito.mock(type, Mockito.CALLS_REAL_METHODS);
+            Whitebox.setInternalState(auth, "usersCache", cache);
+            HugeUser found = auth.findUser("member");
+            Assert.assertEquals("password", found.password());
+            Assert.assertNull(found.role());
+
+            found.password("other");
+            Assert.assertEquals("password", auth.findUser("member").password());
+        }
+    }
+
+    @Test
+    public void testValidatedUserIsACopy() {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        AuthManager auth = authProxy(origin).authManager();
+        RolePermission role = RolePermission.fromJson(
+                "{\"roles\":{\"space-a\":{\"graph\":{\"READ\":{\"VERTEX#person\":" +
+                "[{\"type\":\"VERTEX\",\"label\":\"person\"," +
+                "\"properties\":{\"city\":\"Beijing\"}}]}}}}}");
+        String expected = role.toJson();
+        UserWithRole stored = new UserWithRole(IdGenerator.of("member"), "member", role);
+        Mockito.when(origin.validateUser("member", "password")).thenReturn(stored);
+        Mockito.when(origin.validateUser("token")).thenReturn(stored);
+
+        for (UserWithRole user : List.of(auth.validateUser("member", "password"),
+                                         auth.validateUser("token"))) {
+            Assert.assertEquals(expected, user.role().toJson());
+            user.role().roles().get("space-a").get("graph").get(HugePermission.READ)
+                .get("VERTEX#person").get(0).getProperties().clear();
+            user.role().roles().get("space-a").clear();
+            Assert.assertEquals(expected, stored.role().toJson());
+        }
+    }
+
+    @Test
+    public void testListedWhiteIpsAreACopy() {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        Set<String> ips = new HashSet<>();
+        Mockito.when(origin.listWhiteIPs()).thenReturn(ips);
+
+        authProxy(origin).authManager().listWhiteIPs().add("127.0.0.1");
+        Assert.assertEquals(0, ips.size());
+    }
+
+    @Test
+    public void testProjectKeepsItsGroups() throws Throwable {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        AuthManager auth = authProxy(origin).authManager();
+        Mockito.when(origin.rolePermission(Mockito.any()))
+               .thenReturn(new RolePermission());
+        Id id = IdGenerator.of("project");
+        HugeProject stored = new HugeProject(id, "project", null, id, id, null, id);
+        HugeProject changed = new HugeProject(id, "project", null, id, id, null,
+                                              IdGenerator.of("other"));
+        Mockito.when(origin.getProject(id)).thenReturn(stored);
+
+        List<Assert.ThrowableRunnable> calls = List.of(() -> auth.createProject(changed),
+                                                       () -> auth.updateProject(changed));
+        HugeAuthenticator.User manager = manager(origin, "space-a");
+        assertForbidden(manager, calls);
+        assertAllowed(manager, List.of(() -> auth.createProject(new HugeProject("project")),
+                                       () -> auth.updateProject(stored)));
+        assertAllowed(HugeAuthenticator.User.ADMIN, calls);
+    }
+
+    @Test
+    public void testInitNeedsAdminUnlessAuthDataIsInPd() throws Throwable {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        AuthManager auth = authProxy(origin).authManager();
+
+        assertForbidden(member("space-a"), List.of(auth::init));
+        Mockito.when(origin.supportsGraphSpaceAuth()).thenReturn(true);
+        assertAllowed(member("space-a"), List.of(auth::init));
+    }
+
+    @Test
+    public void testScopedGroupSpace() {
+        String prefix = StandardAuthManagerV2.scopedGroupPrefix("space-a");
+        String id = "0123456789abcdef0123456789abcdef";
+
+        Assert.assertEquals("space-a",
+                            StandardAuthManagerV2.scopedGroupSpace(prefix + id));
+        for (String name : new String[]{"group", "", prefix, prefix + "id",
+                                        "x" + prefix + id,
+                                        "~hubble_role:v1:",
+                                        "~hubble_role:v1:%%:" + id}) {
+            Assert.assertNull(name, StandardAuthManagerV2.scopedGroupSpace(name));
+        }
+    }
+
+    private static HugeGraphAuthProxy authProxy(AuthManager origin) {
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        HugeConfig config = Mockito.mock(HugeConfig.class);
+        Mockito.when(graph.name()).thenReturn("hugegraph");
+        Mockito.when(graph.graphSpace()).thenReturn("space-a");
+        Mockito.when(graph.spaceGraphName()).thenReturn("space-a-hugegraph");
+        Mockito.when(graph.configuration()).thenReturn(config);
+        Mockito.when(graph.authManager()).thenReturn(origin);
+        Mockito.when(graph.taskScheduler()).thenReturn(Mockito.mock(TaskScheduler.class));
+        Mockito.when(config.get(AuthOptions.AUTH_CACHE_EXPIRE)).thenReturn(3600L);
+        Mockito.when(config.get(AuthOptions.AUTH_CACHE_CAPACITY)).thenReturn(100L);
+        Mockito.when(config.get(AuthOptions.AUTH_AUDIT_LOG_RATE)).thenReturn(1000D);
+        return new HugeGraphAuthProxy(graph);
+    }
+
+    private static HugeGroup scopedGroup(String space) {
+        HugeGroup group = new HugeGroup(StandardAuthManagerV2.scopedGroupPrefix(space) +
+                                        "0123456789abcdef0123456789abcdef");
+        group.id(IdGenerator.of(group.name()));
+        return group;
+    }
+
+    private static HugeAuthenticator.User manager(AuthManager origin, String space) {
+        Mockito.when(origin.isSpaceManager("manager")).thenReturn(true);
+        Mockito.when(origin.isSpaceManager(space, "manager")).thenReturn(true);
+        return new HugeAuthenticator.User("manager", RolePermission.role(
+                space, "*", HugePermission.SPACE));
+    }
+
+    private static HugeAuthenticator.User member(String space) {
+        return new HugeAuthenticator.User("member", RolePermission.fromJson(
+                "{\"roles\":{\"" + space + "\":{\"*\":{" +
+                "\"SPACE_MEMBER\":{\"ALL\":[{\"type\":\"ALL\"}]}}}}}"));
+    }
+
+    private static void setUser(HugeAuthenticator.User user) {
+        setContext(new HugeGraphAuthProxy.Context(user));
+    }
+
+    private static void assertAllowed(HugeAuthenticator.User user,
+                                      List<Assert.ThrowableRunnable> calls)
+                                      throws Throwable {
+        setUser(user);
+        for (Assert.ThrowableRunnable call : calls) {
+            call.run();
+        }
+    }
+
+    private static void assertForbidden(HugeAuthenticator.User user,
+                                        List<Assert.ThrowableRunnable> calls) {
+        setUser(user);
+        for (Assert.ThrowableRunnable call : calls) {
+            Assert.assertThrows(jakarta.ws.rs.ForbiddenException.class, call);
+        }
     }
 
     @Test
@@ -496,6 +855,7 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
         Mockito.verify(authManager, Mockito.times(1))
                .validateUser("cache_user", "pass");
 
+        setContext(new HugeGraphAuthProxy.Context(HugeAuthenticator.User.ADMIN));
         proxyAuthManager.createDefaultRole("DEFAULT", "cache_user",
                                            HugeDefaultRole.ANALYST, "hugegraph");
         proxyAuthManager.validateUser("cache_user", "pass");

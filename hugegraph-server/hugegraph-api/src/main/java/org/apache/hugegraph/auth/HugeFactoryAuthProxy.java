@@ -139,7 +139,8 @@ public final class HugeFactoryAuthProxy {
         Reflection.registerFieldsToFilter(
                 org.apache.tinkerpop.gremlin.server.auth.AuthenticatedUser.class, "name");
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.class, "LOG", "hugegraph",
-                                          "taskScheduler", "authManager", "contexts",
+                                          "taskScheduler", "authManager", "CONTEXTS",
+                                          "REQUEST_GRAPH_SPACE", "usersRoleCache",
                                           "$assertionsDisabled");
         Reflection.registerMethodsToFilter(HugeGraphAuthProxy.class, "lambda$0", "access$3",
                                            "access$4", "access$2", "access$5", "resetContext",
@@ -160,7 +161,8 @@ public final class HugeFactoryAuthProxy {
                                            "lambda$16", "lambda$17", "lambda$18", "lambda$19",
                                            "lambda$20", "lambda$21", "lambda$22", "lambda$23",
                                            "lambda$24", "access$8", "access$9", "access$10",
-                                           "setContext", "getContext", "runAsAdmin");
+                                           "setContext", "getContext", "runAsAdmin",
+                                           "setRequestGraphSpace");
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.AuthManagerProxy.class, "authManager",
                                           "this$0");
         Reflection.registerMethodsToFilter(HugeGraphAuthProxy.AuthManagerProxy.class,

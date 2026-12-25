@@ -101,6 +101,26 @@ public class StandardAuthManagerV2 implements AuthManager {
         return SCOPED_GROUP_PREFIX + encoded + ":";
     }
 
+    /**
+     * Get the graph space from the name of a scoped group, null for others
+     */
+    public static String scopedGroupSpace(String group) {
+        if (group == null || !group.startsWith(SCOPED_GROUP_PREFIX)) {
+            return null;
+        }
+        String encoded = group.substring(SCOPED_GROUP_PREFIX.length())
+                              .split(":", 2)[0];
+        String graphSpace;
+        try {
+            graphSpace = new String(Base64.getUrlDecoder().decode(encoded),
+                                    StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        return isScopedGroup(graphSpace, new HugeGroup(group)) ?
+               graphSpace : null;
+    }
+
     public static boolean isScopedGroup(String graphSpace, HugeGroup group) {
         if (group == null || group.name() == null) {
             return false;
@@ -278,7 +298,7 @@ public class StandardAuthManagerV2 implements AuthManager {
             this.metaManager.createUser(user);
 
             // Update cache after successful creation
-            this.usersCache.update(username, user);
+            this.usersCache.update(username, user.copy());
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "serialize user", e);
@@ -409,7 +429,7 @@ public class StandardAuthManagerV2 implements AuthManager {
             }
         }
 
-        return user;
+        return user == null ? null : user.copy();
     }
 
     @Override
@@ -1187,7 +1207,6 @@ public class StandardAuthManagerV2 implements AuthManager {
         // If user is admin, return admin role directly
         if (isAdminManager(user.name())) {
             user.role(role);
-            this.usersCache.update(IdGenerator.of(user.name()), user);
             return role;
         }
 
