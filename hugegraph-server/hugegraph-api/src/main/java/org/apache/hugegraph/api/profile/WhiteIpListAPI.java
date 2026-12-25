@@ -77,11 +77,11 @@ public class WhiteIpListAPI extends API {
     @Produces(APPLICATION_JSON_WITH_CHARSET)
     @RolesAllowed("admin")
     @Operation(summary = "update white ip list")
-    public Map<String, Object> updateWhiteIPs(@Context GraphManager manager,
-                                              Map<String, Object> actionMap) {
+    public synchronized Map<String, Object> updateWhiteIPs(@Context GraphManager manager,
+                                                           Map<String, Object> actionMap) {
         E.checkArgument(actionMap != null,
                         "Missing argument: actionMap");
-        Set<String> whiteIpList = manager.authManager().listWhiteIPs();
+        Set<String> whiteIpList = new HashSet<>(manager.authManager().listWhiteIPs());
         Object ipListRaw = actionMap.get("ips");
         E.checkArgument(ipListRaw instanceof List,
                         "Invalid ips type '%s', must be list", ipListRaw.getClass());
@@ -131,6 +131,7 @@ public class WhiteIpListAPI extends API {
                                                        action));
         }
         manager.authManager().setWhiteIPs(whiteIpList);
+        manager.whiteIpChecker().refresh();
         return result;
     }
 
@@ -150,12 +151,13 @@ public class WhiteIpListAPI extends API {
                         "Invalid status, valid status is 'true' or 'false'");
         boolean open = Boolean.parseBoolean(status);
         manager.authManager().enabledWhiteIpList(open);
+        manager.whiteIpChecker().refresh();
         Map<String, Object> map = new HashMap<>();
         map.put("WhiteIpListOpen", open);
         return map;
     }
 
-    private boolean checkIp(String ipStr) {
+    public static boolean checkIp(String ipStr) {
         String ip = "^(1\\d{2}|2[0-4]\\d|25[0-5]|[1-9]\\d|[1-9])\\."
                     + "(00?\\d|1\\d{2}|2[0-4]\\d|25[0-5]|[1-9]\\d|\\d)\\."
                     + "(00?\\d|1\\d{2}|2[0-4]\\d|25[0-5]|[1-9]\\d|\\d)\\."

@@ -114,6 +114,7 @@ sed_in_place '/^#*auth\.authenticator=/d' "$REST_SERVER_CONF"
 sed_in_place '/^#*auth\.admin_token=/d' "$REST_SERVER_CONF"
 echo "auth.authenticator=org.apache.hugegraph.auth.StandardAuthenticator" >> $REST_SERVER_CONF
 echo "auth.admin_token=pa" >> $REST_SERVER_CONF
+echo "white_ip.status=enable" >> $REST_SERVER_CONF
 
 # config hugegraph.properties
 sed_in_place 's/gremlin.graph=.*/gremlin.graph=org.apache.hugegraph.auth.HugeFactoryAuthProxy/' "$CONF"

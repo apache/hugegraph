@@ -187,6 +187,7 @@ public final class GraphManager {
     private final Set<String> creatingGraphs;
     private final HugeAuthenticator authenticator;
     private final AuthManager authManager;
+    private final WhiteIpChecker whiteIpChecker;
     private final MetaManager metaManager = MetaManager.instance();
     private final K8sManager k8sManager = K8sManager.instance();
     private final String serviceGraphSpace;
@@ -258,6 +259,7 @@ public final class GraphManager {
         } else {
             this.authManager = null;
         }
+        this.whiteIpChecker = new WhiteIpChecker(this.authManager);
 
         /*
          * With PD, opening the first hstore graph on a cold start (a local
@@ -1805,6 +1807,10 @@ public final class GraphManager {
         return this.authenticator().authManager();
     }
 
+    public WhiteIpChecker whiteIpChecker() {
+        return this.whiteIpChecker;
+    }
+
     public GlobalMasterInfo globalNodeRoleInfo() {
         return this.globalNodeRoleInfo;
     }
@@ -1823,6 +1829,7 @@ public final class GraphManager {
                 LOG.warn("Failed to close graph '{}'", graph, e);
             }
         }
+        this.whiteIpChecker.close();
         this.destroyRpcServer();
         this.unlistenChanges();
     }

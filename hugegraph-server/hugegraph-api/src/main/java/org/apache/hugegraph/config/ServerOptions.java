@@ -85,6 +85,16 @@ public class ServerOptions extends OptionHolder {
                     "disable"
             );
 
+    public static final ConfigOption<String> WHITE_IP_LIST =
+            new ConfigOption<>(
+                    "white_ip.list",
+                    "The comma separated white ips that a server without PD starts " +
+                    "with, the list is enabled if there are any. It also needs " +
+                    "white_ip.status=enable. With PD the list is kept there.",
+                    null,
+                    ""
+            );
+
     public static final ConfigOption<Integer> CONN_IDLE_TIMEOUT =
             new ConfigOption<>(
                     "restserver.connection_idle_timeout",
