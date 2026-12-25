@@ -203,7 +203,8 @@ pd:
 
 The PD distribution and Java fallback default to one initial Store and one shard replica
 (`partition.default-shard-count: 1`). Helm explicitly selects three shard replicas
-when `store.replicas >= 3`, otherwise one. `pd.initial-store-count` controls the
+when `store.replicas >= 3`, otherwise one. The three-node Docker Compose example also
+selects three for new clusters. `pd.initial-store-count` controls the
 initial number of Stores, not the replica count; set both independently for other
 multi-Store deployments.
 
