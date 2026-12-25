@@ -871,6 +871,11 @@ connection or delivery failures are logged. This lifecycle handling does not pro
 acknowledged delivery or a distributed cache consistency protocol. Validate actual DML
 and cache behavior against the deployment's shared backend and topology.
 
+Peer addresses may use host names. Server checks them again every 10 seconds, so it uses a
+changed address once the DNS cache of the JVM (30 seconds by default) expires. When a lookup
+fails, it keeps the last known addresses. It connects to every address of a name, so give each
+peer a name that resolves only to that Server.
+
 ## Schema caches across HStore Servers
 
 With HStore, each Server keeps the schema of a graph in memory and never expires it.

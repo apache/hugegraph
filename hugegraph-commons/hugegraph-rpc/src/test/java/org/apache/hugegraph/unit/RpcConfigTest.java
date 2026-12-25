@@ -41,10 +41,14 @@ import com.alipay.sofa.rpc.bootstrap.ConsumerBootstrap;
 import com.alipay.sofa.rpc.bootstrap.DefaultConsumerBootstrap;
 import com.alipay.sofa.rpc.client.Cluster;
 import com.alipay.sofa.rpc.client.FailoverCluster;
+import com.alipay.sofa.rpc.client.ProviderHelper;
+import com.alipay.sofa.rpc.client.ProviderInfo;
 import com.alipay.sofa.rpc.config.ConsumerConfig;
 import com.alipay.sofa.rpc.config.ProviderConfig;
+import com.alipay.sofa.rpc.config.RegistryConfig;
 import com.alipay.sofa.rpc.ext.Extension;
 import com.alipay.sofa.rpc.ext.ExtensionLoaderFactory;
+import com.alipay.sofa.rpc.registry.Registry;
 
 public class RpcConfigTest extends BaseUnitTest {
 
@@ -58,6 +62,34 @@ public class RpcConfigTest extends BaseUnitTest {
                               .loadExtension(CleanupBootstrap.class);
         ExtensionLoaderFactory.getExtensionLoader(Cluster.class)
                               .loadExtension(CleanupCluster.class);
+    }
+
+    @Test
+    public void testFailedLookupKeepsKnownAddresses() {
+        new RpcConsumerConfig(new HugeConfig(Collections.emptyMap()), "127.0.0.1:1");
+        Registry registry = ExtensionLoaderFactory.getExtensionLoader(Registry.class).getExtension(
+                "domain", new Class[]{RegistryConfig.class}, new Object[]{new RegistryConfig()});
+        // The JDK rejects this host without asking a DNS server
+        ProviderInfo unknownHost = ProviderHelper.toProviderInfo("[server:8091");
+        List<ProviderInfo> known = List.of(ProviderHelper.toProviderInfo("127.0.0.1:8091"));
+
+        Assert.assertEquals(known, lookup(registry, unknownHost, known));
+        Assert.assertEquals(List.of(unknownHost), lookup(registry, unknownHost, null));
+
+        // A successful lookup still replaces the known addresses
+        List<ProviderInfo> outdated = List.of(ProviderHelper.toProviderInfo("127.0.0.9:8091"));
+        List<ProviderInfo> resolved = lookup(registry,
+                                             ProviderHelper.toProviderInfo("localhost:8091"),
+                                             outdated);
+        Assert.assertFalse(resolved.contains(outdated.get(0)));
+        Assert.assertNotEquals("localhost", resolved.get(0).getHost());
+    }
+
+    private static List<ProviderInfo> lookup(Registry registry, ProviderInfo provider,
+                                             List<ProviderInfo> known) {
+        return Whitebox.invoke(registry.getClass(),
+                               new Class<?>[]{ProviderInfo.class, List.class},
+                               "directUrl2IpUrl", registry, provider, known);
     }
 
     @Test
