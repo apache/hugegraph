@@ -58,7 +58,7 @@ CP=$(find -L "${LIB}" -name 'hugegraph*.jar' | sort | tr '\n' ':')
 CP="$CP":$(find -L "${LIB}" -name '*.jar' \
     \! -path "${LIB}/arthas/*" \! -name 'hugegraph*' | sort | tr '\n' ':')
 CP="$CP":$(find -L "${PLUGINS}" -name '*.jar' | sort | tr '\n' ':')
-source "$BIN/preload-topling.sh" || exit 1
+source "$BIN/preload-topling.sh" >&2 || exit 1
 CP="${TOPLING_RUNTIME_CLASSPATH:+$TOPLING_RUNTIME_CLASSPATH:}$CP"
 exec "${JAVA}" @"${JVM_MODULE_OPTIONS}" -cp "$CP" \
     org.apache.hugegraph.cmd.AuthConfigTool "$@"

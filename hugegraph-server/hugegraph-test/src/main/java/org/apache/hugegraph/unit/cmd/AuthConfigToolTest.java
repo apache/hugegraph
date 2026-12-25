@@ -193,6 +193,42 @@ public class AuthConfigToolTest {
     }
 
     @Test
+    public void testSetKeepsDuplicatesUntilEnsureCollapses()
+            throws IOException {
+        Path file = writeProps("auth.authenticator=" + STANDARD,
+                               "auth.authenticator=" + ALLOW_ALL,
+                               "auth.graph_store=hugegraph",
+                               "auth.graph_store=hugegraph");
+        runTool("set", file.toString(), "auth.token_secret", "secret");
+        Assert.assertEquals(2, countLines(file, "auth.authenticator="));
+        Assert.assertEquals(2, countLines(file, "auth.graph_store="));
+        Assert.assertEquals(STANDARD, runTool("get", file.toString(),
+                                              "auth.authenticator"));
+        runTool("ensure", file.toString(), "auth.graph_store", "hugegraph",
+                "strict");
+        Assert.assertEquals(1, countLines(file, "auth.graph_store="));
+        Assert.assertEquals("hugegraph",
+                            runTool("get", file.toString(),
+                                    "auth.graph_store"));
+    }
+
+    @Test
+    public void testUtf8CommentSurvivesTwoSaves() throws IOException {
+        String comment = "# \u4e2d\u6587\u6ce8\u91ca";
+        Path file = writeProps(comment, "auth.token_secret=old");
+        runTool("set", file.toString(), "auth.token_secret", "one");
+        runTool("set", file.toString(), "auth.token_secret", "two");
+        byte[] bytes = Files.readAllBytes(file);
+        String text = new String(bytes, StandardCharsets.ISO_8859_1);
+        String firstLine = text.substring(0, text.indexOf('\n'));
+        Assert.assertArrayEquals(comment.getBytes(StandardCharsets.UTF_8),
+                                 firstLine.getBytes(
+                                         StandardCharsets.ISO_8859_1));
+        Assert.assertEquals("two", runTool("get", file.toString(),
+                                           "auth.token_secret"));
+    }
+
+    @Test
     public void testYamlAuthNamelessForNullAuthenticator()
             throws IOException {
         Path shipped = shippedGremlinYaml();

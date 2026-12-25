@@ -37,13 +37,9 @@ run_startup_step() {
     return "$status"
 }
 
-# Authentication and server properties are read and written by
-# AuthConfigTool, the small Java helper shipped in bin/ (see
-# bin/auth-config.sh). It uses the same parsers as the server
-# (HugeConfig for .properties, Settings.read() plus the SnakeYAML node
-# tree for gremlin-server.yaml), so what this script sees is what the
-# server will read. Values move through environment variables rather
-# than argv so a PASSWORD never shows up in `ps` output.
+# Properties are read and written by bin/auth-config.sh (AuthConfigTool),
+# which uses the server's own parsers. Values move through environment
+# variables so a PASSWORD never shows up in `ps` output.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 auth_cfg_from_env="${AUTH_CONFIG:-}"
 AUTH_CONFIG=""
@@ -70,12 +66,8 @@ get_prop() {
     "${AUTH_CONFIG}" get "${file}" "${key}"
 }
 
-# What the top-level authentication mapping of gremlin-server.yaml says about
-# authentication, as one of: none, named, matching, nameless.
-#
-# AuthConfigTool answers the server's question with the real parsers:
-# Settings.read() validates the document and the SnakeYAML node tree says
-# whether the mapping and its authenticator child are present at all.
+# Top-level authentication mapping of gremlin-server.yaml:
+# none, named, matching, or nameless.
 yaml_auth_state() {
     local yaml="./conf/gremlin-server.yaml"
 
@@ -84,13 +76,8 @@ yaml_auth_state() {
         "org.apache.hugegraph.auth.StandardAuthenticator"
 }
 
-# Authentication has to be configured on both sides or on neither.  A mounted
-# config carrying only one is refused rather than completed: the entrypoint
-# cannot know which class the operator means, and finishing the other side from
-# a guessed default is how Gremlin ends up on AllowAllAuthenticator while REST
-# enforces StandardAuthenticator.  A mapping that names no authenticator is
-# refused by itself, because enable-auth.sh guards on the presence of that
-# mapping and would otherwise write only the REST side.
+# Authentication has to be configured on both sides or on neither; a config
+# carrying only one is refused rather than completed from a guessed default.
 check_auth_sides() {
     local rest=0 yaml=0 state rest_value
 
@@ -101,12 +88,8 @@ check_auth_sides() {
             "to it or remove the mapping, then restart."
         return 1
     fi
-    # A nonzero status here means the reader could not answer at all --
-    # AuthConfigTool exits 2 rather than guess, e.g. for a file that splices
-    # another one with a commons-configuration `include`.  Calling that
-    # "configured on one side"
-    # would send the operator to the wrong file, and calling it absent is the
-    # direction that lets REST start open beside a Gremlin that authenticates.
+    # Exit 2 means the reader could not answer (e.g. an `include` file); treat
+    # it as a refusal, not as an absent value.
     if ! rest_value=$(get_prop "auth.authenticator" "${REST_SERVER_CONF}"); then
         log "ERROR: cannot read auth.authenticator from ${REST_SERVER_CONF};" \
             "see the reason above, fix it, then restart."
@@ -269,12 +252,8 @@ if [[ -n "${HG_SERVER_AUTH_TOKEN_SECRET:-}" ]]; then
     "${AUTH_CONFIG}" set-from-env "${GRAPH_CONF}" \
         "auth.token_secret" HG_SERVER_AUTH_TOKEN_SECRET
 fi
-# Both sides have to agree whether authentication is on, whatever the reason
-# the container was started for.  Running this only inside the PASSWORD branch
-# below left a mounted rest-server.properties that carried auth.authenticator
-# with no matching yaml mapping completely unvalidated: with no PASSWORD the
-# entrypoint skipped the check, enable-auth.sh never ran, and the server came
-# up with REST enforcing and Gremlin open.  A refusal exits under set -e.
+# Both sides have to agree whether authentication is on, with or without
+# PASSWORD; a refusal exits under set -e.
 check_auth_sides
 
 if [[ -n "${PASSWORD:-}" ]]; then
@@ -414,14 +393,7 @@ if [[ "$READY_STATUS" -ne 0 ]]; then
 fi
 
 # Post-startup cluster stabilization check (hstore only — rocksdb has no partitions)
-# Read through AuthConfigTool so a mounted config using the `:` or bare-whitespace
-# separator is seen at all, and first-definition-wins matches HugeConfig; the
-# grep this replaces only ever accepted `=`.  Decoded, because this is compared
-# against a literal: the JVM reads `backend=h\u0073tore` as hstore while the
-# on-disk bytes are not that string, and the comparison deciding to skip
-# wait-partition.sh is how startup continued before partitions were assigned.
-# Trailing whitespace is dropped here rather than in the reader, which reports
-# the value verbatim apart from the escapes java.util.Properties resolves.
+# Decoded value, matching HugeConfig: any separator, escapes resolved.
 ACTUAL_BACKEND=$(get_prop "backend" "${GRAPH_CONF}" | tr -d '[:space:]' || true)
 if [[ "${ACTUAL_BACKEND}" == "hstore" ]]; then
     STORE_REST="${STORE_REST:-store:8520}"

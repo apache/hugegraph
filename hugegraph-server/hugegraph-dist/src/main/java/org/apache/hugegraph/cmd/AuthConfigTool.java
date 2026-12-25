@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.cmd;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -26,6 +27,8 @@ import java.io.PrintWriter;
 import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -55,8 +58,9 @@ import org.yaml.snakeyaml.nodes.Tag;
  * grammars that drift from those parsers.
  *
  * <p>Exit codes: {@code 0} on success, {@code 1} on usage errors, {@code 2}
- * when a configuration cannot be read or written, and {@code 3} when
- * {@code ensure} refuses a conflicting duplicate definition.</p>
+ * when a configuration cannot be read or written (including one that uses
+ * {@code include}/{@code includeoptional}), and {@code 3} when {@code ensure}
+ * refuses a conflicting duplicate definition.</p>
  */
 public class AuthConfigTool {
 
@@ -122,6 +126,7 @@ public class AuthConfigTool {
         // mounted-config state get/ensure exist to read and repair
         // (first definition wins, duplicates collapse). The server still
         // validates on startup; this tool only reads and rewrites.
+        refuseInclude(file);
         try {
             PropertiesConfiguration config =
                     new Configurations().properties(new File(file));
@@ -132,6 +137,37 @@ public class AuthConfigTool {
                                ": " + e.getMessage());
             System.exit(EXIT_UNREADABLE);
             throw new AssertionError("unreachable");
+        }
+    }
+
+    // HugeConfig honors `include`/`includeoptional`; this writer would drop
+    // the directive and flatten the included keys into the file, so such a
+    // file is refused instead.
+    private static void refuseInclude(String file) {
+        try (BufferedReader reader = Files.newBufferedReader(
+                Paths.get(file), StandardCharsets.ISO_8859_1)) {
+            String line;
+            int number = 0;
+            while ((line = reader.readLine()) != null) {
+                number++;
+                String stripped = line.stripLeading();
+                if (stripped.isEmpty() || stripped.startsWith("#") ||
+                    stripped.startsWith("!")) {
+                    continue;
+                }
+                String key = stripped.split("[=:\\s]", 2)[0];
+                if ("include".equals(key) || "includeoptional".equals(key)) {
+                    System.err.println("AuthConfigTool: " + file + " line " +
+                                       number + " uses " + key + ", which " +
+                                       "this tool cannot rewrite; edit the " +
+                                       "file by hand");
+                    System.exit(EXIT_UNREADABLE);
+                }
+            }
+        } catch (IOException e) {
+            System.err.println("AuthConfigTool: cannot read " + file + ": " +
+                               e.getMessage());
+            System.exit(EXIT_UNREADABLE);
         }
     }
 
@@ -168,6 +204,12 @@ public class AuthConfigTool {
         @Override
         public void writeProperty(String key, Object value, boolean escape)
                 throws IOException {
+            // A key defined more than once arrives as a List; write every
+            // definition back on its own line so the file keeps all of them.
+            if (value instanceof List) {
+                writeProperty(key, (List<?>) value);
+                return;
+            }
             writeln((escape ? escapeKey(key) : key) + getGlobalSeparator() +
                     escapeValue(String.valueOf(value)));
         }
@@ -214,7 +256,11 @@ public class AuthConfigTool {
         // on disk used " = " or nothing: read_property() in util.sh only
         // matches "key=", and a default-loaded layout would write "key = ".
         config.getLayout().setGlobalSeparator("=");
-        new FileHandler(config).save(new File(file));
+        FileHandler handler = new FileHandler(config);
+        // The file is loaded as ISO-8859-1; saving it in the JVM default
+        // (UTF-8) would double the bytes of every non-ASCII comment.
+        handler.setEncoding("ISO-8859-1");
+        handler.save(new File(file));
     }
 
     private static List<String> stringValues(Object value) {
