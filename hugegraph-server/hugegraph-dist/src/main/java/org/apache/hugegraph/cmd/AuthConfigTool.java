@@ -210,7 +210,10 @@ public class AuthConfigTool {
                 writeProperty(key, (List<?>) value);
                 return;
             }
-            writeln((escape ? escapeKey(key) : key) + getGlobalSeparator() +
+            // `escape` only asks for the value to be escaped as a single
+            // line; the key is always escaped, as the base writer does, so a
+            // key holding a space or separator survives a save unchanged.
+            writeln(escapeKey(key) + getGlobalSeparator() +
                     escapeValue(String.valueOf(value)));
         }
 

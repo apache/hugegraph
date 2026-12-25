@@ -263,6 +263,29 @@ reused_trailing_space_secret=$(sed -n 's/^auth\.token_secret=//p' \
 grep -Fqx 'auth.admin_pa=pa' \
     "${TEST_HOME}/conf/rest-server.properties"
 
+# A stored secret that ends in a newline must come back out of the config
+# intact when it is reused, not shortened by the shell's command substitution.
+(
+    cd "${TEST_HOME}"
+    PASSWORD=pa \
+    HG_SERVER_AUTH_TOKEN_SECRET=$'NewlineEnds 0123456789abcdefABCDE\n' \
+        bash ./docker-entrypoint.sh
+)
+newline_secret=$(sed -n 's/^auth\.token_secret=//p' \
+    "${TEST_HOME}/conf/rest-server.properties")
+(
+    cd "${TEST_HOME}"
+    PASSWORD=pa bash ./docker-entrypoint.sh
+)
+reused_newline_secret=$(sed -n 's/^auth\.token_secret=//p' \
+    "${TEST_HOME}/conf/rest-server.properties")
+[[ "${newline_secret}" == \
+   'NewlineEnds\u00200123456789abcdefABCDE\n' ]]
+[[ "${reused_newline_secret}" == "${newline_secret}" ]]
+graph_newline_secret=$(sed -n 's/^auth\.token_secret=//p' \
+    "${TEST_HOME}/conf/graphs/hugegraph.properties")
+[[ "${graph_newline_secret}" == "${newline_secret}" ]]
+
 (
     cd "${TEST_HOME}"
     PASSWORD='Strong\Pass 9!' bash ./docker-entrypoint.sh

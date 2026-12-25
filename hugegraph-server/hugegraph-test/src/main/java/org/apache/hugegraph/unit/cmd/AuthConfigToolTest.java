@@ -213,6 +213,22 @@ public class AuthConfigToolTest {
     }
 
     @Test
+    public void testSetKeepsDuplicatedEscapedKey() throws IOException {
+        Path file = writeProps("plugin\\ key=first",
+                               "plugin\\ key=second",
+                               "a\\:b=one",
+                               "a\\:b=two");
+        runTool("set", file.toString(), "auth.token_secret", "secret");
+        List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+        Assert.assertTrue(lines.contains("plugin\\ key=first"));
+        Assert.assertTrue(lines.contains("plugin\\ key=second"));
+        Assert.assertTrue(lines.contains("a\\:b=one"));
+        Assert.assertTrue(lines.contains("a\\:b=two"));
+        Assert.assertEquals("first",
+                            runTool("get", file.toString(), "plugin key"));
+    }
+
+    @Test
     public void testUtf8CommentSurvivesTwoSaves() throws IOException {
         String comment = "# \u4e2d\u6587\u6ce8\u91ca";
         Path file = writeProps(comment, "auth.token_secret=old");

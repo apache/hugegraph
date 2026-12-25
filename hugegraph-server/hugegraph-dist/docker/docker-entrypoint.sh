@@ -183,8 +183,18 @@ if [[ -n "${PASSWORD:-}" &&
 fi
 
 if [[ -n "${PASSWORD:-}" && -z "${HG_SERVER_AUTH_TOKEN_SECRET:-}" ]]; then
-    rest_secret=$(get_prop "auth.token_secret" "${REST_SERVER_CONF}")
-    graph_secret=$(get_prop "auth.token_secret" "${GRAPH_CONF}")
+    # Command substitution drops every trailing newline, so a stored secret
+    # that ends in one would be shortened here and on the next save. The
+    # sentinel keeps the answer whole, then the single newline the helper
+    # appends to its output is removed, leaving the exact stored value.
+    rest_secret=$(get_prop "auth.token_secret" "${REST_SERVER_CONF}" &&
+                 printf 'end')
+    rest_secret="${rest_secret%end}"
+    rest_secret="${rest_secret%$'\n'}"
+    graph_secret=$(get_prop "auth.token_secret" "${GRAPH_CONF}" &&
+                   printf 'end')
+    graph_secret="${graph_secret%end}"
+    graph_secret="${graph_secret%$'\n'}"
     if [[ -n "${rest_secret}" ]]; then
         HG_SERVER_AUTH_TOKEN_SECRET="${rest_secret}"
         if [[ -n "${graph_secret}" && "${graph_secret}" != "${rest_secret}" ]]; then
