@@ -14,7 +14,11 @@ name: "HugeGraph PR Target Guard"
 # pull_request path. Results are written on the PR head
 # as a per-PR commit status (check-pr-target/pr-<number>) plus an aggregate
 # check-pr-target status that only passes when every PR sharing the head passes,
-# so one PR's recheck cannot overwrite another PR's failure. Completion
+# so one PR's recheck cannot overwrite another PR's failure. The aggregate is
+# written by its own job, one at a time per head: a recheck records its per-PR
+# status before it queues for that job, so the last aggregate always reads every
+# earlier result, also when GitHub replaces a queued job with a newer one.
+# Completion
 # rechecks and manual workflow_dispatch retries report through that step, so a
 # retry can clear a stale failed completion status without waiting for another
 # Server CI run. A target branch force-pushed after CI completes sends no new
@@ -50,6 +54,8 @@ jobs:
     if: "${{ (github.event_name == 'pull_request' && github.event.pull_request.state == 'open') || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && contains(github.event.workflow_run.display_title, ' PR #')) || github.event_name == 'workflow_dispatch' }}"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      head_sha: ${{ steps.report.outputs.head_sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -143,6 +149,7 @@ jobs:
           fi
 
       - name: Report recheck result on the PR head
+        id: report
         if: ${{ always() && github.event_name != 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -177,7 +184,27 @@ jobs:
           gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
             -f state="$state" -f context="check-pr-target/pr-$PR_NUMBER" \
             -f description="$description" -f target_url="$target_url" >/dev/null
-          statuses=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100")
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+
+  aggregate:
+    name: aggregate-pr-target
+    needs: target
+    if: ${{ always() && needs.target.outputs.head_sha != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: pr-target-aggregate-${{ needs.target.outputs.head_sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Report the aggregate result on the PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.target.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          statuses=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" \
+            --paginate | jq -s 'add // []')
           active_statuses=$(
             printf '%s\n' "$statuses" | jq -r '
               sort_by(.context, .created_at, .id)

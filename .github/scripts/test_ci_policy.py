@@ -845,11 +845,23 @@ class PolicyTest(unittest.TestCase):
             self.assertEqual("check-pr-target", statuses[-1]["context"])
 
     def run_target_guard_report(self, outcome, pr_number, statuses, pulls=None):
+        result, logged, statuses = self.run_target_guard_step(
+            "target", "Report recheck result on the PR head", statuses, pulls,
+            {"PR_NUMBER": pr_number, "VERIFY_OUTCOME": outcome})
+        if result.returncode != 0:
+            return result, logged, statuses
+        result, more, statuses = self.run_target_guard_aggregate(statuses, pulls)
+        return result, logged + more, statuses
+
+    def run_target_guard_aggregate(self, statuses, pulls=None, after_read=None):
+        return self.run_target_guard_step(
+            "aggregate", "Report the aggregate result on the PR head", statuses, pulls,
+            {"GH_AFTER_READ": json.dumps(after_read or [])})
+
+    def run_target_guard_step(self, job, name, statuses, pulls, env):
         workflows = Path(__file__).resolve().parents[1] / "workflows"
-        guard = (workflows / "pr-target-guard.yml").read_text()
-        step = next(step for step in guard.split("\n      - ") if step.startswith(
-            "name: Report recheck result on the PR head\n"))
-        code = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        guard = yaml.safe_load((workflows / "pr-target-guard.yml").read_text())
+        code = next(step["run"] for step in guard["jobs"][job]["steps"] if step["name"] == name)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             binary = root / "bin"
@@ -889,7 +901,11 @@ class PolicyTest(unittest.TestCase):
                 "    else:\n"
                 "        sys.stdout.write(json.dumps(value))\n"
                 "elif args[0] == 'api':\n"
-                "    sys.stdout.write(json.dumps(items))\n"
+                "    newest = items[::-1]\n"
+                "    pages = [newest[i:i + 100] for i in range(0, len(newest), 100)] or [[]]\n"
+                "    for page in pages if '--paginate' in args else pages[:1]:\n"
+                "        sys.stdout.write(json.dumps(page))\n"
+                "    path.write_text(json.dumps(items + json.loads(os.environ['GH_AFTER_READ'])))\n"
                 "else:\n"
                 "    sys.exit(2)\n")
             gh.chmod(0o755)
@@ -897,10 +913,10 @@ class PolicyTest(unittest.TestCase):
                 **os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"],
                 "GH_TOKEN": "token", "GITHUB_REPOSITORY": "apache/hugegraph",
                 "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "99",
-                "HEAD_SHA": "head", "PR_NUMBER": pr_number,
-                "RUN_TITLE": "", "RUN_PR_NUMBER": "",
-                "VERIFY_OUTCOME": outcome, "GH_CALLS": str(calls), "GH_STATUSES": str(state),
-                "GH_PULLS": json.dumps(pulls or {})}
+                "HEAD_SHA": "head", "RUN_TITLE": "", "RUN_PR_NUMBER": "",
+                "GITHUB_OUTPUT": str(root / "output"), "GH_AFTER_READ": "[]",
+                "GH_CALLS": str(calls), "GH_STATUSES": str(state),
+                "GH_PULLS": json.dumps(pulls or {}), **env}
             result = subprocess.run(["bash", "-c", code], capture_output=True, text=True,
                                     env=environment)
             logged = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
@@ -928,6 +944,40 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual("success", aggregate["state"])
         pr7 = next(s for s in reversed(statuses) if s["context"] == "check-pr-target/pr-7")
         self.assertEqual("success", pr7["state"])
+
+    def test_target_guard_serializes_the_aggregate_per_head(self):
+        workflows = Path(__file__).resolve().parents[1] / "workflows"
+        jobs = yaml.safe_load((workflows / "pr-target-guard.yml").read_text())["jobs"]
+        self.assertEqual({"group": "pr-target-aggregate-${{ needs.target.outputs.head_sha }}",
+                          "cancel-in-progress": False}, jobs["aggregate"]["concurrency"])
+        self.assertEqual("target", jobs["aggregate"]["needs"])
+        self.assertNotIn('context="check-pr-target"',
+                         "".join(step.get("run", "") for step in jobs["target"]["steps"]))
+
+        # PR 7 records its failure after PR 8's aggregate has read the statuses.
+        passed = {"context": "check-pr-target/pr-8", "state": "success", "id": 1,
+                  "created_at": "2026-12-20T00:00:01Z"}
+        failed = {"context": "check-pr-target/pr-7", "state": "failure", "id": 2,
+                  "created_at": "2026-12-20T00:00:02Z"}
+        result, _, statuses = self.run_target_guard_aggregate([passed], after_read=[failed])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn(failed, statuses)
+
+        # PR 7's own aggregate runs after it, and its failure is the last word.
+        result, _, statuses = self.run_target_guard_aggregate(statuses)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(("check-pr-target", "failure"),
+                         (statuses[-1]["context"], statuses[-1]["state"]))
+
+    def test_target_guard_aggregate_reads_every_status_page(self):
+        failed = {"context": "check-pr-target/pr-7", "state": "failure", "id": 1,
+                  "created_at": "2026-12-19T00:00:00Z"}
+        newer = [{"context": "check-pr-target/pr-8", "state": "success", "id": 2 + i,
+                  "created_at": "2026-12-20T00:%02d:%02dZ" % divmod(i, 60)} for i in range(150)]
+        result, _, statuses = self.run_target_guard_report("success", "8", [failed] + newer)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(("check-pr-target", "failure"),
+                         (statuses[-1]["context"], statuses[-1]["state"]))
 
     def test_target_guard_ignores_closed_and_retargeted_pr_statuses(self):
         # PR 7 fails on the shared head, then closes; PR 8 passing clears the aggregate.
