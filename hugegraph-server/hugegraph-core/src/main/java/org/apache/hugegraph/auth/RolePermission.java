@@ -244,7 +244,7 @@ public class RolePermission {
                             e3.getValue().entrySet()) {
                         // Just check whether resType contains e4
                         String[] typeAndLabel =
-                                e4.getKey().split(POUND_SEPARATOR);
+                                e4.getKey().split(POUND_SEPARATOR, 2);
                         ResourceType requiredType =
                                 ResourceType.valueOf(typeAndLabel[0]);
                         boolean checkLabel = requiredType.isGraphOrSchema();
@@ -256,7 +256,7 @@ public class RolePermission {
                             for (Map.Entry<String, List<HugeResource>> ressMap :
                                     resType.entrySet()) {
                                 String[] key = ressMap.getKey().
-                                                      split(POUND_SEPARATOR);
+                                                      split(POUND_SEPARATOR, 2);
                                 ResourceType ressType =
                                         ResourceType.valueOf(key[0]);
                                 if (!ressType.match(requiredType)) {
@@ -271,9 +271,13 @@ public class RolePermission {
                                     break;
                                 }
 
-                                // check label
-                                if (!(key[1].equals(ANY_LABEL) ||
-                                      typeAndLabel[1].matches(key[1]))) {
+                                // ALL and ROOT have no label in their resource keys.
+                                if (key.length == 1 && ressType.isGraphOrSchema()) {
+                                    continue;
+                                }
+                                String label = key.length == 1 ? ANY_LABEL : key[1];
+                                if (!label.equals(ANY_LABEL) &&
+                                    !typeAndLabel[1].matches(label)) {
                                     continue;
                                 }
 

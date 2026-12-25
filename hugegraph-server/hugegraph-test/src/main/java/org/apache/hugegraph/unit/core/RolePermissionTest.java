@@ -207,6 +207,30 @@ public class RolePermissionTest {
     }
 
     @Test
+    public void testContainsWithUnlabeledAll() {
+        RolePermission reader = RolePermission.fromJson("""
+                {"roles":{"DEFAULT":{"hugegraph":{"READ":{
+                    "USER_GROUP":[{"type":"USER_GROUP"}],
+                    "ALL":[{"type":"ALL"}]
+                }}}}}
+                """);
+        RolePermission other = RolePermission.fromJson("""
+                {"roles":{"DEFAULT":{"hugegraph":{"READ":{
+                    "VERTEX#*":[{"type":"VERTEX"}],
+                    "VERTEX_LABEL#person":[{"type":"VERTEX_LABEL","label":"person"}]
+                }}}}}
+                """);
+        Assert.assertTrue(roleContains(reader, other));
+
+        RolePermission restricted = RolePermission.fromJson("""
+                {"roles":{"DEFAULT":{"hugegraph":{"READ":{
+                    "ALL":[{"type":"ALL","properties":{"city":"Beijing"}}]
+                }}}}}
+                """);
+        Assert.assertFalse(roleContains(restricted, other));
+    }
+
+    @Test
     public void testResourceType() {
         // ROOT
         Assert.assertTrue(ResourceType.ROOT.match(ResourceType.NONE));
