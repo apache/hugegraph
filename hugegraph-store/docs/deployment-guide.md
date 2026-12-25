@@ -841,10 +841,10 @@ cd docker
 export HG_PD_AUTH_SECRET_KEY="$(openssl rand -hex 24)"
 # Hubble reads the secret from a generated, untracked properties file that the Compose file mounts; create it before `up` or Hubble starts unconfigured.
 ./set-hubble-pd-password.sh hstore-ha
-HUGEGRAPH_VERSION=1.7.0 docker compose -f docker-compose-3pd-3store-3server.yml up -d
+docker compose -f docker-compose-3pd-3store-3server.yml up -d
 ```
 
-The compose file uses a Docker bridge network (`hg-net`) with container hostnames for service discovery. Configuration is injected via environment variables using the `HG_*` prefix:
+The compose file uses container hostnames for service discovery on two Docker bridge networks. PD and Store join only the internal `hg-backend` network and publish no host port. Servers and Hubble also join `hg-frontend`, which carries their published ports. To query PD or Store, see [Reach PD and Store for debugging](../../docker/README.md#reach-pd-and-store-for-debugging). Configuration is injected via environment variables using the `HG_*` prefix:
 
 **PD environment variables** (per node):
 
@@ -858,6 +858,7 @@ environment:
   HG_PD_INITIAL_STORE_LIST: store0:8500,store1:8500,store2:8500  # maps to pd.initial-store-list
   HG_PD_DATA_PATH: /hugegraph-pd/pd_data              # maps to pd.data-path
   HG_PD_INITIAL_STORE_COUNT: 3                         # maps to pd.initial-store-count
+  JAVA_OPTS: "-Dpartition.default-shard-count=3"      # replicas per partition; used only when a new cluster first starts
   HG_PD_AUTH_SECRET_KEY: ${HG_PD_AUTH_SECRET_KEY:?}    # maps to auth.secret-key; required
   # optional; maps to management.endpoints.web.exposure.include
   HG_PD_ACTUATOR_EXPOSURE: health,metrics,prometheus
@@ -897,6 +898,11 @@ With the defaults, heap and direct memory plus the 1.5 GiB reserve already excee
 environment:
   HG_SERVER_BACKEND: hstore                            # maps to backend
   HG_SERVER_PD_PEERS: pd0:8686,pd1:8686,pd2:8686      # maps to pd.peers
+  HG_SERVER_CLUSTER: hg                                # maps to cluster
+  HG_SERVER_USE_PD: "true"                             # maps to usePD; registers the Server in PD
+  HG_SERVER_REST_URL: http://0.0.0.0:8080             # maps to restserver.url; listens on both networks
+  HG_SERVER_URLS_TO_PD: http://server0:8080           # maps to server.urls_to_pd; the URL registered in PD
+  HG_SERVER_DEPLOY_IN_K8S: "true"                     # maps to server.deploy_in_k8s; required for HG_SERVER_URLS_TO_PD
   STORE_REST: store0:8520                              # used by wait-partition.sh
 ```
 
@@ -913,7 +919,7 @@ environment:
 
 ```bash
 # Start cluster (run from the docker/ directory)
-HUGEGRAPH_VERSION=1.7.0 docker compose -f docker-compose-3pd-3store-3server.yml up -d
+docker compose -f docker-compose-3pd-3store-3server.yml up -d
 
 # Check status
 docker ps
