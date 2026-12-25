@@ -76,6 +76,7 @@ final class NodeTxExecutor {
             nkv -> nkv.getNodeId(), Collectors.mapping(NodeTkv::getKey, Collectors.toList()));
     private Map<Long, HgStoreSession> sessions = new HashMap<>(TX_SESSIONS_MAP_CAPACITY, 1);
     private boolean isTx;
+    private boolean stagingWrites;
     private List<HgPair<HgTriple<String, HgOwnerKey, Object>,
             Function<NodeTkv, Boolean>>> entries = new LinkedList<>();
 
@@ -126,10 +127,7 @@ final class NodeTxExecutor {
                 if (this.entries.isEmpty()) {
                     return true;
                 }
-                for (HgPair<HgTriple<String, HgOwnerKey, Object>, Function<NodeTkv, Boolean>> e :
-                        this.entries) {
-                    doAction(e.getKey(), e.getValue());
-                }
+                this.stageWrites();
                 this.commitSessions(this.sessions.values());
                 return true;
             });
@@ -140,6 +138,19 @@ final class NodeTxExecutor {
             this.isTx = false;
             this.entries = new LinkedList<>();
             this.sessions = new HashMap<>(TX_SESSIONS_MAP_CAPACITY, 1);
+        }
+    }
+
+    private void stageWrites() {
+        // Every attempt stages all entries again, so start without the sessions of the last one
+        this.sessions.clear();
+        this.stagingWrites = true;
+        try {
+            for (var entry : this.entries) {
+                doAction(entry.getKey(), entry.getValue());
+            }
+        } finally {
+            this.stagingWrites = false;
         }
     }
 
@@ -286,6 +297,11 @@ final class NodeTxExecutor {
         HgStoreSession res = this.sessions.get(node.getNodeId());
         if (res instanceof HgStoreNodeSession session &&
             session.getStoreNode() != node) {
+            if (this.stagingWrites) {
+                // Dropping the session would lose the writes staged in it, retry them all
+                throw HgStoreClientException.of(
+                        "Store node " + node.getNodeId() + " changed while staging writes");
+            }
             // A retry can receive the same node ID backed by a new Store process.
             this.sessions.remove(node.getNodeId());
             res = null;

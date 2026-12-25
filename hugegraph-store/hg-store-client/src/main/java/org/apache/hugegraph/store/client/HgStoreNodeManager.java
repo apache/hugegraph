@@ -128,9 +128,11 @@ public final class HgStoreNodeManager {
             return null;
         }
 
-        this.addNode(graphName, node);
-
-        return node;
+        synchronized (this.nodeIdMap) {
+            // Another thread may have added this node first, all callers must share that one
+            HgStoreNode current = this.nodeIdMap.get(nodeId);
+            return current != null ? current : this.addNode(graphName, node);
+        }
     }
 
     private void notifying(String graphName, Long nodeId, HgNodeStatus status) {
