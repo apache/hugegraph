@@ -594,7 +594,12 @@ public class StandardHugeGraph implements HugeGraph {
 
         LockUtil.lock(this.spaceGraphName(), LockUtil.GRAPH_LOCK);
         try {
-            this.storeProvider.truncate();
+            if (this.authManager instanceof StandardAuthManager) {
+                ((StandardAuthManager) this.authManager).keepRevokedTokens(
+                        this.storeProvider::truncate);
+            } else {
+                this.storeProvider.truncate();
+            }
             this.serverStarted(null);
         } finally {
             LockUtil.unlock(this.spaceGraphName(), LockUtil.GRAPH_LOCK);

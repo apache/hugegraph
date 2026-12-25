@@ -79,6 +79,14 @@ public interface BackendStore {
 
     Number queryNumber(Query query);
 
+    /**
+     * Wait until this store can read everything written before the call, on any
+     * node. Only a store with replicas that may lag behind has to wait.
+     */
+    default void waitLatest() {
+        // Reads are always up to date
+    }
+
     // Transaction
     void beginTx();
 

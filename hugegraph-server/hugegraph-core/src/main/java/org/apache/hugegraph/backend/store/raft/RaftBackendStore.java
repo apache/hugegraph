@@ -167,6 +167,13 @@ public class RaftBackendStore implements BackendStore {
     }
 
     @Override
+    public void waitLatest() {
+        if (!this.isSafeRead) {
+            this.queryByRaft("wait-latest", true, o -> null);
+        }
+    }
+
+    @Override
     public void beginTx() {
         // Don't write raft log, commitTx(in StateMachine) will call beginTx
     }

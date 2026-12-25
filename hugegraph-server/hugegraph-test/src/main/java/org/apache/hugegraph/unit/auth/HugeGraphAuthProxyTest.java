@@ -812,6 +812,21 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
     }
 
     @Test
+    public void testClearGraphDropsCachedRoles() {
+        String token = "token-used-while-the-graph-is-cleared";
+        AuthManager authManager = Mockito.mock(AuthManager.class);
+        // The user is missing until it is restored after the clear
+        Mockito.when(authManager.validateUser(token))
+               .thenReturn(new UserWithRole("cache_user"), cachedUser("cache_user"));
+
+        HugeGraphAuthProxy proxy = proxyGraph(authManager);
+        Assert.assertNull(proxy.authManager().validateUser(token).role());
+        setContext(HugeGraphAuthProxy.Context.admin());
+        proxy.truncateBackend();
+        Assert.assertNotNull(proxy.authManager().validateUser(token).role());
+    }
+
+    @Test
     public void testValidateUserDoesNotLogBearerToken() {
         String token = "secret-proxy-bearer-token";
         HugeGraph graph = Mockito.mock(HugeGraph.class);
@@ -938,19 +953,25 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
     }
 
     private static AuthManager proxyAuthManager(AuthManager authManager) {
+        return proxyGraph(authManager).authManager();
+    }
+
+    private static HugeGraphAuthProxy proxyGraph(AuthManager authManager) {
         HugeGraph graph = Mockito.mock(HugeGraph.class);
         HugeConfig config = Mockito.mock(HugeConfig.class);
         TaskScheduler scheduler = Mockito.mock(TaskScheduler.class);
 
         // Caches are shared by graph name, use one that no other test uses
         Mockito.when(graph.spaceGraphName()).thenReturn("role_cache_key");
+        Mockito.when(graph.graphSpace()).thenReturn("DEFAULT");
+        Mockito.when(graph.name()).thenReturn("role_cache_key");
         Mockito.when(graph.configuration()).thenReturn(config);
         Mockito.when(graph.authManager()).thenReturn(authManager);
         Mockito.when(graph.taskScheduler()).thenReturn(scheduler);
         Mockito.when(config.get(AuthOptions.AUTH_CACHE_EXPIRE)).thenReturn(3600L);
         Mockito.when(config.get(AuthOptions.AUTH_CACHE_CAPACITY)).thenReturn(100L);
         Mockito.when(config.get(AuthOptions.AUTH_AUDIT_LOG_RATE)).thenReturn(1000D);
-        return new HugeGraphAuthProxy(graph).authManager();
+        return new HugeGraphAuthProxy(graph);
     }
 
     private static class TestAppender extends AbstractAppender {

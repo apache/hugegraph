@@ -945,10 +945,16 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         try {
             this.hugegraph.truncateBackend();
         } finally {
-            if (admin != null && userManager.findUser(HugeAuthenticator.USER_ADMIN) == null &&
-                StandardAuthManager.isLocal(userManager)) {
-                // Restore admin user to continue to do any operation
-                userManager.createUser(admin);
+            try {
+                if (admin != null &&
+                    userManager.findUser(HugeAuthenticator.USER_ADMIN) == null &&
+                    StandardAuthManager.isLocal(userManager)) {
+                    // Restore admin user to continue to do any operation
+                    userManager.createUser(admin);
+                }
+            } finally {
+                // Drop the roles that were looked up while there was no admin user
+                this.usersRoleCache.clear();
             }
         }
     }

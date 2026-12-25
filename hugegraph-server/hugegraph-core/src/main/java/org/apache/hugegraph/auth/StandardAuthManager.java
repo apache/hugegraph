@@ -839,6 +839,13 @@ public class StandardAuthManager implements AuthManager {
                                payload.getExpiration().getTime());
     }
 
+    /**
+     * Run an action that clears the auth graph, and keep the logged-out tokens
+     */
+    public void keepRevokedTokens(Runnable clear) {
+        this.revokedTokens.keep(clear, this.tokenExpire);
+    }
+
     @Override
     public UserWithRole validateUser(String username, String password) {
         HugeUser user = this.matchUser(username, password);
