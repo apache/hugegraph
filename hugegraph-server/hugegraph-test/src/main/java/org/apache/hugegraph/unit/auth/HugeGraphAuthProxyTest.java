@@ -20,15 +20,20 @@ package org.apache.hugegraph.unit.auth;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.api.auth.UserAPI;
+import org.apache.hugegraph.api.profile.WhiteIpListAPI;
 import org.apache.hugegraph.auth.AuthManager;
 import org.apache.hugegraph.auth.HugeAccess;
 import org.apache.hugegraph.auth.HugeAuthenticator;
@@ -631,6 +636,87 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
 
         authProxy(origin).authManager().listWhiteIPs().add("127.0.0.1");
         Assert.assertEquals(0, ips.size());
+    }
+
+    @Test
+    public void testOverlappingWhiteIpUpdatesAreKept() throws InterruptedException {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        AuthManager auth = authProxy(origin).authManager();
+        GraphManager manager = Mockito.mock(GraphManager.class, Mockito.RETURNS_DEEP_STUBS);
+        Mockito.when(manager.authManager()).thenReturn(auth);
+        WhiteIpListAPI api = new WhiteIpListAPI();
+        Thread other = new Thread(() -> {
+            setUser(HugeAuthenticator.User.ADMIN);
+            api.updateWhiteIPs(manager, Map.of("action", "remove",
+                                               "ips", List.of("10.0.0.1")));
+        });
+        AtomicReference<Set<String>> stored = new AtomicReference<>(Set.of("10.0.0.1"));
+        Mockito.when(origin.listWhiteIPs()).thenAnswer(call -> {
+            Set<String> ips = stored.get();
+            startOverlapping(other);
+            return ips;
+        });
+        Mockito.doAnswer(call -> {
+            stored.set(call.getArgument(0));
+            return null;
+        }).when(origin).setWhiteIPs(Mockito.any());
+
+        setUser(HugeAuthenticator.User.ADMIN);
+        api.updateWhiteIPs(manager, Map.of("action", "load", "ips", List.of("10.0.0.2")));
+        other.join();
+        Assert.assertEquals(Set.of("10.0.0.2"), stored.get());
+    }
+
+    @Test
+    public void testOverlappingUserUpdatesAreKept() throws Exception {
+        AuthManager auth = Mockito.mock(AuthManager.class);
+        GraphManager manager = Mockito.mock(GraphManager.class, Mockito.RETURNS_DEEP_STUBS);
+        Mockito.when(manager.authManager()).thenReturn(auth);
+        UserAPI api = new UserAPI();
+        Class<?> type = Class.forName(UserAPI.class.getName() + "$JsonUser");
+        Method update = UserAPI.class.getMethod("update", GraphManager.class, String.class,
+                                                String.class, type);
+        Object email = new ObjectMapper().readValue("{\"user_email\":\"m@test.com\"}", type);
+        Object phone = new ObjectMapper().readValue("{\"user_phone\":\"123\"}", type);
+        Thread other = new Thread(() -> {
+            try {
+                update.invoke(api, manager, "DEFAULT", "member", email);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        });
+        HugeUser member = new HugeUser("member");
+        member.password("password");
+        member.creator("admin");
+        member.create(new Date());
+        member.update(member.create());
+        AtomicReference<HugeUser> stored = new AtomicReference<>(member);
+        Mockito.when(auth.getUser(Mockito.any())).thenAnswer(call -> {
+            HugeUser user = stored.get().copy();
+            startOverlapping(other);
+            return user;
+        });
+        Mockito.when(auth.updateUser(Mockito.any())).thenAnswer(call -> {
+            stored.set(call.getArgument(0));
+            return null;
+        });
+
+        update.invoke(api, manager, "DEFAULT", "member", phone);
+        other.join();
+        Assert.assertEquals("123", stored.get().phone());
+        Assert.assertEquals("m@test.com", stored.get().email());
+    }
+
+    /** Starts the other request once and lets it run until it is done or has to wait */
+    private static void startOverlapping(Thread other) throws InterruptedException {
+        if (other.getState() != Thread.State.NEW) {
+            return;
+        }
+        other.start();
+        for (int i = 0; i < 1000 && other.getState() != Thread.State.TERMINATED &&
+                        other.getState() != Thread.State.BLOCKED; i++) {
+            Thread.sleep(10L);
+        }
     }
 
     @Test
