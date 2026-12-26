@@ -633,23 +633,22 @@ public class StoreNodeService {
     }
 
     /**
-     * According to the number of partitions, distribute group shard
-     *
-     * @param groups list of (partition id, count)
-     * @return total groups
+     * Submit (partition ID, split count) pairs and return the total requested count.
      */
-    public synchronized int splitShardGroups(List<KVPair<Integer, Integer>> groups) throws
-                                                                                    PDException {
-        int sum = groups.stream().map(pair -> pair.getValue()).reduce(0, Integer::sum);
-        // shard group is too big
-        if (sum > getActiveStores().size() * pdConfig.getPartition().getMaxShardsPerStore()) {
-            throw new PDException(Pdpb.ErrorType.Too_Many_Partitions_Per_Store_VALUE,
-                                  "can't satisfy target shard group count");
+    public int splitShardGroups(List<KVPair<Integer, Integer>> groups) throws PDException {
+        // Match placement's lock order and keep the capacity check atomic with submission.
+        synchronized (partitionService) {
+            synchronized (this) {
+                int sum = groups.stream().mapToInt(KVPair::getValue).sum();
+                int capacity = getActiveStores().size() * pdConfig.getPartition().getMaxShardsPerStore();
+                if (sum > capacity) {
+                    throw new PDException(Pdpb.ErrorType.Too_Many_Partitions_Per_Store_VALUE,
+                                          "can't satisfy target shard group count");
+                }
+                partitionService.splitPartition(groups);
+                return sum;
+            }
         }
-
-        partitionService.splitPartition(groups);
-
-        return sum;
     }
 
     /**
