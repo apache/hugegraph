@@ -162,9 +162,10 @@ public final class HugeFactoryAuthProxy {
                                            "lambda$20", "lambda$21", "lambda$22", "lambda$23",
                                            "lambda$24", "access$8", "access$9", "access$10",
                                            "setContext", "getContext", "runAsAdmin",
-                                           "setRequestGraphSpace", "authManagerFor");
+                                           "setRequestGraphSpace", "authManagerFor",
+                                           "useWhiteIpListOf");
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.AuthManagerProxy.class, "authManager",
-                                          "this$0");
+                                          "whiteIpManager", "this$0");
         Reflection.registerMethodsToFilter(HugeGraphAuthProxy.AuthManagerProxy.class,
                                            "currentUsername", "updateCreator");
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.TaskSchedulerProxy.class,

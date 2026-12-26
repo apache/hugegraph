@@ -439,6 +439,48 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
     }
 
     @Test
+    public void testGraphsShareWhiteIpListOfServer() {
+        AuthManager origin = authManagerV2(Mockito.mock(MetaManager.class), "space-a");
+        AtomicReference<Set<String>> ips = new AtomicReference<>();
+        AtomicReference<Boolean> enabled = new AtomicReference<>();
+        Mockito.doAnswer(call -> ips.get()).when(origin).listWhiteIPs();
+        Mockito.doAnswer(call -> enabled.get()).when(origin).getWhiteIpStatus();
+        Mockito.doAnswer(call -> {
+            ips.set(call.getArgument(0));
+            return null;
+        }).when(origin).setWhiteIPs(Mockito.any());
+        Mockito.doAnswer(call -> {
+            enabled.set(call.getArgument(0));
+            return null;
+        }).when(origin).enabledWhiteIpList(Mockito.anyBoolean());
+
+        HugeGraphAuthProxy server = authProxy(origin);
+        List<AuthManager> managers = new ArrayList<>(List.of(server.authManager()));
+        for (String space : List.of("space-b", "space-c")) {
+            HugeGraph graph = Mockito.mock(HugeGraph.class);
+            Mockito.when(graph.graphSpace()).thenReturn(space);
+            managers.add(publishGraph(server, graph));
+        }
+        HugeGraphAuthProxy proxy = authProxy(authManagerV2(Mockito.mock(MetaManager.class),
+                                                           "space-d"));
+        publish(server, proxy);
+        managers.add(proxy.authManager());
+
+        setUser(HugeAuthenticator.User.ADMIN);
+        for (int i = 0; i < managers.size(); i++) {
+            Set<String> expected = Set.of("10.0.0." + i);
+            for (boolean status : new boolean[]{true, false}) {
+                managers.get(i).setWhiteIPs(expected);
+                managers.get(i).enabledWhiteIpList(status);
+                for (AuthManager manager : managers) {
+                    Assert.assertEquals(expected, manager.listWhiteIPs());
+                    Assert.assertEquals(status, manager.getWhiteIpStatus());
+                }
+            }
+        }
+    }
+
+    @Test
     public void testGraphWithoutProxyUsesRemoteAuthOfServer() {
         HugeGraphAuthProxy server = authProxy(Mockito.mock(AuthManager.class));
         Assert.assertSame(server.authManager(),
@@ -467,6 +509,13 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
     }
 
     private static AuthManager publishGraph(HugeGraphAuthProxy server, HugeGraph graph) {
+        publish(server, graph);
+        ArgumentCaptor<AuthManager> switched = ArgumentCaptor.forClass(AuthManager.class);
+        Mockito.verify(graph).switchAuthManager(switched.capture());
+        return switched.getValue();
+    }
+
+    private static void publish(HugeGraphAuthProxy server, HugeGraph graph) {
         HugeAuthenticator authenticator = Mockito.mock(HugeAuthenticator.class);
         Mockito.when(authenticator.graph()).thenReturn(server);
         Mockito.when(authenticator.requireAuthentication()).thenReturn(true);
@@ -478,9 +527,6 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
 
         Whitebox.invoke(GraphManager.class, new Class<?>[]{String.class, HugeGraph.class},
                         "publishGraph", graphs, "space-b-graph", graph);
-        ArgumentCaptor<AuthManager> switched = ArgumentCaptor.forClass(AuthManager.class);
-        Mockito.verify(graph).switchAuthManager(switched.capture());
-        return switched.getValue();
     }
 
     @Test

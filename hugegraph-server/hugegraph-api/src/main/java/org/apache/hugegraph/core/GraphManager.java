@@ -2188,11 +2188,14 @@ public final class GraphManager {
             return;
         }
         if (this.isPDEnabled() && this.requireAuthentication() &&
-            !(graph instanceof HugeGraphAuthProxy) &&
             this.authenticator.graph() instanceof HugeGraphAuthProxy server &&
             !server.sameAs(graph)) {
-            // The auth data is shared in PD: use the auth manager of the server
-            graph.switchAuthManager(server.authManagerFor(graph));
+            if (graph instanceof HugeGraphAuthProxy proxy) {
+                proxy.useWhiteIpListOf(server);
+            } else {
+                // The auth data is shared in PD: use the auth manager of the server
+                graph.switchAuthManager(server.authManagerFor(graph));
+            }
         }
         this.registerRpcServices(graph);
         this.graphs.put(name, graph);

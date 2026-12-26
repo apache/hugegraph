@@ -157,13 +157,13 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
     // Only for the auth manager of a graph opened without this proxy
     private HugeGraphAuthProxy(HugeGraph hugegraph, String graphSpace,
-                               AuthManager authManager,
+                               StandardAuthManagerV2 origin,
                                Cache<Id, UserWithRole> usersRoleCache,
                                Cache<Id, RateLimiter> auditLimiters,
                                double auditLogMaxRate) {
         this.hugegraph = hugegraph;
         this.taskScheduler = new TaskSchedulerProxy(hugegraph.taskScheduler());
-        this.authManager = new AuthManagerProxy(authManager);
+        this.authManager = new AuthManagerProxy(origin.withGraphSpace(graphSpace), origin);
         this.fixedGraphSpace = graphSpace;
         this.usersRoleCache = usersRoleCache;
         this.auditLimiters = auditLimiters;
@@ -936,10 +936,17 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         }
         // A script can change the graph space of that graph, so keep this one
         String graphSpace = graph.graphSpace();
-        return new HugeGraphAuthProxy(graph, graphSpace,
-                                      origin.withGraphSpace(graphSpace),
+        return new HugeGraphAuthProxy(graph, graphSpace, origin,
                                       this.usersRoleCache, this.auditLimiters,
                                       this.auditLogMaxRate).authManager;
+    }
+
+    /**
+     * Use the white ip list of the server, it is the one that requests are
+     * checked with
+     */
+    public void useWhiteIpListOf(HugeGraphAuthProxy server) {
+        this.authManager.whiteIpManager = server.authManager.whiteIpManager;
     }
 
     @Override
@@ -1662,9 +1669,16 @@ public final class HugeGraphAuthProxy implements HugeGraph {
     class AuthManagerProxy implements AuthManager {
 
         private AuthManager authManager;
+        // Keeps the white ip list, which all graph spaces of a server share
+        private AuthManager whiteIpManager;
 
         public AuthManagerProxy(AuthManager origin) {
+            this(origin, origin);
+        }
+
+        private AuthManagerProxy(AuthManager origin, AuthManager whiteIpManager) {
             this.authManager = origin;
+            this.whiteIpManager = whiteIpManager;
         }
 
         @Override
@@ -2237,24 +2251,24 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public Set<String> listWhiteIPs() {
-            return new HashSet<>(this.authManager.listWhiteIPs());
+            return new HashSet<>(this.whiteIpManager.listWhiteIPs());
         }
 
         @Override
         public void setWhiteIPs(Set<String> whiteIpList) {
             this.verifyAdmin();
-            this.authManager.setWhiteIPs(whiteIpList);
+            this.whiteIpManager.setWhiteIPs(whiteIpList);
         }
 
         @Override
         public boolean getWhiteIpStatus() {
-            return this.authManager.getWhiteIpStatus();
+            return this.whiteIpManager.getWhiteIpStatus();
         }
 
         @Override
         public void enabledWhiteIpList(boolean status) {
             this.verifyAdmin();
-            this.authManager.enabledWhiteIpList(status);
+            this.whiteIpManager.enabledWhiteIpList(status);
         }
 
         @Override
@@ -2480,6 +2494,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         private void switchAuthManager(AuthManager authManager) {
             this.verifyAdmin();
             this.authManager = authManager;
+            this.whiteIpManager = authManager;
             HugeGraphAuthProxy.this.hugegraph.switchAuthManager(authManager);
         }
 

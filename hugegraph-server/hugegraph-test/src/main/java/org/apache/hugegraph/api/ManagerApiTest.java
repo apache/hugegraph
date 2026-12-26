@@ -1022,6 +1022,40 @@ public class ManagerApiTest extends BaseApiTest {
         Assert.assertFalse(this.targets("DEFAULT").contains(target));
     }
 
+    /**
+     * Test that the graphs of all graph spaces use the white ip list of the server
+     */
+    @Test
+    public void testWhiteIpListIsSharedByGraphSpaces() {
+        // Reserved for documentation (RFC 5737), no client has it
+        String ip = "192.0.2.1";
+        String change = "{\"action\": \"%s\", \"ips\": [\"" + ip + "\"]}";
+
+        for (boolean auth : new boolean[]{true, false}) {
+            String name = auth ? "login" : "open";
+            String space = this.fixtureName(name);
+            createSpace(space, auth);
+            this.spaces.add(space);
+            this.createFixtureGraph(name, "graph1");
+            try {
+                assertResponseStatus(202, client().post("whiteiplist",
+                                                        String.format(change, "load")));
+                Assert.assertTrue(assertResponseStatus(200, gremlin(
+                        client(), space + "-graph1",
+                        "graph.authManager().listWhiteIPs()")).contains(ip));
+
+                assertResponseStatus(200, gremlin(
+                        client(), space + "-graph1",
+                        "auth = graph.authManager(); ips = auth.listWhiteIPs(); " +
+                        "ips.remove('" + ip + "'); auth.setWhiteIPs(ips); 1"));
+                Assert.assertFalse(assertResponseStatus(200, client().get("whiteiplist"))
+                                           .contains(ip));
+            } finally {
+                client().post("whiteiplist", String.format(change, "remove")).close();
+            }
+        }
+    }
+
     @Test
     public void testManagerBecomesMember() {
         this.createFixtureSpace("own");
