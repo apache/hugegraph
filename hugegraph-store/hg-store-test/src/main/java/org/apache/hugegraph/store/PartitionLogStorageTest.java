@@ -26,9 +26,11 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -199,6 +201,49 @@ public class PartitionLogStorageTest {
         }
         this.assertSegmentSizes(this.segmentFiles(path), 16 * MIB);
         this.assertSegmentSizes(this.isolatedSegments(path), 1024L * MIB);
+    }
+
+    @Test
+    public void testTruncatedBlankTailPreservesEarlierLog() throws Exception {
+        Path path = this.folder.newFolder().toPath();
+        byte[] data = new byte[8192];
+        Arrays.fill(data, (byte) 73);
+        LogStorage storage = this.legacyStorage(path, 16 * MIB);
+        this.init(storage);
+        try {
+            this.append(storage, 1, data);
+            this.awaitBlankSegments(path);
+        } finally {
+            storage.shutdown();
+        }
+
+        Path used = this.usedSegments(path).get(0);
+        Path tail = Collections.max(this.segmentFiles(path));
+        assertEquals(-99L, this.firstLogIndex(tail));
+        Path backup = this.folder.newFolder().toPath();
+        Path savedLog = Files.copy(used, backup.resolve(used.getFileName()));
+        Path savedTail = Files.copy(tail, backup.resolve(tail.getFileName()));
+        try (FileChannel channel = FileChannel.open(tail, StandardOpenOption.WRITE)) {
+            channel.truncate(3);
+        }
+
+        storage = this.create(path, 16 * MIB);
+        try {
+            assertFalse(storage.init(this.storageOptions()));
+        } finally {
+            storage.shutdown();
+        }
+        assertEquals(-1L, Files.mismatch(savedLog, used));
+        assertEquals(3L, Files.size(tail));
+
+        Files.copy(savedTail, tail, StandardCopyOption.REPLACE_EXISTING);
+        storage = this.create(path, 16 * MIB);
+        this.init(storage);
+        try {
+            assertEquals(ByteBuffer.wrap(data), storage.getEntry(1).getData());
+        } finally {
+            storage.shutdown();
+        }
     }
 
     @Test
