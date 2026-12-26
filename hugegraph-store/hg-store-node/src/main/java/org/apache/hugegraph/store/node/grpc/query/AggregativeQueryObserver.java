@@ -67,6 +67,12 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
     private final AtomicInteger consumeCount = new AtomicInteger(0);
     private final AtomicInteger sendCount = new AtomicInteger(0);
     private final AtomicBoolean clientCanceled = new AtomicBoolean(false);
+    /**
+     * nanoTime deadline of the running aggregation execution, 0 when no
+     * execution deadline applies. Id lookups check it between attempts, as
+     * skipping absent ids does not return control to execute().
+     */
+    private final AtomicLong executionDeadline = new AtomicLong(0);
     private final BinaryElementSerializer serializer = BinaryElementSerializer.getInstance();
     private final StreamObserver<QueryResponse> sender;
     private volatile ScanIterator iterator = null;
@@ -101,7 +107,22 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
     }
 
     ScanIterator getIterator(QueryRequest request) {
-        return QueryUtil.getIterator(request);
+        return QueryUtil.getIterator(request, this::checkAttempt);
+    }
+
+    /**
+     * Run between id lookup attempts while absent ids are skipped: the same
+     * cancellation flag the read loops check before hasNext(), and the
+     * execution deadline execute() checks after next().
+     */
+    private void checkAttempt() {
+        if (this.clientCanceled.get()) {
+            throw new RuntimeException("query canceled");
+        }
+        long deadline = this.executionDeadline.get();
+        if (deadline != 0 && System.nanoTime() - deadline > 0) {
+            throw new RuntimeException("execution timeout");
+        }
     }
 
     ScanIterator getCountIterator(QueryRequest request) {
@@ -711,6 +732,9 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
     private void execute(ScanIterator itr) {
         long recordCount = 0;
         long current = System.nanoTime();
+        // publish the deadline so id lookups inside hasNext() check it
+        // between absent-id attempts, not only after next() returns here
+        this.executionDeadline.set(current + timeout * 1_000_000);
         while (!this.clientCanceled.get() && itr.hasNext()) {
             try {
                 recordCount++;

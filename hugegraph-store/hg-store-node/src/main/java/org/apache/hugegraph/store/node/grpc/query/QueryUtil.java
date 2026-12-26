@@ -204,6 +204,16 @@ public class QueryUtil {
      * @return query iterator.
      */
     public static ScanIterator getIterator(QueryRequest request) {
+        return getIterator(request, () -> {
+        });
+    }
+
+    /**
+     * Get a scan iterator whose id lookups run {@code attemptCheck} between
+     * attempts, so absent ids are skipped without bypassing cancellation or
+     * the execution deadline. The check throws to abort the scan.
+     */
+    public static ScanIterator getIterator(QueryRequest request, Runnable attemptCheck) {
 
         var handler = new QueryUtil().getHandler();
 
@@ -216,7 +226,7 @@ public class QueryUtil {
                 // todo: For multiple primary key queries + exact deduplication + limit scenarios, consider using map for partial exact processing
                 return handler.scan(request.getGraph(), request.getTable(),
                                     toQTP(request.getScanTypeParamList()),
-                                    request.getDedupOption());
+                                    request.getDedupOption(), attemptCheck);
 
             case NO_SCAN:
                 // no scan - no need for reverse lookup:
@@ -239,7 +249,7 @@ public class QueryUtil {
                                          true,
                                          needIndexTransKey(request),
                                          request.getCheckTtl(),
-                                         request.getLimit());
+                                         request.getLimit(), attemptCheck);
             default:
                 break;
         }
