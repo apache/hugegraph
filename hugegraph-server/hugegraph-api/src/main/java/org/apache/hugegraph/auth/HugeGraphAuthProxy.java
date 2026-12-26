@@ -133,6 +133,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
     private final HugeGraph hugegraph;
     private final TaskSchedulerProxy taskScheduler;
     private final AuthManagerProxy authManager;
+    // Only set for a graph opened without this proxy, null for others
+    private final String fixedGraphSpace;
 
     public HugeGraphAuthProxy(HugeGraph hugegraph) {
         LOG.info("Wrap graph '{}' with HugeGraphAuthProxy", hugegraph.spaceGraphName());
@@ -141,6 +143,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         long capacity = config.get(AuthOptions.AUTH_CACHE_CAPACITY);
 
         this.hugegraph = hugegraph;
+        this.fixedGraphSpace = null;
         this.taskScheduler = new TaskSchedulerProxy(hugegraph.taskScheduler());
         this.authManager = new AuthManagerProxy(hugegraph.authManager());
         this.auditLimiters = this.cache("audit-log-limiter", capacity, -1L);
@@ -150,6 +153,21 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         // TODO: Consider better way to get, use auth client's config now
         this.auditLogMaxRate = config.get(AuthOptions.AUTH_AUDIT_LOG_RATE);
         LOG.info("Audit log rate limit is {}/s", this.auditLogMaxRate);
+    }
+
+    // Only for the auth manager of a graph opened without this proxy
+    private HugeGraphAuthProxy(HugeGraph hugegraph, String graphSpace,
+                               AuthManager authManager,
+                               Cache<Id, UserWithRole> usersRoleCache,
+                               Cache<Id, RateLimiter> auditLimiters,
+                               double auditLogMaxRate) {
+        this.hugegraph = hugegraph;
+        this.taskScheduler = new TaskSchedulerProxy(hugegraph.taskScheduler());
+        this.authManager = new AuthManagerProxy(authManager);
+        this.fixedGraphSpace = graphSpace;
+        this.usersRoleCache = usersRoleCache;
+        this.auditLimiters = auditLimiters;
+        this.auditLogMaxRate = auditLogMaxRate;
     }
 
     static Context setContext(Context context) {
@@ -697,7 +715,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
     @Override
     public String graphSpace() {
         // none verify permission
-        return this.hugegraph.graphSpace();
+        return this.fixedGraphSpace == null ?
+               this.hugegraph.graphSpace() : this.fixedGraphSpace;
     }
 
     @Override
@@ -905,6 +924,22 @@ public final class HugeGraphAuthProxy implements HugeGraph {
     public AuthManager authManager() {
         // Just return proxy
         return this.authManager;
+    }
+
+    /**
+     * Get the auth manager of this graph for a graph opened without this proxy:
+     * the same data and rules, in the graph space of that graph
+     */
+    public AuthManager authManagerFor(HugeGraph graph) {
+        if (!(this.authManager.authManager instanceof StandardAuthManagerV2 origin)) {
+            return this.authManager;
+        }
+        // A script can change the graph space of that graph, so keep this one
+        String graphSpace = graph.graphSpace();
+        return new HugeGraphAuthProxy(graph, graphSpace,
+                                      origin.withGraphSpace(graphSpace),
+                                      this.usersRoleCache, this.auditLimiters,
+                                      this.auditLogMaxRate).authManager;
     }
 
     @Override
@@ -1307,8 +1342,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         // Verify permission for one access another, like: granted <= user role
         else if (ro.type().isGrantOrUser()) {
             AuthElement element = (AuthElement) ro.operated();
-            RolePermission grant = this.hugegraph.authManager()
-                                                 .rolePermission(element);
+            RolePermission grant = this.authManager.authManager
+                                                   .rolePermission(element);
             if (!RolePerm.match(role, grant, ro)) {
                 result = null;
             }
@@ -1782,7 +1817,13 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public List<HugeGroup> listAllGroups(long limit) {
-            return this.managedGroups(this.authManager.listAllGroups(limit));
+            if (this.isAdmin()) {
+                return this.authManager.listAllGroups(limit);
+            }
+            // The limit counts the groups that the user may see
+            List<HugeGroup> groups = this.managedGroups(this.authManager.listAllGroups(-1L));
+            return limit < 0L || groups.size() <= limit ?
+                   groups : groups.subList(0, (int) limit);
         }
 
         @Override

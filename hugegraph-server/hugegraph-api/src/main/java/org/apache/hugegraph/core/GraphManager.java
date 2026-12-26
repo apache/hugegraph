@@ -2189,9 +2189,10 @@ public final class GraphManager {
         }
         if (this.isPDEnabled() && this.requireAuthentication() &&
             !(graph instanceof HugeGraphAuthProxy) &&
-            !this.authenticator.graph().sameAs(graph)) {
+            this.authenticator.graph() instanceof HugeGraphAuthProxy server &&
+            !server.sameAs(graph)) {
             // The auth data is shared in PD: use the auth manager of the server
-            graph.switchAuthManager(this.authManager);
+            graph.switchAuthManager(server.authManagerFor(graph));
         }
         this.registerRpcServices(graph);
         this.graphs.put(name, graph);

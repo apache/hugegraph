@@ -1003,6 +1003,25 @@ public class ManagerApiTest extends BaseApiTest {
         Assert.assertFalse(this.members("other").contains(target));
     }
 
+    /**
+     * Test that a graph in a space without login works in its own graph space
+     */
+    @Test
+    public void testAuthManagerOfSpaceWithoutLogin() {
+        String space = this.fixtureName("open");
+        createSpace(space, false);
+        this.spaces.add(space);
+        this.createFixtureGraph("open", "graph1");
+        String target = this.fixtureName("target");
+
+        assertResponseStatus(200, gremlin(
+                client(), space + "-graph1",
+                "graph.authManager().createTarget(new org.apache.hugegraph.auth.HugeTarget(" +
+                "[:], '%s', 'graph1', '%s')); 1", target, space));
+        Assert.assertTrue(this.targets(space).contains(target));
+        Assert.assertFalse(this.targets("DEFAULT").contains(target));
+    }
+
     @Test
     public void testManagerBecomesMember() {
         this.createFixtureSpace("own");
@@ -1050,6 +1069,11 @@ public class ManagerApiTest extends BaseApiTest {
         return assertResponseStatus(200, client().get(
                 this.managerPath(space),
                 ImmutableMap.of("type", HugePermission.SPACE_MEMBER)));
+    }
+
+    private String targets(String space) {
+        return assertResponseStatus(200, client().get(
+                "graphspaces/" + space + "/auth/targets", ImmutableMap.of("limit", -1)));
     }
 
     private static Response gremlin(RestClient client, String graph,

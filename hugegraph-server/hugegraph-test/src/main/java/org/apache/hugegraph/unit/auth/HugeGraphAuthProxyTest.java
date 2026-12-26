@@ -23,6 +23,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
@@ -37,6 +38,7 @@ import org.apache.hugegraph.auth.HugeGraphAuthProxy;
 import org.apache.hugegraph.auth.HugeGroup;
 import org.apache.hugegraph.auth.HugePermission;
 import org.apache.hugegraph.auth.HugeProject;
+import org.apache.hugegraph.auth.HugeResource;
 import org.apache.hugegraph.auth.HugeTarget;
 import org.apache.hugegraph.auth.HugeUser;
 import org.apache.hugegraph.auth.ResourceObject;
@@ -50,6 +52,8 @@ import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.config.AuthOptions;
 import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.core.GraphManager;
+import org.apache.hugegraph.meta.MetaManager;
 import org.apache.hugegraph.task.TaskManager;
 import org.apache.hugegraph.task.TaskScheduler;
 import org.apache.hugegraph.testutil.Assert;
@@ -69,6 +73,7 @@ import org.apache.logging.log4j.core.config.Property;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversalSource;
 import org.junit.After;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 public class HugeGraphAuthProxyTest extends BaseUnitTest {
@@ -375,6 +380,105 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
     }
 
     @Test
+    public void testGroupLimitCountsVisibleGroups() {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        AuthManager auth = authProxy(origin).authManager();
+        HugeGroup groupA = scopedGroup("space-a");
+        HugeGroup groupB = scopedGroup("space-b");
+        HugeGroup groupC = scopedGroup("space-c");
+        List<HugeGroup> all = List.of(groupB, groupA, new HugeGroup("group"), groupC);
+        Mockito.when(origin.listAllGroups(Mockito.anyLong())).thenAnswer(call -> {
+            long limit = call.getArgument(0);
+            return limit < 0L ? all : all.subList(0, (int) limit);
+        });
+
+        HugeAuthenticator.User manager = manager(origin, "space-a");
+        manager(origin, "space-c");
+        setUser(manager);
+        Assert.assertEquals(List.of(), auth.listAllGroups(0L));
+        Assert.assertEquals(List.of(groupA), auth.listAllGroups(1L));
+        Assert.assertEquals(List.of(groupA, groupC), auth.listAllGroups(2L));
+        Assert.assertEquals(List.of(groupA, groupC), auth.listAllGroups(100L));
+        Assert.assertEquals(List.of(groupA, groupC), auth.listAllGroups(-1L));
+
+        setUser(HugeAuthenticator.User.ADMIN);
+        Assert.assertEquals(List.of(groupB), auth.listAllGroups(1L));
+    }
+
+    @Test
+    public void testGraphWithoutProxyKeepsItsGraphSpace() throws Throwable {
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        HugeGraphAuthProxy server = authProxy(authManagerV2(meta, "space-a"));
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        Mockito.when(graph.name()).thenReturn("graph");
+        Mockito.when(graph.graphSpace()).thenReturn("space-b");
+        AuthManager auth = publishGraph(server, graph);
+
+        HugeTarget target = new HugeTarget(Collections.emptyMap(), "target", "graph", "space-b");
+        HugeBelong belong = new HugeBelong("space-b", target.id(), target.id());
+        List<Assert.ThrowableRunnable> calls = List.of(() -> auth.createTarget(target),
+                                                       () -> auth.createBelong(belong));
+        assertForbidden(managerOf("space-a"), calls);
+        // Scripts can change the graph, but not where its auth manager works
+        Mockito.when(graph.graphSpace()).thenReturn("space-a");
+        assertForbidden(managerOf("space-a"), calls);
+        assertAllowed(managerOf("space-b"), calls);
+        Mockito.verify(meta).createTarget("space-b", target);
+        Mockito.verify(meta).createBelong("space-b", belong);
+
+        setUser(HugeAuthenticator.User.ADMIN);
+        auth.listAllTargets(-1L);
+        Mockito.verify(meta).listAllTargets("space-b", -1L);
+        server.authManager().listAllTargets(-1L);
+        Mockito.verify(meta).listAllTargets("space-a", -1L);
+    }
+
+    @Test
+    public void testGraphWithoutProxyUsesRemoteAuthOfServer() {
+        HugeGraphAuthProxy server = authProxy(Mockito.mock(AuthManager.class));
+        Assert.assertSame(server.authManager(),
+                          publishGraph(server, Mockito.mock(HugeGraph.class)));
+    }
+
+    @Test
+    public void testGrantedRoleIsCheckedInTheNamedSpace() throws Throwable {
+        Id user = IdGenerator.of("user");
+        Id role = IdGenerator.of("role");
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        HugeAccess access = new HugeAccess("space-b", role, user, HugePermission.DELETE);
+        Mockito.when(meta.listAccessByGroup("space-b", role, -1L)).thenReturn(List.of(access));
+        Mockito.when(meta.getTarget("space-b", user)).thenReturn(
+                new HugeTarget(HugeResource.ALL_RES, "target", "*", "space-b"));
+        AuthManager auth = authProxy(authManagerV2(meta, "space-a")).authManager();
+        HugeAuthenticator.User granter = new HugeAuthenticator.User(
+                "granter", RolePermission.fromJson(
+                "{\"roles\":{\"space-b\":{\"*\":{\"WRITE\":" +
+                "{\"GRANT\":[{\"type\":\"GRANT\"}]}}}}}"));
+
+        assertForbidden(granter, List.of(() -> auth.createBelong(
+                "space-b", new HugeBelong("space-b", user, role))));
+        assertAllowed(granter, List.of(() -> auth.createBelong(
+                "space-b", new HugeBelong("space-b", user, IdGenerator.of("empty")))));
+    }
+
+    private static AuthManager publishGraph(HugeGraphAuthProxy server, HugeGraph graph) {
+        HugeAuthenticator authenticator = Mockito.mock(HugeAuthenticator.class);
+        Mockito.when(authenticator.graph()).thenReturn(server);
+        Mockito.when(authenticator.requireAuthentication()).thenReturn(true);
+        GraphManager graphs = Mockito.mock(GraphManager.class, Mockito.CALLS_REAL_METHODS);
+        Whitebox.setInternalState(graphs, "graphs", new ConcurrentHashMap<>());
+        Whitebox.setInternalState(graphs, "authenticator", authenticator);
+        Whitebox.setInternalState(graphs, "authManager", server.authManager());
+        Whitebox.setInternalState(graphs, "PDExist", true);
+
+        Whitebox.invoke(GraphManager.class, new Class<?>[]{String.class, HugeGraph.class},
+                        "publishGraph", graphs, "space-b-graph", graph);
+        ArgumentCaptor<AuthManager> switched = ArgumentCaptor.forClass(AuthManager.class);
+        Mockito.verify(graph).switchAuthManager(switched.capture());
+        return switched.getValue();
+    }
+
+    @Test
     public void testDefaultGraphIsOwnAndInOwnSpace() throws Throwable {
         AuthManager origin = Mockito.mock(AuthManager.class);
         AuthManager auth = authProxy(origin).authManager();
@@ -441,6 +545,59 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
             found.password("other");
             Assert.assertEquals("password", auth.findUser("member").password());
         }
+    }
+
+    @Test
+    public void testRoleIsCachedUntilAChange() throws Exception {
+        Id id = IdGenerator.of("member");
+        Id role = IdGenerator.of("role");
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Mockito.when(meta.findUser("member")).thenAnswer(call -> new HugeUser("member"));
+        Mockito.when(meta.belongId(Mockito.any(), Mockito.any())).thenReturn("belong");
+        Mockito.when(meta.listGraphSpace()).thenReturn(List.of("space-a"));
+        Mockito.when(meta.listBelongBySource("space-a", id, HugeBelong.ALL, -1L))
+               .thenAnswer(call -> new ArrayList<>(List.of(new HugeBelong("space-a", id, role))));
+        Mockito.when(meta.listAccessByRole("space-a", role, -1L)).thenReturn(
+                List.of(new HugeAccess("space-a", role, id, HugePermission.READ)));
+        Mockito.when(meta.getTarget("space-a", id)).thenReturn(
+                new HugeTarget(Collections.emptyMap(), "target", "graph", "space-a"));
+        AuthManager auth = authManagerV2(meta, "DEFAULT");
+
+        RolePermission first = auth.rolePermission(auth.getUser(id));
+        String expected = first.toJson();
+        Assert.assertContains("space-a", expected);
+        // The caller has a copy
+        first.roles().clear();
+        Assert.assertEquals(expected, auth.rolePermission(auth.getUser(id)).toJson());
+        Mockito.verify(meta, Mockito.times(1)).listGraphSpace();
+        // Only for the user with this id and name
+        auth.rolePermission(new HugeUser(IdGenerator.of("other"), "member"));
+        Mockito.verify(meta, Mockito.times(2)).listGraphSpace();
+
+        Mockito.when(meta.listAccessByRole("space-a", role, -1L)).thenReturn(List.of());
+        auth.deleteAccess("space-a", id);
+        Assert.assertEquals(new RolePermission(), auth.rolePermission(auth.getUser(id)));
+        Mockito.verify(meta, Mockito.times(3)).listGraphSpace();
+    }
+
+    @Test
+    public void testRoleOfLoginIsCachedUntilAChange() {
+        HugeUser user = new HugeUser("member");
+        Cache<Id, Object> users = new RamCache(10);
+        users.update(user.id(), user);
+        Cache<Id, Object> passwords = new RamCache(10);
+        passwords.update(user.id(), "password");
+        StandardAuthManager auth = Mockito.mock(StandardAuthManager.class,
+                                                Mockito.CALLS_REAL_METHODS);
+        Whitebox.setInternalState(auth, "usersCache", users);
+        Whitebox.setInternalState(auth, "pwdCache", passwords);
+        Mockito.doReturn(List.of()).when(auth).listBelongByUser(user.id(), -1L);
+
+        RolePermission first = auth.validateUser("member", "password").role();
+        first.roles().put("space-a", Collections.emptyMap());
+        Assert.assertEquals(new RolePermission(),
+                            auth.validateUser("member", "password").role());
+        Mockito.verify(auth, Mockito.times(1)).listBelongByUser(user.id(), -1L);
     }
 
     @Test
@@ -537,6 +694,15 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
         return new HugeGraphAuthProxy(graph);
     }
 
+    private static AuthManager authManagerV2(MetaManager meta, String space) {
+        AuthManager auth = Mockito.mock(StandardAuthManagerV2.class,
+                                        Mockito.CALLS_REAL_METHODS);
+        Whitebox.setInternalState(auth, "metaManager", meta);
+        Whitebox.setInternalState(auth, "usersCache", new RamCache(10));
+        Whitebox.setInternalState(auth, "graphSpace", space);
+        return auth;
+    }
+
     private static HugeGroup scopedGroup(String space) {
         HugeGroup group = new HugeGroup(StandardAuthManagerV2.scopedGroupPrefix(space) +
                                         "0123456789abcdef0123456789abcdef");
@@ -547,6 +713,10 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
     private static HugeAuthenticator.User manager(AuthManager origin, String space) {
         Mockito.when(origin.isSpaceManager("manager")).thenReturn(true);
         Mockito.when(origin.isSpaceManager(space, "manager")).thenReturn(true);
+        return managerOf(space);
+    }
+
+    private static HugeAuthenticator.User managerOf(String space) {
         return new HugeAuthenticator.User("manager", RolePermission.role(
                 space, "*", HugePermission.SPACE));
     }

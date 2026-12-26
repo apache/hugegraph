@@ -141,7 +141,7 @@ public final class HugeFactoryAuthProxy {
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.class, "LOG", "hugegraph",
                                           "taskScheduler", "authManager", "CONTEXTS",
                                           "REQUEST_GRAPH_SPACE", "usersRoleCache",
-                                          "$assertionsDisabled");
+                                          "fixedGraphSpace", "$assertionsDisabled");
         Reflection.registerMethodsToFilter(HugeGraphAuthProxy.class, "lambda$0", "access$3",
                                            "access$4", "access$2", "access$5", "resetContext",
                                            "logUser", "verifyAdminPermission",
@@ -162,7 +162,7 @@ public final class HugeFactoryAuthProxy {
                                            "lambda$20", "lambda$21", "lambda$22", "lambda$23",
                                            "lambda$24", "access$8", "access$9", "access$10",
                                            "setContext", "getContext", "runAsAdmin",
-                                           "setRequestGraphSpace");
+                                           "setRequestGraphSpace", "authManagerFor");
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.AuthManagerProxy.class, "authManager",
                                           "this$0");
         Reflection.registerMethodsToFilter(HugeGraphAuthProxy.AuthManagerProxy.class,
