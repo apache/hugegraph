@@ -19,6 +19,7 @@ package org.apache.hugegraph.auth;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -625,10 +626,10 @@ public interface HugeAuthenticator extends Authenticator {
                  * resource_action like vertex_read.
                  */
                 String resource = action.substring(0, offset - 1);
-                this.resource = ResourceType.valueOf(resource.toUpperCase());
+                this.resource = ResourceType.valueOf(resource.toUpperCase(Locale.ROOT));
                 action = action.substring(offset);
             }
-            this.action = HugePermission.valueOf(action.toUpperCase());
+            this.action = HugePermission.valueOf(action.toUpperCase(Locale.ROOT));
         }
 
         public static String roleFor(String graphSpace, String owner, HugePermission perm) {
