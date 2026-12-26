@@ -233,6 +233,12 @@ public final class GraphIdRewriterProbe {
             GraphIdMigrationPlan plan = GraphIdRewriter.plan(source, cf, rules());
             check(original.equals(physical(source)), "Planning changed source files/mtimes");
             check(plan.targets().get(BUSINESS) == 0 && plan.targets().get(SYSTEM) == 1, "Allocation");
+            try (var held = new GraphIdRewriter.SourceLock(source)) {
+                refused(() -> GraphIdRewriter.plan(source, cf, rules()), "already locked");
+                check(!canAcquireSourceLock(source, root.resolve("contender.log")),
+                      "Second invocation released the first source lock");
+            }
+            check(canAcquireSourceLock(source, root.resolve("unlocked.log")), "Source lock leaked");
             long started = System.nanoTime();
             GraphIdRewriter.Result result = GraphIdRewriter.convert(source, root.resolve("converted"), cf, plan);
             long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
@@ -278,6 +284,12 @@ public final class GraphIdRewriterProbe {
             List<GraphIdMigrationPlan.Rule> exactRules = List.of(
                     new GraphIdMigrationPlan.Rule("g+v", "01", BUSINESS));
             GraphIdMigrationPlan exactPlan = GraphIdRewriter.plan(exactSource, cf, exactRules);
+            Path discovered = Files.createDirectories(root.resolve("store/db")).resolve("00000");
+            seedExactBatch(discovered, 256);
+            var dbPlan = GraphIdRewriter.plan(discovered, cf, exactRules);
+            Path unsafe = discovered.resolveSibling("00000_999");
+            refused(() -> GraphIdRewriter.convert(discovered, unsafe, cf, dbPlan), "outside the source Store");
+            check(!Files.exists(unsafe), "Created a higher DB version in Store discovery");
             try {
                 GraphIdRewriter.convert(exactSource, root.resolve("exact-batch-interrupted"), cf,
                                         exactPlan, n -> Thread.currentThread().interrupt());

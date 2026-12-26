@@ -1,148 +1,164 @@
-# Offline GraphID conversion: design and experimental kernel
+# Offline GraphID upgrade for HStore 1.7.0
 
-Status: **experimental; not a complete cluster upgrade tool; do not activate its output**.
-Related: apache/hugegraph#3224 and hugegraph/hugegraph#325. The latter is a
-startup/snapshot guard, not the conversion implementation.
+This is a stopped, same-machine upgrade path for a **single verified historical
+owner** of the reserved `0xFFFE` prefix. It prepares a new Store directory beside
+each original. You keep the original paths, topology, Raft groups, schema, vertex IDs and edge
+IDs. No logical export or import is required on this path.
 
-## Goal
+See [the upgrade issue](https://github.com/apache/hugegraph/issues/3224)
+and [the separate startup guard](https://github.com/apache/hugegraph/pull/3473).
+The proposed guard can refuse an unsafe start. This command converts the data.
+It runs only during a maintenance window and adds no branching to normal reads.
 
-Permit a stopped HStore cluster to upgrade without exporting all vertices and
-edges through Server APIs and rebuilding them through a logical restore. A
-physical rewrite still reads and writes data; it is not an O(1) metadata change.
-Do not add a permanent legacy read path or guess ownership of shared FFFE keys.
+## Decide whether to use this path
 
-## Alternatives and decision
+| Cold 1.7 state | Action |
+| --- | --- |
+| No legacy graph records | Use the ordinary upgrade procedure after the usual checks. The converter has no work to do. |
+| One proven owner, all replicas present, current matching snapshots, supported layout | Follow the steps below. |
+| Replica or snapshot mismatch, pending data in the log, interrupted shutdown | Reconcile on 1.7 first. Quiesce writes and obtain fresh completed snapshots. |
+| Mixed old and new prefixes, a previously assigned ID for an affected graph, unknown history, shared rows, key collisions | Stop. Preserve every copy, including backups from before any upgrade. Reconcile ownership and write/delete history separately. |
 
-| Candidate | Benefits | Failure boundary | Decision |
-| --- | --- | --- | --- |
-| Change only graph-to-ID metadata | Smallest change and no data rewrite | Existing keys retain FFFE; changing the mapping hides them. Assigning FFFE permanently or aliasing multiple owners reintroduces legacy semantics | Reject as the upgrade route |
-| Rewrite keys in the existing DB | Avoids a second complete DB copy | A crash between batches leaves mixed prefixes. Requires a durable migration journal and a startup barrier throughout the transition | Keep as a comparison candidate, not the first implementation |
-| Rewrite an isolated copy, validate, then switch while stopped | Original state remains available; bounded batches need no in-place rollback protocol | Needs additional disk, ownership proof, and a coordinated Raft/snapshot cutover | Preferred baseline; kernel implemented here |
+A physical key has two GraphID bytes, a logical key and a two-byte code. In 1.7
+some batch writes used the missing-ID sentinel. In 1.8 a real ID can be allocated
+during replay **before the first client write**. Reads then follow the new prefix
+and stop seeing old rows. A binary downgrade cannot undo persisted mappings.
 
-Only immutable SST files may be hard-linked on the same filesystem. CURRENT,
-MANIFEST, OPTIONS and WAL files are copied. The destination `LOCK` is created as
-a fresh file: reopening the source `LOCK` while its process-wide POSIX lock is
-held can release that lock on some systems. Cross-filesystem staging falls back
-to copying SSTs. No file in the original database is opened for writing by the
-kernel. Native tests validate the source lock throughout copying, rather than
-assuming read-only open alone is sufficient.
+The operator must establish historical ownership from deployment history,
+source records or an authoritative backup. The current graph list, a unique
+graph name today, a sample of keys and an empty destination are each
+insufficient. Check system graphs too. For example, a user graph and
+`DEFAULT/~sys_graph/g` can share a physical key. Changing a setting, adding
+a mapping or combining the two views cannot recover overwritten values.
+If a trusted logical source still exists, full export to an empty cluster is
+a fallback. It cannot restore rows already invisible to that source.
 
-## Implemented kernel
+## Before stopping
 
-`GraphIdMigrationPlan` validates explicit nonoverlapping column-family/logical-key
-prefix rules. It deterministically allocates legal target IDs, excluding existing
-physical prefixes, graph mappings and allocator slots. A rule is an externally
-established ownership assertion, **not proof produced by this algorithm**.
+1. Record the graph's exact internal name, the PD state, the Store IDs, Raft
+   addresses, partition ranges, voters and data paths. Save schema IDs, typed
+   vertex and edge records, direction, endpoints, indexes and query answers for
+   comparison. Include application-specific expiry and task checks.
+2. Arrange maintenance downtime. Fence client traffic, stop background writers,
+   stop Server and disable automatic restarts. While 1.7 PD and all voters are
+   healthy, obtain a completed 1.7 snapshot on every voter for every partition.
+   Wait for replication and snapshot completion. A request returning OK alone
+   is insufficient.
+3. Cleanly stop every Store and then PD. Keep an independent, restorable cold
+   backup of PD, **all** Store roots and their configurations from this boundary.
+   Preserve sparse Raft segment files. Ensure there is room for the backup,
+   staged data, logs, checkpoints, WAL and subsequent compaction on each volume.
 
-`GraphIdRewriter.plan()` reads a stopped RocksDB under its existing lock,
-checks all FFFE records against the rules, and binds the plan to a framed SHA-256
-digest of all logical records. `convert()` reacquires the lock, revalidates source
-state and allocation before creating output, and writes only to a new staging
-DB. It rewrites the first two key bytes; the remaining key and value bytes are
-unchanged. Mappings and allocator slots are written in a final batch. The source
-is neither deleted nor renamed.
+Use Java 17 and Linux with GNU coreutils. Run as the Store owner. The command
+needs a single view of all stopped roots with reliable POSIX locks, stable paths
+and writable parent directories. The mounted paths must remain stable and
+exclusive until cutover. Each root directly contains `db`, `raft` and
+`hgstore-metadata`. Split data paths, multiple DB versions, custom tables,
+symlinks, learners and membership changes are outside this path. Use only the
+standard HStore RocksDB options. **Never run the converter once per replica**
+of a multi-voter group.
 
-The output is closed and reopened, every expected record is compared, additional
-records are detected by total count, metadata/slot values are checked, remaining
-FFFE records are rejected, and RocksDB checksums are verified. Interrupted outputs
-retain `INCOMPLETE`; retry means making another fresh output from the unchanged
-source, not resuming an unqualified partial database. Even a successful result is
-labelled `DB_VERIFIED_NOT_CLUSTER_READY`.
+## Inspect and stage
 
-The persisted slot layout intentionally preserves GraphIdManager.genCIDSlotKey's
-use of `Long.SIZE` bytes including padding. Consolidating that codec with the
-existing helper and adding a cross-implementation regression is a merge gate.
+From the 1.8 Store distribution, use one invocation per step. For a single
+Store, pass only that root. For a three-Store deployment the paths below
+represent the original stopped volumes visible from the maintenance host.
 
-This kernel is not wired into startup, snapshot installation, a released CLI,
-or automatic directory activation. It cannot yet establish that Raft will not
-replay or install older state. Its explicit output label is not a durable
-cluster-ready protocol and must not be treated as one.
+```bash
+owner='DEFAULT/hugegraph/g'
+roots=(/mnt/store1/storage /mnt/store2/storage /mnt/store3/storage)
+bin/upgrade-graph-id.sh --check "$owner" "${roots[@]}"
+```
 
-## Ownership is a separate correctness gate
+Review every partition, voter count, snapshot index and term, target ID and
+record digest. This offline check reads data and snapshots in full. It is not a
+routine startup check. Wait for the ready message. If the command reports that there is nothing
+to stage, do not switch paths. Run the next command only when the checks,
+historical ownership and backup all pass.
 
-A single configured user graph does not imply a single historical owner. System
-graphs, variables and tasks must be inventoried. Negative/hidden label IDs,
-successful deserialization of a sample, or absence of another current mapping do
-not by themselves prove ownership. Two graphs may have had identical encodings;
-physical overwrites cannot be recovered by a prefix rewrite.
+```bash
+bin/upgrade-graph-id.sh --stage "$owner" "${roots[@]}"
+```
 
-For the actual 1.7 fixture, first inventory all graph namespaces and schema,
-including hidden state. Compare complete candidate decoding/encoding and index
-references, and ground a partitioning rule in independent input/provenance.
-Every affected record must have exactly one supported owner. A fully matching
-rule set is necessary but not sufficient: a wrong human-supplied rule can still
-be wrong. Do not promote these synthetic test prefixes into a production
-heuristic. Prefix rules are intentionally a restricted interface; an arbitrary
-schema-aware classifier may require a different ownership representation.
+The tool rechecks the inputs. It creates `storage.graphid-1.8` **beside** each
+`storage` root. The tool never switches live paths or starts services. Require
+a zero exit, the final `All roots staged` message and a complete set of sibling
+roots with no `INCOMPLETE` marker. On any error, leave everything stopped and
+quarantine the entire output set away from the Store discovery paths. Resolve
+the cause and rerun from the unchanged originals. Existing outputs block a
+retry. Never use an individual verified DB or a subset of the staged roots.
 
-Mixed allocated/legacy prefixes are rejected, including an existing valid mapping
-for a migrating graph. A union is unsafe without deletion/truncate history;
-equal current values or an empty new prefix do not establish that history.
+## Switch and verify
 
-## Cluster cutover contract (not implemented yet)
+1. Keep all services stopped. At each original host path move `storage` to an
+   unused sibling such as `storage.1.7`, then rename `storage.graphid-1.8` to
+   `storage` on the same filesystem. For example, on each stopped volume,
+   with `root` set to the corresponding full path in `roots`, run
 
-1. Stop writers, schema changes, TTL cleanup and background mutation sources.
-   Take matched PD, every Store, configuration, data and Raft backups. On the old
-   version, finish replay and take successful snapshots at a verified committed
-   boundary for each partition. A stopped process alone does not flush WAL-disabled
-   writes. Do not discard Raft logs to make a dirty state appear clean.
-2. Obtain a common ownership and target-ID plan per partition across all its
-   replicas. IDs need not be globally equal across different partitions. Verify
-   logical state and committed index/term before converting any candidate.
-3. Prefer a **snapshot-aligned/no-unapplied-tail** first release. Verify the log
-   boundary mechanically; a tail requires old-version recovery and a fresh
-   snapshot, or a separately implemented replay-aware path. An operator saying
-   'snapshot completed' is not enough.
-4. Convert both the selected DB and the current snapshot in staging. Rebuild
-   snapshot file lists/checksums using JRaft's APIs and HugeGraph's checksum
-   convention. Preserve index, term, membership and unrelated local metadata.
-   Old snapshots must not remain eligible for later local or remote installation.
-   Never hand-edit only the leader or replace files underneath running Raft.
-5. Validate all prepared replicas against the common plan. Keep all services
-   stopped until every required partition/replica is prepared. Directory renames
-   are local operations, not an atomic distributed transaction. The activation
-   wrapper must fail closed on a partial cutover and preserve matched old roots.
-6. Start 1.8, verify reads and new writes, cold restart, leader changes and a real
-   remote snapshot to a lagging replica. Rollback before traffic uses the complete
-   matched old state; rollback after new writes requires reconciling those writes.
+   ```bash
+   test ! -e "$root.1.7" && test ! -L "$root.1.7" &&
+     mv -T -- "$root" "$root.1.7" &&
+     mv -T -- "$root.graphid-1.8" "$root"
+   ```
 
-These gates must precede a public upgrade CLI. This PR does not implement them
-by deleting logs, resetting indexes, suppressing checks, or allowing FFFE aliases.
+   Verify the full inventory before any
+   restart. A rename is local to one filesystem. If interrupted, complete or
+   reverse the whole set with traffic and automatic restarts still fenced.
+2. Start the matched 1.8 PD, all Stores and Server in that order. Keep the
+   original Store identities, addresses and graph configuration. Confirm
+   that every partition has the expected voters, a leader and healthy replicas.
+   Compare the full read baseline. Check cross-graph isolation independently.
+3. Before accepting business writes, prove the first batch write, cold restart,
+   log replay, remote snapshot installation and follower recovery on a rehearsal
+   copy. After sign-off reopen writes and monitor these checks in service.
 
-## Reproducible evidence
+**Rollback boundary.** Before accepting writes, stop the entire candidate set
+and restore the matched 1.7 PD, every original Store root, the old configuration
+and the old binaries. Verify the original baseline before opening traffic.
+Restoring a backup after writes loses later changes unless reconciled separately.
+There is no automatic post-write downgrade.
 
-`.github/workflows/graphid-rekey-experiment.yml` compiles the exact head's kernel
-with Java 17, RocksDB JNI 8.10.2 and protobuf 3.22.3. It runs the dependency-free
-planner probe and the native synthetic DB probe. It retains dependency hashes,
-exact commit, logs and small DB fixtures in a seven-day artifact.
+## What the converter preserves
 
-The native probe is designed to cover five data column families, two explicitly
-known owners, existing legal data, opaque value preservation, ID/slot publication,
-close/reopen verification, deterministic fresh-output retry, injected failure
-after a durable batch, stale plans, mixed prefixes and a separate-process native
-lock. It additionally checks that cold-copying does not release the held source
-lock and that interruption at an exact final batch cannot publish a success
-certificate. A mapping-only counterexample is also exercised against an actual DB.
+- Only the first two bytes of affected graph keys change. The remainder of
+  each key and every value are compared byte for byte on reopen. The default
+  column family is metadata. The converter adds a legal GraphID mapping and
+  reserves its allocator slot. It never points an unmapped graph at legacy rows.
+- New DBs use bounded batches and isolated mutable files. Immutable SSTs may
+  use hard links where available. Hard links save space but do not provide an
+  independent backup. Work remains proportional to the data on all replicas.
+- The input snapshot must have the same logical contents as its own active
+  DB. Across voters the tool compares graph records, partition metadata, target
+  mappings and Raft membership, index and term. An empty, lazily created table
+  may exist on only one voter. A suffix is allowed only for consecutive
+  configuration entries with unchanged voters. Any data tail requires returning
+  to 1.7 and taking another snapshot.
+- The output checkpoint is made from the verified converted DB at that same
+  boundary. JRaft gets a new file table and file checksums. The local
+  `should_not_load` marker stays outside the transfer list. Raft log segments
+  and voting state are copied without editing indexes, terms or log entries.
 
-These probes are not official 1.7 Server data, actual TTL expiration, Raft replay,
-snapshot installation, a throughput benchmark, or a three-Store upgrade test.
-Test presence is not test execution: use the actual workflow outcome and retained
-logs. The local environment used for the initial planner probe had Java 21 with
-`javac --release 17`, no Maven/Docker/RocksDB JNI and unavailable external DNS.
+## Verification
 
-## Remaining acceptance gates
+Run the native DB and snapshot tests on Linux from the repository root.
 
-- Run the fixed issue fixture from SebastianGruza/hugegraph-validation at
-  52c52778263e4ba81686a86de8eac2cf4b0df7ae with the official 1.7 release, not only
-  handcrafted keys. Validate its 16 queries, complete schema/data/index identity,
-  hidden state and proven owner separation.
-- Implement and fault-test the cluster contract above on one Store and three
-  Stores. Cover no-tail/tail boundaries, partial conversion, interrupted activation,
-  old/current snapshots, remote snapshot checksums and mixed-version refusal.
-- Compare in-place versus isolated conversion on the same representative dataset;
-  report elapsed time, actual bytes read/written, peak disk and downtime. The
-  baseline choice here is based on failure isolation, not a completed cost benchmark.
-- Add a user-facing plan/convert/verify/activate entry point only after qualification;
-  preserve original TTL timestamps and state, rather than re-creating graph objects.
-- Full reactor build, project formatting, codec compatibility and independent review
-  remain required in addition to the isolated native probe.
+```bash
+mvn test -pl hugegraph-store/hg-store-test -am -Pstore-core-test \
+  -Dtest=GraphIdUpgradeTest -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+Confirm that Surefire reports tests for `GraphIdUpgradeTest`.
+The two standalone probes in `hugegraph-store/hg-store-test/src/test/graphid-rekey`
+exercise the planner and conversion kernel. The separate official 1.7 source workflow
+checks 29 vertices, 63 edges and 16 query answers. That job creates the source
+fixture only. To reproduce the 34-vertex upgrade case, add five custom-ID
+vertices after the initial snapshot and take a second completed snapshot
+before shutdown. Retain the exact 1.7 distributions and candidate hashes with
+the rehearsal results.
+
+The single-owner rehearsal uses local Server graph registration
+(`usePD=false`) with the HStore backend and a real PD. The Server setting does
+not disable Store replication. Do not change the setting of a live deployment
+to try to qualify it. A cluster with shared system and business data is a
+separate recovery case. A successful rehearsal does not certify custom merge
+operators, application TTL or large-volume performance.

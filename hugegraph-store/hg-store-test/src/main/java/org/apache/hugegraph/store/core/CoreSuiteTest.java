@@ -26,6 +26,7 @@ import org.apache.hugegraph.store.node.listener.PdConfigureListenerMemoryOverrid
 import org.apache.hugegraph.store.options.CgroupMemoryLimitTest;
 import org.apache.hugegraph.store.options.RaftRocksdbOptionsTest;
 import org.apache.hugegraph.store.options.RocksdbMemoryBudgetTest;
+import org.apache.hugegraph.store.upgrade.GraphIdUpgradeTest;
 import org.apache.hugegraph.store.util.FileObjectIteratorTest;
 import org.apache.hugegraph.store.util.FilterIteratorCleanupTest;
 import org.apache.hugegraph.store.util.FilterIteratorColumnEqualityTest;
@@ -69,6 +70,7 @@ import lombok.extern.slf4j.Slf4j;
         HeartbeatShutdownTest.class,
         MetricSessionTest.class,
         HgSnapshotHandlerTest.class,
+        GraphIdUpgradeTest.class,
         StoreIdChangeTest.class,
         PartitionMetaCodecTest.class,
         RocksdbMemoryBudgetTest.class,

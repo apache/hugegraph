@@ -25,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -34,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongConsumer;
 
 import org.rocksdb.ColumnFamilyDescriptor;
@@ -55,7 +57,7 @@ import com.google.protobuf.Int64Value;
  * Experimental cold-DB conversion kernel. Never activates a Store or changes
  * its Raft state. A verified result is NOT yet a cluster-upgrade certificate.
  */
-public final class GraphIdRewriter {
+final class GraphIdRewriter {
 
     private static final String GRAPH_KEY = "HUGEGRAPH/GRAPH_ID/";
     private static final String SLOT_KEY = "HUGEGRAPH/CID_SLOT/@GRAPH_ID@/";
@@ -89,15 +91,20 @@ public final class GraphIdRewriter {
                 for (iterator.seekToFirst(); iterator.isValid(); iterator.next()) {
                     checkInterrupted();
                     byte[] key = iterator.key();
-                    if (key.length >= 2) {
-                        occupied.add(((key[0] & 255) << 8) | (key[1] & 255));
-                    }
                     if (!entry.getKey().equals("default")) {
+                        if (key.length < 4) {
+                            throw new IOException("Malformed graph key in " + entry.getKey());
+                        }
+                        int prefix = ((key[0] & 255) << 8) | (key[1] & 255);
+                        if (prefix > GraphIdMigrationPlan.LEGACY_ID) {
+                            throw new IOException("Reserved GraphID in " + entry.getKey());
+                        }
+                        occupied.add(prefix);
                         continue;
                     }
                     if (startsWith(key, utf8(GRAPH_KEY)) || startsWith(key, utf8(SLOT_KEY))) {
                         long id = Int64Value.parseFrom(iterator.value()).getValue();
-                        if (id < 0 || id > GraphIdMigrationPlan.LEGACY_ID) {
+                        if (id < 0 || id >= GraphIdMigrationPlan.LEGACY_ID) {
                             throw new IOException("Invalid GraphID metadata");
                         }
                         occupied.add((int) id);
@@ -109,11 +116,11 @@ public final class GraphIdRewriter {
                             String graph = new String(key, utf8(GRAPH_KEY).length,
                                                       key.length - utf8(GRAPH_KEY).length,
                                                       StandardCharsets.UTF_8);
-                            if (!Arrays.equals(key, utf8(GRAPH_KEY + graph))) {
+                            if (graph.isBlank() || !Arrays.equals(key, utf8(GRAPH_KEY + graph))) {
                                 throw new IOException("Invalid UTF-8 graph metadata");
                             }
                             mappings.put(graph, id);
-                            if (id != GraphIdMigrationPlan.LEGACY_ID && !assigned.add(id)) {
+                            if (!assigned.add(id)) {
                                 throw new IOException("Duplicate allocated GraphID");
                             }
                         }
@@ -124,15 +131,15 @@ public final class GraphIdRewriter {
         }
         Map<String, Integer> targets = GraphIdMigrationPlan.allocate(rules, occupied);
         for (var entry : mappings.entrySet()) {
-            if (targets.containsKey(entry.getKey()) && entry.getValue() != GraphIdMigrationPlan.LEGACY_ID) {
+            if (targets.containsKey(entry.getKey())) {
                 throw new IOException("Mixed/already allocated graph requires separate recovery: " + entry.getKey());
-            }
-            if (entry.getValue() == GraphIdMigrationPlan.LEGACY_ID && !targets.containsKey(entry.getKey())) {
-                throw new IOException("Legacy mapping lacks an ownership plan: " + entry.getKey());
             }
         }
         GraphIdMigrationPlan plan = new GraphIdMigrationPlan(digest(source), rules, targets);
         for (var entry : source.families.entrySet()) {
+            if (entry.getKey().equals("default")) {
+                continue;
+            }
             try (RocksIterator iterator = source.db.newIterator(entry.getValue())) {
                 for (iterator.seek(new byte[]{-1, -2}); iterator.isValid() &&
                      GraphIdMigrationPlan.isLegacy(iterator.key()); iterator.next()) {
@@ -162,8 +169,18 @@ public final class GraphIdRewriter {
             Path destination = output.toAbsolutePath().normalize();
             Path parent = destination.getParent().toRealPath();
             destination = parent.resolve(destination.getFileName());
-            if (destination.startsWith(lock.path) || Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
-                throw new IOException("Output must be new and outside the source database");
+            // Store discovery can promote an empty db/00000_999 and delete the good DB.
+            // An INCOMPLETE marker inside that directory cannot protect the source.
+            Path excluded = lock.path;
+            for (Path path = lock.path.getParent(); path != null && path.getFileName() != null;
+                 path = path.getParent()) {
+                if (Set.of("db", "raft").contains(path.getFileName().toString())) {
+                    excluded = path.getParent();
+                    break;
+                }
+            }
+            if (destination.startsWith(excluded) || Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Output must be new and outside the source Store");
             }
             Files.createDirectory(destination);
             Files.writeString(destination.resolve("INCOMPLETE"), "Never activate this output\n",
@@ -176,6 +193,9 @@ public final class GraphIdRewriter {
                  WriteBatch batch = new WriteBatch()) {
                 long bytes = 0;
                 for (var entry : original.families.entrySet()) {
+                    if (entry.getKey().equals("default")) {
+                        continue;
+                    }
                     try (RocksIterator iterator = original.db.newIterator(entry.getValue())) {
                         for (iterator.seek(new byte[]{-1, -2}); iterator.isValid() &&
                              GraphIdMigrationPlan.isLegacy(iterator.key()); iterator.next()) {
@@ -218,8 +238,11 @@ public final class GraphIdRewriter {
                 target.db.verifyChecksum();
                 checkInterrupted();
                 String resultDigest = digest(target);
-                if (!digest(original).equals(plan.sourceDigest())) {
-                    throw new IOException("Source changed during conversion");
+                // A read-only RocksDB handle retains its original MANIFEST view.
+                try (Database current = new Database(lock.path, options, true)) {
+                    if (!digest(current).equals(plan.sourceDigest())) {
+                        throw new IOException("Source changed during conversion");
+                    }
                 }
                 checkInterrupted();
                 Files.writeString(destination.resolve("DB_VERIFIED_NOT_CLUSTER_READY"),
@@ -240,17 +263,8 @@ public final class GraphIdRewriter {
                     checkInterrupted();
                     byte[] key = iterator.key();
                     byte[] value = iterator.value();
-                    if (entry.getKey().equals("default") && startsWith(key, utf8(GRAPH_KEY))) {
-                        String graph = new String(key, utf8(GRAPH_KEY).length,
-                                                  key.length - utf8(GRAPH_KEY).length,
-                                                  StandardCharsets.UTF_8);
-                        Integer targetId = plan.targets().get(graph);
-                        if (targetId != null) {
-                            value = Int64Value.of(targetId).toByteArray();
-                        }
-                    }
-                    byte[] actual = target.db.get(target.families.get(entry.getKey()),
-                                                  plan.rewrite(entry.getKey(), key));
+                    byte[] newKey = entry.getKey().equals("default") ? key : plan.rewrite(entry.getKey(), key);
+                    byte[] actual = target.db.get(target.families.get(entry.getKey()), newKey);
                     if (!Arrays.equals(value, actual)) {
                         throw new IOException("Reopened output differs in " + entry.getKey());
                     }
@@ -263,9 +277,7 @@ public final class GraphIdRewriter {
             checkInterrupted();
             byte[] key = utf8(GRAPH_KEY + mapping.getKey());
             byte[] value = Int64Value.of(mapping.getValue()).toByteArray();
-            if (source.db.get(key) == null) {
-                expectedCount++;
-            }
+            expectedCount++; // Preflight rejects an already mapped owner.
             if (!Arrays.equals(value, target.db.get(key)) ||
                 !Arrays.equals(value, target.db.get(slotKey(mapping.getValue())))) {
                 throw new IOException("GraphID mapping/allocator slot mismatch");
@@ -277,7 +289,7 @@ public final class GraphIdRewriter {
             try (RocksIterator iterator = target.db.newIterator(family)) {
                 for (iterator.seekToFirst(); iterator.isValid(); iterator.next()) {
                     checkInterrupted();
-                    if (GraphIdMigrationPlan.isLegacy(iterator.key())) {
+                    if (family != target.families.get("default") && GraphIdMigrationPlan.isLegacy(iterator.key())) {
                         throw new IOException("Legacy prefix remains in output");
                     }
                     actualCount++;
@@ -312,6 +324,9 @@ public final class GraphIdRewriter {
                         Files.createFile(copy);
                         continue;
                     }
+                    if (Files.isSameFile(path, source.resolve("LOCK"))) {
+                        throw new IOException("Unexpected alias of the database lock " + path);
+                    }
                     // Only immutable SST files may share inodes. Never hard-link manifests/WAL.
                     if (fileName.endsWith(".sst")) {
                         try {
@@ -329,14 +344,28 @@ public final class GraphIdRewriter {
         }
     }
 
-    private static String digest(Database database) throws Exception {
+    static String digest(Database database) throws Exception {
+        return digest(database, true);
+    }
+
+    static String digest(Database database, boolean includeMetadata) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         for (var entry : database.families.entrySet()) {
             checkInterrupted();
-            digest.update((byte) 1);
-            update(digest, utf8(entry.getKey()));
+            if (!includeMetadata && entry.getKey().equals("default")) {
+                continue;
+            }
             try (RocksIterator iterator = database.db.newIterator(entry.getValue())) {
-                for (iterator.seekToFirst(); iterator.isValid(); iterator.next()) {
+                iterator.seekToFirst();
+                // Reads can lazily create an empty CF on the leader only. Compare
+                // records across peers, but keep the full layout for local checks.
+                if (!includeMetadata && !iterator.isValid()) {
+                    iterator.status();
+                    continue;
+                }
+                digest.update((byte) 1);
+                update(digest, utf8(entry.getKey()));
+                for (; iterator.isValid(); iterator.next()) {
                     checkInterrupted();
                     digest.update((byte) 2);
                     update(digest, iterator.key());
@@ -349,7 +378,7 @@ public final class GraphIdRewriter {
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    private static void checkInterrupted() throws InterruptedException {
+    static void checkInterrupted() throws InterruptedException {
         if (Thread.currentThread().isInterrupted()) {
             throw new InterruptedException(INTERRUPTED);
         }
@@ -375,55 +404,69 @@ public final class GraphIdRewriter {
         return key.length >= prefix.length && Arrays.equals(key, 0, prefix.length, prefix, 0, prefix.length);
     }
 
-    private static final class SourceLock implements AutoCloseable {
+    static final class SourceLock implements AutoCloseable {
+        // Closing a second channel (even after tryLock fails) releases the first
+        // channel's POSIX lock. Reserve the file identity before opening any channel.
+        private static final Set<Object> HELD = ConcurrentHashMap.newKeySet();
+
         private final Path path;
+        private final Object identity;
         private final FileChannel channel;
         private final FileLock lock;
 
-        private SourceLock(Path source) throws IOException {
+        SourceLock(Path source) throws IOException {
             this.path = source.toRealPath();
             if (!Files.isRegularFile(this.path.resolve("CURRENT"), LinkOption.NOFOLLOW_LINKS) ||
                 !Files.isRegularFile(this.path.resolve("LOCK"), LinkOption.NOFOLLOW_LINKS)) {
                 throw new IOException("Expected a complete, stopped database with CURRENT and LOCK");
             }
-            this.channel = FileChannel.open(this.path.resolve("LOCK"), StandardOpenOption.READ);
-            FileLock acquired;
+            Path file = this.path.resolve("LOCK");
+            Object key = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey();
+            this.identity = key == null ? file : key;
+            if (!HELD.add(this.identity)) {
+                throw new IOException("Source database is already locked in this process " + source);
+            }
             try {
-                acquired = this.channel.tryLock(0L, Long.MAX_VALUE, true);
-                if (acquired == null) {
-                    throw new IOException("Source database is running or locked");
+                this.channel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+                try {
+                    this.lock = this.channel.tryLock(0L, Long.MAX_VALUE, true);
+                    if (this.lock == null) {
+                        throw new IOException("Source database is running or locked " + source);
+                    }
+                } catch (IOException | RuntimeException error) {
+                    this.channel.close();
+                    throw error;
                 }
             } catch (IOException | RuntimeException error) {
-                this.channel.close();
+                HELD.remove(this.identity);
                 throw error;
             }
-            this.lock = acquired;
         }
 
         @Override
         public void close() throws IOException {
-            try {
+            try (this.channel) {
                 this.lock.release();
             } finally {
-                this.channel.close();
+                HELD.remove(this.identity);
             }
         }
     }
 
-    private static final class Database implements AutoCloseable {
+    static final class Database implements AutoCloseable {
         private final DBOptions options = new DBOptions();
         private final ColumnFamilyOptions familyOptions;
         private final List<ColumnFamilyHandle> handles = new ArrayList<>();
-        private final Map<String, ColumnFamilyHandle> families = new LinkedHashMap<>();
+        final Map<String, ColumnFamilyHandle> families = new LinkedHashMap<>();
         private final Logger logger = new Logger(this.options) {
             @Override
             protected void log(InfoLogLevel level, String message) {
                 // Read-only source inspection must not create or rotate LOG files.
             }
         };
-        private RocksDB db;
+        RocksDB db;
 
-        private Database(Path path, ColumnFamilyOptions template, boolean readOnly) throws Exception {
+        Database(Path path, ColumnFamilyOptions template, boolean readOnly) throws Exception {
             this.familyOptions = new ColumnFamilyOptions(template).setDisableAutoCompactions(true);
             try {
                 this.options.setCreateIfMissing(false).setCreateMissingColumnFamilies(false).setLogger(this.logger);

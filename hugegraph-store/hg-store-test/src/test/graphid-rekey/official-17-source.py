@@ -23,11 +23,11 @@ import sys
 import tarfile
 import time
 import urllib.request
-import zipfile
 
 RELEASE = "https://github.com/apache/hugegraph/releases/download/1.7.0/apache-hugegraph-incubating-1.7.0.tar.gz"
 RELEASE_SHA = "e9b95b5afac156f251a12134a03a27579cca9ed7cca7e42ad0529e639b1cde1e"
 FIXTURE_SHA = "52c52778263e4ba81686a86de8eac2cf4b0df7ae"
+FIXTURE_DIGEST = "1471ef5c7d70b6e51c4c0bc69f8ce956d14131e3675d6e9826e7a52685ebfc9a"
 FIXTURE = f"https://raw.githubusercontent.com/SebastianGruza/hugegraph-validation/{FIXTURE_SHA}/results/upgrade-170-to-master/scripts/hg_data.py"
 
 
@@ -58,6 +58,31 @@ def property_file(path, updates):
     lines = path.read_text().splitlines()
     lines = [line for line in lines if line.partition("=")[0].strip() not in updates]
     path.write_text("\n".join(lines + [f"{k}={v}" for k, v in updates.items()]) + "\n")
+
+
+def check_queries(baseline):
+    checks = [entry for entry in baseline if entry["step"].startswith("gremlin ")]
+    if len(checks) != 16 or len({q["step"] for q in checks}) != 16 or any(q["status"] != 200 for q in checks):
+        raise RuntimeError("Expected 16 distinct successful fixture queries")
+    # The order and constants are fixed by FIXTURE_DIGEST. Keep LIST order and
+    # numeric/boolean types. Only the SET and the values() stream are unordered.
+    person = {"id": "1:p7", "label": "person", "name": ["p7"], "age": [27], "city": ["Krakow"],
+              "score": [10.5], "ratio": [1.75], "big": [1000000000007], "ok": [False],
+              "born": ["1997-01-08 00:00:00.000"], "tags": [["t7", "u7"]], "flags": [[7, 107]]}
+    props = [["t3", "u3"], [3, 103], "1993-01-04 00:00:00.000", 1000000000003, True, 0.75, 4.5]
+    expected = [[29], [63], [20], [5], [4], [40], [20], [3], [person], [10], [10], [5], [22], ["p9"], ["s1"], props]
+    for i, (check, wanted) in enumerate(zip(checks, expected)):
+        actual = check["data"]
+        if i == 8:
+            actual[0]["flags"][0].sort()
+        if i == 15:
+            for value in actual:
+                if isinstance(value, list) and all(type(v) is int for v in value):
+                    value.sort()
+            actual = sorted(actual, key=json.dumps)
+            wanted = sorted(wanted, key=json.dumps)
+        if json.dumps(actual, sort_keys=True) != json.dumps(wanted, sort_keys=True):
+            raise RuntimeError(f"Unexpected result for {check['step']}: {actual!r}, expected {wanted!r}")
 
 
 def main():
@@ -93,7 +118,7 @@ def main():
             return
         process.terminate()
         try:
-            process.wait(timeout=35)
+            process.wait(timeout=240)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=10)
@@ -170,19 +195,14 @@ def main():
                     raise
                 time.sleep(1)
         fixture = root / "hg_data.py"
-        fixture_digest = download(FIXTURE, fixture)
+        fixture_digest = download(FIXTURE, fixture, FIXTURE_DIGEST)
         for mode in ("write", "read"):
             with (evidence / f"fixture-{mode}.log").open("wb") as output:
                 subprocess.run([sys.executable, str(fixture), mode, "http://127.0.0.1:8080",
                                 str(evidence / f"fixture-{mode}.json")], stdout=output, stderr=subprocess.STDOUT,
                                check=True, timeout=180)
         baseline = json.loads((evidence / "fixture-read.json").read_text())
-        checks = [entry for entry in baseline if entry["step"].startswith("gremlin ")]
-        if len(checks) != 16 or any(entry["status"] != 200 for entry in checks):
-            raise RuntimeError("The official source did not pass all 16 fixture requests")
-        by_name = {entry["step"]: entry["data"] for entry in checks}
-        if by_name["gremlin g.V().count()"] != [29] or by_name["gremlin g.E().count()"] != [63]:
-            raise RuntimeError(f"Unexpected baseline counts: {by_name}")
+        check_queries(baseline)
         for graph in ("hugegraph", "~sys_graph"):
             query = "['~variables','~task','~server'].collectEntries { n -> [(n): graph.existsVertexLabel(n) ? [id:graph.vertexLabel(n).id().asLong(),name:n] : null] }"
             try:
@@ -206,9 +226,8 @@ def main():
         time.sleep(3)
         stop(store_process)
         stop(processes[0][1])
-        shutil.copytree(store / "storage", evidence / "store-data")
-        if (pd / "pd_data").exists():
-            shutil.copytree(pd / "pd_data", evidence / "pd-data")
+        if forced_stops:
+            raise RuntimeError(f"Unclean shutdown of fixture processes: {forced_stops}")
         (evidence / "SOURCE_GENERATED_NOT_UPGRADED.json").write_text(json.dumps({
             "release_sha256": RELEASE_SHA, "fixture_revision": FIXTURE_SHA,
             "fixture_script_sha256": fixture_digest, "vertices": 29, "edges": 63,
@@ -226,23 +245,12 @@ def main():
             for folder in ("conf", "logs"):
                 if (component / folder).exists():
                     shutil.copytree(component / folder, evidence / name / folder, dirs_exist_ok=True)
-        if "server" in components:
-            libraries = evidence / "released-codecs"
-            libraries.mkdir(exist_ok=True)
-            prefixes = ("hugegraph-core-", "hugegraph-common-", "hg-store-core-", "hg-store-rocksdb-",
-                        "hg-pd-grpc-", "hugegraph-struct-", "jraft-core-", "slf4j-api-", "commons-io-")
-            for jar in (components["server"] / "lib").glob("*.jar"):
-                if jar.name.startswith(prefixes):
-                    shutil.copy2(jar, libraries / jar.name)
-            for executable in (components["store"] / "lib").glob("hg-store-node-*.jar"):
-                with zipfile.ZipFile(executable) as jar:
-                    for entry in jar.namelist():
-                        if entry.startswith("BOOT-INF/lib/") and Path(entry).name.startswith(prefixes):
-                            (libraries / Path(entry).name).write_bytes(jar.read(entry))
-            repo = Path(__file__).resolve().parents[5]
-            subprocess.run(["git", "archive", "--format=tar.gz", "--output=" + str(evidence / "source-tree.tar.gz"),
-                            "HEAD", "hugegraph-store", "hugegraph-struct", "hugegraph-server/hugegraph-core",
-                            "hugegraph-commons", "hugegraph-pd"], cwd=repo, check=True)
+        # Keep failed runs for diagnosis too. A plain copytree can expand every
+        # sparse JRaft segment to GiB, even on a tiny synthetic graph.
+        for name, folder in (("store", "storage"), ("pd", "pd_data")):
+            if name in components and (components[name] / folder).exists():
+                subprocess.run(["tar", "--sparse", "-czf", str(evidence / f"{name}-data.tar.gz"),
+                                "-C", str(components[name]), folder], check=True)
         for handle in handles:
             handle.close()
 
