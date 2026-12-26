@@ -438,8 +438,9 @@ limit set only on a parent cgroup when the Store can see that cgroup; inside a p
 namespace, or when only a subtree of the cgroup2 hierarchy is mounted, a limit above it is not
 visible, so pin the value there if only the pod or slice is limited. The Store uses the lowest
 limit it can see and logs a warning when it can't see the whole hierarchy; it doesn't guess at
-limits it can't read. A Store with a 4 GiB limit, `-Xmx1g` and `-XX:MaxDirectMemorySize=512m`
-gets 512 MiB. Without
+limits it can't read. If the JVM cannot represent one mount path, the Store still uses the
+limits from other readable mounts of the same controller. A Store with a 4 GiB limit,
+`-Xmx1g` and `-XX:MaxDirectMemorySize=512m` gets 512 MiB. Without
 `-XX:MaxDirectMemorySize` the JVM allows as much direct memory as heap, and the budget counts
 it that way. `bin/start-hugegraph-store.sh` sets the flag to the heap it picks; when `-j` sets
 `-Xmx`, `-XX:MaxHeapSize` or `-XX:MaxDirectMemorySize` itself, or `JAVA_TOOL_OPTIONS` or

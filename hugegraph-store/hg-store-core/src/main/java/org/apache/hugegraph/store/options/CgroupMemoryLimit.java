@@ -93,7 +93,11 @@ final class CgroupMemoryLimit {
                         continue;
                     }
                     matched = true;
-                    Path point = Paths.get(mount[1]);
+                    Path point = mountPoint(mount[1]);
+                    if (point == null) {
+                        incomplete = true;
+                        continue;
+                    }
                     String relative = rebase(parts[2], mount[0]);
                     // A full-hierarchy mount only covers the ancestors if this process's own
                     // directory is reachable through it
@@ -107,7 +111,10 @@ final class CgroupMemoryLimit {
                     // The limits at the mount roots still bound it
                     incomplete = true;
                     for (String[] mount : mounts) {
-                        Path point = Paths.get(mount[1]);
+                        Path point = mountPoint(mount[1]);
+                        if (point == null) {
+                            continue;
+                        }
                         lineLimit = lowest(lineLimit, v2 ? readLimit(point.resolve("memory.max")) :
                                                       v1Limit(point, ""));
                     }
@@ -122,8 +129,6 @@ final class CgroupMemoryLimit {
                     incomplete = true;
                 }
             } catch (InvalidPathException e) {
-                // A path the JVM can't represent, such as a NUL from a \000 escape, hides
-                // this line's limits; say so rather than fail the Store's start
                 incomplete = true;
                 continue;
             }
@@ -212,6 +217,14 @@ final class CgroupMemoryLimit {
             }
         }
         return out.toString();
+    }
+
+    private static Path mountPoint(String path) {
+        try {
+            return Paths.get(path);
+        } catch (InvalidPathException e) {
+            return null;
+        }
     }
 
     private static boolean visible(Path point, String relative) {
