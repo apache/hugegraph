@@ -25,6 +25,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import org.apache.commons.lang3.tuple.Pair;
@@ -154,6 +155,14 @@ public interface HugeGraph extends Graph, HugeGraphSupplier {
 
     @Override
     Vertex addVertex(Object... keyValues);
+
+    /**
+     * Run the access check on the fully constructed vertex before attaching it
+     * to the transaction. Implementations without this capability fail closed.
+     */
+    default Vertex addVertexWithCheck(Consumer<Vertex> check, Object... keyValues) {
+        throw new UnsupportedOperationException("Checked vertex insertion is unavailable");
+    }
 
     void removeVertex(Vertex vertex);
 

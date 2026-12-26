@@ -11,6 +11,14 @@ The runtime uses TinkerPop 3.8.1 and Groovy 4.0.25. Build and run every module w
 17. Applications migrating from TinkerPop 3.5.1 must review the full version interval,
 including the configuration changes below.
 
+### Upgrading Gremlin scripts
+
+Server queries, jobs, schema templates and Store scan filters now use
+[Groovy script policies](security/groovy-script-policies.md) by default.
+Test scripts and serializers before upgrading. Use the REST management APIs for
+account and role administration. The Server startup flag `-s` does not select
+the script mode.
+
 ### Server example data
 
 Runnable Server examples load `hugegraph-example.properties` from their classpath. Each JVM
@@ -42,7 +50,7 @@ operation.
 
 ### Gremlin and HStore transport reconnection
 
-The Gremlin security manager permits reads of the gRPC shaded Netty boolean property
+In legacy mode, the Gremlin security manager permits reads of the gRPC shaded Netty property
 `io.grpc.netty.shaded.io.grpc.netty.useCustomAllocator` and the DNS cache setting
 `networkaddress.cache.ttl`. gRPC reads these settings when it builds a DNS resolver or
 rebuilds a transport, including after a PD or Store restart during a Gremlin request.

@@ -19,9 +19,13 @@ package org.apache.hugegraph.unit.auth;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+
+import javax.script.SimpleBindings;
 
 import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
@@ -35,14 +39,23 @@ import org.apache.hugegraph.auth.ResourceObject;
 import org.apache.hugegraph.auth.RolePermission;
 import org.apache.hugegraph.auth.UserWithRole;
 import org.apache.hugegraph.backend.cache.Cache;
+import org.apache.hugegraph.backend.tx.ISchemaTransaction;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.config.AuthOptions;
 import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.query.Query;
+import org.apache.hugegraph.schema.SchemaManager;
+import org.apache.hugegraph.security.script.PolicyScriptEngine;
+import org.apache.hugegraph.security.script.ScriptExecutionProfile;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.IndexLabel;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.task.TaskManager;
 import org.apache.hugegraph.task.TaskScheduler;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
+import org.apache.hugegraph.type.define.SchemaStatus;
 import org.apache.hugegraph.unit.BaseUnitTest;
 import org.apache.hugegraph.util.Reflection;
 import org.apache.hugegraph.util.RateLimiter;
@@ -55,12 +68,77 @@ import org.apache.logging.log4j.core.LoggerContext;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.LoggerConfig;
 import org.apache.logging.log4j.core.config.Property;
+import org.apache.tinkerpop.gremlin.process.traversal.Traversal;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversalSource;
 import org.junit.After;
 import org.junit.Test;
 import org.mockito.Mockito;
 
 public class HugeGraphAuthProxyTest extends BaseUnitTest {
+
+    @Test
+    public void testAttachedIndexReadinessUsesVisibleLabelsAndCachedIds() throws Exception {
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        Mockito.when(graph.name()).thenReturn("indexes");
+        Mockito.when(graph.graphSpace()).thenReturn("DEFAULT");
+        Mockito.when(graph.spaceGraphName()).thenReturn("DEFAULT-indexes");
+        Mockito.when(graph.configuration()).thenReturn(new HugeConfig(Map.of()));
+        Mockito.when(graph.authManager()).thenReturn(Mockito.mock(AuthManager.class));
+        Mockito.when(graph.taskScheduler()).thenReturn(Mockito.mock(TaskScheduler.class));
+        SchemaManager schema = new SchemaManager(Mockito.mock(ISchemaTransaction.class), graph);
+        Mockito.when(graph.schema()).thenReturn(schema);
+        HugeGraphAuthProxy proxy = new HugeGraphAuthProxy(graph);
+        setContext(HugeGraphAuthProxy.Context.admin());
+        proxy.schema().checkAttachedIndexesReady();
+
+        VertexLabel vertex = new VertexLabel(graph, IdGenerator.of(1L), "person");
+        EdgeLabel edge = new EdgeLabel(graph, IdGenerator.of(2L), "knows");
+        IndexLabel first = new IndexLabel(graph, IdGenerator.of(11L), "by_age");
+        IndexLabel second = new IndexLabel(graph, IdGenerator.of(22L), "by_date");
+        vertex.addIndexLabel(first.id());
+        edge.addIndexLabel(second.id());
+        Mockito.when(graph.vertexLabels()).thenReturn(List.of(vertex));
+        Mockito.when(graph.edgeLabels()).thenReturn(List.of(edge));
+        Mockito.when(graph.indexLabel(first.id())).thenReturn(first);
+        Mockito.when(graph.indexLabel(second.id())).thenReturn(second);
+        Mockito.when(graph.vertices(Mockito.any(Query.class))).thenReturn(Collections.emptyIterator());
+        Mockito.when(graph.vertices(Mockito.any(Object[].class))).thenReturn(Collections.emptyIterator());
+
+        // Run the chart's smoke query with authenticated graph and g aliases.
+        String script = "graph.schema().checkAttachedIndexesReady();\ng.V().limit(1).count()";
+        try (PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.QUERY);
+             GraphTraversalSource g = proxy.traversal()) {
+            SimpleBindings bindings = new SimpleBindings(Map.of("graph", proxy, "g", g));
+            try (Traversal<?, ?> result = (Traversal<?, ?>) engine.eval(script, bindings)) {
+                Assert.assertEquals(0L, result.next());
+            }
+        }
+        Mockito.verify(graph).indexLabel(first.id());
+        Mockito.verify(graph).indexLabel(second.id());
+
+        for (IndexLabel index : List.of(first, second)) {
+            for (SchemaStatus status : SchemaStatus.values()) {
+                if (status == SchemaStatus.CREATED) {
+                    continue;
+                }
+                index.status(status);
+                Throwable failure = Assert.assertThrows(IllegalStateException.class,
+                                                        schema::checkAttachedIndexesReady);
+                Assert.assertEquals("Index " + index.name() + " is " + status.name() +
+                                    " (CREATED expected)", failure.getMessage());
+            }
+            index.status(SchemaStatus.CREATED);
+        }
+        Mockito.when(graph.indexLabel(first.id())).thenThrow(
+                new jakarta.ws.rs.ForbiddenException("Read denied for " + first.name() + " " + first.id()));
+        Throwable denied = Assert.assertThrows(jakarta.ws.rs.ForbiddenException.class,
+                                               schema::checkAttachedIndexesReady);
+        Assert.assertEquals("Permission denied while checking attached indexes", denied.getMessage());
+        Assert.assertNull(denied.getCause());
+
+        Mockito.verify(graph, Mockito.never()).indexLabels();
+        Mockito.verify(graph, Mockito.never()).indexLabel(Mockito.anyString());
+    }
 
     @Test
     public void testLoadingOwnershipRequiresStatusWriteAndUsesAuthenticatedPrincipal() {

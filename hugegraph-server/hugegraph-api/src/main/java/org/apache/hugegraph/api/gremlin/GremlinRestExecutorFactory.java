@@ -24,6 +24,7 @@ import java.net.URI;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 
+import org.apache.hugegraph.auth.PolicyWsAndHttpChannelizer;
 import org.apache.hugegraph.auth.StandardAuthenticator;
 import org.apache.hugegraph.auth.WsAndHttpBasicAuthHandler;
 import org.apache.hugegraph.config.HugeConfig;
@@ -66,7 +67,8 @@ public final class GremlinRestExecutorFactory {
 
     private static String unsupportedConfiguration(HugeConfig config, Settings settings,
                                                     String restConfigFile) {
-        if (!HugeGraphWsAndHttpChannelizer.class.getName().equals(settings.channelizer)) {
+        if (!HugeGraphWsAndHttpChannelizer.class.getName().equals(settings.channelizer) &&
+            !PolicyWsAndHttpChannelizer.class.getName().equals(settings.channelizer)) {
             return "the Gremlin Channelizer does not support embedded execution";
         }
         if (settings.authorization != null && settings.authorization.authorizer != null) {

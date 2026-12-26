@@ -33,9 +33,12 @@ public class HugeGraphWsAndHttpChannelizer extends AbstractChannelizer {
     public void init(ServerGremlinExecutor executor) {
         super.init(executor);
         this.handler = new WsAndHttpChannelizerHandler();
-        this.handler.init(executor, new HttpGremlinRequestHandler(
-                this.serializers, this.gremlinExecutor,
-                this.graphManager, this.settings));
+        this.handler.init(executor, this.httpHandler());
+    }
+
+    protected HttpGremlinRequestHandler httpHandler() {
+        return new HttpGremlinRequestHandler(this.serializers, this.gremlinExecutor,
+                                             this.graphManager, this.settings);
     }
 
     /** Returns the initialized JSON text serializer, or null when it is unavailable. */

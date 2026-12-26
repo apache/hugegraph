@@ -338,10 +338,17 @@ with `-f`; see [values.yaml](values.yaml) for all fields and their comments.
 
 ## Upgrade and verify
 
+The [per-Pod test](docs/operations.md#business-query-assertions) calls
+`graph.schema().checkAttachedIndexesReady()` on every Server. For this example,
+set `SERVER_DIGEST` to the `sha256:…` digest of a Server image with that method.
+`--reuse-values` can retain an older image pin. Upgrade the chart and Server
+image together and wait for the rollout to finish before running `helm test`.
+
 ```bash
 helm get values hugegraph -n hugegraph --all
 helm upgrade hugegraph ./helm/hugegraph -n hugegraph --reuse-values \
-  --wait --timeout 15m
+  --set-string server.image.digest="${SERVER_DIGEST:?Set SERVER_DIGEST}" --wait --timeout 15m
+kubectl rollout status deployment/hugegraph-server -n hugegraph --timeout=15m
 helm test hugegraph -n hugegraph --logs --timeout 5m
 ```
 

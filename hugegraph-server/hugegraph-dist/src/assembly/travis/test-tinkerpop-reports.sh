@@ -56,6 +56,7 @@ check_report() {
 # Exercise the actual workflow expressions against representative event branches.
 python3 - "$SCRIPT_DIR" <<'PYBRANCH'
 from pathlib import Path
+import json
 import re
 import sys
 from types import SimpleNamespace
@@ -67,6 +68,8 @@ for filename in ("server-tests.yml", "pd-store-ci.yml"):
     expression = re.search(r"RUN_TINKERPOP_TESTS: >-\s*\$\{\{(.*?)\}\}", source, re.S).group(1)
     expression = " ".join(expression.split()).replace("||", "or")
     cases = [
+        ("123/merge", "task/groovy-policy-asf-master", "master", True),
+        ("123/merge", "task/groovy-policy-asf-master-extra", "master", False),
         ("123/merge", "upgrade/1.8.0", "master", False),
         ("master", "", "", False),
         ("123/merge", "task/tp381-3-upgrade-validation", "master", False),
@@ -77,12 +80,31 @@ for filename in ("server-tests.yml", "pd-store-ci.yml"):
         cases.extend([(prefix + "validation", "", "", True),
                       ("123/merge", prefix + "validation", "master", True),
                       ("123/merge", "feature", prefix + "validation", True)])
-    for ref, head, base, expected in cases:
-        github = SimpleNamespace(ref_name=ref, head_ref=head, base_ref=base)
+    cases = [(*case[:3], "pull_request" if case[1] else "push", case[3]) for case in cases]
+    cases.append(("master", "", "", "schedule", True))
+    for ref, head, base, event, expected in cases:
+        github = SimpleNamespace(ref_name=ref, head_ref=head, base_ref=base, event_name=event)
         actual = eval(expression, {"__builtins__": {}},
                       {"github": github, "startsWith": str.startswith})
         assert actual is expected, (filename, ref, head, base, actual)
-print("PASS: TP branch gates exclude ordinary upgrades and old task exceptions")
+    matrix = re.search(r"SCRIPT_SECURITY_MODE: >-\s*\$\{\{(.*?)\}\}", source, re.S).group(1)
+    matrix = " ".join(matrix.split()).replace("&&", "and").replace("||", "or")
+    for ref, head, base, event, full in cases:
+        github = SimpleNamespace(ref_name=ref, head_ref=head, base_ref=base, event_name=event)
+        for backend in ("memory", "rocksdb", "hbase"):
+            enabled = full and (filename == "pd-store-ci.yml" or backend != "hbase")
+            expected = ["policy", "legacy"] if enabled else ["policy"]
+            actual = eval(matrix, {"__builtins__": {}},
+                          {"github": github, "inputs": SimpleNamespace(backend=backend),
+                           "startsWith": str.startswith, "fromJSON": json.loads})
+            assert actual == expected, (filename, ref, head, base, backend, actual)
+    steps = source.split("\n      - name: ")
+    for step in steps:
+        if step.startswith("Run core test") and "run-core-test.sh" in step:
+            assert "SCRIPT_SECURITY_MODE: ${{ matrix.SCRIPT_SECURITY_MODE }}" in step
+        if step.startswith("Run TinkerPop "):
+            assert "JAVA_TOOL_OPTIONS: -Dhugegraph.script.security.mode=${{ matrix.SCRIPT_SECURITY_MODE }}" in step
+print("PASS: TP gates include scheduled and validation runs and exclude ordinary upgrades")
 PYBRANCH
 
 cd "$TEST_DIR"

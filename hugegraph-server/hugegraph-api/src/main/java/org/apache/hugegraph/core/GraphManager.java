@@ -108,6 +108,7 @@ import org.apache.hugegraph.rpc.RpcClientProvider;
 import org.apache.hugegraph.rpc.RpcConsumerConfig;
 import org.apache.hugegraph.rpc.RpcProviderConfig;
 import org.apache.hugegraph.rpc.RpcServer;
+import org.apache.hugegraph.security.script.ScriptExecutionProfile;
 import org.apache.hugegraph.serializer.JsonSerializer;
 import org.apache.hugegraph.serializer.Serializer;
 import org.apache.hugegraph.schema.SchemaManager;
@@ -463,15 +464,14 @@ public final class GraphManager {
         Map<String, Object> bindings = ImmutableMap.of(
                 "graph", graph,
                 "schema", graph.schema());
-        HugeScriptTraversal<?, ?> traversal = new HugeScriptTraversal<>(
-                graph.traversal(),
-                "gremlin-groovy", gremlin,
-                bindings, ImmutableMap.of());
-        while (traversal.hasNext()) {
-            traversal.next();
-        }
-        try {
-            traversal.close();
+        try (HugeScriptTraversal<?, ?> traversal = new HugeScriptTraversal<>(
+                graph.traversal(), "gremlin-groovy", gremlin, bindings,
+                ImmutableMap.of(), ScriptExecutionProfile.SCHEMA)) {
+            while (traversal.hasNext()) {
+                traversal.next();
+            }
+        } catch (RuntimeException e) {
+            throw e;
         } catch (Exception e) {
             throw new HugeException("Failed to init schema", e);
         }
@@ -1346,6 +1346,14 @@ public final class GraphManager {
             newConfigs.put(key, cloneConfig.getProperty(key));
         });
 
+        // PD stores explicit options as strings. Keep inherited defaults out of clones.
+        String timeout = CoreOptions.TASK_GREMLIN_TIMEOUT.name();
+        if (cloneConfig instanceof PdGraphConfig pd && pd.inheritsGremlinTimeout) {
+            newConfigs.remove(timeout);
+        } else if (this.isPDEnabled() && newConfigs.containsKey(timeout)) {
+            newConfigs.put(timeout, newConfigs.get(timeout).toString());
+        }
+
         // Override with new configurations if provided
         if (configs != null && !configs.isEmpty()) {
             newConfigs.putAll(configs);
@@ -1688,7 +1696,7 @@ public final class GraphManager {
                         "The store name '%s' not match url name '%s'",
                         storeName, name);
 
-        HugeConfig config = new HugeConfig(propConfig);
+        HugeConfig config = new PdGraphConfig(propConfig, configs);
         this.checkOptions(graphSpace, config);
         HugeGraph graph = this.createGraph(graphSpace, config,
                                            this.authManager, init);
@@ -2341,6 +2349,17 @@ public final class GraphManager {
         return graph;
     }
 
+    // cloneConfig() copies the effective settings. Retain their origin without another PD read.
+    private static final class PdGraphConfig extends HugeConfig {
+
+        private final boolean inheritsGremlinTimeout;
+
+        PdGraphConfig(Configuration config, Map<String, Object> stored) {
+            super(config);
+            this.inheritsGremlinTimeout = !stored.containsKey(CoreOptions.TASK_GREMLIN_TIMEOUT.name());
+        }
+    }
+
     /**
      * @param configs Configuration for interface graph creation or configuration obtained from pd
      *                Cache configuration priority: PD or User settings > Local settings >
@@ -2355,6 +2374,10 @@ public final class GraphManager {
         Map<String, Object> attachedConfigs = new HashMap<>(configs);
         if (StringUtils.isNotEmpty((String) configs.get(CoreOptions.ALIAS_NAME.name()))) {
             return attachedConfigs;
+        }
+        if (this.config.containsKey(CoreOptions.TASK_GREMLIN_TIMEOUT.name())) {
+            attachedConfigs.putIfAbsent(CoreOptions.TASK_GREMLIN_TIMEOUT.name(),
+                                        this.config.get(CoreOptions.TASK_GREMLIN_TIMEOUT));
         }
         if (this.config.containsKey(CoreOptions.SCHEMA_CACHE_CAPACITY.name())) {
             attachedConfigs.putIfAbsent(
