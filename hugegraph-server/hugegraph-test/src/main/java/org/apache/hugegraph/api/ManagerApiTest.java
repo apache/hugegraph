@@ -1023,6 +1023,32 @@ public class ManagerApiTest extends BaseApiTest {
     }
 
     /**
+     * Test that a Gremlin job runs as the user who posted it, in a graph space without login
+     */
+    @Test
+    public void testJobOfSpaceWithoutLoginKeepsItsUser() throws InterruptedException {
+        String space = this.fixtureName("open");
+        createSpace(space, false);
+        this.spaces.add(space);
+        this.createFixtureGraph("open", "graph1");
+        this.createUser("member");
+        this.createUser("added");
+        assertResponseStatus(201, client().post(this.managerPath("open"),
+                                                this.role("member", "SPACE_MEMBER")));
+        RestClient member = this.roleClient("member");
+
+        // The first jobs start the threads that later jobs run in
+        for (int i = 0; i < 4; i++) {
+            Assert.assertEquals("failed", this.createTargetByJob(member, space, "member" + i));
+        }
+        Assert.assertEquals("success", this.createTargetByJob(client(), space, "admin"));
+        Assert.assertTrue(this.members("open").contains(this.fixtureName("added")));
+        String targets = this.targets(space);
+        Assert.assertTrue(targets.contains(this.fixtureName("admin")));
+        Assert.assertFalse(targets.contains(this.fixtureName("member")));
+    }
+
+    /**
      * Test that the graphs of all graph spaces use the white ip list of the server
      */
     @Test
@@ -1108,6 +1134,30 @@ public class ManagerApiTest extends BaseApiTest {
     private String targets(String space) {
         return assertResponseStatus(200, client().get(
                 "graphspaces/" + space + "/auth/targets", ImmutableMap.of("limit", -1)));
+    }
+
+    private String createTargetByJob(RestClient client, String space, String target)
+                                     throws InterruptedException {
+        // The first call must not change the user of the second one
+        String script = String.format(
+                "auth = graph.authManager(); auth.createSpaceMember('%s', '%s'); " +
+                "auth.createTarget(new org.apache.hugegraph.auth.HugeTarget(" +
+                "[:], '%s', 'graph1', '%s')); 1",
+                space, this.fixtureName("added"), this.fixtureName(target), space);
+        String path = "graphspaces/" + space + "/graphs/graph1/";
+        String job = assertResponseStatus(201, client.post(path + "jobs/gremlin", JsonUtil.toJson(
+                ImmutableMap.of("gremlin", script, "bindings", ImmutableMap.of(),
+                                "language", "gremlin-groovy", "aliases", ImmutableMap.of()))));
+        String task = String.valueOf(JsonUtil.fromJson(job, Map.class).get("task_id"));
+        for (int i = 0; i < 300; i++) {
+            Object status = JsonUtil.fromJson(assertResponseStatus(
+                    200, client().get(path + "tasks", task)), Map.class).get("task_status");
+            if ("success".equals(status) || "failed".equals(status)) {
+                return (String) status;
+            }
+            Thread.sleep(100L);
+        }
+        throw new AssertionError("Timeout of task " + task);
     }
 
     private static Response gremlin(RestClient client, String graph,

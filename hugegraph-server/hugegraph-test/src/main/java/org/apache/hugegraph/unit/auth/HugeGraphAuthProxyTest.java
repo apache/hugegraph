@@ -439,6 +439,23 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
     }
 
     @Test
+    public void testJobKeepsItsUserAfterRoleCalls() {
+        AuthManager auth = authProxy(Mockito.mock(AuthManager.class)).authManager();
+        String user = HugeAuthenticator.User.ADMIN.toJson();
+        TaskManager.setContext(user);
+        try {
+            auth.createSpaceManager("space-a", "user");
+            Assert.assertEquals(user, TaskManager.getContext());
+            auth.createSpaceMember("space-a", "user");
+            Assert.assertEquals(user, TaskManager.getContext());
+            auth.createAdminManager("user");
+            Assert.assertEquals(user, TaskManager.getContext());
+        } finally {
+            TaskManager.resetContext();
+        }
+    }
+
+    @Test
     public void testGraphsShareWhiteIpListOfServer() {
         AuthManager origin = authManagerV2(Mockito.mock(MetaManager.class), "space-a");
         AtomicReference<Set<String>> ips = new AtomicReference<>();

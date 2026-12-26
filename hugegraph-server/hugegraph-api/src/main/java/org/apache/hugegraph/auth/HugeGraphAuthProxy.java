@@ -272,7 +272,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         return CONTEXTS.get();
     }
 
-    private static String getContextString() {
+    public static String getContextString() {
         Context context = getContext();
         if (context == null) {
             return null;
@@ -2276,6 +2276,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             this.verifySpaceManager(graphSpace);
             // Set context before calling V2 AuthManager
             String username = currentUsername();
+            String oldContext = TaskManager.getContext();
             if (username != null) {
                 TaskManager.setContext(
                         String.format("{\"username\":\"%s\"}", username));
@@ -2285,7 +2286,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             } finally {
                 this.invalidRoleCache();
                 if (username != null) {
-                    TaskManager.resetContext();
+                    TaskManager.setContext(oldContext);
                 }
             }
         }
@@ -2317,6 +2318,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             this.verifySpaceManager(graphSpace);
             // Set context before calling V2 AuthManager
             String username = currentUsername();
+            String oldContext = TaskManager.getContext();
             if (username != null) {
                 TaskManager.setContext(
                         String.format("{\"username\":\"%s\"}", username));
@@ -2326,7 +2328,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             } finally {
                 this.invalidRoleCache();
                 if (username != null) {
-                    TaskManager.resetContext();
+                    TaskManager.setContext(oldContext);
                 }
             }
         }
@@ -2353,6 +2355,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             this.verifyAdmin();
             // Set context before calling V2 AuthManager
             String username = currentUsername();
+            String oldContext = TaskManager.getContext();
             if (username != null) {
                 TaskManager.setContext(
                         String.format("{\"username\":\"%s\"}", username));
@@ -2362,7 +2365,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             } finally {
                 this.invalidRoleCache();
                 if (username != null) {
-                    TaskManager.resetContext();
+                    TaskManager.setContext(oldContext);
                 }
             }
         }
