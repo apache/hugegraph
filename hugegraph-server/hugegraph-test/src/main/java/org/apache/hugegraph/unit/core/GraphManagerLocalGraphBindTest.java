@@ -31,6 +31,7 @@ import org.apache.commons.configuration2.PropertiesConfiguration;
 import org.apache.commons.io.FileUtils;
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.api.gremlin.EmbeddedGremlinRestExecutor;
 import org.apache.hugegraph.auth.ContextGremlinServer;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.core.GraphManager;
@@ -38,14 +39,18 @@ import org.apache.hugegraph.event.EventHub;
 import org.apache.hugegraph.event.EventListener;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.util.Events;
+import org.apache.hugegraph.util.JsonUtil;
 import org.apache.tinkerpop.gremlin.server.Settings;
 import org.apache.tinkerpop.gremlin.structure.Graph;
+import org.apache.tinkerpop.gremlin.util.ser.GraphSONUntypedMessageSerializerV1;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+
+import jakarta.ws.rs.core.Response;
 
 /**
  * Gremlin Server opens conf/graphs on its own, once, and drops a graph whose
@@ -148,19 +153,41 @@ public class GraphManagerLocalGraphBindTest {
     }
 
     @Test
-    public void testGraphMissingFromGremlinGetsBound() throws IOException {
-        String path = this.writeGraphConf("bind_missing", "bind_missing");
-        // No settings.graphs entry stands in for a failed static open
-        this.gremlin = new ContextGremlinServer(newSettings(), this.hub);
-        org.apache.tinkerpop.gremlin.server.GraphManager bindings =
-                this.gremlin.getServerGremlinExecutor().getGraphManager();
+    public void testAliasRecoversAfterFailedStaticOpen() throws IOException {
+        Settings settings = newSettings();
+        File conf = new File(this.graphsDir, "bind_missing.properties");
+        settings.graphs.put("DEFAULT-bind_missing", conf.getPath());
+        this.gremlin = new ContextGremlinServer(settings, this.hub);
+        var server = this.gremlin.getServerGremlinExecutor();
+        var bindings = server.getGraphManager();
         Assert.assertNull(bindings.getGraph("DEFAULT-bind_missing"));
 
-        this.manager.loadGraphsFromLocal(ImmutableMap.of("bind_missing", path));
+        String request = JsonUtil.toJson(Map.of(
+                "gremlin", "graph.traversal().V().count()",
+                "aliases", Map.of("graph", "DEFAULT-bind_missing")));
+        HugeConfig config = new HugeConfig(new PropertiesConfiguration());
+        try (var executor = new EmbeddedGremlinRestExecutor(config, server)) {
+            executor.initialize(new GraphSONUntypedMessageSerializerV1());
+            try (Response response = executor.post(null, request, "test")) {
+                Assert.assertEquals(400, response.getStatus());
+                String body = new String((byte[]) response.getEntity(), StandardCharsets.UTF_8);
+                Assert.assertTrue(body.contains("Could not rebind"));
+            }
 
-        Assert.assertSame(this.manager.graph("DEFAULT", "bind_missing"),
-                          bindings.getGraph("DEFAULT-bind_missing"));
-        Assert.assertNotNull(bindings.getTraversalSource("__g_DEFAULT-bind_missing"));
+            String path = this.writeGraphConf("bind_missing", "bind_missing");
+            this.manager.loadGraphsFromLocal(ImmutableMap.of("bind_missing", path));
+
+            try (Response response = executor.post(null, request, "test")) {
+                Assert.assertEquals(200, response.getStatus());
+                String body = new String((byte[]) response.getEntity(), StandardCharsets.UTF_8);
+                Map<?, ?> result = (Map<?, ?>) JsonUtil.fromJson(body, Map.class).get("result");
+                Assert.assertEquals(List.of(0), result.get("data"));
+            }
+        }
+
+        HugeGraph graph = this.manager.graph("DEFAULT", "bind_missing");
+        Assert.assertSame(graph, bindings.getGraph("DEFAULT-bind_missing"));
+        Assert.assertSame(graph, bindings.getTraversalSource("__g_DEFAULT-bind_missing").getGraph());
     }
 
     @Test
