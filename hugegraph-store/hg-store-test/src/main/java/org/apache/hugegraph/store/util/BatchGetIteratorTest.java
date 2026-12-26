@@ -23,8 +23,11 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.hugegraph.rocksdb.access.RocksDBSession;
 import org.apache.hugegraph.store.business.itrv2.BatchGetIterator;
@@ -78,5 +81,67 @@ public class BatchGetIteratorTest {
     @Test
     public void testCountIgnoresAbsentKeys() {
         assertEquals(2L, iterator(1, 2, 3, 4).count());
+    }
+
+    private static List<QueryTypeParam> absentIds(int count) {
+        List<QueryTypeParam> params = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            params.add(idParam(i + 1));
+        }
+        return params;
+    }
+
+    /**
+     * A slow batch of absent ids must not run every lookup inside one
+     * hasNext() call: cancellation between attempts aborts it early.
+     */
+    @Test
+    public void testAbsentIdBatchStopsOnCancellation() {
+        AtomicBoolean canceled = new AtomicBoolean(false);
+        AtomicInteger attempts = new AtomicInteger();
+        BatchGetIterator iterator = new BatchGetIterator(absentIds(100).iterator(), param -> {
+            if (attempts.incrementAndGet() == 3) {
+                // the client cancels while the batch is still being read
+                canceled.set(true);
+            }
+            return null;
+        }, () -> {
+            if (canceled.get()) {
+                throw new RuntimeException("query canceled");
+            }
+        });
+
+        RuntimeException e = assertThrows(RuntimeException.class, iterator::hasNext);
+        assertEquals("query canceled", e.getMessage());
+        assertEquals(3, attempts.get());
+    }
+
+    /**
+     * Same slow absent-id batch against an execution deadline: hasNext()
+     * aborts with the timeout instead of reading every absent id first.
+     */
+    @Test
+    public void testAbsentIdBatchStopsOnExecutionDeadline() {
+        AtomicInteger attempts = new AtomicInteger();
+        long deadline = System.nanoTime() + 50_000_000L;
+        BatchGetIterator iterator = new BatchGetIterator(absentIds(100).iterator(), param -> {
+            attempts.incrementAndGet();
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException(e);
+            }
+            return null;
+        }, () -> {
+            if (System.nanoTime() - deadline > 0) {
+                throw new RuntimeException("execution timeout");
+            }
+        });
+
+        RuntimeException e = assertThrows(RuntimeException.class, iterator::hasNext);
+        assertEquals("execution timeout", e.getMessage());
+        // without the between-attempts check all 100 lookups would run
+        assertTrue(attempts.get() < 50);
     }
 }

@@ -453,8 +453,16 @@ public class BusinessHandlerImpl implements BusinessHandler {
     @Override
     public ScanIterator scan(String graph, String table, List<QueryTypeParam> params,
                              DeDupOption dedupOption) throws HgStoreException {
+        return scan(graph, table, params, dedupOption, () -> {
+        });
+    }
 
-        var iterator = scan(graph, table, params);
+    @Override
+    public ScanIterator scan(String graph, String table, List<QueryTypeParam> params,
+                             DeDupOption dedupOption, Runnable attemptCheck)
+                             throws HgStoreException {
+
+        var iterator = scan(graph, table, params, attemptCheck);
 
         if (!(iterator instanceof MultiListIterator)) {
             return iterator;
@@ -474,7 +482,7 @@ public class BusinessHandlerImpl implements BusinessHandler {
                         new IntersectionWrapper<>(iterator, BusinessHandlerImpl::getColumnByteHash);
                 wrapper.proc();
                 // Scan again
-                return new UnionFilterIterator<>(scan(graph, table, params), wrapper,
+                return new UnionFilterIterator<>(scan(graph, table, params, attemptCheck), wrapper,
                                                  (o1, o2) -> Arrays.compare(o1.name, o2.name),
                                                  SortShuffleSerializer.ofBackendColumnSerializer());
             default:
@@ -482,8 +490,8 @@ public class BusinessHandlerImpl implements BusinessHandler {
         }
     }
 
-    private ScanIterator scan(String graph, String table, List<QueryTypeParam> params) throws
-                                                                                       HgStoreException {
+    private ScanIterator scan(String graph, String table, List<QueryTypeParam> params,
+                              Runnable attemptCheck) throws HgStoreException {
         // put id scan in to a single list
         var idList = params.stream().filter(QueryTypeParam::isIdScan).collect(Collectors.toList());
 
@@ -504,7 +512,8 @@ public class BusinessHandlerImpl implements BusinessHandler {
         if (!idList.isEmpty()) {
             itr.addIterator(new BatchGetIterator(idList.iterator(),
                                                  idParam -> doGet(graph, idParam.getCode(), table,
-                                                                  idParam.getStart())));
+                                                                  idParam.getStart()),
+                                                 attemptCheck));
         }
 
         return itr.getIterators().size() == 1 ? itr.getIterators().get(0) : itr;
@@ -580,6 +589,16 @@ public class BusinessHandlerImpl implements BusinessHandler {
     public ScanIterator scanIndex(String graph, String table, List<List<QueryTypeParam>> params,
                                   DeDupOption dedupOption, boolean lookupBack, boolean transKey,
                                   boolean filterTTL, int limit) throws HgStoreException {
+        return scanIndex(graph, table, params, dedupOption, lookupBack, transKey, filterTTL,
+                         limit, () -> {
+                         });
+    }
+
+    @Override
+    public ScanIterator scanIndex(String graph, String table, List<List<QueryTypeParam>> params,
+                                  DeDupOption dedupOption, boolean lookupBack, boolean transKey,
+                                  boolean filterTTL, int limit, Runnable attemptCheck)
+                                  throws HgStoreException {
 
         ScanIterator result;
 
@@ -591,12 +610,13 @@ public class BusinessHandlerImpl implements BusinessHandler {
         if (params.size() == 1) {
             // no union operation
             result = indexIntersection(graph, table, params.get(0), dedupOption, onlyPrimary,
-                                       filterTTL, needLookup, limit);
+                                       filterTTL, needLookup, limit, attemptCheck);
         } else {
             // Multiple Index
             var sub = params.stream()
                             .map(p2 -> indexIntersection(graph, table, p2, dedupOption, onlyPrimary,
-                                                         filterTTL, needLookup, limit))
+                                                         filterTTL, needLookup, limit,
+                                                         attemptCheck))
                             .collect(Collectors.toList());
 
             switch (dedupOption) {
@@ -641,7 +661,7 @@ public class BusinessHandlerImpl implements BusinessHandler {
                                     round2.addIterator(
                                             indexIntersection(graph, table, params.get(i),
                                                               dedupOption, onlyPrimary, filterTTL,
-                                                              needLookup, limit));
+                                                              needLookup, limit, attemptCheck));
                                 }
                             }
                             result = new UnionFilterIterator<>(round2, wrapper,
@@ -742,14 +762,14 @@ public class BusinessHandlerImpl implements BusinessHandler {
 
     public ScanIterator indexIntersection(String graph, String table, List<QueryTypeParam> params,
                                           DeDupOption dedupOption, boolean onlyPrimary,
-                                          boolean filterTTL, boolean lookup, int limit) throws
-                                                                                        HgStoreException {
+                                          boolean filterTTL, boolean lookup, int limit,
+                                          Runnable attemptCheck) throws HgStoreException {
 
         // Primary key queries do not require deduplication and only support a single primary key,
         // For other index queries, deduplication should be performed based on BackendColumn,
         // removing the value.
         if (params.size() == 1 && !params.get(0).isIndexScan()) {
-            var iterator = scan(graph, table, params);
+            var iterator = scan(graph, table, params, attemptCheck);
             // need to remove value and index to dedup
             return onlyPrimary ? iterator : new TypeTransIterator<>(iterator,
                                                                     (Function<RocksDBSession.BackendColumn, RocksDBSession.BackendColumn>) column -> {

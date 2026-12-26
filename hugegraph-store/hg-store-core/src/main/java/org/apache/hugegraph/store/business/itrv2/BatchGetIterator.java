@@ -35,6 +35,13 @@ public class BatchGetIterator implements ScanIterator {
 
     private final Function<QueryTypeParam, byte[]> retriveFunction;
 
+    /**
+     * Checked before every id lookup, so a long run of absent ids inside one
+     * hasNext() call stays responsive to cancellation and the execution
+     * deadline. Throws to abort the iteration.
+     */
+    private final Runnable attemptCheck;
+
     private byte[] pos;
 
     /**
@@ -44,14 +51,25 @@ public class BatchGetIterator implements ScanIterator {
 
     public BatchGetIterator(Iterator<QueryTypeParam> iterator,
                             Function<QueryTypeParam, byte[]> retriveFunction) {
+        this(iterator, retriveFunction, () -> {
+        });
+    }
+
+    public BatchGetIterator(Iterator<QueryTypeParam> iterator,
+                            Function<QueryTypeParam, byte[]> retriveFunction,
+                            Runnable attemptCheck) {
         this.iterator = iterator;
         this.retriveFunction = retriveFunction;
+        this.attemptCheck = attemptCheck;
     }
 
     @Override
     public boolean hasNext() {
         // ids without a stored value are skipped, so next() never returns null
         while (this.nextColumn == null && this.iterator.hasNext()) {
+            // absent ids do not return control to the caller, so cancellation
+            // and the execution deadline are checked between attempts here
+            this.attemptCheck.run();
             var param = this.iterator.next();
             byte[] key = param.getStart();
             var value = this.retriveFunction.apply(param);

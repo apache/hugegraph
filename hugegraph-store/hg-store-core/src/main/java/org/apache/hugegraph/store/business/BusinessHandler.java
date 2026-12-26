@@ -83,6 +83,17 @@ public interface BusinessHandler extends DBSessionBuilder {
                       DeDupOption dedupOption)
             throws HgStoreException;
 
+    /**
+     * Primary index scan whose id lookups run {@code attemptCheck} between
+     * attempts, so cancellation and the execution deadline are honoured
+     * while absent ids are skipped. The check throws to abort the scan.
+     */
+    default ScanIterator scan(String graph, String table, List<QueryTypeParam> params,
+                              DeDupOption dedupOption, Runnable attemptCheck)
+                              throws HgStoreException {
+        return scan(graph, table, params, dedupOption);
+    }
+
     ScanIterator scan(String graph, int code, String table, byte[] start, byte[] end, int scanType,
                       byte[] conditionQuery) throws HgStoreException;
 
@@ -104,6 +115,20 @@ public interface BusinessHandler extends DBSessionBuilder {
                            DeDupOption dedupOption, boolean lookupBack, boolean transKey,
                            boolean filterTTL, int limit)
             throws HgStoreException;
+
+    /**
+     * Index scan whose id lookups run {@code attemptCheck} between attempts,
+     * as in {@link #scan(String, String, List, DeDupOption, Runnable)}.
+     */
+    default ScanIterator scanIndex(String graph, String table,
+                                   List<List<QueryTypeParam>> params,
+                                   DeDupOption dedupOption, boolean lookupBack,
+                                   boolean transKey, boolean filterTTL, int limit,
+                                   Runnable attemptCheck)
+                                   throws HgStoreException {
+        return scanIndex(graph, table, params, dedupOption, lookupBack, transKey,
+                         filterTTL, limit);
+    }
 
     HgStoreMetric.Partition getPartitionMetric(String graph, int partId,
                                                boolean accurateCount) throws HgStoreException;
