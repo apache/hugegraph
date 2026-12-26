@@ -97,10 +97,16 @@ public class ManagerAPI extends API {
                 validPermission(
                         hasAdminOrSpaceManagerPerm(manager, graphSpace, creator),
                         creator, "manager.create");
-                if (authManager.isSpaceManager(graphSpace, user)) {
+                boolean isManager = authManager.isSpaceManager(graphSpace, user) &&
+                                    authManager.listSpaceManager(graphSpace).contains(user);
+                // Managers can make themselves a member, so take the role last
+                if (!isManager ||
+                    !authManager.listSpaceMember(graphSpace).contains(user)) {
+                    authManager.createSpaceMember(graphSpace, user);
+                }
+                if (isManager) {
                     authManager.deleteSpaceManager(graphSpace, user);
                 }
-                authManager.createSpaceMember(graphSpace, user);
                 break;
             case ADMIN:
                 validPermission(hasAdminPerm(manager, creator),

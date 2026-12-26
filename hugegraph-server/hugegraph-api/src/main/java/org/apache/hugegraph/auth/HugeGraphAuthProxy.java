@@ -22,6 +22,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -72,6 +74,7 @@ import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.struct.schema.SchemaElement;
 import org.apache.hugegraph.struct.schema.SchemaLabel;
 import org.apache.hugegraph.schema.SchemaManager;
+import org.apache.hugegraph.space.GraphSpace;
 import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.HugeEdge;
 import org.apache.hugegraph.structure.HugeElement;
@@ -130,6 +133,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
     private final HugeGraph hugegraph;
     private final TaskSchedulerProxy taskScheduler;
     private final AuthManagerProxy authManager;
+    // Only set for a graph opened without this proxy, null for others
+    private final String fixedGraphSpace;
 
     public HugeGraphAuthProxy(HugeGraph hugegraph) {
         LOG.info("Wrap graph '{}' with HugeGraphAuthProxy", hugegraph.spaceGraphName());
@@ -138,6 +143,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         long capacity = config.get(AuthOptions.AUTH_CACHE_CAPACITY);
 
         this.hugegraph = hugegraph;
+        this.fixedGraphSpace = null;
         this.taskScheduler = new TaskSchedulerProxy(hugegraph.taskScheduler());
         this.authManager = new AuthManagerProxy(hugegraph.authManager());
         this.auditLimiters = this.cache("audit-log-limiter", capacity, -1L);
@@ -147,6 +153,21 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         // TODO: Consider better way to get, use auth client's config now
         this.auditLogMaxRate = config.get(AuthOptions.AUTH_AUDIT_LOG_RATE);
         LOG.info("Audit log rate limit is {}/s", this.auditLogMaxRate);
+    }
+
+    // Only for the auth manager of a graph opened without this proxy
+    private HugeGraphAuthProxy(HugeGraph hugegraph, String graphSpace,
+                               StandardAuthManagerV2 origin,
+                               Cache<Id, UserWithRole> usersRoleCache,
+                               Cache<Id, RateLimiter> auditLimiters,
+                               double auditLogMaxRate) {
+        this.hugegraph = hugegraph;
+        this.taskScheduler = new TaskSchedulerProxy(hugegraph.taskScheduler());
+        this.authManager = new AuthManagerProxy(origin.withGraphSpace(graphSpace), origin);
+        this.fixedGraphSpace = graphSpace;
+        this.usersRoleCache = usersRoleCache;
+        this.auditLimiters = auditLimiters;
+        this.auditLogMaxRate = auditLogMaxRate;
     }
 
     static Context setContext(Context context) {
@@ -251,7 +272,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         return CONTEXTS.get();
     }
 
-    private static String getContextString() {
+    public static String getContextString() {
         Context context = getContext();
         if (context == null) {
             return null;
@@ -266,7 +287,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
     @Override
     public HugeGraph hugegraph() {
-        this.verifyAdminPermission();
+        // Only for administrators, others work on this proxy
+        this.authManager.verifyAdmin();
         return this.hugegraph;
     }
 
@@ -693,11 +715,15 @@ public final class HugeGraphAuthProxy implements HugeGraph {
     @Override
     public String graphSpace() {
         // none verify permission
-        return this.hugegraph.graphSpace();
+        return this.fixedGraphSpace == null ?
+               this.hugegraph.graphSpace() : this.fixedGraphSpace;
     }
 
     @Override
     public void graphSpace(String graphSpace) {
+        if (!graphSpace.equals(this.graphSpace())) {
+            this.authManager.verifyAdmin();
+        }
         this.hugegraph.graphSpace(graphSpace);
     }
 
@@ -900,9 +926,31 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         return this.authManager;
     }
 
+    /**
+     * Get the auth manager of this graph for a graph opened without this proxy:
+     * the same data and rules, in the graph space of that graph
+     */
+    public AuthManager authManagerFor(HugeGraph graph) {
+        if (!(this.authManager.authManager instanceof StandardAuthManagerV2 origin)) {
+            return this.authManager;
+        }
+        // A script can change the graph space of that graph, so keep this one
+        String graphSpace = graph.graphSpace();
+        return new HugeGraphAuthProxy(graph, graphSpace, origin,
+                                      this.usersRoleCache, this.auditLimiters,
+                                      this.auditLogMaxRate).authManager;
+    }
+
+    /**
+     * Use the white ip list of the server, it is the one that requests are
+     * checked with
+     */
+    public void useWhiteIpListOf(HugeGraphAuthProxy server) {
+        this.authManager.whiteIpManager = server.authManager.whiteIpManager;
+    }
+
     @Override
     public void switchAuthManager(AuthManager authManager) {
-        this.verifyAdminPermission();
         this.authManager.switchAuthManager(authManager);
     }
 
@@ -1045,6 +1093,16 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         return context.user.username();
     }
 
+    /**
+     * Whether the current user has any role in the graph space, on the whole
+     * space or on one of its graphs
+     */
+    public static boolean hasRoleInSpace(String graphSpace) {
+        Context context = HugeGraphAuthProxy.getContext();
+        return context != null &&
+               context.user().role().roles().containsKey(graphSpace);
+    }
+
     private <V> Cache<Id, V> cache(String prefix, long capacity,
                                    long expiredTime) {
         String name = prefix + "-" + this.hugegraph.spaceGraphName();
@@ -1140,6 +1198,28 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             ResourceObject<V> r = (ResourceObject<V>) ResourceObject.of(graphSpace, graph, elem);
             return r;
         });
+    }
+
+    // For the calls that name a graph space: the user needs the permission there
+    private <V extends AuthElement> V verifyUserPermission(
+            String graphSpace, HugePermission actionPerm, V elem) {
+        return verifyResPermission(actionPerm, true,
+                                   () -> authResource(graphSpace, elem));
+    }
+
+    private <V extends AuthElement> List<V> verifyUserPermission(
+            String graphSpace, HugePermission actionPerm, List<V> elems) {
+        List<V> results = new ArrayList<>(elems);
+        results.removeIf(elem -> verifyResPermission(
+                actionPerm, false, () -> authResource(graphSpace, elem)) == null);
+        return results;
+    }
+
+    @SuppressWarnings("unchecked")
+    private <V extends AuthElement> ResourceObject<V> authResource(
+            String graphSpace, V elem) {
+        return (ResourceObject<V>) ResourceObject.of(
+               graphSpace, this.hugegraph.name(), elem);
     }
 
     private void verifyElemPermission(HugePermission actionPerm, Element elem) {
@@ -1269,8 +1349,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         // Verify permission for one access another, like: granted <= user role
         else if (ro.type().isGrantOrUser()) {
             AuthElement element = (AuthElement) ro.operated();
-            RolePermission grant = this.hugegraph.authManager()
-                                                 .rolePermission(element);
+            RolePermission grant = this.authManager.authManager
+                                                   .rolePermission(element);
             if (!RolePerm.match(role, grant, ro)) {
                 result = null;
             }
@@ -1589,9 +1669,16 @@ public final class HugeGraphAuthProxy implements HugeGraph {
     class AuthManagerProxy implements AuthManager {
 
         private AuthManager authManager;
+        // Keeps the white ip list, which all graph spaces of a server share
+        private AuthManager whiteIpManager;
 
         public AuthManagerProxy(AuthManager origin) {
+            this(origin, origin);
+        }
+
+        private AuthManagerProxy(AuthManager origin, AuthManager whiteIpManager) {
             this.authManager = origin;
+            this.whiteIpManager = whiteIpManager;
         }
 
         @Override
@@ -1617,7 +1704,10 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public void init() {
-            verifyAdminPermission();
+            // Clearing a graph calls this too. In PD the auth data isn't in the graph
+            if (!this.authManager.supportsGraphSpaceAuth()) {
+                verifyAdminPermission();
+            }
             this.authManager.init();
         }
 
@@ -1639,6 +1729,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         public Id updateUser(HugeUser updatedUser) {
             String username = currentUsername();
             HugeUser user = this.authManager.getUser(updatedUser.id());
+            E.checkArgument(user.name().equals(updatedUser.name()),
+                            "The name of user can't be updated");
             if (!user.name().equals(username)) {
                 E.checkArgument(HugeAuthenticator.USER_ADMIN.equals(username) ||
                                 this.authManager.isAdminManager(username),
@@ -1695,6 +1787,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public Id createGroup(HugeGroup group) {
+            this.verifyGroupManager(group.name());
             this.updateCreator(group);
             this.invalidRoleCache();
             return this.authManager.createGroup(group);
@@ -1702,6 +1795,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public Id updateGroup(HugeGroup group) {
+            this.verifyGroupManager(group.name());
             this.updateCreator(group);
             this.invalidRoleCache();
             return this.authManager.updateGroup(group);
@@ -1709,29 +1803,41 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public HugeGroup deleteGroup(Id id) {
+            this.verifyGroupManager(id.asString());
             this.invalidRoleCache();
             return this.authManager.deleteGroup(id);
         }
 
         @Override
         public HugeGroup deleteGroup(String graphSpace, Id id) {
+            this.verifySpaceManager(graphSpace);
             this.invalidRoleCache();
             return this.authManager.deleteGroup(graphSpace, id);
         }
 
         @Override
         public HugeGroup getGroup(Id id) {
-            return this.authManager.getGroup(id);
+            HugeGroup group = this.authManager.getGroup(id);
+            if (group != null) {
+                this.verifyGroupManager(group.name());
+            }
+            return group;
         }
 
         @Override
         public List<HugeGroup> listGroups(List<Id> ids) {
-            return this.authManager.listGroups(ids);
+            return this.managedGroups(this.authManager.listGroups(ids));
         }
 
         @Override
         public List<HugeGroup> listAllGroups(long limit) {
-            return this.authManager.listAllGroups(limit);
+            if (this.isAdmin()) {
+                return this.authManager.listAllGroups(limit);
+            }
+            // The limit counts the groups that the user may see
+            List<HugeGroup> groups = this.managedGroups(this.authManager.listAllGroups(-1L));
+            return limit < 0L || groups.size() <= limit ?
+                   groups : groups.subList(0, (int) limit);
         }
 
         @Override
@@ -1745,7 +1851,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public Id createTarget(String graphSpace, HugeTarget target) {
             this.updateCreator(target);
-            verifyUserPermission(HugePermission.WRITE, target);
+            verifyUserPermission(graphSpace, HugePermission.WRITE, target);
             this.invalidRoleCache();
             return this.authManager.createTarget(graphSpace, target);
         }
@@ -1761,7 +1867,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public Id updateTarget(String graphSpace, HugeTarget target) {
             this.updateCreator(target);
-            verifyUserPermission(HugePermission.WRITE, target);
+            verifyUserPermission(graphSpace, HugePermission.WRITE, target);
             this.invalidRoleCache();
             return this.authManager.updateTarget(graphSpace, target);
         }
@@ -1776,7 +1882,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public HugeTarget deleteTarget(String graphSpace, Id id) {
-            verifyUserPermission(HugePermission.DELETE,
+            verifyUserPermission(graphSpace, HugePermission.DELETE,
                                  this.authManager.getTarget(graphSpace, id));
             this.invalidRoleCache();
             return this.authManager.deleteTarget(graphSpace, id);
@@ -1791,7 +1897,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public HugeTarget getTarget(String graphSpace, Id id) {
             return verifyUserPermission(
-                    HugePermission.READ,
+                    graphSpace, HugePermission.READ,
                     this.authManager.getTarget(graphSpace, id));
         }
 
@@ -1810,7 +1916,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public List<HugeTarget> listAllTargets(String graphSpace, long limit) {
             return verifyUserPermission(
-                    HugePermission.READ,
+                    graphSpace, HugePermission.READ,
                     this.authManager.listAllTargets(graphSpace, limit));
         }
 
@@ -1825,7 +1931,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public Id createBelong(String graphSpace, HugeBelong belong) {
             this.updateCreator(belong);
-            verifyUserPermission(HugePermission.WRITE, belong);
+            verifyUserPermission(graphSpace, HugePermission.WRITE, belong);
             this.invalidRoleCache();
             return this.authManager.createBelong(graphSpace, belong);
         }
@@ -1841,7 +1947,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public Id updateBelong(String graphSpace, HugeBelong belong) {
             this.updateCreator(belong);
-            verifyUserPermission(HugePermission.WRITE, belong);
+            verifyUserPermission(graphSpace, HugePermission.WRITE, belong);
             this.invalidRoleCache();
             return this.authManager.updateBelong(graphSpace, belong);
         }
@@ -1856,7 +1962,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public HugeBelong deleteBelong(String graphSpace, Id id) {
-            verifyUserPermission(HugePermission.DELETE,
+            verifyUserPermission(graphSpace, HugePermission.DELETE,
                                  this.authManager.getBelong(graphSpace, id));
             this.invalidRoleCache();
             return this.authManager.deleteBelong(graphSpace, id);
@@ -1871,7 +1977,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public HugeBelong getBelong(String graphSpace, Id id) {
             return verifyUserPermission(
-                    HugePermission.READ,
+                    graphSpace, HugePermission.READ,
                     this.authManager.getBelong(graphSpace, id));
         }
 
@@ -1890,7 +1996,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public List<HugeBelong> listAllBelong(String graphSpace, long limit) {
             return verifyUserPermission(
-                    HugePermission.READ,
+                    graphSpace, HugePermission.READ,
                     this.authManager.listAllBelong(graphSpace, limit));
         }
 
@@ -1905,7 +2011,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
                                                 long limit) {
             List<HugeBelong> result = this.authManager.listBelongByUser(
                     graphSpace, user, limit);
-            return verifyUserPermission(HugePermission.READ, result);
+            return verifyUserPermission(graphSpace, HugePermission.READ, result);
         }
 
         @Override
@@ -1920,7 +2026,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
                                                  long limit) {
             List<HugeBelong> result = this.authManager.listBelongByGroup(
                     graphSpace, group, limit);
-            return verifyUserPermission(HugePermission.READ, result);
+            return verifyUserPermission(graphSpace, HugePermission.READ, result);
         }
 
         @Override
@@ -1934,7 +2040,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public Id createAccess(String graphSpace, HugeAccess access) {
             this.updateCreator(access);
-            verifyUserPermission(HugePermission.WRITE, access);
+            verifyUserPermission(graphSpace, HugePermission.WRITE, access);
             this.invalidRoleCache();
             return this.authManager.createAccess(graphSpace, access);
         }
@@ -1950,7 +2056,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public Id updateAccess(String graphSpace, HugeAccess access) {
             this.updateCreator(access);
-            verifyUserPermission(HugePermission.WRITE, access);
+            verifyUserPermission(graphSpace, HugePermission.WRITE, access);
             this.invalidRoleCache();
             return this.authManager.updateAccess(graphSpace, access);
         }
@@ -1965,7 +2071,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public HugeAccess deleteAccess(String graphSpace, Id id) {
-            verifyUserPermission(HugePermission.DELETE,
+            verifyUserPermission(graphSpace, HugePermission.DELETE,
                                  this.authManager.getAccess(graphSpace, id));
             this.invalidRoleCache();
             return this.authManager.deleteAccess(graphSpace, id);
@@ -1980,7 +2086,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public HugeAccess getAccess(String graphSpace, Id id) {
             return verifyUserPermission(
-                    HugePermission.READ,
+                    graphSpace, HugePermission.READ,
                     this.authManager.getAccess(graphSpace, id));
         }
 
@@ -1999,7 +2105,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public List<HugeAccess> listAllAccess(String graphSpace, long limit) {
             return verifyUserPermission(
-                    HugePermission.READ,
+                    graphSpace, HugePermission.READ,
                     this.authManager.listAllAccess(graphSpace, limit));
         }
 
@@ -2015,7 +2121,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
                                                  long limit) {
             List<HugeAccess> result = this.authManager.listAccessByGroup(
                     graphSpace, group, limit);
-            return verifyUserPermission(HugePermission.READ, result);
+            return verifyUserPermission(graphSpace, HugePermission.READ, result);
         }
 
         @Override
@@ -2030,11 +2136,12 @@ public final class HugeGraphAuthProxy implements HugeGraph {
                                                   long limit) {
             List<HugeAccess> result = this.authManager.listAccessByTarget(
                     graphSpace, target, limit);
-            return verifyUserPermission(HugePermission.READ, result);
+            return verifyUserPermission(graphSpace, HugePermission.READ, result);
         }
 
         @Override
         public Id createProject(HugeProject project) {
+            this.verifyProjectParts(project, new HugeProject(project.name()));
             this.updateCreator(project);
             verifyUserPermission(HugePermission.WRITE, project);
             return this.authManager.createProject(project);
@@ -2049,6 +2156,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public Id updateProject(HugeProject project) {
+            this.verifyProjectParts(project,
+                                    this.authManager.getProject(project.id()));
             this.updateCreator(project);
             verifyUserPermission(HugePermission.WRITE, project);
             return this.authManager.updateProject(project);
@@ -2109,7 +2218,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
                                 userKey, id -> this.authManager.validateUser(
                                         username, password));
                 HugeGraphAuthProxy.this.prepareAuditLimiter(user);
-                return user;
+                return copyUser(user);
             } catch (Exception e) {
                 LOG.error("Failed to validate user {} with error: ",
                           username, e);
@@ -2131,7 +2240,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
                                 userKey,
                                 id -> this.authManager.validateUser(token));
                 HugeGraphAuthProxy.this.prepareAuditLimiter(user);
-                return user;
+                return copyUser(user);
             } catch (Exception e) {
                 LOG.error("Failed to validate token with error: ", e);
                 throw e;
@@ -2142,28 +2251,32 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public Set<String> listWhiteIPs() {
-            return this.authManager.listWhiteIPs();
+            return new HashSet<>(this.whiteIpManager.listWhiteIPs());
         }
 
         @Override
         public void setWhiteIPs(Set<String> whiteIpList) {
-            this.authManager.setWhiteIPs(whiteIpList);
+            this.verifyAdmin();
+            this.whiteIpManager.setWhiteIPs(whiteIpList);
         }
 
         @Override
         public boolean getWhiteIpStatus() {
-            return this.authManager.getWhiteIpStatus();
+            return this.whiteIpManager.getWhiteIpStatus();
         }
 
         @Override
         public void enabledWhiteIpList(boolean status) {
-            this.authManager.enabledWhiteIpList(status);
+            this.verifyAdmin();
+            this.whiteIpManager.enabledWhiteIpList(status);
         }
 
         @Override
         public Id createSpaceManager(String graphSpace, String owner) {
+            this.verifySpaceManager(graphSpace);
             // Set context before calling V2 AuthManager
             String username = currentUsername();
+            String oldContext = TaskManager.getContext();
             if (username != null) {
                 TaskManager.setContext(
                         String.format("{\"username\":\"%s\"}", username));
@@ -2171,14 +2284,16 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             try {
                 return this.authManager.createSpaceManager(graphSpace, owner);
             } finally {
+                this.invalidRoleCache();
                 if (username != null) {
-                    TaskManager.resetContext();
+                    TaskManager.setContext(oldContext);
                 }
             }
         }
 
         @Override
         public void deleteSpaceManager(String graphSpace, String owner) {
+            this.verifySpaceManager(graphSpace);
             this.authManager.deleteSpaceManager(graphSpace, owner);
             this.invalidRoleCache();
         }
@@ -2200,8 +2315,10 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public Id createSpaceMember(String graphSpace, String user) {
+            this.verifySpaceManager(graphSpace);
             // Set context before calling V2 AuthManager
             String username = currentUsername();
+            String oldContext = TaskManager.getContext();
             if (username != null) {
                 TaskManager.setContext(
                         String.format("{\"username\":\"%s\"}", username));
@@ -2209,14 +2326,16 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             try {
                 return this.authManager.createSpaceMember(graphSpace, user);
             } finally {
+                this.invalidRoleCache();
                 if (username != null) {
-                    TaskManager.resetContext();
+                    TaskManager.setContext(oldContext);
                 }
             }
         }
 
         @Override
         public void deleteSpaceMember(String graphSpace, String user) {
+            this.verifySpaceManager(graphSpace);
             this.authManager.deleteSpaceMember(graphSpace, user);
             this.invalidRoleCache();
         }
@@ -2233,8 +2352,10 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public Id createAdminManager(String user) {
+            this.verifyAdmin();
             // Set context before calling V2 AuthManager
             String username = currentUsername();
+            String oldContext = TaskManager.getContext();
             if (username != null) {
                 TaskManager.setContext(
                         String.format("{\"username\":\"%s\"}", username));
@@ -2242,14 +2363,16 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             try {
                 return this.authManager.createAdminManager(user);
             } finally {
+                this.invalidRoleCache();
                 if (username != null) {
-                    TaskManager.resetContext();
+                    TaskManager.setContext(oldContext);
                 }
             }
         }
 
         @Override
         public void deleteAdminManager(String user) {
+            this.verifyAdmin();
             this.authManager.deleteAdminManager(user);
             this.invalidRoleCache();
         }
@@ -2266,16 +2389,25 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public HugeGroup findGroup(String name) {
-            return this.authManager.findGroup(name);
+            HugeGroup group = this.authManager.findGroup(name);
+            if (group != null) {
+                // Managers look up the group that gets a role in their space
+                this.verifyManager(this.isAdmin() ||
+                                   this.authManager.isSpaceManager(currentUsername()),
+                                   "group " + name);
+            }
+            return group;
         }
 
         @Override
         public void setDefaultGraph(String graphSpace, String graph, String user) {
+            this.verifyDefaultGraph(graphSpace, user);
             this.authManager.setDefaultGraph(graphSpace, graph, user);
         }
 
         @Override
         public void unsetDefaultGraph(String graphSpace, String graph, String user) {
+            this.verifyDefaultGraph(graphSpace, user);
             this.authManager.unsetDefaultGraph(graphSpace, graph, user);
         }
 
@@ -2287,6 +2419,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public Id createDefaultRole(String graphSpace, String owner, HugeDefaultRole role,
                                     String graph) {
+            this.verifyDefaultRole(graphSpace, role);
             try {
                 return this.authManager.createDefaultRole(graphSpace, owner, role, graph);
             } finally {
@@ -2296,6 +2429,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public Id createSpaceDefaultRole(String graphSpace, String owner, HugeDefaultRole role) {
+            this.verifyDefaultRole(graphSpace, role);
             try {
                 return this.authManager.createSpaceDefaultRole(graphSpace, owner, role);
             } finally {
@@ -2316,6 +2450,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         @Override
         public void deleteDefaultRole(String graphSpace, String owner, HugeDefaultRole role) {
+            this.verifyDefaultRole(graphSpace, role);
             try {
                 this.authManager.deleteDefaultRole(graphSpace, owner, role);
             } finally {
@@ -2326,6 +2461,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public void deleteDefaultRole(String graphSpace, String owner, HugeDefaultRole role,
                                       String graph) {
+            this.verifyDefaultRole(graphSpace, role);
             try {
                 this.authManager.deleteDefaultRole(graphSpace, owner, role, graph);
             } finally {
@@ -2359,8 +2495,106 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         }
 
         private void switchAuthManager(AuthManager authManager) {
+            this.verifyAdmin();
             this.authManager = authManager;
+            this.whiteIpManager = authManager;
             HugeGraphAuthProxy.this.hugegraph.switchAuthManager(authManager);
+        }
+
+        /*
+         * The same rules as in ManagerAPI, GraphSpaceAPI, GroupAPI, ProjectAPI
+         * and WhiteIpListAPI: an administrator manages everything, a space
+         * manager the own space
+         */
+        private void verifyAdmin() {
+            this.verifyManager(this.isAdmin(), "the server");
+        }
+
+        private void verifySpaceManager(String graphSpace) {
+            this.verifyManager(this.isAdmin() || this.managesSpace(graphSpace),
+                               "graph space " + graphSpace);
+        }
+
+        private void verifyDefaultRole(String graphSpace, HugeDefaultRole role) {
+            if (role == HugeDefaultRole.SPACE) {
+                this.verifyAdmin();
+            } else {
+                this.verifySpaceManager(graphSpace);
+            }
+        }
+
+        private void verifyGroupManager(String group) {
+            String graphSpace = StandardAuthManagerV2.scopedGroupSpace(group);
+            this.verifyManager(this.isAdmin() ||
+                               graphSpace != null && this.managesSpace(graphSpace),
+                               "group " + group);
+        }
+
+        private void verifyDefaultGraph(String graphSpace, String user) {
+            this.verifyManager(this.isAdmin() ||
+                               user != null && user.equals(currentUsername()) &&
+                               this.entersSpace(graphSpace),
+                               "the default graph of " + user);
+        }
+
+        private void verifyProjectParts(HugeProject project, HugeProject origin) {
+            // The groups and the target are made together with the project
+            this.verifyManager(this.isAdmin() ||
+                               Objects.equals(project.name(), origin.name()) &&
+                               Objects.equals(project.adminGroupId(), origin.adminGroupId()) &&
+                               Objects.equals(project.opGroupId(), origin.opGroupId()) &&
+                               Objects.equals(project.targetId(), origin.targetId()),
+                               "the groups and target of project " + project.name());
+        }
+
+        private void verifyManager(boolean allowed, String managed) {
+            if (!allowed) {
+                throw new ForbiddenException(String.format(
+                        "Permission denied: user '%s' can't manage %s",
+                        currentUsername(), managed));
+            }
+        }
+
+        private boolean isAdmin() {
+            String username = currentUsername();
+            return username != null &&
+                   (HugeAuthenticator.USER_ADMIN.equals(username) ||
+                    this.authManager.isAdminManager(username));
+        }
+
+        private boolean managesSpace(String graphSpace) {
+            String username = currentUsername();
+            return username != null &&
+                   this.authManager.isSpaceManager(graphSpace, username);
+        }
+
+        private boolean entersSpace(String graphSpace) {
+            // REST has checked the space of its path. Any user can have a
+            // default graph in DEFAULT
+            return graphSpace.equals(getRequestGraphSpace()) ||
+                   GraphSpace.DEFAULT_GRAPH_SPACE_SERVICE_NAME
+                             .equals(graphSpace) ||
+                   hasRoleInSpace(graphSpace);
+        }
+
+        private List<HugeGroup> managedGroups(List<HugeGroup> groups) {
+            if (this.isAdmin()) {
+                return groups;
+            }
+            Map<String, Boolean> spaces = new HashMap<>();
+            List<HugeGroup> managed = new ArrayList<>(groups);
+            managed.removeIf(group -> {
+                String space = StandardAuthManagerV2.scopedGroupSpace(group.name());
+                return space == null ||
+                       !spaces.computeIfAbsent(space, this::managesSpace);
+            });
+            return managed;
+        }
+
+        private UserWithRole copyUser(UserWithRole user) {
+            // The role in the cache doesn't change with the one of a caller
+            return user == null || user.role() == null ? user :
+                   new UserWithRole(user.userId(), user.username(), user.role().copy());
         }
 
         private void invalidRoleCache() {

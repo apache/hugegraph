@@ -33,6 +33,7 @@ public class JobBuilder<V> {
 
     private String name;
     private String input;
+    private String context;
     private Job<V> job;
     private Set<Id> dependencies;
 
@@ -51,6 +52,11 @@ public class JobBuilder<V> {
 
     public JobBuilder<V> input(String input) {
         this.input = input;
+        return this;
+    }
+
+    public JobBuilder<V> context(String context) {
+        this.context = context;
         return this;
     }
 
@@ -80,6 +86,9 @@ public class JobBuilder<V> {
         task.name(this.name);
         if (this.input != null) {
             task.input(this.input);
+        }
+        if (this.context != null) {
+            task.context(this.context);
         }
         if (this.dependencies != null && !this.dependencies.isEmpty()) {
             for (Id depend : this.dependencies) {

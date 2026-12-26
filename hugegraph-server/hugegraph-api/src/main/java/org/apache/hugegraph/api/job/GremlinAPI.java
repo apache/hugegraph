@@ -29,6 +29,7 @@ import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.api.API;
 import org.apache.hugegraph.api.filter.StatusFilter.Status;
+import org.apache.hugegraph.auth.HugeGraphAuthProxy;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.define.Checkable;
@@ -92,9 +93,11 @@ public class GremlinAPI extends API {
         JobBuilder<Object> builder = JobBuilder.of(g);
         builder.name(request.name())
                .input(request.toJson())
-               //todo: auth
-               //.context(HugeGraphAuthProxy.getContextString())
                .job(new GremlinJob());
+        if (manager.requireAuthentication() && !(g instanceof HugeGraphAuthProxy)) {
+            // The login proxy keeps the user of a job itself
+            builder.context(HugeGraphAuthProxy.getContextString());
+        }
         return ImmutableMap.of("task_id", builder.schedule().id());
     }
 

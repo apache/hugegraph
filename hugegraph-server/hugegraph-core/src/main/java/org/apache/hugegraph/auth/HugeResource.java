@@ -294,6 +294,15 @@ public class HugeResource {
         return false;
     }
 
+    /**
+     * Copy the resource with its properties, so that a caller can edit it
+     */
+    public HugeResource copy() {
+        return this.properties == null ?
+               new HugeResource(this.type, this.label, null) :
+               parseResource(this.toString());
+    }
+
     public static HugeResource parseResource(String resource) {
         return JsonUtil.fromJson(resource, HugeResource.class);
     }

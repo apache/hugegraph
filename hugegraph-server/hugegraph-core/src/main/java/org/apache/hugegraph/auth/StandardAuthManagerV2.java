@@ -56,7 +56,7 @@ import com.google.common.collect.ImmutableMap;
 import io.jsonwebtoken.Claims;
 
 //only use in pd mode
-public class StandardAuthManagerV2 implements AuthManager {
+public class StandardAuthManagerV2 implements AuthManager, Cloneable {
 
     @Override
     public boolean supportsGraphSpaceAuth() {
@@ -85,7 +85,7 @@ public class StandardAuthManagerV2 implements AuthManager {
     private Set<String> ipWhiteList;
     private Boolean ipWhiteListEnabled;
     private final MetaManager metaManager = MetaManager.instance();
-    private final String graphSpace;
+    private String graphSpace;
 
     static void checkGraphSpace(String graphSpace, String entityGraphSpace) {
         E.checkArgument(graphSpace != null &&
@@ -99,6 +99,26 @@ public class StandardAuthManagerV2 implements AuthManager {
                                .encodeToString(graphSpace.getBytes(
                                        StandardCharsets.UTF_8));
         return SCOPED_GROUP_PREFIX + encoded + ":";
+    }
+
+    /**
+     * Get the graph space from the name of a scoped group, null for others
+     */
+    public static String scopedGroupSpace(String group) {
+        if (group == null || !group.startsWith(SCOPED_GROUP_PREFIX)) {
+            return null;
+        }
+        String encoded = group.substring(SCOPED_GROUP_PREFIX.length())
+                              .split(":", 2)[0];
+        String graphSpace;
+        try {
+            graphSpace = new String(Base64.getUrlDecoder().decode(encoded),
+                                    StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        return isScopedGroup(graphSpace, new HugeGroup(group)) ?
+               graphSpace : null;
     }
 
     public static boolean isScopedGroup(String graphSpace, HugeGroup group) {
@@ -172,6 +192,20 @@ public class StandardAuthManagerV2 implements AuthManager {
      */
     public static boolean isLocal(AuthManager authManager) {
         return authManager instanceof StandardAuthManager;
+    }
+
+    /**
+     * Get this auth manager, with the same data and caches, for a graph in
+     * another graph space
+     */
+    public StandardAuthManagerV2 withGraphSpace(String graphSpace) {
+        try {
+            StandardAuthManagerV2 copy = (StandardAuthManagerV2) this.clone();
+            copy.graphSpace = graphSpace;
+            return copy;
+        } catch (CloneNotSupportedException e) {
+            throw new AssertionError(e);
+        }
     }
 
     /**
@@ -278,7 +312,7 @@ public class StandardAuthManagerV2 implements AuthManager {
             this.metaManager.createUser(user);
 
             // Update cache after successful creation
-            this.usersCache.update(username, user);
+            this.usersCache.update(username, user.copy());
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "serialize user", e);
@@ -392,6 +426,11 @@ public class StandardAuthManagerV2 implements AuthManager {
 
     @Override
     public HugeUser findUser(String name) {
+        HugeUser user = this.cachedUser(name);
+        return user == null ? null : user.copy();
+    }
+
+    private HugeUser cachedUser(String name) {
         Id username = IdGenerator.of(name);
         HugeUser user = this.usersCache.get(username);
         if (user == null) {
@@ -1161,7 +1200,8 @@ public class StandardAuthManagerV2 implements AuthManager {
 
         List<HugeAccess> accesses = new ArrayList<>();
         if (element instanceof HugeBelong belong) {
-            accesses.addAll(this.listAccessByGroup(belong.target(), -1));
+            accesses.addAll(this.listAccessByGroup(belong.graphSpace(),
+                                                   belong.target(), -1));
         } else if (element instanceof HugeGroup group) {
             accesses.addAll(this.listAccessByGroup(group.id(), -1));
         } else if (element instanceof HugeAccess access) {
@@ -1175,6 +1215,15 @@ public class StandardAuthManagerV2 implements AuthManager {
     }
 
     private RolePermission rolePermission(HugeUser user) {
+        // The role stays with the cached user until a change clears the cache
+        HugeUser cached = this.cachedUser(user.name());
+        if (cached == null || !cached.id().equals(user.id())) {
+            return this.loadRole(user);
+        }
+        return this.loadRole(cached).copy();
+    }
+
+    private RolePermission loadRole(HugeUser user) {
         if (user.role() != null && user.role().map() != null &&
             user.role().map().size() != 0) {
             // Return cached role (40ms => 10ms)
@@ -1187,7 +1236,6 @@ public class StandardAuthManagerV2 implements AuthManager {
         // If user is admin, return admin role directly
         if (isAdminManager(user.name())) {
             user.role(role);
-            this.usersCache.update(IdGenerator.of(user.name()), user);
             return role;
         }
 

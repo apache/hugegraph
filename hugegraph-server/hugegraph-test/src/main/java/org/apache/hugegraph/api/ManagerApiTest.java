@@ -962,4 +962,210 @@ public class ManagerApiTest extends BaseApiTest {
         Assert.assertTrue("Only graphb1 should remain in spaceb",
                           graphsList.contains("graphb1") && !graphsList.contains("graphb2"));
     }
+
+    /**
+     * Test that Gremlin applies the same role rules as the REST APIs
+     */
+    @Test
+    public void testManagerRulesInGremlin() {
+        this.createFixtureSpace("own");
+        this.createFixtureSpace("other");
+        this.createFixtureGraph("own", "graph1");
+        this.createUser("manager");
+        this.createUser("target");
+        assertResponseStatus(201, client().post(this.managerPath("own"),
+                                                this.role("manager", "SPACE")));
+        RestClient manager = this.roleClient("manager");
+        String graph = this.fixtureName("own") + "-graph1";
+        String target = this.fixtureName("target");
+        String other = this.fixtureName("other");
+
+        String member = "graph.authManager().createSpaceMember('%s', '%s'); 1";
+        assertResponseStatus(200, gremlin(manager, graph, member,
+                                          this.fixtureName("own"), target));
+        Assert.assertTrue(this.members("own").contains(target));
+
+        assertResponseStatus(403, gremlin(manager, graph, member, other, target));
+
+        // The same for a graph in DEFAULT
+        String name = this.fixtureName("graph2");
+        try (Response r = createGraph("DEFAULT", name)) {
+            assertResponseStatus(201, r);
+        }
+        try {
+            assertResponseStatus(403, gremlin(manager, "DEFAULT-" + name, member,
+                                              other, target));
+        } finally {
+            client().delete("graphspaces/DEFAULT/graphs/" + name,
+                            ImmutableMap.of("confirm_message", "I'm sure to drop the graph"))
+                    .close();
+        }
+        Assert.assertFalse(this.members("other").contains(target));
+    }
+
+    /**
+     * Test that a graph in a space without login works in its own graph space
+     */
+    @Test
+    public void testAuthManagerOfSpaceWithoutLogin() {
+        String space = this.fixtureName("open");
+        createSpace(space, false);
+        this.spaces.add(space);
+        this.createFixtureGraph("open", "graph1");
+        String target = this.fixtureName("target");
+
+        assertResponseStatus(200, gremlin(
+                client(), space + "-graph1",
+                "graph.authManager().createTarget(new org.apache.hugegraph.auth.HugeTarget(" +
+                "[:], '%s', 'graph1', '%s')); 1", target, space));
+        Assert.assertTrue(this.targets(space).contains(target));
+        Assert.assertFalse(this.targets("DEFAULT").contains(target));
+    }
+
+    /**
+     * Test that a Gremlin job runs as the user who posted it, in a graph space without login
+     */
+    @Test
+    public void testJobOfSpaceWithoutLoginKeepsItsUser() throws InterruptedException {
+        String space = this.fixtureName("open");
+        createSpace(space, false);
+        this.spaces.add(space);
+        this.createFixtureGraph("open", "graph1");
+        this.createUser("member");
+        this.createUser("added");
+        assertResponseStatus(201, client().post(this.managerPath("open"),
+                                                this.role("member", "SPACE_MEMBER")));
+        RestClient member = this.roleClient("member");
+
+        // The first jobs start the threads that later jobs run in
+        for (int i = 0; i < 4; i++) {
+            Assert.assertEquals("failed", this.createTargetByJob(member, space, "member" + i));
+        }
+        Assert.assertEquals("success", this.createTargetByJob(client(), space, "admin"));
+        Assert.assertTrue(this.members("open").contains(this.fixtureName("added")));
+        String targets = this.targets(space);
+        Assert.assertTrue(targets.contains(this.fixtureName("admin")));
+        Assert.assertFalse(targets.contains(this.fixtureName("member")));
+    }
+
+    /**
+     * Test that the graphs of all graph spaces use the white ip list of the server
+     */
+    @Test
+    public void testWhiteIpListIsSharedByGraphSpaces() {
+        // Reserved for documentation (RFC 5737), no client has it
+        String ip = "192.0.2.1";
+        String change = "{\"action\": \"%s\", \"ips\": [\"" + ip + "\"]}";
+
+        for (boolean auth : new boolean[]{true, false}) {
+            String name = auth ? "login" : "open";
+            String space = this.fixtureName(name);
+            createSpace(space, auth);
+            this.spaces.add(space);
+            this.createFixtureGraph(name, "graph1");
+            try {
+                assertResponseStatus(202, client().post("whiteiplist",
+                                                        String.format(change, "load")));
+                Assert.assertTrue(assertResponseStatus(200, gremlin(
+                        client(), space + "-graph1",
+                        "graph.authManager().listWhiteIPs()")).contains(ip));
+
+                assertResponseStatus(200, gremlin(
+                        client(), space + "-graph1",
+                        "auth = graph.authManager(); ips = auth.listWhiteIPs(); " +
+                        "ips.remove('" + ip + "'); auth.setWhiteIPs(ips); 1"));
+                Assert.assertFalse(assertResponseStatus(200, client().get("whiteiplist"))
+                                           .contains(ip));
+            } finally {
+                client().post("whiteiplist", String.format(change, "remove")).close();
+            }
+        }
+    }
+
+    @Test
+    public void testManagerBecomesMember() {
+        this.createFixtureSpace("own");
+        this.createUser("manager");
+        this.createUser("target");
+        assertResponseStatus(201, client().post(this.managerPath("own"),
+                                                this.role("manager", "SPACE")));
+        RestClient manager = this.roleClient("manager");
+        RestClient target = this.roleClient("target");
+        String templates = "graphspaces/" + this.fixtureName("own") + "/schematemplates";
+
+        assertResponseStatus(403, target.get(templates));
+        assertResponseStatus(201, manager.post(this.managerPath("own"),
+                                               this.role("target", "SPACE_MEMBER")));
+        assertResponseStatus(200, target.get(templates));
+
+        assertResponseStatus(201, manager.post(this.managerPath("own"),
+                                               this.role("manager", "SPACE_MEMBER")));
+        Assert.assertTrue(this.members("own").contains(this.fixtureName("manager")));
+        assertResponseStatus(403, manager.post(this.managerPath("own"),
+                                               this.role("target", "SPACE")));
+    }
+
+    @Test
+    public void testRefusedChangeOfUserHasNoEffect() {
+        this.createUser("manager");
+        this.createUser("target");
+        assertResponseStatus(201, client().post(this.managerPath("DEFAULT"),
+                                                this.role("manager", "SPACE")));
+        String target = this.fixtureName("target");
+
+        assertResponseStatus(400, this.roleClient("manager").put(
+                USER_PATH, target, "{\"user_password\":\"other-password\"}",
+                ImmutableMap.of()));
+        RestClient other = new RestClient(baseUrl(), target, "other-password");
+        try {
+            assertResponseStatus(401, other.get("graphspaces"));
+        } finally {
+            other.close();
+        }
+        assertResponseStatus(200, this.roleClient("target").get("graphspaces"));
+    }
+
+    private String members(String space) {
+        return assertResponseStatus(200, client().get(
+                this.managerPath(space),
+                ImmutableMap.of("type", HugePermission.SPACE_MEMBER)));
+    }
+
+    private String targets(String space) {
+        return assertResponseStatus(200, client().get(
+                "graphspaces/" + space + "/auth/targets", ImmutableMap.of("limit", -1)));
+    }
+
+    private String createTargetByJob(RestClient client, String space, String target)
+                                     throws InterruptedException {
+        // The first call must not change the user of the second one
+        String script = String.format(
+                "auth = graph.authManager(); auth.createSpaceMember('%s', '%s'); " +
+                "auth.createTarget(new org.apache.hugegraph.auth.HugeTarget(" +
+                "[:], '%s', 'graph1', '%s')); 1",
+                space, this.fixtureName("added"), this.fixtureName(target), space);
+        String path = "graphspaces/" + space + "/graphs/graph1/";
+        String job = assertResponseStatus(201, client.post(path + "jobs/gremlin", JsonUtil.toJson(
+                ImmutableMap.of("gremlin", script, "bindings", ImmutableMap.of(),
+                                "language", "gremlin-groovy", "aliases", ImmutableMap.of()))));
+        String task = String.valueOf(JsonUtil.fromJson(job, Map.class).get("task_id"));
+        for (int i = 0; i < 300; i++) {
+            Object status = JsonUtil.fromJson(assertResponseStatus(
+                    200, client().get(path + "tasks", task)), Map.class).get("task_status");
+            if ("success".equals(status) || "failed".equals(status)) {
+                return (String) status;
+            }
+            Thread.sleep(100L);
+        }
+        throw new AssertionError("Timeout of task " + task);
+    }
+
+    private static Response gremlin(RestClient client, String graph,
+                                    String script, Object... args) {
+        return client.post("gremlin", JsonUtil.toJson(ImmutableMap.of(
+                "gremlin", String.format(script, args),
+                "bindings", ImmutableMap.of(),
+                "language", "gremlin-groovy",
+                "aliases", ImmutableMap.of("graph", graph, "g", "__g_" + graph))));
+    }
 }

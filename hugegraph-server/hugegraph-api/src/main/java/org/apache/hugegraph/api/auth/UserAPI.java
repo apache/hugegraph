@@ -82,12 +82,12 @@ public class UserAPI extends API {
     @Path("{id}")
     @Consumes(APPLICATION_JSON)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    public String update(@Context GraphManager manager,
-                         @Parameter(description = "The graph space name")
-                         @PathParam("graphspace") String graphSpace,
-                         @Parameter(description = "The user id")
-                         @PathParam("id") String id,
-                         JsonUser jsonUser) {
+    public synchronized String update(@Context GraphManager manager,
+                                      @Parameter(description = "The graph space name")
+                                      @PathParam("graphspace") String graphSpace,
+                                      @Parameter(description = "The user id")
+                                      @PathParam("id") String id,
+                                      JsonUser jsonUser) {
         LOG.debug("GraphSpace [{}] update user: {}", graphSpace, jsonUser);
         checkUpdatingBody(jsonUser);
 

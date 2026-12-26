@@ -37,6 +37,7 @@ import org.apache.hugegraph.backend.tx.AbstractTransaction;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.backend.tx.IndexableTransaction;
 import org.apache.hugegraph.concurrent.LockManager;
+import org.apache.hugegraph.job.JobBuilder;
 import org.apache.hugegraph.metrics.ServerReporter;
 import org.apache.hugegraph.struct.schema.SchemaElement;
 import org.apache.hugegraph.schema.SchemaManager;
@@ -139,8 +140,9 @@ public final class HugeFactoryAuthProxy {
         Reflection.registerFieldsToFilter(
                 org.apache.tinkerpop.gremlin.server.auth.AuthenticatedUser.class, "name");
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.class, "LOG", "hugegraph",
-                                          "taskScheduler", "authManager", "contexts",
-                                          "$assertionsDisabled");
+                                          "taskScheduler", "authManager", "CONTEXTS",
+                                          "REQUEST_GRAPH_SPACE", "usersRoleCache",
+                                          "fixedGraphSpace", "$assertionsDisabled");
         Reflection.registerMethodsToFilter(HugeGraphAuthProxy.class, "lambda$0", "access$3",
                                            "access$4", "access$2", "access$5", "resetContext",
                                            "logUser", "verifyAdminPermission",
@@ -160,9 +162,11 @@ public final class HugeFactoryAuthProxy {
                                            "lambda$16", "lambda$17", "lambda$18", "lambda$19",
                                            "lambda$20", "lambda$21", "lambda$22", "lambda$23",
                                            "lambda$24", "access$8", "access$9", "access$10",
-                                           "setContext", "getContext", "runAsAdmin");
+                                           "setContext", "getContext", "runAsAdmin",
+                                           "setRequestGraphSpace", "authManagerFor",
+                                           "useWhiteIpListOf");
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.AuthManagerProxy.class, "authManager",
-                                          "this$0");
+                                          "whiteIpManager", "this$0");
         Reflection.registerMethodsToFilter(HugeGraphAuthProxy.AuthManagerProxy.class,
                                            "currentUsername", "updateCreator");
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.TaskSchedulerProxy.class,
@@ -401,6 +405,8 @@ public final class HugeFactoryAuthProxy {
                                            "checkRepeatShardIndex", "checkRepeatUniqueIndex",
                                            "removeSubIndex", "hasSubIndex", "allStringIndex",
                                            "oneNumericField", "hasSameProperties");
+        Reflection.registerFieldsToFilter(JobBuilder.class, "context");
+        Reflection.registerMethodsToFilter(JobBuilder.class, "context");
         Reflection.registerFieldsToFilter(TaskManager.class, "LOG", "SCHEDULE_PERIOD", "THREADS",
                                           "MANAGER", "schedulers", "taskExecutor", "taskDbExecutor",
                                           "contexts", "$assertionsDisabled");

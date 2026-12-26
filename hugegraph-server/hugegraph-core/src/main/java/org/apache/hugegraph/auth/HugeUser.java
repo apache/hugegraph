@@ -132,6 +132,23 @@ public class HugeUser extends Entity {
         this.role = role;
     }
 
+    /**
+     * Copy the user without the cached role, so that a caller can edit it
+     */
+    public HugeUser copy() {
+        HugeUser user = new HugeUser(this.id, this.name);
+        user.nickname = this.nickname;
+        user.password = this.password;
+        user.phone = this.phone;
+        user.email = this.email;
+        user.avatar = this.avatar;
+        user.description = this.description;
+        user.create(this.create());
+        user.update(this.update());
+        user.creator(this.creator());
+        return user;
+    }
+
     @Override
     public String toString() {
         return String.format("HugeUser(%s)%s", this.id, this.asMap());
