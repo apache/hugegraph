@@ -17,11 +17,17 @@
 
 package org.apache.hugegraph.struct.schema;
 
+import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
 
+import org.apache.commons.lang3.tuple.Pair;
+import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.AggregateType;
@@ -98,6 +104,47 @@ public class SchemaElementTest {
     }
 
     @Test
+    public void testUpdateDoesNotChangeCollectionsInUse() {
+        EdgeLabel label = new EdgeLabel(null, IdGenerator.of(1), "knows");
+        Id a = IdGenerator.of(2);
+        Id b = IdGenerator.of(3);
+        Id c = IdGenerator.of(4);
+
+        assertReplaced(label::properties, Set.of(),
+                       () -> label.property(a), Set.of(a));
+        assertReplaced(label::properties, Set.of(a),
+                       () -> label.properties(b, c), Set.of(a, b, c));
+        assertReplaced(label::nullableKeys, Set.of(),
+                       () -> label.nullableKey(a), Set.of(a));
+        assertReplaced(label::nullableKeys, Set.of(a),
+                       () -> label.nullableKeys(b, c), Set.of(a, b, c));
+        assertReplaced(label::indexLabels, Set.of(),
+                       () -> label.addIndexLabels(a, b), Set.of(a, b));
+        assertReplaced(label::indexLabels, Set.of(a, b),
+                       () -> label.addIndexLabel(c), Set.of(a, b, c));
+        assertReplaced(label::indexLabels, Set.of(a, b, c),
+                       () -> label.removeIndexLabel(b), Set.of(a, c));
+        assertReplaced(label::links, Set.of(),
+                       () -> label.links(Pair.of(a, b)), Set.of(Pair.of(a, b)));
+        assertReplaced(label::sortKeys, List.of(),
+                       () -> label.sortKey(a), List.of(a));
+        assertReplaced(label::sortKeys, List.of(a),
+                       () -> label.sortKeys(b, c), List.of(a, b, c));
+
+        Supplier<Collection<String>> keys = () -> label.userdata().keySet();
+        assertReplaced(keys, Set.of(),
+                       () -> label.userdata("k1", 1), Set.of("k1"));
+        assertReplaced(keys, Set.of("k1"),
+                       () -> label.userdata(Map.of("k2", 2, "k3", 3)),
+                       Set.of("k1", "k2", "k3"));
+        assertReplaced(keys, Set.of("k1", "k2", "k3"),
+                       () -> label.removeUserdata("k1"), Set.of("k2", "k3"));
+        assertReplaced(keys, Set.of("k2", "k3"),
+                       () -> label.removeUserdata(new Userdata(Map.of("k2", ""))),
+                       Set.of("k3"));
+    }
+
+    @Test
     public void testPersistedPropertyKeyDecodesAcrossLocales() {
         Map<String, Object> record = Map.of(PropertyKey.P.ID, 1,
                                             PropertyKey.P.NAME, "quantity",
@@ -159,6 +206,15 @@ public class SchemaElementTest {
             Assert.assertEquals(IdGenerator.of(2), label.baseValue());
             Assert.assertEquals(IndexType.UNIQUE, label.indexType());
         });
+    }
+
+    private static <T> void assertReplaced(Supplier<? extends Collection<T>> field,
+                                           Collection<T> before, Runnable update,
+                                           Collection<T> after) {
+        Collection<T> inUse = field.get();
+        update.run();
+        Assert.assertEquals(before, inUse);
+        Assert.assertEquals(after, field.get());
     }
 
     private static void assertAcrossLocales(Runnable assertions) {

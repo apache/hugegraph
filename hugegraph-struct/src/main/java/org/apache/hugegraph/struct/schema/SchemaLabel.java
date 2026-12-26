@@ -18,6 +18,7 @@
 package org.apache.hugegraph.struct.schema;
 
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
@@ -36,9 +37,10 @@ import com.google.common.base.Objects;
 public abstract class SchemaLabel extends SchemaElement
         implements Indexfiable, Propfiable {
 
-    private final Set<Id> properties;
-    private final Set<Id> nullableKeys;
-    private final Set<Id> indexLabels;
+    // Replaced on each update, see SchemaElement.userdata
+    private volatile Set<Id> properties;
+    private volatile Set<Id> nullableKeys;
+    private volatile Set<Id> indexLabels;
     private boolean enableLabelIndex;
     private long ttl;
     private Id ttlStartTime;
@@ -63,16 +65,16 @@ public abstract class SchemaLabel extends SchemaElement
     }
 
     public void properties(Set<Id> properties) {
-        this.properties.addAll(properties);
+        this.properties = union(this.properties, properties);
     }
 
     public SchemaLabel properties(Id... ids) {
-        this.properties.addAll(Arrays.asList(ids));
+        this.properties = union(this.properties, Arrays.asList(ids));
         return this;
     }
 
     public void property(Id id) {
-        this.properties.add(id);
+        this.properties = union(this.properties, Collections.singleton(id));
     }
 
     public Set<Id> nullableKeys() {
@@ -80,15 +82,15 @@ public abstract class SchemaLabel extends SchemaElement
     }
 
     public void nullableKey(Id id) {
-        this.nullableKeys.add(id);
+        this.nullableKeys = union(this.nullableKeys, Collections.singleton(id));
     }
 
     public void nullableKeys(Id... ids) {
-        this.nullableKeys.addAll(Arrays.asList(ids));
+        this.nullableKeys = union(this.nullableKeys, Arrays.asList(ids));
     }
 
     public void nullableKeys(Set<Id> nullableKeys) {
-        this.nullableKeys.addAll(nullableKeys);
+        this.nullableKeys = union(this.nullableKeys, nullableKeys);
     }
 
     @Override
@@ -101,19 +103,19 @@ public abstract class SchemaLabel extends SchemaElement
     }
 
     public void indexLabel(Id id) {
-        this.indexLabels.add(id);
+        this.indexLabels = union(this.indexLabels, Collections.singleton(id));
     }
 
     public void indexLabels(Id... ids) {
-        this.indexLabels.addAll(Arrays.asList(ids));
+        this.indexLabels = union(this.indexLabels, Arrays.asList(ids));
     }
 
     public void addIndexLabel(Id id) {
-        this.indexLabels.add(id);
+        this.indexLabels = union(this.indexLabels, Collections.singleton(id));
     }
 
     public void addIndexLabels(Id... ids) {
-        this.indexLabels.addAll(Arrays.asList(ids));
+        this.indexLabels = union(this.indexLabels, Arrays.asList(ids));
     }
 
     public boolean existsIndexLabel() {
@@ -121,7 +123,15 @@ public abstract class SchemaLabel extends SchemaElement
     }
 
     public void removeIndexLabel(Id id) {
-        this.indexLabels.remove(id);
+        Set<Id> copy = new HashSet<>(this.indexLabels);
+        copy.remove(id);
+        this.indexLabels = copy;
+    }
+
+    private static Set<Id> union(Set<Id> origin, Collection<Id> added) {
+        Set<Id> copy = new HashSet<>(origin);
+        copy.addAll(added);
+        return copy;
     }
 
     public boolean enableLabelIndex() {

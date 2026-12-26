@@ -357,7 +357,9 @@ public final class HugeFactoryAuthProxy {
         Reflection.registerFieldsToFilter(AbstractBuilder.class, "transaction", "graph");
         Reflection.registerMethodsToFilter(AbstractBuilder.class, "rebuildIndex", "graph",
                                            "checkSchemaName", "validOrGenerateId",
-                                           "lockCheckAndCreateSchema", "propertyKeyOrNull",
+                                           "lockCheckAndCreateSchema",
+                                           "lockCheckAndUpdateSchema", "loadSchema",
+                                           "propertyKeyOrNull",
                                            "checkSchemaIdIfRestoringMode", "vertexLabelOrNull",
                                            "edgeLabelOrNull", "indexLabelOrNull",
                                            "updateSchemaStatus");
