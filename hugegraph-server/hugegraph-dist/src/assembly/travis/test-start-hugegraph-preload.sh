@@ -23,6 +23,7 @@ trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/bin" "$root/conf" "$root/scripts"
 cp "${1:?Expected path to start-hugegraph.sh}" "$root/bin/start-hugegraph.sh"
 cd "$root"
+root=$(pwd -P)
 
 cat > bin/util.sh <<'STUB'
 read_property() { echo http://127.0.0.1:8080; }
