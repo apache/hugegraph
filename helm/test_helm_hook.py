@@ -135,7 +135,7 @@ class HelmHookTest(unittest.TestCase):
                 self.assertEqual(3, sum(request["body"] is not None for request in requests))
 
     def test_business_assertion_runs_on_every_pod_and_reports_failure(self):
-        business = "assert graph.traversal().V().count().next() == 7; true"
+        business = "assert g.V().count().next() == 7; true"
         for case, expected in (("healthy", 0), ("business", 1)):
             with self.subTest(case=case):
                 result, requests, _ = self.run_hook(case, server={"testGremlin": business})
@@ -148,17 +148,17 @@ class HelmHookTest(unittest.TestCase):
                     self.assertIn("Assertion failed: expected index results", result.stdout)
 
     def test_selected_alias_applies_to_index_and_business_checks(self):
-        business = "assert graph.traversal().V().count().next() == 7; true"
+        business = "assert g.V().count().next() == 7; true"
         result, requests, _ = self.run_hook(
             server={"testGraphAlias": "team_a-demo", "testGremlin": business})
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         payloads = [request["body"] for request in requests if request["body"]]
         self.assertEqual(6, len(payloads))
-        self.assertTrue(all(payload["aliases"] == {"graph": "team_a-demo"}
+        self.assertTrue(all(payload["aliases"] == {"graph": "team_a-demo", "g": "__g_team_a-demo"}
                             for payload in payloads))
 
     def test_missing_or_null_alias_preserves_default_for_both_checks(self):
-        business = "assert graph.traversal().V().count().next() == 7; true"
+        business = "assert g.V().count().next() == 7; true"
         for missing in (False, True):
             with self.subTest(alias="missing" if missing else "null"):
                 server = {"testGremlin": business}
@@ -168,7 +168,7 @@ class HelmHookTest(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                 payloads = [request["body"] for request in requests if request["body"]]
                 self.assertEqual(6, len(payloads))
-                self.assertEqual([{"graph": "DEFAULT-hugegraph"}] * 6,
+                self.assertEqual([{"graph": "DEFAULT-hugegraph", "g": "__g_DEFAULT-hugegraph"}] * 6,
                                  [payload["aliases"] for payload in payloads])
 
     def test_business_script_is_json_data_and_auth_can_be_disabled(self):
@@ -192,7 +192,7 @@ true'''
         self.assertIn("pods=2 floor=3", result.stderr)
         self.assertEqual(2, sum(request["body"] is not None for request in requests))
 
-    def test_rendered_groovy_checks_cached_ids_without_refreshing_indexes(self):
+    def test_rendered_groovy_propagates_index_failures_before_count(self):
         self.assertTrue(os.environ.get("GROOVY_JAR"),
                         "Set GROOVY_JAR to the Server Groovy jar before running this suite")
         _, requests, directory = self.run_hook()
@@ -204,7 +204,7 @@ true'''
              str(ROOT / "helm" / "testdata" / "test_index_check.groovy"), str(script)],
             capture_output=True, text=True, timeout=30)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertIn("cached index checks passed", result.stdout)
+        self.assertIn("index readiness and count passed", result.stdout)
 
 
 if __name__ == "__main__":

@@ -31,6 +31,7 @@ public class StorePolicyModeTest {
 
     @Test
     public void testStoreFilterInPolicyMode() throws Exception {
+        run(null, true);
         run("policy", true);
     }
 
@@ -44,8 +45,10 @@ public class StorePolicyModeTest {
         Path output = Files.createTempFile("hg-policy-mode-", ".log");
         List<String> command = new ArrayList<>(List.of(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-Dhugegraph.script.security.mode=" + mode,
                 "-cp", System.getProperty("java.class.path"), StorePolicyModeProbe.class.getName()));
+        if (mode != null) {
+            command.add(1, "-Dhugegraph.script.security.mode=" + mode);
+        }
         Process process = new ProcessBuilder(command).redirectErrorStream(true)
                 .redirectOutput(output.toFile()).start();
         try {
@@ -53,7 +56,7 @@ public class StorePolicyModeTest {
             String log = Files.readString(output, StandardCharsets.UTF_8);
             if (success) {
                 Assert.assertEquals(log, 0, process.exitValue());
-                Assert.assertTrue(log, log.contains("STORE_POLICY_VERIFIED " + mode));
+                Assert.assertTrue(log, log.contains("STORE_POLICY_VERIFIED policy"));
             } else {
                 Assert.assertNotEquals(log, 0, process.exitValue());
                 Assert.assertTrue(log, log.contains("Unknown script security mode"));

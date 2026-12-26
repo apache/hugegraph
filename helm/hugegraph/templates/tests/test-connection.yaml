@@ -16,18 +16,10 @@
 #
 
 {{ include "hugegraph.resolveValues" . }}
-{{- $smoke := `def ids = [] as Set;
-(graph.schema().getVertexLabels() + graph.schema().getEdgeLabels()).each {
-    ids.addAll(it.indexLabels())
-};
-ids.each {
-    def index = graph.indexLabel(it);
-    if (!index.status().ok()) {
-        throw new IllegalStateException('Index ' + index.name() + ' is ' +
-                                        index.status().name() + ' (CREATED expected)')
-    }
-};
-graph.traversal().V().limit(1).count()` }}
+{{- $graph := .Values.server.testGraphAlias | default "DEFAULT-hugegraph" }}
+{{- $aliases := dict "graph" $graph "g" (printf "__g_%s" $graph) }}
+{{- $smoke := `graph.schema().checkAttachedIndexesReady();
+g.V().limit(1).count()` }}
 # Official Helm chart test hook — only runs with: helm test <release>
 # Not an install-time hook. Safe with --wait (no init Job in no-init design).
 apiVersion: v1
@@ -90,9 +82,9 @@ spec:
           PORT="{{ .Values.server.port }}"
           FLOOR="{{ include "hugegraph.server.replicaFloor" . }}"
           DEADLINE_S="${HG_TEST_DEADLINE_S:-150}"
-          BODY='{{ dict "gremlin" $smoke "aliases" (dict "graph" (.Values.server.testGraphAlias | default "DEFAULT-hugegraph")) | toJson | replace "'" "'\"'\"'" }}'
+          BODY='{{ dict "gremlin" $smoke "aliases" $aliases | toJson | replace "'" "'\"'\"'" }}'
           {{- if .Values.server.testGremlin }}
-          BUSINESS_BODY='{{ dict "gremlin" .Values.server.testGremlin "aliases" (dict "graph" (.Values.server.testGraphAlias | default "DEFAULT-hugegraph")) | toJson | replace "'" "'\"'\"'" }}'
+          BUSINESS_BODY='{{ dict "gremlin" .Values.server.testGremlin "aliases" $aliases | toJson | replace "'" "'\"'\"'" }}'
           {{- else }}
           BUSINESS_BODY=""
           {{- end }}

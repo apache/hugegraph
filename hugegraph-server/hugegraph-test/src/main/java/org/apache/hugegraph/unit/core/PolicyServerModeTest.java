@@ -50,6 +50,7 @@ public class PolicyServerModeTest {
         run("combined", null, false);
         run("policy-only", null, false);
         run("policy", "installed", false);
+        run(null, "installed", false);
     }
 
     @Test
@@ -82,7 +83,7 @@ public class PolicyServerModeTest {
             String log = Files.readString(output, StandardCharsets.UTF_8);
             if (success) {
                 Assert.assertEquals(log, 0, process.exitValue());
-                Assert.assertTrue(log, log.contains("POLICY_MODE_VERIFIED " + (mode == null ? "legacy" : mode)));
+                Assert.assertTrue(log, log.contains("POLICY_MODE_VERIFIED " + (mode == null ? "policy" : mode)));
             } else {
                 Assert.assertNotEquals(log, 0, process.exitValue());
                 Assert.assertTrue(log, log.contains(installed != null ?

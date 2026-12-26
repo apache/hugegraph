@@ -22,7 +22,7 @@ public final class ScriptPolicyRuntime {
 
     public static final String MODE_PROPERTY = "hugegraph.script.security.mode";
     private static final ScriptSecurityMode MODE = ScriptSecurityMode.parse(
-            System.getProperty(MODE_PROPERTY, "legacy"));
+            System.getProperty(MODE_PROPERTY, ScriptSecurityMode.POLICY.configValue()));
 
     private ScriptPolicyRuntime() {
     }
