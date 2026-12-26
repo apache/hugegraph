@@ -26,6 +26,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -93,11 +94,13 @@ public class GraphIdUpgradeTest {
                      new ColumnFamilyDescriptor(new byte[]{'g', '+', 'v'}, cf));
              FlushOptions flush = new FlushOptions().setWaitForFlush(true);
              Checkpoint checkpoint = Checkpoint.create(db)) {
-            metadata.put(MetadataKeyHelper.getStoreKey(), Metapb.Store.newBuilder()
-                                                              .setId(1).setRaftAddress(VOTER).build().toByteArray());
-            metadata.put(MetadataKeyHelper.getPartitionStoreKey(0), new byte[0]);
-            metadata.put(MetadataKeyHelper.getPartitionRaftKey(0), new byte[0]);
-            var partition = Metapb.Partition.newBuilder().setGraphName(GRAPH).setEndKey(65536)
+            var store = Metapb.Store.newBuilder().setDataVersion(1).setId(1).setRaftAddress(VOTER);
+            var data = Metapb.PartitionStore.newBuilder().setStoreLocation("./storage");
+            var log = Metapb.PartitionRaft.newBuilder().setRaftLocation("./storage");
+            metadata.put(MetadataKeyHelper.getStoreKey(), store.build().toByteArray());
+            metadata.put(MetadataKeyHelper.getPartitionStoreKey(0), data.build().toByteArray());
+            metadata.put(MetadataKeyHelper.getPartitionRaftKey(0), log.build().toByteArray());
+            var partition = Metapb.Partition.newBuilder().setGraphName(GRAPH).setEndKey(65535)
                                             .setState(Metapb.PartitionState.PState_Normal).build();
             db.put(MetadataKeyHelper.getPartitionKey(GRAPH, 0), partition.toByteArray());
             db.put(LEGACY, VALUE); // Same bytes in the default CF are opaque metadata.
@@ -121,6 +124,12 @@ public class GraphIdUpgradeTest {
         }
         assertTrue(files.saveToFile(this.snapshot.resolve("__raft_snapshot_meta").toString()));
         Files.createFile(this.snapshot.resolve("should_not_load"));
+        try (Options options = new Options().setCreateIfMissing(true);
+             RocksDB log = RocksDB.open(options, raft.resolve("log").toString());
+             ColumnFamilyHandle configuration = log.createColumnFamily(
+                     new ColumnFamilyDescriptor("Configuration".getBytes(StandardCharsets.UTF_8)))) {
+            assertArrayEquals("Configuration".getBytes(StandardCharsets.UTF_8), configuration.getName());
+        }
         this.append(EntryType.ENTRY_TYPE_CONFIGURATION);
     }
 
@@ -129,17 +138,28 @@ public class GraphIdUpgradeTest {
         assertTrue(vote.save(StablePBMeta.newBuilder().setTerm(term).setVotedfor(VOTER).build(), true));
     }
 
+    private GraphIdRewriter.Database log(ColumnFamilyOptions options) throws Exception {
+        return new GraphIdRewriter.Database(this.source.resolve("raft/00000/log"), options, false);
+    }
+
+    private static byte[] key(long index) {
+        byte[] key = new byte[Long.BYTES];
+        Bits.putLong(key, 0, index);
+        return key;
+    }
+
     private void append(EntryType type) throws Exception {
-        try (Options options = new Options().setCreateIfMissing(true);
-             RocksDB log = RocksDB.open(options, this.source.resolve("raft/00000/log").toString())) {
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var log = this.log(options)) {
             LogEntry entry = new LogEntry(type);
             entry.setId(new LogId(13, 2));
             if (type == EntryType.ENTRY_TYPE_CONFIGURATION) {
                 entry.setPeers(List.of(PeerId.parsePeer(VOTER)));
+                log.db.put(log.families.get("Configuration"), key(13), V2Encoder.INSTANCE.encode(entry));
+            } else {
+                log.db.delete(log.families.get("Configuration"), key(13));
             }
-            byte[] key = new byte[Long.BYTES];
-            Bits.putLong(key, 0, 13);
-            log.put(key, V2Encoder.INSTANCE.encode(entry));
+            log.db.put(key(13), V2Encoder.INSTANCE.encode(entry));
         }
     }
 
@@ -156,10 +176,13 @@ public class GraphIdUpgradeTest {
         this.run("--stage");
         assertFalse(Files.exists(this.output.resolve("INCOMPLETE")));
         assertThrows(IOException.class, () -> this.run("--stage"));
+        assertThrows(IOException.class, () -> this.run("--check"));
         this.verify(this.source.resolve("db/00000"), false);
         this.verify(this.snapshot.resolve("data"), false);
         this.verify(this.output.resolve("db/00000"), true);
         this.verify(this.output.resolve("raft/00000/snapshot/snapshot_12/data"), true);
+        GraphIdUpgrade.execute(new String[]{"--stage", GRAPH, this.output.toString()});
+        assertFalse(Files.exists(this.output.resolveSibling("storage.graphid-1.8.graphid-1.8")));
     }
 
     private void verify(Path path, boolean converted) throws Exception {
@@ -193,12 +216,86 @@ public class GraphIdUpgradeTest {
             }
             try (var db = new GraphIdRewriter.Database(active, options, false)) {
                 assertNotEquals(GraphIdRewriter.digest(peer), GraphIdRewriter.digest(db));
-                assertEquals(GraphIdRewriter.digest(peer, false), GraphIdRewriter.digest(db, false));
+                assertEquals(GraphIdRewriter.digest(peer, 65534), GraphIdRewriter.digest(db, 65534));
                 db.db.put(db.families.get("g+oe"), LEGACY, VALUE);
-                assertNotEquals(GraphIdRewriter.digest(peer, false), GraphIdRewriter.digest(db, false));
+                assertNotEquals(GraphIdRewriter.digest(peer, 65534), GraphIdRewriter.digest(db, 65534));
             }
         }
         assertThrows(IOException.class, () -> this.run("--stage"));
+        assertFalse(Files.exists(this.output));
+    }
+
+    @Test
+    public void rejectWrongStoreLocation() throws Exception {
+        try (Options options = new Options();
+             RocksDB db = RocksDB.open(options, this.source.resolve("hgstore-metadata").toString())) {
+            var data = Metapb.PartitionStore.newBuilder().setPartitionId(1).setStoreLocation("./storage");
+            db.put(MetadataKeyHelper.getPartitionStoreKey(0), data.build().toByteArray());
+        }
+        IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
+        assertTrue(failure.getMessage().contains("partition locations"));
+        assertFalse(Files.exists(this.output));
+    }
+
+    @Test
+    public void rejectSnapshotWithConflictingLogTerm() throws Exception {
+        // The installed checkpoint is at index 12, term 1. A current term of
+        // 2 alone cannot establish the term of the entry at that boundary.
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var log = this.log(options)) {
+            LogEntry entry = new LogEntry(EntryType.ENTRY_TYPE_DATA);
+            entry.setId(new LogId(12, 2));
+            log.db.put(key(12), V2Encoder.INSTANCE.encode(entry));
+        }
+        IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
+        assertTrue(failure.getMessage().contains("Snapshot boundary"));
+        assertFalse(Files.exists(this.output));
+    }
+
+    @Test
+    public void rejectConflictingRaftConfiguration() throws Exception {
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var log = this.log(options)) {
+            LogEntry entry = new LogEntry(EntryType.ENTRY_TYPE_CONFIGURATION);
+            entry.setId(new LogId(13, 2));
+            entry.setPeers(List.of(PeerId.parsePeer("127.0.0.2:8510")));
+            log.db.put(log.families.get("Configuration"), key(13), V2Encoder.INSTANCE.encode(entry));
+        }
+        IOException conflict = assertThrows(IOException.class, () -> this.run("--stage"));
+        assertTrue(conflict.getMessage().contains("Conflicting Raft configuration"));
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var log = this.log(options)) {
+            log.db.delete(log.families.get("Configuration"), key(13));
+        }
+        IOException missing = assertThrows(IOException.class, () -> this.run("--stage"));
+        assertTrue(missing.getMessage().contains("Log tail"));
+        assertFalse(Files.exists(this.output));
+    }
+
+    @Test
+    public void rejectLogGapAfterSnapshot() throws Exception {
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var log = this.log(options)) {
+            log.db.put(log.families.get("Configuration"), "meta/firstLogIndex".getBytes(StandardCharsets.UTF_8),
+                       key(14));
+        }
+        IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
+        assertTrue(failure.getMessage().contains("first log index"));
+        assertFalse(Files.exists(this.output));
+    }
+
+    @Test
+    public void rejectUnreachableRowsEvenWithoutLegacyKeys() throws Exception {
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var db = new GraphIdRewriter.Database(this.source.resolve("db/00000"), options, false)) {
+            var vertices = db.families.get("g+v");
+            db.db.delete(vertices, LEGACY);
+            db.db.put(vertices, new byte[]{0, 7, 1, 2, 3}, VALUE);
+            db.db.put(MetadataKeyHelper.getGraphIDKey(GRAPH), Int64Value.of(0).toByteArray());
+            db.db.put(GraphIdRewriter.slotKey(0), Int64Value.of(0).toByteArray());
+        }
+        IOException failure = assertThrows(IOException.class, () -> this.run("--check"));
+        assertTrue(failure.getMessage().contains("Mixed prefixes"));
         assertFalse(Files.exists(this.output));
     }
 

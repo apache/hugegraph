@@ -2,8 +2,8 @@
 
 This is a stopped, same-machine upgrade path for a **single verified historical
 owner** of the reserved `0xFFFE` prefix. It prepares a new Store directory beside
-each original. You keep the original paths, topology, Raft groups, schema, vertex IDs and edge
-IDs. No logical export or import is required on this path.
+each original. You keep the original paths, topology, Raft groups, schema,
+vertex IDs and edge IDs. No logical export or import is required on this path.
 
 See [the upgrade issue](https://github.com/apache/hugegraph/issues/3224)
 and [the separate startup guard](https://github.com/apache/hugegraph/pull/3473).
@@ -42,8 +42,10 @@ a fallback. It cannot restore rows already invisible to that source.
 2. Arrange maintenance downtime. Fence client traffic, stop background writers,
    stop Server and disable automatic restarts. While 1.7 PD and all voters are
    healthy, obtain a completed 1.7 snapshot on every voter for every partition.
-   Wait for replication and snapshot completion. A request returning OK alone
-   is insufficient.
+   For example, a JRaft administrator can request a snapshot for each
+   `hg_<partition-id>` at each voter's Raft address via `CliService.snapshot`.
+   Wait for replication and publication of the final snapshot on every voter.
+   A successful request alone is insufficient.
 3. Cleanly stop every Store and then PD. Keep an independent, restorable cold
    backup of PD, **all** Store roots and their configurations from this boundary.
    Preserve sparse Raft segment files. Ensure there is room for the backup,
@@ -51,8 +53,9 @@ a fallback. It cannot restore rows already invisible to that source.
 
 Use Java 17 and Linux with GNU coreutils. Run as the Store owner. The command
 needs a single view of all stopped roots with reliable POSIX locks, stable paths
-and writable parent directories. The mounted paths must remain stable and
-exclusive until cutover. Each root directly contains `db`, `raft` and
+and writable parent directories. Mount the volume containing each Store
+directory so the original and staged roots can be renamed on that volume.
+Keep these paths stable and exclusive until cutover. Each root directly contains `db`, `raft` and
 `hgstore-metadata`. Split data paths, multiple DB versions, custom tables,
 symlinks, learners and membership changes are outside this path. Use only the
 standard HStore RocksDB options. **Never run the converter once per replica**
@@ -70,11 +73,17 @@ roots=(/mnt/store1/storage /mnt/store2/storage /mnt/store3/storage)
 bin/upgrade-graph-id.sh --check "$owner" "${roots[@]}"
 ```
 
-Review every partition, voter count, snapshot index and term, target ID and
-record digest. This offline check reads data and snapshots in full. It is not a
-routine startup check. Wait for the ready message. If the command reports that there is nothing
-to stage, do not switch paths. Run the next command only when the checks,
-historical ownership and backup all pass.
+Compare the Store IDs and Raft addresses with your PD inventory. Review each
+partition's voter count, snapshot index and term, target ID and record digest.
+The check reads the data and snapshots in full. Its byte counts are the
+uncompressed keys and values per voter. They do **not** predict peak disk
+space. Include repeated replicas. Do not add free space twice for roots on
+the same volume. Rehearse with the actual data and allow for separate backups,
+logs, WAL and compaction.
+
+If the command reports nothing to stage, do not switch paths. Run the next
+command only after the ready message and after confirming ownership, backup
+and available space.
 
 ```bash
 bin/upgrade-graph-id.sh --stage "$owner" "${roots[@]}"
@@ -131,7 +140,8 @@ There is no automatic post-write downgrade.
   DB. Across voters the tool compares graph records, partition metadata, target
   mappings and Raft membership, index and term. An empty, lazily created table
   may exist on only one voter. A suffix is allowed only for consecutive
-  configuration entries with unchanged voters. Any data tail requires returning
+  configuration entries with unchanged voters. The JRaft configuration
+  column family must agree with the log. Any data tail requires returning
   to 1.7 and taking another snapshot.
 - The output checkpoint is made from the verified converted DB at that same
   boundary. JRaft gets a new file table and file checksums. The local

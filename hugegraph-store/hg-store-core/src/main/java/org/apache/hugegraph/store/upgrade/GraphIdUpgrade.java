@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
+import org.apache.hugegraph.pd.common.PartitionUtils;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.store.constant.HugeServerTables;
 import org.apache.hugegraph.store.meta.MetadataKeyHelper;
@@ -39,6 +40,7 @@ import org.rocksdb.RocksDB;
 import org.rocksdb.RocksIterator;
 
 import com.alipay.sofa.jraft.entity.RaftOutter.SnapshotMeta;
+import com.google.protobuf.Int64Value;
 
 /**
  * Cold upgrade of one historical Graph on a complete set of 1.7 Store roots.
@@ -47,6 +49,7 @@ import com.alipay.sofa.jraft.entity.RaftOutter.SnapshotMeta;
  */
 public final class GraphIdUpgrade implements AutoCloseable {
 
+    private static final int HSTORE_17_DATA_VERSION = 1;
     private static final String STORE_META = "hgstore-metadata";
     private static final String INCOMPLETE = "INCOMPLETE";
 
@@ -58,7 +61,8 @@ public final class GraphIdUpgrade implements AutoCloseable {
     private final String owner;
 
     private record Replica(Path root, Path active, Path raft, Metapb.Partition partition,
-                           SnapshotMeta meta, String digest, String data, GraphIdMigrationPlan plan) {
+                           SnapshotMeta meta, String digest, int prefix, GraphIdRewriter.Digest data,
+                           GraphIdMigrationPlan plan) {
     }
 
     private GraphIdUpgrade(String owner) {
@@ -81,16 +85,25 @@ public final class GraphIdUpgrade implements AutoCloseable {
         RocksDB.loadLibrary();
         try (GraphIdUpgrade tool = new GraphIdUpgrade(args[1])) {
             for (int i = 2; i < args.length; i++) {
-                tool.inspectStore(Path.of(args[i]).toRealPath());
+                Path source = Path.of(args[i]);
+                Path root = source.toRealPath();
+                require(root.equals(source.toAbsolutePath().normalize()), "Use the real Store path " + source);
+                tool.inspectStore(root);
             }
             tool.verifyGroups();
             GraphIdRewriter.checkInterrupted();
             if (tool.groups.values().stream().noneMatch(g -> g.get(0).plan() != null)) {
                 System.out.println("No legacy graph keys found. Nothing staged.");
-            } else if ("--stage".equals(args[0])) {
+                return;
+            }
+            for (Path source : tool.stores.keySet()) {
+                require(!Files.exists(output(source), LinkOption.NOFOLLOW_LINKS),
+                        "Output exists. Inspect or move it before retrying " + output(source));
+            }
+            if ("--stage".equals(args[0])) {
                 tool.stage();
             } else {
-                System.out.println("Ready to stage after verifying historical ownership and a complete cold backup.");
+                System.out.println("Ready to stage after confirming ownership, free space and a cold backup.");
             }
         }
     }
@@ -113,26 +126,46 @@ public final class GraphIdUpgrade implements AutoCloseable {
             byte[] identity = database.db.get(MetadataKeyHelper.getStoreKey());
             require(identity != null, "Missing Store metadata in " + root);
             Metapb.Store store = Metapb.Store.parseFrom(identity);
+            require(store.getDataVersion() == HSTORE_17_DATA_VERSION, "Unsupported Store format in " + root);
             require(store.getId() != 0 && !store.getRaftAddress().isBlank(), "No Store identity in " + root);
             for (Metapb.Store other : this.stores.values()) {
                 require(other.getId() != store.getId() &&
                         !other.getRaftAddress().equals(store.getRaftAddress()), "Duplicate Store " + root);
             }
             this.stores.put(root, store);
+            System.out.printf("Store %d (%s), %s, usable bytes on staging volume %d%n", store.getId(),
+                              store.getRaftAddress(), root, Files.getFileStore(root.getParent()).getUsableSpace());
             require(count(database, MetadataKeyHelper.getPartitionStorePrefix()) == ids.size() &&
                     count(database, MetadataKeyHelper.getPartitionRaftPrefix()) == ids.size(),
                     "Incomplete partition inventory in " + root);
+            String location = null;
             for (String name : ids) {
                 GraphIdRewriter.checkInterrupted();
                 require(name.matches("[0-9]{5}"), "Unsupported DB version or directory " + name);
                 int id = Integer.parseInt(name);
-                require(database.db.get(MetadataKeyHelper.getPartitionStoreKey(id)) != null &&
-                        database.db.get(MetadataKeyHelper.getPartitionRaftKey(id)) != null,
-                        "No partition location for " + name);
+                String current = this.location(database, id, root);
+                require(location == null || location.equals(current), "Split Store locations in " + root);
+                location = current;
                 Replica replica = this.inspect(root, name, id);
                 this.groups.computeIfAbsent(id, key -> new ArrayList<>()).add(replica);
             }
         }
+    }
+
+    private String location(Database database, int id, Path root) throws Exception {
+        byte[] db = database.db.get(MetadataKeyHelper.getPartitionStoreKey(id));
+        byte[] raft = database.db.get(MetadataKeyHelper.getPartitionRaftKey(id));
+        require(db != null && raft != null, "Missing location for partition " + id + " in " + root);
+        Metapb.PartitionStore data = Metapb.PartitionStore.parseFrom(db);
+        Metapb.PartitionRaft log = Metapb.PartitionRaft.parseFrom(raft);
+        String path = data.getStoreLocation();
+        // The maintenance mount may differ from the path recorded on the host.
+        require(data.getPartitionId() == id && log.getPartitionId() == id && !path.isBlank() &&
+                path.equals(log.getRaftLocation()) &&
+                (data.getGraphName().isEmpty() || this.owner.equals(data.getGraphName())) &&
+                (log.getGraphName().isEmpty() || this.owner.equals(log.getGraphName())),
+                "Conflicting partition locations for " + id + " in " + root);
+        return path;
     }
 
     private Replica inspect(Path root, String name, int id) throws Exception {
@@ -141,9 +174,9 @@ public final class GraphIdUpgrade implements AutoCloseable {
         require(names(raft).equals(Set.of("log", "meta", "snapshot")) &&
                 Files.isRegularFile(raft.resolve("meta/raft_meta")), "Incomplete Raft state " + raft);
         Metapb.Partition partition;
-        String data;
+        GraphIdRewriter.Digest data;
         String digest;
-        boolean legacy = false;
+        int prefix;
         List<GraphIdMigrationPlan.Rule> rules = new ArrayList<>();
         try (SourceLock ignored = new SourceLock(active);
              Database db = new Database(active, this.options, true)) {
@@ -155,40 +188,51 @@ public final class GraphIdUpgrade implements AutoCloseable {
             require(id == partition.getId() && this.owner.equals(partition.getGraphName()) &&
                     partition.getState() == Metapb.PartitionState.PState_Normal,
                     "Unexpected partition or state " + active);
-            boolean other = false;
-            for (var cf : db.families.entrySet()) {
-                String table = cf.getKey();
-                if ("default".equals(table)) {
-                    continue;
-                }
-                require(HugeServerTables.TABLES_MAP.getOrDefault(table, 0) > 0, "Unknown table " + table);
-                rules.add(new GraphIdMigrationPlan.Rule(table, "", this.owner));
-                try (RocksIterator it = db.db.newIterator(cf.getValue())) {
-                    it.seekToLast();
-                    require(!it.isValid() || it.key().length >= 4 && (it.key()[0] != -1 || it.key()[1] != -1),
-                            "Malformed or reserved graph key in " + active);
-                    it.status();
-                    it.seek(new byte[]{-1, -2});
-                    legacy |= it.isValid() && GraphIdMigrationPlan.isLegacy(it.key());
-                    it.status();
-                    it.seekToFirst();
-                    other |= it.isValid() && !GraphIdMigrationPlan.isLegacy(it.key());
-                    it.status();
+            for (String table : db.families.keySet()) {
+                if (!"default".equals(table)) {
+                    require(HugeServerTables.TABLES_MAP.getOrDefault(table, 0) > 0, "Unknown table " + table);
+                    rules.add(new GraphIdMigrationPlan.Rule(table, "", this.owner));
                 }
             }
-            if (legacy) {
-                require(!other && count(db, MetadataKeyHelper.getGraphIDKey("")) == 0 &&
-                        count(db, MetadataKeyHelper.getCidSlotKeyPrefix("@GRAPH_ID@")) == 0 &&
-                        db.db.get(MetadataKeyHelper.getCidKey("@GRAPH_ID@")) == null,
-                        "Mixed prefixes or prior GraphID allocation in " + active);
-            }
+            prefix = this.graphPrefix(db, active);
+            data = GraphIdRewriter.digest(db, prefix);
             digest = GraphIdRewriter.digest(db);
-            data = GraphIdRewriter.digest(db, false);
         }
+        boolean legacy = prefix == GraphIdMigrationPlan.LEGACY_ID && data.records() != 0;
         SnapshotMeta meta = GraphIdSnapshot.inspect(raft, this.options, digest);
-        GraphIdMigrationPlan plan = legacy ? GraphIdRewriter.plan(active, this.options, rules) : null;
-        require(plan == null || plan.sourceDigest().equals(digest), "Input changed " + active);
-        return new Replica(root, active, raft, partition, meta, digest, data, plan);
+        // We have checked every table and excluded all previous allocations.
+        // Reuse that scan. The converter independently rebuilds the plan under lock.
+        GraphIdMigrationPlan plan = legacy ?
+                                    new GraphIdMigrationPlan(digest, rules,
+                                                             GraphIdMigrationPlan.allocate(rules, Set.of(prefix))) :
+                                    null;
+        return new Replica(root, active, raft, partition, meta, digest, prefix, data, plan);
+    }
+
+    // Even a partition without legacy rows will be copied alongside affected
+    // partitions. Verify that its current records are reachable and cannot be
+    // acquired by an unrelated graph after the switch.
+    private int graphPrefix(Database db, Path active) throws Exception {
+        byte[] mapping = db.db.get(MetadataKeyHelper.getGraphIDKey(this.owner));
+        byte[] cursor = db.db.get(MetadataKeyHelper.getCidKey("@GRAPH_ID@"));
+        int mappings = count(db, MetadataKeyHelper.getGraphIDKey(""));
+        int slots = count(db, MetadataKeyHelper.getCidSlotKeyPrefix("@GRAPH_ID@"));
+        if (mapping == null) {
+            require(mappings == 0 && slots == 0 && cursor == null,
+                    "Unknown owner or prior GraphID allocation in " + active);
+            return GraphIdMigrationPlan.LEGACY_ID;
+        }
+        long id = Int64Value.parseFrom(mapping).getValue();
+        require(mappings == 1 && slots == 1 && id >= 0 && id < GraphIdMigrationPlan.LEGACY_ID,
+                "Ambiguous or incomplete prior GraphID allocation in " + active);
+        byte[] slot = db.db.get(GraphIdRewriter.slotKey((int) id));
+        require(slot != null && Int64Value.parseFrom(slot).getValue() == id,
+                "Missing or conflicting GraphID slot in " + active);
+        if (cursor != null) {
+            long next = Int64Value.parseFrom(cursor).getValue();
+            require(next >= 0 && next <= GraphIdMigrationPlan.LEGACY_ID, "Invalid GraphID cursor in " + active);
+        }
+        return (int) id;
     }
 
     private void verifyGroups() throws Exception {
@@ -201,31 +245,31 @@ public final class GraphIdUpgrade implements AutoCloseable {
                 actual.add(this.stores.get(replica.root()).getRaftAddress());
                 require(first.partition().equals(replica.partition()), "Partition mismatch in " + replica.active());
                 require(first.meta().equals(replica.meta()), "Snapshot boundary mismatch in " + replica.raft());
+                require(first.prefix() == replica.prefix(), "GraphID mapping mismatch in " + replica.active());
                 require(first.data().equals(replica.data()), "Replica data mismatch in " + replica.active());
                 require(targets(first).equals(targets(replica)), "GraphID target mismatch in " + replica.active());
             }
             require(voters.equals(actual), "Missing or extra voter in partition " + group.getKey());
             require(ranges.put(first.partition().getStartKey(), first.partition().getEndKey()) == null,
                     "Duplicate partition range");
-            System.out.printf("Partition %d, %d voters, snapshot %d/%d, target %s, data %s%n",
+            System.out.printf("Partition %d, %d voters, snapshot %d/%d, target %s, " +
+                              "%d keys, %d logical bytes per voter, data %s%n",
                               group.getKey(), actual.size(), first.meta().getLastIncludedIndex(),
-                              first.meta().getLastIncludedTerm(), targets(first), first.data());
+                              first.meta().getLastIncludedTerm(), targets(first),
+                              first.data().records(), first.data().bytes(), first.data().hash());
         }
         long cursor = 0;
         for (var range : ranges.entrySet()) {
-            require(cursor < 65536 && range.getKey() == cursor && range.getValue() > cursor,
+            require(cursor < PartitionUtils.MAX_VALUE && range.getKey() == cursor && range.getValue() > cursor,
                     "Invalid or missing partition range");
             cursor = range.getValue();
         }
-        // 1.7 PD rounds up the partition width. With 12 groups the last end is 65544.
-        require(cursor >= 65536, "Incomplete partition key space");
+        // Codes stop at 65534. The exclusive end is 65535 with three
+        // partitions and rounds up to 65544 with twelve in 1.7 PD.
+        require(cursor >= PartitionUtils.MAX_VALUE, "Incomplete partition key space");
     }
 
     private void stage() throws Exception {
-        for (Path source : this.stores.keySet()) {
-            require(!Files.exists(output(source), LinkOption.NOFOLLOW_LINKS),
-                    "Output exists. Inspect or move it before retrying " + output(source));
-        }
         for (Path source : this.stores.keySet()) {
             GraphIdRewriter.checkInterrupted();
             Path out = Files.createDirectory(output(source));

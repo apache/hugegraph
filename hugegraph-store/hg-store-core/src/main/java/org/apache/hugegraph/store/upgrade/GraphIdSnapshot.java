@@ -17,8 +17,10 @@
 package org.apache.hugegraph.store.upgrade;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -46,6 +48,8 @@ import com.alipay.sofa.jraft.util.Bits;
 final class GraphIdSnapshot {
 
     private static final String META = "__raft_snapshot_meta";
+    private static final String CONFIGURATION = "Configuration";
+    private static final byte[] FIRST_INDEX = "meta/firstLogIndex".getBytes(StandardCharsets.UTF_8);
     private static final String LOCAL_MARKER = "should_not_load";
 
     private GraphIdSnapshot() {
@@ -80,6 +84,7 @@ final class GraphIdSnapshot {
             // operation (in particular a MERGE) is safe to apply twice.
             long index = meta.getLastIncludedIndex();
             long term = meta.getLastIncludedTerm();
+            checkConfiguration(db, log, index);
             it.seekToLast();
             if (it.isValid()) {
                 require(it.key().length == Long.BYTES && Bits.getLong(it.key(), 0) >= index,
@@ -87,14 +92,23 @@ final class GraphIdSnapshot {
             }
             it.status();
             byte[] start = new byte[Long.BYTES];
+            Bits.putLong(start, 0, index);
+            byte[] boundary = db.db.get(start);
+            if (boundary != null) {
+                var anchor = V2Decoder.INSTANCE.decode(boundary);
+                require(anchor != null && anchor.getId().getIndex() == index && anchor.getId().getTerm() == term,
+                        "Snapshot boundary does not match the retained log", log);
+            }
             Bits.putLong(start, 0, index + 1);
             for (it.seek(start); it.isValid(); it.next()) {
-                var entry = V2Decoder.INSTANCE.decode(it.value());
+                byte[] raw = it.value();
+                var entry = V2Decoder.INSTANCE.decode(raw);
                 index++;
                 require(it.key().length == Long.BYTES && Bits.getLong(it.key(), 0) == index &&
                         entry != null && entry.getId().getIndex() == index &&
                         entry.getId().getTerm() >= term && entry.getId().getTerm() <= stable.getTerm() &&
                         entry.getType() == EntryType.ENTRY_TYPE_CONFIGURATION &&
+                        Arrays.equals(raw, db.db.get(db.families.get(CONFIGURATION), it.key())) &&
                         entry.getOldPeers() == null && entry.getLearners() == null &&
                         entry.getOldLearners() == null && entry.getPeers() != null &&
                         entry.getPeers().stream().map(Object::toString).toList().equals(meta.getPeersList()),
@@ -104,6 +118,30 @@ final class GraphIdSnapshot {
             it.status();
         }
         return meta;
+    }
+
+    // JRaft initializes its configuration manager from a separate column
+    // family. A valid default log alone does not establish the startup voters.
+    private static void checkConfiguration(Database db, Path log, long snapshot) throws Exception {
+        var family = db.families.get(CONFIGURATION);
+        require(family != null, "Missing Raft configuration", log);
+        try (RocksIterator it = db.db.newIterator(family)) {
+            for (it.seekToFirst(); it.isValid(); it.next()) {
+                byte[] key = it.key();
+                byte[] value = it.value();
+                if (Arrays.equals(key, FIRST_INDEX)) {
+                    require(value.length == Long.BYTES && Bits.getLong(value, 0) > 0 &&
+                            Bits.getLong(value, 0) <= snapshot + 1, "Invalid first log index", log);
+                    continue;
+                }
+                var entry = V2Decoder.INSTANCE.decode(value);
+                require(key.length == Long.BYTES && entry != null &&
+                        entry.getType() == EntryType.ENTRY_TYPE_CONFIGURATION &&
+                        entry.getId().getIndex() == Bits.getLong(key, 0) &&
+                        Arrays.equals(value, db.db.get(key)), "Conflicting Raft configuration", log);
+            }
+            it.status();
+        }
     }
 
     static Set<String> voters(SnapshotMeta meta) throws IOException {

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Generate a bounded, fresh official 1.7 HStore source; NOT an upgrade test."""
+import gzip
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.error
 import urllib.request
 
 RELEASE = "https://github.com/apache/hugegraph/releases/download/1.7.0/apache-hugegraph-incubating-1.7.0.tar.gz"
@@ -36,20 +38,36 @@ def http(path, body=None):
     request = urllib.request.Request(path, data=payload, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=60) as reply:
         raw = reply.read()
+        if raw.startswith(b"\x1f\x8b"):
+            raw = gzip.decompress(raw)
         try:
             return json.loads(raw)
         except json.JSONDecodeError:
             return raw.decode()
 
 
-def download(url, target, expected=None):
-    h = hashlib.sha256()
-    with urllib.request.urlopen(url, timeout=120) as response, target.open("xb") as output:
-        while chunk := response.read(1024 * 1024):
-            h.update(chunk)
-            output.write(chunk)
+def download(url, target, expected):
+    # Release and fixture downloads occasionally return HTTP 503. Retry only
+    # transient responses and keep the original digest pin on every attempt.
+    with target.open("xb") as output:
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(url, timeout=120) as response:
+                    h = hashlib.sha256()
+                    output.seek(0)
+                    output.truncate()
+                    while chunk := response.read(1024 * 1024):
+                        h.update(chunk)
+                        output.write(chunk)
+                break
+            except urllib.error.HTTPError as error:
+                error.close()
+                if attempt == 2 or error.code not in (429, 500, 502, 503, 504):
+                    raise
+                print(f"HTTP {error.code} fetching {target.name}, retrying", flush=True)
+                time.sleep(5 * (attempt + 1))
     digest = h.hexdigest()
-    if expected and digest != expected:
+    if digest != expected:
         raise RuntimeError(f"Checksum mismatch for {url}: {digest}")
     return digest
 
@@ -58,6 +76,23 @@ def property_file(path, updates):
     lines = path.read_text().splitlines()
     lines = [line for line in lines if line.partition("=")[0].strip() not in updates]
     path.write_text("\n".join(lines + [f"{k}={v}" for k, v in updates.items()]) + "\n")
+
+
+def wait_for_indexes():
+    # Schema creation is asynchronous in 1.7. A fixed delay in the upstream
+    # write fixture can expire while the index still rejects queries.
+    expected = {"personByCity", "personByAge", "softwareByDesc", "knowsByWeight"}
+    deadline = time.monotonic() + 120
+    while True:
+        response = http("http://127.0.0.1:8080/graphs/hugegraph/schema/indexlabels")
+        labels = response["indexlabels"] if isinstance(response, dict) else response
+        states = {item["name"]: item["status"] for item in labels}
+        if all(states.get(name) == "CREATED" for name in expected):
+            return
+        if time.monotonic() >= deadline or any(states.get(name) not in (None, "CREATING", "CREATED")
+                                               for name in expected):
+            raise RuntimeError(f"Fixture indexes not ready: {states}")
+        time.sleep(1)
 
 
 def check_queries(baseline):
@@ -83,6 +118,29 @@ def check_queries(baseline):
             wanted = sorted(wanted, key=json.dumps)
         if json.dumps(actual, sort_keys=True) != json.dumps(wanted, sort_keys=True):
             raise RuntimeError(f"Unexpected result for {check['step']}: {actual!r}, expected {wanted!r}")
+
+
+def snapshot_indexes(raft):
+    # JRaft publishes snapshot_<index> after registration and writer.close().
+    # The checkpoint CURRENT file alone is created before that step.
+    completed = {}
+    for group in raft.iterdir():
+        directories = list((group / "snapshot").glob("snapshot_*"))
+        if len(directories) != 1:
+            continue
+        path = directories[0]
+        index = path.name.removeprefix("snapshot_")
+        if not index.isdecimal() or int(index) <= 0:
+            continue
+        try:
+            if ((path / "__raft_snapshot_meta").stat().st_size > 0 and
+                    (path / "data/CURRENT").stat().st_size > 0 and
+                    (path / "should_not_load").is_file()):
+                completed[group.name] = int(index)
+        except FileNotFoundError:
+            # A newer snapshot may have replaced this directory while listing.
+            continue
+    return completed
 
 
 def main():
@@ -197,6 +255,8 @@ def main():
         fixture = root / "hg_data.py"
         fixture_digest = download(FIXTURE, fixture, FIXTURE_DIGEST)
         for mode in ("write", "read"):
+            if mode == "read":
+                wait_for_indexes()
             with (evidence / f"fixture-{mode}.log").open("wb") as output:
                 subprocess.run([sys.executable, str(fixture), mode, "http://127.0.0.1:8080",
                                 str(evidence / f"fixture-{mode}.json")], stdout=output, stderr=subprocess.STDOUT,
@@ -213,25 +273,34 @@ def main():
                 result = {"error": str(error)}
             (evidence / f"hidden-labels-{graph}.json").write_text(json.dumps(result, default=str))
         stop(sv)
+        storage = store / "storage"
+        raft = storage / "raft"
+        expected = {"00000", "00001"}
+        for root in (storage / "db", raft):
+            if {path.name for path in root.iterdir()} != expected:
+                raise RuntimeError(f"Expected both configured partitions in {root}")
+        previous = snapshot_indexes(raft)
         snapshot_response = http("http://127.0.0.1:8520/test/snapshot")
         (evidence / "snapshot-response.json").write_text(json.dumps(snapshot_response))
         deadline = time.monotonic() + 120
         while True:
-            snapshots = list((store / "storage/raft").glob("*/snapshot/snapshot_*/data/CURRENT"))
-            if len(snapshots) >= 2:
-                break
+            snapshots = snapshot_indexes(raft)
             if store_process.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError("Expected two persisted partition snapshots")
+                raise RuntimeError(f"Incomplete snapshot set: previous={previous}, observed={snapshots}")
+            if all(snapshots.get(group, 0) > previous.get(group, 0) for group in expected):
+                break
             time.sleep(1)
-        time.sleep(3)
         stop(store_process)
+        if snapshot_indexes(raft) != snapshots:
+            raise RuntimeError("Published snapshots changed during shutdown")
         stop(processes[0][1])
         if forced_stops:
             raise RuntimeError(f"Unclean shutdown of fixture processes: {forced_stops}")
         (evidence / "SOURCE_GENERATED_NOT_UPGRADED.json").write_text(json.dumps({
             "release_sha256": RELEASE_SHA, "fixture_revision": FIXTURE_SHA,
             "fixture_script_sha256": fixture_digest, "vertices": 29, "edges": 63,
-            "gremlin_requests": 16, "snapshots_found": len(snapshots), "forced_stops": forced_stops,
+            "gremlin_requests": 16, "snapshots_found": len(snapshots), "snapshots": snapshots,
+            "forced_stops": forced_stops,
             "warning": "Source generation only; no conversion, no version upgrade tested"}, indent=2))
         print("PASS: official 1.7 source created, 29 V / 63 E, 16 successful Gremlin requests; NOT UPGRADED", flush=True)
     finally:

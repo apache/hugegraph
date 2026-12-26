@@ -344,22 +344,28 @@ final class GraphIdRewriter {
         }
     }
 
-    static String digest(Database database) throws Exception {
-        return digest(database, true);
+    record Digest(String hash, long records, long bytes) {
     }
 
-    static String digest(Database database, boolean includeMetadata) throws Exception {
+    static String digest(Database database) throws Exception {
+        return digest(database, null).hash();
+    }
+
+    // A null prefix covers the entire DB, including its metadata and CF layout.
+    // Across voters compare only reachable data. Reads can lazily create empty
+    // tables on the leader, and some default-CF entries are replica-local.
+    static Digest digest(Database database, Integer graphId) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        long records = 0;
+        long bytes = 0;
         for (var entry : database.families.entrySet()) {
             checkInterrupted();
-            if (!includeMetadata && entry.getKey().equals("default")) {
+            if (graphId != null && entry.getKey().equals("default")) {
                 continue;
             }
             try (RocksIterator iterator = database.db.newIterator(entry.getValue())) {
                 iterator.seekToFirst();
-                // Reads can lazily create an empty CF on the leader only. Compare
-                // records across peers, but keep the full layout for local checks.
-                if (!includeMetadata && !iterator.isValid()) {
+                if (graphId != null && !iterator.isValid()) {
                     iterator.status();
                     continue;
                 }
@@ -367,15 +373,22 @@ final class GraphIdRewriter {
                 update(digest, utf8(entry.getKey()));
                 for (; iterator.isValid(); iterator.next()) {
                     checkInterrupted();
+                    byte[] key = iterator.key();
+                    if (graphId != null && (key.length < 4 || ((key[0] & 255) << 8 | (key[1] & 255)) != graphId)) {
+                        throw new IOException("Mixed prefixes or malformed key in " + entry.getKey());
+                    }
                     digest.update((byte) 2);
-                    update(digest, iterator.key());
-                    update(digest, iterator.value());
+                    update(digest, key);
+                    byte[] value = iterator.value();
+                    update(digest, value);
+                    bytes += (long) key.length + value.length;
+                    records++;
                 }
                 iterator.status();
             }
             digest.update((byte) 0);
         }
-        return HexFormat.of().formatHex(digest.digest());
+        return new Digest(HexFormat.of().formatHex(digest.digest()), records, bytes);
     }
 
     static void checkInterrupted() throws InterruptedException {
