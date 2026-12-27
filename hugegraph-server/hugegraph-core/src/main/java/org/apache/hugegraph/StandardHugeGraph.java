@@ -31,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import org.apache.commons.lang3.StringUtils;
@@ -141,6 +142,7 @@ public class StandardHugeGraph implements HugeGraph {
 
     public static final Set<TypedOption<?, ?>> ALLOWED_CONFIGS = ImmutableSet.of(
             CoreOptions.TASK_WAIT_TIMEOUT,
+            CoreOptions.TASK_GREMLIN_TIMEOUT,
             CoreOptions.TASK_SYNC_DELETION,
             CoreOptions.TASK_TTL_DELETE_BATCH,
             CoreOptions.TASK_INPUT_SIZE_LIMIT,
@@ -799,6 +801,14 @@ public class StandardHugeGraph implements HugeGraph {
     @Override
     public Vertex addVertex(Object... keyValues) {
         return this.graphTransaction().addVertex(keyValues);
+    }
+
+    @Override
+    public Vertex addVertexWithCheck(Consumer<Vertex> check, Object... keyValues) {
+        GraphTransaction tx = this.graphTransaction();
+        HugeVertex vertex = tx.constructVertex(true, keyValues);
+        check.accept(vertex);
+        return tx.addVertex(vertex);
     }
 
     @Override
