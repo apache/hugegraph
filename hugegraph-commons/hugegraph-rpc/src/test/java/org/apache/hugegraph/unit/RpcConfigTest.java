@@ -85,6 +85,25 @@ public class RpcConfigTest extends BaseUnitTest {
         Assert.assertNotEquals("localhost", resolved.get(0).getHost());
     }
 
+    @Test
+    public void testLookupRecoversAfterDuplicateKnownAddresses() {
+        new RpcConsumerConfig(new HugeConfig(Collections.emptyMap()), "127.0.0.1:1");
+        Registry registry = ExtensionLoaderFactory.getExtensionLoader(Registry.class).getExtension(
+                "domain", new Class[]{RegistryConfig.class}, new Object[]{new RegistryConfig()});
+        ProviderInfo oldAddress = ProviderHelper.toProviderInfo("127.0.0.9:8091");
+        List<ProviderInfo> duplicateKnown = List.of(oldAddress, oldAddress.clone());
+
+        ProviderInfo host = ProviderHelper.toProviderInfo("localhost:8091");
+        List<ProviderInfo> resolved = lookup(registry, host, duplicateKnown);
+
+        Assert.assertFalse(resolved.isEmpty());
+        Assert.assertFalse(resolved.contains(oldAddress));
+        Assert.assertNotEquals("localhost", resolved.get(0).getHost());
+
+        ProviderInfo unknownHost = ProviderHelper.toProviderInfo("[server:8091");
+        Assert.assertEquals(List.of(oldAddress), lookup(registry, unknownHost, duplicateKnown));
+    }
+
     private static List<ProviderInfo> lookup(Registry registry, ProviderInfo provider,
                                              List<ProviderInfo> known) {
         return Whitebox.invoke(registry.getClass(),

@@ -18,6 +18,7 @@
 package org.apache.hugegraph.rpc;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -254,10 +255,14 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
         @Override
         protected List<ProviderInfo> directUrl2IpUrl(ProviderInfo provider,
                                                      List<ProviderInfo> known) {
-            List<ProviderInfo> current = super.directUrl2IpUrl(provider, known);
+            // SOFARPC indexes the previous addresses by ProviderInfo and rejects duplicate keys.
+            List<ProviderInfo> previous = known == null ? null :
+                                          new ArrayList<>(new LinkedHashSet<>(known));
+            List<ProviderInfo> current = super.directUrl2IpUrl(provider, previous);
             boolean unresolved = current.size() == 1 &&
                                  provider.getHost().equals(current.get(0).getHost());
-            return unresolved && known != null ? known : current;
+            return unresolved && previous != null ? previous :
+                   new ArrayList<>(new LinkedHashSet<>(current));
         }
     }
 
