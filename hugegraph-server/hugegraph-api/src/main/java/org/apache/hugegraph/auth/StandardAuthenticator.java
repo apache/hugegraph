@@ -243,14 +243,7 @@ public class StandardAuthenticator implements HugeAuthenticator {
                 HugeGraphAuthProxy.resetContext();
                 AuthManager manager = authManager();
                 if (this.token == null) {
-                    // Capture values before password validation. A user cache
-                    // can return the same mutable account on both reads.
-                    HugeUser before = manager.findUser(this.username);
-                    if (before == null) {
-                        throw new AuthenticationException("Incorrect username or password");
-                    }
-                    this.created = before.create().getTime();
-                    this.updated = before.update().getTime();
+                    this.captureAccountVersion(manager);
                 }
                 User user = authenticate(credentials);
                 HugeUser account = manager.findUser(user.username());
@@ -277,6 +270,24 @@ public class StandardAuthenticator implements HugeAuthenticator {
                 } else if (this.token != null) {
                     this.username = this.owner.username();
                 }
+            }
+        }
+
+        private void captureAccountVersion(AuthManager manager) throws AuthenticationException {
+            // A cache miss reads the auth schema before a SASL user exists.
+            // Scope the same temporary context as AuthManagerProxy.validateUser()
+            // to this lookup, and restore it before checking the password.
+            HugeGraphAuthProxy.Context previous = HugeGraphAuthProxy.setContext(HugeGraphAuthProxy.Context.admin());
+            try {
+                HugeUser account = manager.findUser(this.username);
+                if (account == null) {
+                    throw new AuthenticationException("Incorrect username or password");
+                }
+                // The cache can return the same mutable object on both reads.
+                this.created = account.create().getTime();
+                this.updated = account.update().getTime();
+            } finally {
+                HugeGraphAuthProxy.setContext(previous);
             }
         }
 

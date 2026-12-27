@@ -115,6 +115,7 @@ public class GremlinConnectionAuthTest {
         login.evaluateResponse(credentials("reader", "secret"));
         Assert.assertThrows(AuthenticationException.class, login::getAuthenticatedUser);
         Assert.assertNull(Whitebox.getInternalState(login, "password"));
+        Assert.assertNull(HugeGraphAuthProxy.getContext());
         IllegalStateException unavailable = new IllegalStateException("backend unavailable");
         Mockito.when(this.manager.findUser("reader")).thenThrow(unavailable);
         login.evaluateResponse(credentials("ticket", ""));
@@ -124,6 +125,27 @@ public class GremlinConnectionAuthTest {
         Assert.assertSame(unavailable, failure.getCause());
         Assert.assertNull(Whitebox.getInternalState(login, "token"));
         Assert.assertFalse(login.isComplete());
+    }
+
+    @Test
+    public void testPasswordLookupContextEndsBeforeValidation() throws Exception {
+        Mockito.when(this.manager.findUser("reader")).thenAnswer(call -> {
+            Assert.assertSame(HugeGraphAuthProxy.Context.admin(), HugeGraphAuthProxy.getContext());
+            return this.account;
+        }).thenAnswer(call -> {
+            Assert.assertEquals("reader", HugeGraphAuthProxy.getContext().user().username());
+            return this.account;
+        });
+        Mockito.when(this.manager.validateUser("reader", "secret")).thenAnswer(call -> {
+            Assert.assertNull(HugeGraphAuthProxy.getContext());
+            return new UserWithRole(this.account.id(), "reader", this.role);
+        });
+        StandardAuthenticator.TokenSaslAuthenticator login = (StandardAuthenticator.TokenSaslAuthenticator)
+                this.authenticator.newSaslNegotiator(null);
+        login.evaluateResponse(credentials("reader", "secret"));
+        Assert.assertEquals("reader", login.getAuthenticatedUser().getName());
+        Assert.assertEquals(this.role, HugeGraphAuthProxy.getContext().user().role());
+        Mockito.verify(this.manager, Mockito.times(2)).findUser("reader");
     }
 
     @Test
