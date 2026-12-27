@@ -21,6 +21,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -309,6 +310,37 @@ public class NodeTxSessionProxyTest {
             Assert.assertThrows(RuntimeException.class, iterator::hasNext);
             Assert.assertTrue(oldStream.clientCompleted);
             Assert.assertEquals(1, currentStream.closeRequests);
+        } finally {
+            restoreNodePartitioner(manager, oldPartitioner);
+        }
+    }
+
+    @Test
+    public void testSeekPastFirstStoreKeepsSecondScanOpen() throws Exception {
+        HgStoreNodeManager manager = HgStoreNodeManager.getInstance();
+        HgStoreNodePartitioner oldPartitioner = manager.getNodePartitioner();
+        long first = System.nanoTime();
+        long second = first + 1;
+        String graph = "graph-resume-" + first;
+        PagedStream skipped = new PagedStream(List.of(List.of(1)), -1);
+        PagedStream resumed = new PagedStream(List.of(List.of(3)), -1);
+        addPagedNode(manager, graph, first, skipped);
+        addPagedNode(manager, graph, second, resumed);
+        manager.setNodePartitioner(new RecordingPartitioner(first, second));
+        Builder request = ScanStreamReq.newBuilder().setTable("table").setMethod(ScanMethod.ALL);
+        ScanStreamReq original = request.build();
+        byte[] position = ByteBuffer.allocate(Long.BYTES + Integer.BYTES + 1)
+                                    .putLong(second).putInt(0).put((byte) 2).array();
+        try (var scan = new NodeTxSessionProxy(graph, manager).scanIterator(request)) {
+            scan.seek(position);
+            Assert.assertEquals(List.of(3), keys(scan));
+            Assert.assertEquals(0, skipped.dataRequests);
+            Assert.assertEquals(1, skipped.closeRequests);
+            Assert.assertEquals(1, resumed.dataRequests);
+            Assert.assertEquals(0, resumed.closeRequests);
+            Assert.assertArrayEquals(Arrays.copyOfRange(position, Long.BYTES, position.length),
+                                     resumed.requests.get(0).getPosition().toByteArray());
+            Assert.assertEquals(original, request.build());
         } finally {
             restoreNodePartitioner(manager, oldPartitioner);
         }
@@ -656,7 +688,7 @@ public class NodeTxSessionProxyTest {
                 args[0] instanceof Builder) {
                 return KvPageScannerTestSupport.iterator(
                         (HgStoreNodeSession) proxy,
-                        ((Builder) args[0]).clone(), this.stream::open);
+                        (Builder) args[0], this.stream::open);
             }
             if ("getGraphName".equals(method.getName())) {
                 return this.graph;

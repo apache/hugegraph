@@ -59,14 +59,13 @@ public final class HgBufferProxy<T> {
         if (t == null) {
             throw new IllegalArgumentException("the argument t is null");
         }
-        if (this.closed.get()) {
-            return;
-        }
         this.lock.lock();
         try {
-            this.queue.offer(() -> t);
+            if (!this.closed.get()) {
+                this.queue.offer(() -> t);
+            }
         } finally {
-            lock.unlock();
+            this.lock.unlock();
         }
     }
 

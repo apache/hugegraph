@@ -554,15 +554,16 @@ public class NodeTxSessionProxy implements HgStoreSession {
     @Override
     public HgKvIterator<HgKvEntry> scanIterator(Builder scanReqBuilder) {
         List<NodeTkv> nodeTKvs = this.toNodeTkvList(scanReqBuilder);
+        ScanStreamReq request = scanReqBuilder.build();
         Function<NodeTkv, HgKvIterator<HgKvEntry>> hgKvIteratorFunction = e -> {
             HgStoreSession session = this.getStoreNode(e.getNodeId())
                                          .openSession(this.graphName);
-            return session.scanIterator(scanReqBuilder);
+            return session.scanIterator(request.toBuilder());
         };
         List<HgKvIterator> iterators = nodeTKvs.parallelStream()
                                                .map(hgKvIteratorFunction)
                                                .collect(Collectors.toList());
-        return this.toHgKvIteratorProxy(iterators, scanReqBuilder.getLimit());
+        return this.toHgKvIteratorProxy(iterators, request.getLimit());
     }
 
     @Override

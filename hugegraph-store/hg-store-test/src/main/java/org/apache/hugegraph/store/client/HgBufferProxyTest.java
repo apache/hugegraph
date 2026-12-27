@@ -25,8 +25,11 @@ import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 
 import org.apache.hugegraph.store.client.type.HgStoreClientException;
 import org.apache.hugegraph.store.client.util.HgBufferProxy;
@@ -98,6 +101,29 @@ public class HgBufferProxyTest {
         assertNull(buffer.receive(0, null));
         assertNull(buffer.receive(0, null));
         assertEquals("a closed buffer must not ask the producer for more", 0, runs.get());
+    }
+
+    @Test
+    public void testCloseDiscardsPageWaitingForBufferLock() throws Exception {
+        AtomicReference<HgBufferProxy<String>> ref = new AtomicReference<>();
+        FutureTask<Void> send = new FutureTask<>(() -> ref.get().send("late"), null);
+        Thread callback = new Thread(send);
+        callback.setDaemon(true);
+        HgBufferProxy<String> buffer = proxy(() -> {
+            callback.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!send.isDone() && callback.getState() != Thread.State.WAITING &&
+                   System.nanoTime() < deadline) {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+            }
+            assertEquals(Thread.State.WAITING, callback.getState());
+            ref.get().close();
+        });
+        ref.set(buffer);
+
+        assertNull(buffer.receive(1, null));
+        send.get(5, TimeUnit.SECONDS);
+        assertNull(buffer.receive(0, null));
     }
 
     @Test
