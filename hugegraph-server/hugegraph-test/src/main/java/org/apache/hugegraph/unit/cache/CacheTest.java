@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.backend.cache.Cache;
@@ -527,6 +528,33 @@ public abstract class CacheTest extends BaseUnitTest {
 
         Assert.assertEquals("value-2", cache.getOrFetch(id, key -> "value-2"));
         Assert.assertEquals("value-2", cache.get(id));
+    }
+
+    @Test
+    public void testGetWhileGetOrFetchIsCleared() {
+        Cache<Id, Object> cache = newCache();
+        Id id = IdGenerator.of("1");
+        AtomicBoolean fetching = new AtomicBoolean(false);
+        AtomicBoolean done = new AtomicBoolean(false);
+
+        runWithThreads(2, () -> {
+            if (fetching.compareAndSet(false, true)) {
+                try {
+                    for (int i = 0; i < 10000; i++) {
+                        cache.getOrFetch(id, key -> {
+                            cache.clear();
+                            return "outdated";
+                        });
+                    }
+                } finally {
+                    done.set(true);
+                }
+            } else {
+                while (!done.get()) {
+                    Assert.assertNull(cache.get(id));
+                }
+            }
+        });
     }
 
     @Test

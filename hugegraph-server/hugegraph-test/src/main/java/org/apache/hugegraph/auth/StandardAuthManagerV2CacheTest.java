@@ -19,6 +19,8 @@ package org.apache.hugegraph.auth;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -27,6 +29,7 @@ import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.backend.cache.Cache;
 import org.apache.hugegraph.backend.cache.CacheManager;
+import org.apache.hugegraph.backend.cache.RamCache;
 import org.apache.hugegraph.config.AuthOptions;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.id.Id;
@@ -175,6 +178,37 @@ public class StandardAuthManagerV2CacheTest {
 
         Assert.assertFalse(this.accepts("old"));
         Assert.assertTrue(this.accepts("new"));
+    }
+
+    @Test
+    public void testTwoRequestsWhileUserIsChanged() {
+        Thread first = Thread.currentThread();
+        RamCache users = new RamCache(AuthOptions.AUTH_CACHE_CAPACITY.defaultValue()) {
+            @Override
+            public boolean update(Id id, Object value, long timeOffset) {
+                boolean updated = super.update(id, value, timeOffset);
+                if (updated && Thread.currentThread() == first) {
+                    // The second request comes right after this write
+                    CompletableFuture.supplyAsync(() -> accepts("old"))
+                                     .orTimeout(30, TimeUnit.SECONDS).join();
+                }
+                return updated;
+            }
+        };
+        Map<String, Cache<Id, ?>> caches =
+                Whitebox.getInternalState(CacheManager.instance(), "caches");
+        Cache<Id, ?> origin = caches.put("users-auth", users);
+        try {
+            this.auth = authManager(users.capacity());
+            // The first request has read the user, but not cached it yet
+            this.afterRead = () -> this.changePassword("new");
+            Assert.assertFalse(this.accepts("wrong"));
+
+            Assert.assertFalse(this.accepts("old"));
+            Assert.assertTrue(this.accepts("new"));
+        } finally {
+            caches.put("users-auth", origin);
+        }
     }
 
     @Test

@@ -104,10 +104,11 @@ public abstract class AbstractCache<K, V> implements Cache<K, V> {
         if (value == null) {
             long clears = this.clears.get();
             value = fetcher.apply(id);
-            this.update(id, value);
-            if (clears != this.clears.get()) {
-                // Cleared while fetching, so the value may be outdated already
-                this.invalidate(id);
+            synchronized (this.clears) {
+                // If cleared while fetching, the value may be outdated already
+                if (clears == this.clears.get()) {
+                    this.update(id, value);
+                }
             }
         }
 
@@ -248,10 +249,14 @@ public abstract class AbstractCache<K, V> implements Cache<K, V> {
     }
 
     /**
-     * Must be called before the items are removed, see getOrFetch().
+     * Must be called before the items are removed. A value that getOrFetch()
+     * wrote before this call is removed with them. A value whose fetch began
+     * before this call isn't written after it.
      */
     protected final void markCleared() {
-        this.clears.incrementAndGet();
+        synchronized (this.clears) {
+            this.clears.incrementAndGet();
+        }
     }
 
     protected abstract V access(K id);
