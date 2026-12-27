@@ -39,6 +39,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 
 import org.apache.hugegraph.store.HgKvEntry;
 import org.apache.hugegraph.store.HgKvIterator;
@@ -47,6 +48,7 @@ import org.apache.hugegraph.store.HgOwnerKey;
 import org.apache.hugegraph.store.HgScanQuery;
 import org.apache.hugegraph.store.HgStoreSession;
 import org.apache.hugegraph.store.client.grpc.KvPageScannerTestSupport;
+import org.apache.hugegraph.store.client.util.HgStoreClientConst;
 import org.apache.hugegraph.store.grpc.common.Kv;
 import org.apache.hugegraph.store.grpc.common.ScanMethod;
 import org.apache.hugegraph.store.grpc.common.ScanOrderType;
@@ -321,6 +323,82 @@ public class NodeTxSessionProxyTest {
         } finally {
             restoreNodePartitioner(manager, oldPartitioner);
         }
+    }
+
+    @Test
+    public void testTableScanPreservesStoreOrderAndLimit() throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        when(first.scanIterator("table", 3L)).thenReturn(new TestIterator(1, 3));
+        when(second.scanIterator("table", 3L)).thenReturn(new TestIterator(2, 4));
+
+        try (var scan = twoStores(first, second).scanIterator("table", 3L)) {
+            Assert.assertEquals(List.of(1, 2, 3), keys(scan));
+        }
+    }
+
+    @Test
+    public void testTableScanClosesSourceOnOpenFailure() throws Exception {
+        assertScanClosesSource(session -> session.scanIterator("table", 5L));
+        byte[] query = keyBytes(7);
+        assertScanClosesSource(session -> session.scanIterator("table", 5L, query),
+                               session -> session.scanIterator("table", HgStoreClientConst.ALL_PARTITION_OWNER_KEY,
+                                                               5L, query));
+    }
+
+    @Test
+    public void testPrefixScanClosesSourceOnOpenFailure() throws Exception {
+        HgOwnerKey prefix = HgOwnerKey.of(keyBytes(9), keyBytes(1));
+        assertScanClosesSource(session -> session.scanIterator("table", prefix, 5L));
+        assertScanClosesSource(session -> session.scanIterator("table", prefix, 5L, keyBytes(7)));
+    }
+
+    @Test
+    public void testRangeScanClosesSourceOnOpenFailure() throws Exception {
+        HgOwnerKey start = HgOwnerKey.of(keyBytes(9), keyBytes(1));
+        HgOwnerKey end = HgOwnerKey.of(keyBytes(9), keyBytes(5));
+        assertScanClosesSource(session -> session.scanIterator("table", start, end, 5L));
+        assertScanClosesSource(session -> session.scanIterator("table", start, end, 5L, keyBytes(7)));
+        assertScanClosesSource(session -> session.scanIterator("table", start, end, 5L, 123, keyBytes(7)));
+    }
+
+    private static void assertScanClosesSource(
+            Function<HgStoreSession, HgKvIterator<HgKvEntry>> scan) throws Exception {
+        assertScanClosesSource(scan, scan);
+    }
+
+    private static void assertScanClosesSource(
+            Function<HgStoreSession, HgKvIterator<HgKvEntry>> scan,
+            Function<HgStoreSession, HgKvIterator<HgKvEntry>> storeScan) throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        HgKvIterator<HgKvEntry> source = mock(HgKvIterator.class);
+        RuntimeException failure = new IllegalStateException("open");
+        when(storeScan.apply(first)).thenReturn(source);
+        when(storeScan.apply(second)).thenThrow(failure);
+
+        var proxy = twoStores(first, second);
+        Assert.assertSame(failure, Assert.assertThrows(IllegalStateException.class, () -> scan.apply(proxy)));
+        verify(source).close();
+    }
+
+    @Test
+    public void testCodeScanClosesEachOpenedPartitionOnFailure() throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        HgKvIterator<HgKvEntry> left = mock(HgKvIterator.class);
+        HgKvIterator<HgKvEntry> middle = mock(HgKvIterator.class);
+        byte[] query = keyBytes(7);
+        RuntimeException failure = new IllegalStateException("open");
+        when(first.scanIterator("table", 10, 20, 123, query)).thenReturn(left);
+        when(first.scanIterator("table", 20, 30, 123, query)).thenReturn(middle);
+        when(second.scanIterator("table", 30, 40, 123, query)).thenThrow(failure);
+
+        var proxy = twoStores(first, second);
+        Assert.assertSame(failure, Assert.assertThrows(IllegalStateException.class,
+                () -> proxy.scanIterator("table", 10, 40, 123, query)));
+        verify(left).close();
+        verify(middle).close();
     }
 
     @Test

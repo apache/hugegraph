@@ -45,9 +45,9 @@ Normal half-close stays serialized with sends. Closing a composite iterator clos
 started children once. A closed multi-partition iterator is terminal: later probes do
 not reopen another partition, including after a child cleanup failure.
 
-A scan opened from a request builder starts its Store sources in parallel. If
-one open fails, it waits for the others and closes every successful source.
-The first failure is reported with subsequent failures attached.
+When `scanIterator` opens Store sources in parallel, it waits for every open to
+finish. If any open fails, the client closes all successfully opened sources and
+reports the first recorded failure with later failures suppressed.
 
 A sequenced scan closes each empty or skipped source before advancing. Closing a
 skipped source cannot stop another Store's request. If cleanup fails, the scan
@@ -61,8 +61,10 @@ an accepted batch while it is being parsed; cancellation and errors can discard 
 The state lock protects these transitions rather than response extraction.
 
 Closing a Store page scanner wakes a reader waiting for the next page without
-waiting for a server acknowledgement. The buffer drains pages queued before close
-and discards later arrivals. Repeated closes send at most one stop request.
+waiting for a server acknowledgement. Readers can drain pages queued before
+close only if no stream error was recorded. The buffer discards later arrivals.
+Repeated closes send at most one stop request. Neither a successful client return
+nor sending a stop request confirms that server-side cleanup has finished.
 
 ### Server worker and cleanup ownership
 
