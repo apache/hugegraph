@@ -224,7 +224,13 @@ Start:
 docker compose -f docker-compose-3pd-3store-3server.yml up -d --wait
 ```
 
-If Server needs more than the default 120 seconds to become ready on a busy host, prefix the command above with `HG_SERVER_STARTUP_TIMEOUT_S=300`.
+If Server needs more than the default 120 seconds to become ready on a busy host, add this line to `.env`:
+
+```properties
+HG_SERVER_STARTUP_TIMEOUT_S=300
+```
+
+Compose then uses it for every later `up`, including the restart and the update below. A value exported in the shell takes precedence, and a value in front of a command counts only for that command.
 This example gives each Server up to 300 seconds for REST readiness. Allow extra time for backend initialization.
 Keep `--wait` and check the health of each service.
 
@@ -299,7 +305,18 @@ Adding `ports:` to a PD or Store service has no effect while the service is only
 
 A new HA cluster keeps three replicas of each partition: every PD starts with `-Dpartition.default-shard-count=3` in `JAVA_OPTS`. Keep that flag if you add your own JVM options. In `/v1/partitions`, each partition should list three shards, one per Store.
 
-PD saves the replica count the first time a cluster starts and ignores the flag afterwards. A cluster created by an earlier version of this file therefore keeps one replica per partition when you switch to the new file. Changing the replica count of existing data is a separate migration, which this Compose file does not perform. Back up the data and test the change on a copy first. The stored value is changed with the [PD CLI](../hugegraph-pd/docs/configuration.md#read-or-update-the-runtime-replica-count-with-the-pd-cli), which is not part of the PD image: run its JAR in a Java 17 container on `hugegraph-3x3_hg-backend` and use `pd0:8686` as the PD address. PD does not start this change by itself: run a partition patrol on the PD leader (`GET /v1/task/patrolPartitions`).
+PD saves the replica count the first time a cluster starts and ignores the flag afterwards. A cluster created by an earlier version of this file therefore keeps one replica per partition when you switch to the new file.
+
+You cannot raise the count of such a cluster on three Stores. PD accepts at most `12 x active Stores / partition groups` replicas, rounded down. The number must also be odd and not higher than the number of active Stores. 12 is the default `partition.store-max-shard-count`, which PD also saved at the first start. The old defaults created 36 partition groups, so three Stores allow only one replica (`12 x 3 / 36 = 1`), and PD rejects `shardCount=3`.
+
+To check your cluster, load `.env` into the shell and read `storeSize` (active Stores) and `partitionSize` (partition groups):
+
+```bash
+docker compose -f docker-compose-3pd-3store-3server.yml exec -T pd0 \
+  curl -fsS -u "hg:${HG_PD_AUTH_SECRET_KEY}" http://localhost:8620/
+```
+
+To get three replicas, export the data and check the export. Keep a copy of the old volumes if you may need to go back. Then run `down -v`, which permanently deletes the old data, start the cluster again from this file, and load the data into it. Changing the replica count of a running cluster is a separate migration, which this Compose file does not perform.
 
 #### Update an existing HA deployment
 
