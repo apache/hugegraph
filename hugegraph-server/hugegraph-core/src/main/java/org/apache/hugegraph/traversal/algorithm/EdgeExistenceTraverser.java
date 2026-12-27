@@ -20,9 +20,12 @@ package org.apache.hugegraph.traversal.algorithm;
 import java.util.Iterator;
 
 import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.query.ConditionQuery;
+import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.iterator.FilterIterator;
+import org.apache.hugegraph.iterator.LimitIterator;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.Directions;
@@ -59,7 +62,23 @@ public class EdgeExistenceTraverser extends HugeTraverser {
     }
 
     private Iterator<Edge> queryByNeighbors(Id sourceId, Id targetId, long limit) {
-        return new FilterIterator<>(edgesOfVertex(sourceId, Directions.OUT, (Id) null, limit),
-                                    edge -> targetId.equals(edge.inVertex().id()));
+        checkNonNegativeOrNoLimit(limit, "limit");
+
+        Query query = GraphTransaction.constructEdgesQuery(sourceId, Directions.OUT,
+                                                           new Id[0]);
+        query.capacity(Query.NO_CAPACITY);
+
+        // Limit the matched edges, and stop reading when there are enough
+        long[] matched = new long[1];
+        Iterator<Edge> edges = new LimitIterator<>(graph().edges(query), edge -> {
+            return limit != NO_LIMIT && matched[0] >= limit;
+        });
+        return new FilterIterator<>(edges, edge -> {
+            boolean match = targetId.equals(edge.inVertex().id());
+            if (match) {
+                matched[0]++;
+            }
+            return match;
+        });
     }
 }
