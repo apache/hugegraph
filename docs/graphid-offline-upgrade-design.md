@@ -24,7 +24,14 @@ some batch writes used the missing-ID sentinel. In 1.8 a real ID can be allocate
 during replay **before the first client write**. Reads then follow the new prefix
 and stop seeing old rows. A binary downgrade cannot undo persisted mappings.
 
-The operator must establish historical ownership from deployment history,
+**Use a 1.7 lineage that has never been opened by 1.8.** If an earlier
+attempt reached Store startup, preserve that state and return to a trusted
+pre-upgrade backup. Check for deleted graphs and system graphs before
+requesting new snapshots. Snapshotting may remove older log evidence.
+The command checks the current files. A clean result cannot prove historical
+ownership or rule out an earlier write, delete or truncate.
+
+Establish historical ownership from deployment history,
 source records or an authoritative backup. The current graph list, a unique
 graph name today, a sample of keys and an empty destination are each
 insufficient. Check system graphs too. For example, a user graph and
@@ -42,22 +49,31 @@ a fallback. It cannot restore rows already invisible to that source.
 2. Arrange maintenance downtime. Fence client traffic, stop background writers,
    stop Server and disable automatic restarts. While 1.7 PD and all voters are
    healthy, obtain a completed 1.7 snapshot on every voter for every partition.
-   For example, a JRaft administrator can request a snapshot for each
-   `hg_<partition-id>` at each voter's Raft address via `CliService.snapshot`.
-   Wait for replication and publication of the final snapshot on every voter.
-   A successful request alone is insufficient.
+   Use the 1.7 Store snapshot operation on each Store. On a host with the
+   local 1.7 management endpoint enabled on its default port, run
+   `curl -fsS http://127.0.0.1:8520/test/snapshot`. Keep the endpoint private.
+   The request commits a small Raft command per group through the leader.
+   Completion is asynchronous. Wait for a new published `snapshot_<index>`
+   directory on **every** voter. Confirm a common index, term and membership
+   per group. Direct JRaft requests can leave different boundaries.
 3. Cleanly stop every Store and then PD. Keep an independent, restorable cold
    backup of PD, **all** Store roots and their configurations from this boundary.
-   Preserve sparse Raft segment files. Ensure there is room for the backup,
-   staged data, logs, checkpoints, WAL and subsequent compaction on each volume.
+   Preserve sparse Raft segments when copying the files. For example, use
+   GNU `cp -a --sparse=always` for a cold file backup on independent media.
+   Compare `du -sh` with `du -sh --apparent-size` to detect sparse allocation.
+   Allow space on each volume for the backup, staged data, logs, checkpoints,
+   WAL and subsequent compaction. Check that you can restore the backup.
 
 Use Java 17 and Linux with GNU coreutils. Run as the Store owner. The command
 needs a single view of all stopped roots with reliable POSIX locks, stable paths
 and writable parent directories. Mount the volume containing each Store
 directory so the original and staged roots can be renamed on that volume.
-Keep these paths stable and exclusive until cutover. Each root directly contains `db`, `raft` and
-`hgstore-metadata`. Split data paths, multiple DB versions, custom tables,
-symlinks, learners and membership changes are outside this path. Use only the
+The root itself cannot be a mount point. Keep paths stable and exclusive
+until cutover. Each root contains `db`, `raft` and `hgstore-metadata`.
+Each partition needs exactly one DB directory, such as `00000` or
+`00000_52` after an earlier snapshot install. Split data paths, multiple
+DB versions, custom tables, symlinks, learners and membership changes
+are outside this path. Use only the
 standard HStore RocksDB options. **Never run the converter once per replica**
 of a multi-voter group.
 
@@ -99,20 +115,35 @@ retry. Never use an individual verified DB or a subset of the staged roots.
 
 ## Switch and verify
 
-1. Keep all services stopped. At each original host path move `storage` to an
-   unused sibling such as `storage.1.7`, then rename `storage.graphid-1.8` to
-   `storage` on the same filesystem. For example, on each stopped volume,
-   with `root` set to the corresponding full path in `roots`, run
+1. Keep every service stopped. After successful staging, check **all**
+   destination paths before moving any root. In the same Bash session,
+   with the original `roots` and `owner` still set, run
 
    ```bash
-   test ! -e "$root.1.7" && test ! -L "$root.1.7" &&
-     mv -T -- "$root" "$root.1.7" &&
-     mv -T -- "$root.graphid-1.8" "$root"
+   (
+     set -eu
+     (( ${#roots[@]} > 0 ))
+     for root in "${roots[@]}"; do
+       next="$root.graphid-1.8"
+       [[ -d "$root" && ! -L "$root" && -d "$next" && ! -L "$next" ]]
+       [[ ! -e "$root.1.7" && ! -L "$root.1.7" ]]
+       [[ ! -e "$next/INCOMPLETE" && ! -L "$next/INCOMPLETE" ]]
+       [[ -d "$next/db" && -d "$next/raft" && -d "$next/hgstore-metadata" ]]
+     done
+     sync -f -- "${roots[@]}"
+     for root in "${roots[@]}"; do
+       mv -T -- "$root" "$root.1.7"
+       mv -T -- "$root.graphid-1.8" "$root"
+     done
+     sync -f -- "${roots[@]}"
+     bin/upgrade-graph-id.sh --check "$owner" "${roots[@]}"
+   )
    ```
 
-   Verify the full inventory before any
-   restart. A rename is local to one filesystem. If interrupted, complete or
-   reverse the whole set with traffic and automatic restarts still fenced.
+   Require exit zero and `No legacy graph keys found. Nothing staged.`
+   Compare the resulting inventory with the recorded one. Renames are local
+   to each volume. On any failure keep restarts and traffic fenced. Complete
+   or reverse the full set of renames and repeat verification before startup.
 2. Start the matched 1.8 PD, all Stores and Server in that order. Keep the
    original Store identities, addresses and graph configuration. Confirm
    that every partition has the expected voters, a leader and healthy replicas.
@@ -125,24 +156,39 @@ retry. Never use an individual verified DB or a subset of the staged roots.
 and restore the matched 1.7 PD, every original Store root, the old configuration
 and the old binaries. Verify the original baseline before opening traffic.
 Restoring a backup after writes loses later changes unless reconciled separately.
-There is no automatic post-write downgrade.
+There is no automatic post-write downgrade. Retain the old roots until
+acceptance and the agreed backup retention period have both ended.
 
 ## What the converter preserves
 
 - Only the first two bytes of affected graph keys change. The remainder of
   each key and every value are compared byte for byte on reopen. The default
-  column family is metadata. The converter adds a legal GraphID mapping and
-  reserves its allocator slot. It never points an unmapped graph at legacy rows.
+  column family is metadata. An affected partition must contain only legacy
+  graph rows and no mappings, slots or cursor. This makes GraphID 0 available
+  for its sole owner. The converter adds that mapping and reserves its slot.
+  It never uses logical-key prefixes to divide one table between graphs.
 - New DBs use bounded batches and isolated mutable files. Immutable SSTs may
   use hard links where available. Hard links save space but do not provide an
   independent backup. Work remains proportional to the data on all replicas.
 - The input snapshot must have the same logical contents as its own active
-  DB. Across voters the tool compares graph records, partition metadata, target
-  mappings and Raft membership, index and term. An empty, lazily created table
-  may exist on only one voter. A suffix is allowed only for consecutive
+  DB. A leadership callback can create the local shard record or advance
+  its configuration counter. The voters must still match. The checkpoint
+  keeps the original value or absence of that record. Across voters the tool compares graph records, partition
+  metadata, GraphID mapping, allocator cursor, Raft membership, index and
+  term. One voter can have an extra empty table created by a read.
+- An untouched group can lack a graph partition record on all voters.
+  Its DB and Raft directories must exist with a matching snapshot and no
+  records except optional local shard metadata. The group keeps its empty
+  state and receives no mapping. This exception requires the original 1.7
+  partition layout. Compare the entire inventory with PD before switching.
+- A log suffix is allowed only for consecutive
   configuration entries with unchanged voters. The JRaft configuration
   column family must agree with the log. Any data tail requires returning
-  to 1.7 and taking another snapshot.
+  to a verified 1.7 state and taking another snapshot. A retained boundary
+  entry is checked inline or read directly from its segment. The segment
+  reader limits one record to 64 MiB. Investigate read or metadata errors
+  before taking a fresh snapshot. Never change an index or discard log files
+  to make a check pass.
 - The output checkpoint is made from the verified converted DB at that same
   boundary. JRaft gets a new file table and file checksums. The local
   `should_not_load` marker stays outside the transfer list. Raft log segments
@@ -159,9 +205,20 @@ mvn test -pl hugegraph-store/hg-store-test -am -Pstore-core-test \
 
 Confirm that Surefire reports tests for `GraphIdUpgradeTest`.
 The two standalone probes in `hugegraph-store/hg-store-test/src/test/graphid-rekey`
-exercise the planner and conversion kernel. The separate official 1.7 source workflow
-checks 29 vertices, 63 edges and 16 query answers. That job creates the source
-fixture only. To reproduce the 34-vertex upgrade case, add five custom-ID
+exercise the planner and conversion kernel. The separate source workflow
+uses the official 1.7.0 PD, Store and Server images pinned by digest. It
+checks 29 vertices, 63 edges, four index states and 16 query answers. It
+archives the stopped 1.7 source. Upgrade acceptance requires separate tests.
+
+To reproduce the source check on Linux with Docker Compose v2+, Python 3
+and curl, select a fresh output directory and run
+
+```bash
+python3 hugegraph-store/hg-store-test/src/test/graphid-rekey/official-17-source.py \
+  ./graphid-17-source
+```
+
+To reproduce the 34-vertex upgrade case, add five custom-ID
 vertices after the initial snapshot and take a second completed snapshot
 before shutdown. Retain the exact 1.7 distributions and candidate hashes with
 the rehearsal results.

@@ -26,10 +26,10 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -53,10 +53,7 @@ import org.rocksdb.WriteOptions;
 
 import com.google.protobuf.Int64Value;
 
-/**
- * Experimental cold-DB conversion kernel. Never activates a Store or changes
- * its Raft state. A verified result is NOT yet a cluster-upgrade certificate.
- */
+/** Convert one stopped DB on a private copy. Only the Store command can verify the replica set. */
 final class GraphIdRewriter {
 
     private static final String GRAPH_KEY = "HUGEGRAPH/GRAPH_ID/";
@@ -72,84 +69,21 @@ final class GraphIdRewriter {
                          String targetDigest, Path database) {
     }
 
-    public static GraphIdMigrationPlan plan(Path source, ColumnFamilyOptions options,
-                                            List<GraphIdMigrationPlan.Rule> rules) throws Exception {
-        try (SourceLock lock = new SourceLock(source);
-             Database database = new Database(lock.path, options, true)) {
-            return plan(database, rules);
+    private static void checkSource(Database source, GraphIdMigrationPlan plan) throws Exception {
+        if (!digest(source).equals(plan.sourceDigest())) {
+            throw new IOException("Stale source, repeat the preflight checks");
         }
-    }
-
-    private static GraphIdMigrationPlan plan(Database source,
-                                             List<GraphIdMigrationPlan.Rule> rules) throws Exception {
-        GraphIdMigrationPlan.validateRules(rules);
-        Set<Integer> occupied = new HashSet<>();
-        Map<String, Long> mappings = new LinkedHashMap<>();
-        Set<Long> assigned = new HashSet<>();
-        for (var entry : source.families.entrySet()) {
-            try (RocksIterator iterator = source.db.newIterator(entry.getValue())) {
-                for (iterator.seekToFirst(); iterator.isValid(); iterator.next()) {
-                    checkInterrupted();
-                    byte[] key = iterator.key();
-                    if (!entry.getKey().equals("default")) {
-                        if (key.length < 4) {
-                            throw new IOException("Malformed graph key in " + entry.getKey());
-                        }
-                        int prefix = ((key[0] & 255) << 8) | (key[1] & 255);
-                        if (prefix > GraphIdMigrationPlan.LEGACY_ID) {
-                            throw new IOException("Reserved GraphID in " + entry.getKey());
-                        }
-                        occupied.add(prefix);
-                        continue;
-                    }
-                    if (startsWith(key, utf8(GRAPH_KEY)) || startsWith(key, utf8(SLOT_KEY))) {
-                        long id = Int64Value.parseFrom(iterator.value()).getValue();
-                        if (id < 0 || id >= GraphIdMigrationPlan.LEGACY_ID) {
-                            throw new IOException("Invalid GraphID metadata");
-                        }
-                        occupied.add((int) id);
-                        if (startsWith(key, utf8(SLOT_KEY)) &&
-                            !Arrays.equals(key, slotKey((int) id))) {
-                            throw new IOException("Allocator slot key/value mismatch");
-                        }
-                        if (startsWith(key, utf8(GRAPH_KEY))) {
-                            String graph = new String(key, utf8(GRAPH_KEY).length,
-                                                      key.length - utf8(GRAPH_KEY).length,
-                                                      StandardCharsets.UTF_8);
-                            if (graph.isBlank() || !Arrays.equals(key, utf8(GRAPH_KEY + graph))) {
-                                throw new IOException("Invalid UTF-8 graph metadata");
-                            }
-                            mappings.put(graph, id);
-                            if (!assigned.add(id)) {
-                                throw new IOException("Duplicate allocated GraphID");
-                            }
-                        }
-                    }
+        // A prior mapping, slot or cursor means this is not a fresh allocation.
+        try (RocksIterator it = source.db.newIterator()) {
+            for (String name : List.of(GRAPH_KEY, SLOT_KEY, "HUGEGRAPH/CID/@GRAPH_ID@")) {
+                byte[] prefix = utf8(name);
+                it.seek(prefix);
+                if (it.isValid() && startsWith(it.key(), prefix)) {
+                    throw new IOException("Prior GraphID allocation requires separate recovery");
                 }
-                iterator.status();
+                it.status();
             }
         }
-        Map<String, Integer> targets = GraphIdMigrationPlan.allocate(rules, occupied);
-        for (var entry : mappings.entrySet()) {
-            if (targets.containsKey(entry.getKey())) {
-                throw new IOException("Mixed/already allocated graph requires separate recovery: " + entry.getKey());
-            }
-        }
-        GraphIdMigrationPlan plan = new GraphIdMigrationPlan(digest(source), rules, targets);
-        for (var entry : source.families.entrySet()) {
-            if (entry.getKey().equals("default")) {
-                continue;
-            }
-            try (RocksIterator iterator = source.db.newIterator(entry.getValue())) {
-                for (iterator.seek(new byte[]{-1, -2}); iterator.isValid() &&
-                     GraphIdMigrationPlan.isLegacy(iterator.key()); iterator.next()) {
-                    checkInterrupted();
-                    plan.rewrite(entry.getKey(), iterator.key());
-                }
-                iterator.status();
-            }
-        }
-        return plan;
     }
 
     public static Result convert(Path source, Path output, ColumnFamilyOptions options,
@@ -161,20 +95,15 @@ final class GraphIdRewriter {
                            GraphIdMigrationPlan plan, LongConsumer progress) throws Exception {
         try (SourceLock lock = new SourceLock(source);
              Database original = new Database(lock.path, options, true)) {
-            GraphIdMigrationPlan actual = plan(original, plan.rules());
-            if (!actual.sourceDigest().equals(plan.sourceDigest()) ||
-                !actual.targets().equals(plan.targets())) {
-                throw new IOException("Stale source or target allocation: regenerate the plan");
-            }
+            checkSource(original, plan);
             Path destination = output.toAbsolutePath().normalize();
             Path parent = destination.getParent().toRealPath();
             destination = parent.resolve(destination.getFileName());
             // Store discovery can promote an empty db/00000_999 and delete the good DB.
             // An INCOMPLETE marker inside that directory cannot protect the source.
             Path excluded = lock.path;
-            for (Path path = lock.path.getParent(); path != null && path.getFileName() != null;
-                 path = path.getParent()) {
-                if (Set.of("db", "raft").contains(path.getFileName().toString())) {
+            for (Path path = lock.path; path != null && path.getFileName() != null; path = path.getParent()) {
+                if (path.endsWith("db") || path.endsWith("raft") || path.endsWith("hgstore-metadata")) {
                     excluded = path.getParent();
                     break;
                 }
@@ -182,7 +111,7 @@ final class GraphIdRewriter {
             if (destination.startsWith(excluded) || Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
                 throw new IOException("Output must be new and outside the source Store");
             }
-            Files.createDirectory(destination);
+            createPrivateDirectory(destination);
             Files.writeString(destination.resolve("INCOMPLETE"), "Never activate this output\n",
                               StandardOpenOption.CREATE_NEW);
             Path data = Files.createDirectory(destination.resolve("database"));
@@ -197,8 +126,7 @@ final class GraphIdRewriter {
                         continue;
                     }
                     try (RocksIterator iterator = original.db.newIterator(entry.getValue())) {
-                        for (iterator.seek(new byte[]{-1, -2}); iterator.isValid() &&
-                             GraphIdMigrationPlan.isLegacy(iterator.key()); iterator.next()) {
+                        for (iterator.seekToFirst(); iterator.isValid(); iterator.next()) {
                             checkInterrupted();
                             byte[] key = iterator.key();
                             byte[] value = iterator.value();
@@ -219,13 +147,10 @@ final class GraphIdRewriter {
                     }
                 }
                 checkInterrupted();
-                target.db.write(writes, batch);
-                batch.clear();
-                for (var entry : plan.targets().entrySet()) {
-                    byte[] value = Int64Value.of(entry.getValue()).toByteArray();
-                    batch.put(utf8(GRAPH_KEY + entry.getKey()), value);
-                    batch.put(slotKey(entry.getValue()), value);
-                }
+                int id = GraphIdMigrationPlan.TARGET_ID;
+                byte[] value = Int64Value.of(id).toByteArray();
+                batch.put(utf8(GRAPH_KEY + plan.graph()), value);
+                batch.put(slotKey(id), value);
                 target.db.write(writes, batch);
                 try (FlushOptions flush = new FlushOptions().setWaitForFlush(true)) {
                     target.db.flush(flush, new ArrayList<>(target.families.values()));
@@ -256,56 +181,60 @@ final class GraphIdRewriter {
     }
 
     private static long verify(Database source, Database target, GraphIdMigrationPlan plan) throws Exception {
-        long expectedCount = 0;
+        long count = 0;
+        int additions = 0;
+        int id = GraphIdMigrationPlan.TARGET_ID;
+        byte[] mapping = utf8(GRAPH_KEY + plan.graph());
+        byte[] slot = slotKey(id);
+        byte[] value = Int64Value.of(id).toByteArray();
+        if (!source.families.keySet().equals(target.families.keySet())) {
+            throw new IOException("Output column families changed");
+        }
+        // A single prefix substitution preserves key order. Walk both sides
+        // together instead of issuing a point read for every graph record.
         for (var entry : source.families.entrySet()) {
-            try (RocksIterator iterator = source.db.newIterator(entry.getValue())) {
-                for (iterator.seekToFirst(); iterator.isValid(); iterator.next()) {
+            String name = entry.getKey();
+            boolean metadata = name.equals("default");
+            try (RocksIterator before = source.db.newIterator(entry.getValue());
+                 RocksIterator after = target.db.newIterator(target.families.get(name))) {
+                before.seekToFirst();
+                for (after.seekToFirst(); after.isValid(); after.next()) {
                     checkInterrupted();
-                    byte[] key = iterator.key();
-                    byte[] value = iterator.value();
-                    byte[] newKey = entry.getKey().equals("default") ? key : plan.rewrite(entry.getKey(), key);
-                    byte[] actual = target.db.get(target.families.get(entry.getKey()), newKey);
-                    if (!Arrays.equals(value, actual)) {
-                        throw new IOException("Reopened output differs in " + entry.getKey());
+                    count++;
+                    byte[] key = after.key();
+                    if (metadata && (Arrays.equals(key, mapping) || Arrays.equals(key, slot))) {
+                        if (!Arrays.equals(value, after.value())) {
+                            throw new IOException("GraphID mapping or slot mismatch");
+                        }
+                        additions++;
+                        continue;
                     }
-                    expectedCount++;
-                }
-                iterator.status();
-            }
-        }
-        for (var mapping : plan.targets().entrySet()) {
-            checkInterrupted();
-            byte[] key = utf8(GRAPH_KEY + mapping.getKey());
-            byte[] value = Int64Value.of(mapping.getValue()).toByteArray();
-            expectedCount++; // Preflight rejects an already mapped owner.
-            if (!Arrays.equals(value, target.db.get(key)) ||
-                !Arrays.equals(value, target.db.get(slotKey(mapping.getValue())))) {
-                throw new IOException("GraphID mapping/allocator slot mismatch");
-            }
-            expectedCount++; // Allocation explicitly excludes every existing slot.
-        }
-        long actualCount = 0;
-        for (ColumnFamilyHandle family : target.families.values()) {
-            try (RocksIterator iterator = target.db.newIterator(family)) {
-                for (iterator.seekToFirst(); iterator.isValid(); iterator.next()) {
-                    checkInterrupted();
-                    if (family != target.families.get("default") && GraphIdMigrationPlan.isLegacy(iterator.key())) {
-                        throw new IOException("Legacy prefix remains in output");
+                    if (!before.isValid() ||
+                        !Arrays.equals(key, metadata ? before.key() : plan.rewrite(name, before.key())) ||
+                        !Arrays.equals(before.value(), after.value())) {
+                        throw new IOException("Reopened output differs in " + name);
                     }
-                    actualCount++;
+                    before.next();
                 }
-                iterator.status();
+                before.status();
+                after.status();
+                if (before.isValid()) {
+                    throw new IOException("Missing output records in " + name);
+                }
             }
         }
-        if (actualCount != expectedCount) {
-            throw new IOException("Output contains missing or unexpected records");
+        if (additions != 2) {
+            throw new IOException("Missing GraphID mapping or allocator slot");
         }
-        return actualCount;
+        return count;
     }
 
-    private static void copyColdDatabase(Path source, Path target) throws IOException {
+    private static void copyColdDatabase(Path source, Path target) throws IOException, InterruptedException {
         try (var files = Files.walk(source)) {
-            for (Path path : files.toList()) {
+            var entries = files.iterator();
+            while (entries.hasNext()) {
+                checkInterrupted();
+                Path path = entries.next();
                 if (path.equals(source)) {
                     continue;
                 }
@@ -355,6 +284,11 @@ final class GraphIdRewriter {
     // Across voters compare only reachable data. Reads can lazily create empty
     // tables on the leader, and some default-CF entries are replica-local.
     static Digest digest(Database database, Integer graphId) throws Exception {
+        return digest(database, graphId, null);
+    }
+
+    // Compare a validated replica-local ShardGroup separately at the snapshot boundary.
+    static Digest digest(Database database, Integer graphId, byte[] localKey) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         long records = 0;
         long bytes = 0;
@@ -377,6 +311,9 @@ final class GraphIdRewriter {
                     if (graphId != null && (key.length < 4 || ((key[0] & 255) << 8 | (key[1] & 255)) != graphId)) {
                         throw new IOException("Mixed prefixes or malformed key in " + entry.getKey());
                     }
+                    if (localKey != null && entry.getKey().equals("default") && Arrays.equals(key, localKey)) {
+                        continue;
+                    }
                     digest.update((byte) 2);
                     update(digest, key);
                     byte[] value = iterator.value();
@@ -389,6 +326,17 @@ final class GraphIdRewriter {
             digest.update((byte) 0);
         }
         return new Digest(HexFormat.of().formatHex(digest.digest()), records, bytes);
+    }
+
+    // A default ACL can override the launcher's umask. Keep the entire staging
+    // tree private from its creation, including copies left by interruption.
+    static Path createPrivateDirectory(Path path) throws IOException {
+        var mode = PosixFilePermissions.fromString("rwx------");
+        Files.createDirectory(path, PosixFilePermissions.asFileAttribute(mode));
+        if (!Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS).equals(mode)) {
+            throw new IOException("Expected a private staging directory " + path);
+        }
+        return path;
     }
 
     static void checkInterrupted() throws InterruptedException {
@@ -482,6 +430,14 @@ final class GraphIdRewriter {
         Database(Path path, ColumnFamilyOptions template, boolean readOnly) throws Exception {
             this.familyOptions = new ColumnFamilyOptions(template).setDisableAutoCompactions(true);
             try {
+                if (readOnly) {
+                    // Keep pending RocksDB deletion artifacts away from native open/cleanup.
+                    try (var files = Files.newDirectoryStream(path, "*.trash")) {
+                        if (files.iterator().hasNext()) {
+                            throw new IOException("Pending RocksDB cleanup in " + path);
+                        }
+                    }
+                }
                 this.options.setCreateIfMissing(false).setCreateMissingColumnFamilies(false).setLogger(this.logger);
                 List<byte[]> names;
                 try (Options listing = new Options().setLogger(this.logger)) {

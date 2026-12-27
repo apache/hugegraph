@@ -17,6 +17,7 @@
 package org.apache.hugegraph.store.upgrade;
 
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,10 +25,13 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 
+import org.apache.hugegraph.pd.grpc.Metapb;
+import org.apache.hugegraph.store.meta.MetadataKeyHelper;
 import org.apache.hugegraph.store.snapshot.SnapshotHandler;
 import org.apache.hugegraph.store.upgrade.GraphIdRewriter.Database;
 import org.rocksdb.Checkpoint;
 import org.rocksdb.ColumnFamilyOptions;
+import org.rocksdb.FlushOptions;
 import org.rocksdb.RocksIterator;
 
 import com.alipay.sofa.jraft.entity.EnumOutter.EntryType;
@@ -38,25 +42,24 @@ import com.alipay.sofa.jraft.entity.RaftOutter.SnapshotMeta;
 import com.alipay.sofa.jraft.entity.codec.v2.V2Decoder;
 import com.alipay.sofa.jraft.option.RaftOptions;
 import com.alipay.sofa.jraft.storage.io.ProtoBufFile;
+import com.alipay.sofa.jraft.storage.log.SegmentFile;
 import com.alipay.sofa.jraft.storage.snapshot.local.LocalSnapshotMetaTable;
 import com.alipay.sofa.jraft.util.Bits;
 
 /**
- * One frozen, installed snapshot. Its payload must already equal the live DB.
+ * One frozen, installed snapshot. Preserve each local configuration counter
+ * at its original boundary, including when a leadership callback advanced it.
  * Never assign the state at a later index to an earlier snapshot.
  */
-final class GraphIdSnapshot {
+record GraphIdSnapshot(SnapshotMeta meta, Metapb.ShardGroup live, Metapb.ShardGroup saved) {
 
     private static final String META = "__raft_snapshot_meta";
     private static final String CONFIGURATION = "Configuration";
     private static final byte[] FIRST_INDEX = "meta/firstLogIndex".getBytes(StandardCharsets.UTF_8);
     private static final String LOCAL_MARKER = "should_not_load";
 
-    private GraphIdSnapshot() {
-    }
-
-    static SnapshotMeta inspect(Path raft, ColumnFamilyOptions options,
-                                String expectedDigest) throws Exception {
+    static GraphIdSnapshot inspect(Path raft, ColumnFamilyOptions options, Database active,
+                                   String expectedDigest) throws Exception {
         Path snapshot;
         try (var list = Files.list(raft.resolve("snapshot"))) {
             var snapshots = list.toList();
@@ -68,9 +71,30 @@ final class GraphIdSnapshot {
         require(meta.getPeersCount() > 0 && meta.getLearnersCount() == 0 &&
                 meta.getOldPeersCount() == 0 && meta.getOldLearnersCount() == 0,
                 "Unsupported membership change or learner", snapshot);
+        int id = Integer.parseInt(raft.getFileName().toString());
+        byte[] key = MetadataKeyHelper.getShardGroupKey(id);
+        byte[] current = active.db.get(key);
+        var live = current == null ? null : Metapb.ShardGroup.parseFrom(current);
+        Metapb.ShardGroup saved;
         try (Database db = new Database(snapshot.resolve("data"), options, true)) {
-            require(expectedDigest.equals(GraphIdRewriter.digest(db)),
-                    "Snapshot differs from active DB. Quiesce 1.7 and snapshot again", snapshot);
+            byte[] previous = db.db.get(key);
+            saved = previous == null ? null : Metapb.ShardGroup.parseFrom(previous);
+            // A 1.7 leadership callback can create this local record or advance
+            // just its counter. The Store inventory must still match every voter.
+            byte[] local = null;
+            if (!Arrays.equals(current, previous)) {
+                require(live != null && live.getConfVer() > 0 && Arrays.equals(live.toByteArray(), current),
+                        "Missing or invalid live shard group", snapshot);
+                if (saved != null) {
+                    require(saved.getConfVer() >= 0 && live.getConfVer() > saved.getConfVer() &&
+                            live.toBuilder().setConfVer(saved.getConfVer()).build().equals(saved) &&
+                            Arrays.equals(saved.toByteArray(), previous), "Shard group changed", snapshot);
+                }
+                local = key;
+                expectedDigest = GraphIdRewriter.digest(active, null, local).hash();
+            }
+            require(expectedDigest.equals(GraphIdRewriter.digest(db, null, local).hash()),
+                    "Snapshot differs from active DB. Verify 1.7 history before taking a fresh snapshot", snapshot);
         }
         StablePBMeta stable = new ProtoBufFile(raft.resolve("meta/raft_meta").toString()).load();
         require(stable != null && stable.getTerm() >= meta.getLastIncludedTerm() &&
@@ -95,8 +119,10 @@ final class GraphIdSnapshot {
             Bits.putLong(start, 0, index);
             byte[] boundary = db.db.get(start);
             if (boundary != null) {
-                var anchor = V2Decoder.INSTANCE.decode(boundary);
-                require(anchor != null && anchor.getId().getIndex() == index && anchor.getId().getTerm() == term,
+                var anchor = V2Decoder.INSTANCE.decode(boundaryBytes(log, index, boundary));
+                require(anchor != null, "Cannot verify snapshot boundary. Check the 1.7 log and " +
+                                        "request a fresh Store snapshot on 1.7", log);
+                require(anchor.getId().getIndex() == index && anchor.getId().getTerm() == term,
                         "Snapshot boundary does not match the retained log", log);
             }
             Bits.putLong(start, 0, index + 1);
@@ -117,7 +143,45 @@ final class GraphIdSnapshot {
             }
             it.status();
         }
-        return meta;
+        return new GraphIdSnapshot(meta, live, saved);
+    }
+
+    // JRaft 1.3.x RocksDBSegmentLogStorage stores large entries out of line.
+    // Opening the log service would allocate or recover files on the cold source.
+    // Resolve just the retained snapshot entry using read-only file handles.
+    private static byte[] boundaryBytes(Path log, long index, byte[] value) throws IOException {
+        byte[] magic = SegmentFile.RECORD_MAGIC_BYTES;
+        if (value.length != 16 || !Arrays.equals(magic, 0, magic.length, value, 0, magic.length)) {
+            return value;
+        }
+        // Location = record magic, two reserved bytes, segment firstLogIndex, offset.
+        long first = Bits.getLong(value, 4);
+        int offset = Bits.getInt(value, 12);
+        require(first > 0 && first <= index && offset >= SegmentFile.HEADER_SIZE,
+                "Invalid snapshot segment location", log);
+        byte[] record = null;
+        try (var segments = Files.newDirectoryStream(log.resolve("segments"), "*.s")) {
+            for (Path path : segments) {
+                try (var file = new RandomAccessFile(path.toFile(), "r")) {
+                    require(file.readUnsignedShort() == 0x2020, "Invalid segment header", path);
+                    if (file.readLong() != first) {
+                        continue;
+                    }
+                    require(record == null, "Duplicate segment at snapshot boundary", path);
+                    file.seek(offset);
+                    byte[] prefix = new byte[magic.length];
+                    file.readFully(prefix);
+                    int length = file.readInt();
+                    // Bound allocation even when the input is corrupt or the file is sparse.
+                    require(Arrays.equals(prefix, magic) && length > 0 && length <= 64 * 1024 * 1024 &&
+                            length <= file.length() - file.getFilePointer(), "Invalid boundary record", path);
+                    record = new byte[length];
+                    file.readFully(record);
+                }
+            }
+        }
+        require(record != null, "Missing segment at snapshot boundary", log);
+        return record;
     }
 
     // JRaft initializes its configuration manager from a separate column
@@ -155,17 +219,29 @@ final class GraphIdSnapshot {
         return result;
     }
 
-    static void write(Path input, Path raft, SnapshotMeta original,
-                      GraphIdRewriter.Result converted, ColumnFamilyOptions options) throws Exception {
-        String name = "snapshot_" + original.getLastIncludedIndex();
+    void write(Path input, Path raft, GraphIdRewriter.Result converted, ColumnFamilyOptions options) throws Exception {
+        String name = "snapshot_" + this.meta.getLastIncludedIndex();
         Path staged = Files.createDirectories(raft.resolve("snapshot").resolve(name));
         Path data = staged.resolve("data");
         try (Database db = new Database(converted.database(), options, false);
              Checkpoint checkpoint = Checkpoint.create(db.db)) {
             checkpoint.createCheckpoint(data.toString());
         }
+        if (this.live != null && !this.live.equals(this.saved)) {
+            // Only change the new checkpoint, never the source or staged active DB.
+            try (Database copy = new Database(data, options, false);
+                 FlushOptions flush = new FlushOptions().setWaitForFlush(true)) {
+                byte[] key = MetadataKeyHelper.getShardGroupKey(this.live.getId());
+                if (this.saved == null) {
+                    copy.db.delete(key);
+                } else {
+                    copy.db.put(key, this.saved.toByteArray());
+                }
+                copy.db.flush(flush);
+            }
+        }
         LocalSnapshotMetaTable table = new LocalSnapshotMetaTable(new RaftOptions());
-        table.setMeta(original);
+        table.setMeta(this.meta);
         try (var files = Files.list(data)) {
             for (Path file : files.toList()) {
                 require(table.addFile("data/" + file.getFileName(), fileMeta(file)),
@@ -176,8 +252,10 @@ final class GraphIdSnapshot {
         // Local restart may skip loading the DB. A remote peer must install it.
         Files.copy(input.resolve("snapshot").resolve(name).resolve(LOCAL_MARKER),
                    staged.resolve(LOCAL_MARKER));
-        require(original.equals(inspect(raft, options, converted.targetDigest())),
-                "Snapshot metadata changed", staged);
+        try (Database active = new Database(converted.database(), options, true)) {
+            require(this.equals(inspect(raft, options, active, converted.targetDigest())),
+                    "Snapshot metadata changed", staged);
+        }
     }
 
     private static LocalSnapshotMetaTable load(Path snapshot) throws Exception {

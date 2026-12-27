@@ -26,12 +26,16 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
+import java.util.Locale;
 
 import org.apache.hugegraph.pd.grpc.Metapb;
+import org.apache.hugegraph.store.meta.GraphIdManager;
 import org.apache.hugegraph.store.meta.MetadataKeyHelper;
 import org.apache.hugegraph.store.snapshot.SnapshotHandler;
 import org.junit.Assume;
@@ -57,6 +61,7 @@ import com.alipay.sofa.jraft.entity.RaftOutter.SnapshotMeta;
 import com.alipay.sofa.jraft.entity.codec.v2.V2Encoder;
 import com.alipay.sofa.jraft.option.RaftOptions;
 import com.alipay.sofa.jraft.storage.io.ProtoBufFile;
+import com.alipay.sofa.jraft.storage.log.SegmentFile;
 import com.alipay.sofa.jraft.storage.snapshot.local.LocalSnapshotMetaTable;
 import com.alipay.sofa.jraft.util.Bits;
 import com.google.protobuf.Int64Value;
@@ -80,11 +85,20 @@ public class GraphIdUpgradeTest {
         RocksDB.loadLibrary();
         this.source = this.tmp.newFolder("storage").toPath();
         this.output = this.source.resolveSibling("storage.graphid-1.8");
-        Path active = Files.createDirectories(this.source.resolve("db/00000"));
-        Path raft = Files.createDirectories(this.source.resolve("raft/00000"));
+        this.snapshot = this.createGroup(0, 65535);
+    }
+
+    private Path createGroup(int id, long end) throws Exception {
+        return this.createGroup(id, end, true);
+    }
+
+    private Path createGroup(int id, long end, boolean localRecord) throws Exception {
+        String name = String.format(Locale.ROOT, "%05d", id);
+        Path active = Files.createDirectories(this.source.resolve("db").resolve(name));
+        Path raft = Files.createDirectories(this.source.resolve("raft").resolve(name));
         Files.createDirectory(raft.resolve("meta"));
-        this.persistVote(2);
-        this.snapshot = Files.createDirectories(raft.resolve("snapshot/snapshot_12"));
+        persistVote(raft, 2);
+        Path snapshot = Files.createDirectories(raft.resolve("snapshot/snapshot_12"));
 
         try (Options options = new Options().setCreateIfMissing(true);
              RocksDB metadata = RocksDB.open(options, this.source.resolve("hgstore-metadata").toString());
@@ -98,21 +112,28 @@ public class GraphIdUpgradeTest {
             var data = Metapb.PartitionStore.newBuilder().setStoreLocation("./storage");
             var log = Metapb.PartitionRaft.newBuilder().setRaftLocation("./storage");
             metadata.put(MetadataKeyHelper.getStoreKey(), store.build().toByteArray());
-            metadata.put(MetadataKeyHelper.getPartitionStoreKey(0), data.build().toByteArray());
-            metadata.put(MetadataKeyHelper.getPartitionRaftKey(0), log.build().toByteArray());
-            var partition = Metapb.Partition.newBuilder().setGraphName(GRAPH).setEndKey(65535)
-                                            .setState(Metapb.PartitionState.PState_Normal).build();
-            db.put(MetadataKeyHelper.getPartitionKey(GRAPH, 0), partition.toByteArray());
-            db.put(LEGACY, VALUE); // Same bytes in the default CF are opaque metadata.
-            db.put(table, LEGACY, VALUE);
+            metadata.put(MetadataKeyHelper.getPartitionStoreKey(id),
+                         data.setPartitionId(id).build().toByteArray());
+            metadata.put(MetadataKeyHelper.getPartitionRaftKey(id),
+                         log.setPartitionId(id).build().toByteArray());
+            if (localRecord) {
+                db.put(MetadataKeyHelper.getShardGroupKey(id), group(id, 1, 2));
+            }
+            if (end > 0) {
+                var partition = Metapb.Partition.newBuilder().setId(id).setGraphName(GRAPH).setEndKey(end)
+                                                .setState(Metapb.PartitionState.PState_Normal).build();
+                db.put(MetadataKeyHelper.getPartitionKey(GRAPH, id), partition.toByteArray());
+                db.put(LEGACY, VALUE); // Same bytes in the default CF are opaque metadata.
+                db.put(table, LEGACY, VALUE);
+            }
             db.flush(flush, table);
             db.flush(flush);
-            checkpoint.createCheckpoint(this.snapshot.resolve("data").toString());
+            checkpoint.createCheckpoint(snapshot.resolve("data").toString());
         }
         LocalSnapshotMetaTable files = new LocalSnapshotMetaTable(new RaftOptions());
         files.setMeta(SnapshotMeta.newBuilder().setLastIncludedIndex(12).setLastIncludedTerm(1)
                                   .addPeers(VOTER).build());
-        try (var paths = Files.list(this.snapshot.resolve("data"))) {
+        try (var paths = Files.list(snapshot.resolve("data"))) {
             for (Path file : paths.toList()) {
                 var meta = LocalFileMeta.newBuilder();
                 String checksum = SnapshotHandler.calculateChecksum(file.toString());
@@ -122,19 +143,20 @@ public class GraphIdUpgradeTest {
                 assertTrue(files.addFile("data/" + file.getFileName(), meta.build()));
             }
         }
-        assertTrue(files.saveToFile(this.snapshot.resolve("__raft_snapshot_meta").toString()));
-        Files.createFile(this.snapshot.resolve("should_not_load"));
+        assertTrue(files.saveToFile(snapshot.resolve("__raft_snapshot_meta").toString()));
+        Files.createFile(snapshot.resolve("should_not_load"));
         try (Options options = new Options().setCreateIfMissing(true);
              RocksDB log = RocksDB.open(options, raft.resolve("log").toString());
              ColumnFamilyHandle configuration = log.createColumnFamily(
                      new ColumnFamilyDescriptor("Configuration".getBytes(StandardCharsets.UTF_8)))) {
             assertArrayEquals("Configuration".getBytes(StandardCharsets.UTF_8), configuration.getName());
         }
-        this.append(EntryType.ENTRY_TYPE_CONFIGURATION);
+        append(raft, EntryType.ENTRY_TYPE_CONFIGURATION);
+        return snapshot;
     }
 
-    private void persistVote(long term) throws IOException {
-        var vote = new ProtoBufFile(this.source.resolve("raft/00000/meta/raft_meta").toString());
+    private static void persistVote(Path raft, long term) throws IOException {
+        var vote = new ProtoBufFile(raft.resolve("meta/raft_meta").toString());
         assertTrue(vote.save(StablePBMeta.newBuilder().setTerm(term).setVotedfor(VOTER).build(), true));
     }
 
@@ -148,9 +170,9 @@ public class GraphIdUpgradeTest {
         return key;
     }
 
-    private void append(EntryType type) throws Exception {
+    private static void append(Path raft, EntryType type) throws Exception {
         try (ColumnFamilyOptions options = new ColumnFamilyOptions();
-             var log = this.log(options)) {
+             var log = new GraphIdRewriter.Database(raft.resolve("log"), options, false)) {
             LogEntry entry = new LogEntry(type);
             entry.setId(new LogId(13, 2));
             if (type == EntryType.ENTRY_TYPE_CONFIGURATION) {
@@ -167,6 +189,121 @@ public class GraphIdUpgradeTest {
         GraphIdUpgrade.execute(new String[]{operation, GRAPH, this.source.toString()});
     }
 
+    private static byte[] group(int id, long store, long counter) {
+        return Metapb.ShardGroup.newBuilder().setId(id).setConfVer(counter)
+                     .addShards(Metapb.Shard.newBuilder().setStoreId(store).setRole(Metapb.ShardRole.Leader))
+                     .build().toByteArray();
+    }
+
+    private void replaceGroup(long store, long counter) throws Exception {
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var db = new GraphIdRewriter.Database(this.source.resolve("db/00000"), options, false)) {
+            db.db.put(MetadataKeyHelper.getShardGroupKey(0), group(0, store, counter));
+        }
+    }
+
+    @Test
+    public void copyUntouchedGroupWithoutAssigningAnOwner() throws Exception {
+        this.source = this.tmp.newFolder("sparse").toPath();
+        this.createGroup(0, 32768);
+        this.createGroup(1, 0);
+        this.run("--check");
+        Assume.assumeTrue(System.getProperty("os.name").equals("Linux"));
+        this.run("--stage");
+        Path staged = this.source.resolveSibling("sparse.graphid-1.8");
+        this.verify(staged.resolve("db/00000"), true);
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var db = new GraphIdRewriter.Database(staged.resolve("db/00001"), options, true)) {
+            assertNull(db.db.get(MetadataKeyHelper.getGraphIDKey(GRAPH)));
+            assertNull(db.db.get(MetadataKeyHelper.getPartitionKey(GRAPH, 1)));
+            assertArrayEquals(group(1, 1, 2), db.db.get(MetadataKeyHelper.getShardGroupKey(1)));
+        }
+    }
+
+    @Test
+    public void rejectAnUnaccountedRangeOrOrphanData() throws Exception {
+        this.createGroup(1, 0); // Partition zero already covers the entire space.
+        IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
+        assertTrue(failure.getMessage().contains("sparse layout"));
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var db = new GraphIdRewriter.Database(this.source.resolve("db/00001"), options, false)) {
+            db.db.put(db.families.get("g+v"), LEGACY, VALUE);
+        }
+        failure = assertThrows(IOException.class, () -> this.run("--stage"));
+        assertTrue(failure.getMessage().contains("Missing owner"));
+        assertFalse(Files.exists(this.output));
+    }
+
+    @Test
+    public void preserveFirstLeaderRecordCreatedAfterSnapshot() throws Exception {
+        this.source = this.tmp.newFolder("new-leader").toPath();
+        this.createGroup(0, 65535, false);
+        this.replaceGroup(9, 1);
+        assertThrows(IOException.class, () -> this.run("--stage"));
+        this.replaceGroup(1, 1);
+        this.run("--check");
+        Assume.assumeTrue(System.getProperty("os.name").equals("Linux"));
+        this.run("--stage");
+        Path staged = this.source.resolveSibling("new-leader.graphid-1.8");
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var active = new GraphIdRewriter.Database(staged.resolve("db/00000"), options, true);
+             var saved = new GraphIdRewriter.Database(staged.resolve("raft/00000/snapshot/snapshot_12/data"),
+                                                       options, true)) {
+            assertArrayEquals(group(0, 1, 1), active.db.get(MetadataKeyHelper.getShardGroupKey(0)));
+            assertNull(saved.db.get(MetadataKeyHelper.getShardGroupKey(0)));
+        }
+    }
+
+    @Test
+    public void keepOneInstalledDbVersionAndRefuseAmbiguity() throws Exception {
+        Path db = this.source.resolve("db/00000");
+        Path version = Files.move(db, db.resolveSibling("00000_13"));
+        assertThrows(IOException.class, () -> this.run("--stage"));
+        version = Files.move(version, db.resolveSibling("00000_12"));
+        Files.createDirectory(db);
+        assertThrows(IOException.class, () -> this.run("--stage"));
+        assertFalse(Files.exists(this.output));
+        Files.delete(db);
+        this.run("--check");
+        Assume.assumeTrue(System.getProperty("os.name").equals("Linux"));
+        this.run("--stage");
+        this.verify(version, false);
+        this.verify(this.output.resolve("db/00000_12"), true);
+    }
+
+    @Test
+    public void keepLocalCountersAtTheirOriginalBoundaries() throws Exception {
+        this.replaceGroup(1, 3);
+        this.run("--check");
+        Assume.assumeTrue(System.getProperty("os.name").equals("Linux"));
+        this.run("--stage");
+        for (Path root : List.of(this.source, this.output)) {
+            try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+                 var active = new GraphIdRewriter.Database(root.resolve("db/00000"), options, true);
+                 var saved = new GraphIdRewriter.Database(root.resolve("raft/00000/snapshot/snapshot_12/data"),
+                                                           options, true)) {
+                assertArrayEquals(group(0, 1, 3), active.db.get(MetadataKeyHelper.getShardGroupKey(0)));
+                assertArrayEquals(group(0, 1, 2), saved.db.get(MetadataKeyHelper.getShardGroupKey(0)));
+            }
+        }
+    }
+
+    @Test
+    public void rejectShardChangesAndOtherMetadataDrift() throws Exception {
+        this.replaceGroup(2, 3);
+        assertThrows(IOException.class, () -> this.run("--stage"));
+        this.replaceGroup(1, 1);
+        assertThrows(IOException.class, () -> this.run("--stage"));
+        this.replaceGroup(1, 3);
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var db = new GraphIdRewriter.Database(this.source.resolve("db/00000"), options, false)) {
+            db.db.delete(LEGACY); // Unrelated key in the default CF.
+        }
+        IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
+        assertTrue(failure.getMessage().contains("Snapshot differs"));
+        assertFalse(Files.exists(this.output));
+    }
+
     @Test
     public void checkAndStage() throws Exception {
         this.run("--check");
@@ -179,6 +316,7 @@ public class GraphIdUpgradeTest {
         assertThrows(IOException.class, () -> this.run("--check"));
         this.verify(this.source.resolve("db/00000"), false);
         this.verify(this.snapshot.resolve("data"), false);
+        assertEquals(PosixFilePermissions.fromString("rwx------"), Files.getPosixFilePermissions(this.output));
         this.verify(this.output.resolve("db/00000"), true);
         this.verify(this.output.resolve("raft/00000/snapshot/snapshot_12/data"), true);
         GraphIdUpgrade.execute(new String[]{"--stage", GRAPH, this.output.toString()});
@@ -198,7 +336,8 @@ public class GraphIdUpgradeTest {
             if (converted) {
                 assertNotNull(mapping);
                 assertEquals(0L, Int64Value.parseFrom(mapping).getValue());
-                assertArrayEquals(mapping, db.db.get(GraphIdRewriter.slotKey(0)));
+                var manager = new GraphIdManager(null, 0);
+                assertArrayEquals(mapping, db.db.get(manager.genCIDSlotKey("@GRAPH_ID@", 0)));
             } else {
                 assertNull(mapping);
             }
@@ -234,6 +373,46 @@ public class GraphIdUpgradeTest {
         }
         IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
         assertTrue(failure.getMessage().contains("partition locations"));
+        assertFalse(Files.exists(this.output));
+    }
+
+    @Test
+    public void verifySegmentedBoundaryWithoutOpeningTheLogForWrites() throws Exception {
+        Path segments = Files.createDirectory(this.source.resolve("raft/00000/log/segments"));
+        Path path = segments.resolve("0000000000000000000.s");
+        byte[] magic = SegmentFile.RECORD_MAGIC_BYTES;
+        byte[] pointer = ByteBuffer.allocate(16).put(magic).putShort((short) 0).putLong(9)
+                                   .putInt(SegmentFile.HEADER_SIZE).array();
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var log = this.log(options)) {
+            log.db.put(key(12), pointer);
+        }
+        assertThrows(IOException.class, () -> this.run("--stage"));
+        LogEntry entry = new LogEntry(EntryType.ENTRY_TYPE_DATA);
+        entry.setId(new LogId(12, 1));
+        entry.setData(ByteBuffer.allocate(8192));
+        byte[] bytes = V2Encoder.INSTANCE.encode(entry);
+        ByteBuffer segment = ByteBuffer.allocate(SegmentFile.HEADER_SIZE + magic.length + Integer.BYTES + bytes.length)
+                                       .putShort((short) 0x2020).putLong(9).putLong(0).put(magic);
+        Files.write(path, segment.putInt(Integer.MAX_VALUE).array());
+        assertThrows(IOException.class, () -> this.run("--stage"));
+        assertFalse(Files.exists(this.output));
+        segment.position(SegmentFile.HEADER_SIZE + magic.length);
+        Files.write(path, segment.putInt(bytes.length).put(bytes).array());
+        this.run("--check");
+        this.run("--stage");
+        assertArrayEquals(segment.array(), Files.readAllBytes(path));
+        assertArrayEquals(segment.array(), Files.readAllBytes(this.output.resolve(this.source.relativize(path))));
+    }
+
+    @Test
+    public void rejectUnverifiableSnapshotBoundaryBeforeStaging() throws Exception {
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var log = this.log(options)) {
+            log.db.put(key(12), new byte[16]);
+        }
+        IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
+        assertTrue(failure.getMessage().contains("fresh Store snapshot on 1.7"));
         assertFalse(Files.exists(this.output));
     }
 
@@ -301,7 +480,7 @@ public class GraphIdUpgradeTest {
 
     @Test
     public void rejectVoteOlderThanLog() throws Exception {
-        this.persistVote(1);
+        persistVote(this.source.resolve("raft/00000"), 1);
         assertThrows(IOException.class, () -> this.run("--stage"));
         assertFalse(Files.exists(this.output));
     }
@@ -327,10 +506,33 @@ public class GraphIdUpgradeTest {
     }
 
     @Test
+    public void rejectSystemGraphSharingAnUnmappedPartition() throws Exception {
+        String other = "DEFAULT/~sys_graph/g";
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var db = new GraphIdRewriter.Database(this.source.resolve("db/00000"), options, false)) {
+            var system = Metapb.Partition.newBuilder().setGraphName(other).setId(0).setEndKey(65535);
+            db.db.put(MetadataKeyHelper.getPartitionKey(other, 0), system.build().toByteArray());
+        }
+        IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
+        assertTrue(failure.getMessage().contains("another graph"));
+        assertFalse(Files.exists(this.output));
+    }
+
+    @Test
     public void rejectDataAfterSnapshot() throws Exception {
-        this.append(EntryType.ENTRY_TYPE_DATA);
+        append(this.source.resolve("raft/00000"), EntryType.ENTRY_TYPE_DATA);
         IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
         assertTrue(failure.toString(), failure.getMessage().contains("Log tail"));
+        assertFalse(Files.exists(this.output));
+    }
+
+    @Test
+    public void keepPendingDeletionArtifactsOnTheColdSource() throws Exception {
+        Path pending = this.source.resolve("db/00000/000123.sst.trash");
+        Files.write(pending, VALUE);
+        IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
+        assertTrue(failure.getMessage().contains("Pending RocksDB cleanup"));
+        assertArrayEquals(VALUE, Files.readAllBytes(pending));
         assertFalse(Files.exists(this.output));
     }
 
