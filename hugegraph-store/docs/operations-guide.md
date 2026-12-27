@@ -458,6 +458,31 @@ restarting the Store process. Restarting without repairing the cause may replay
 the same failing entry. This protection does not undo writes already performed
 by the failed entry.
 
+### Raft Completion Timeouts
+
+A write, table, graph or partition clean request waits up to `raft.rpc-timeout`
+(10000 ms by default) for Raft. If Raft has not finished by then, the Store logs
+`Raft did not finish in ... ms` and ends the call with the gRPC status
+`DEADLINE_EXCEEDED`. The outcome is unknown: the change may still be applied
+later, and other partitions in the same request may already have applied it.
+Check the data before repeating a request that is not safe to run twice.
+
+A 1.8.0 Java client does not repeat a write, table or graph change after this
+error, and it keeps its cached partition routes. Its own `grpc.timeout.seconds`
+is 100 seconds by default. If you raise `raft.rpc-timeout`, keep the client value
+higher. Otherwise the client gives up before the Store answers and reads the
+routes for all graphs from PD again.
+
+A 1.7.0 Java client repeats the whole request or transaction up to ten times
+(except for partition clean), including partitions and Stores that already
+applied it. With the default timeout that takes about 148 seconds. After every
+timeout it also drops its cached partition routes for all graphs and reads them
+from PD again. See [Rolling Upgrades](#rolling-upgrades) before you run 1.8.0
+Stores with 1.7.0 Servers.
+
+A repeated graph delete can report success while the first one is still deleting
+data. Check the Store log for `Raft did not finish` before reusing the graph name.
+
 ## Backup and Recovery
 
 ### Backup Strategies
@@ -747,6 +772,11 @@ The 1.8.0 package paths below illustrate a future release upgrade. Run these ste
 - Version compatibility: Check release notes
 - Backup: Take full backup before upgrade
 - Testing: Test upgrade in staging environment
+
+**Writes during an upgrade from 1.7.0**: a 1.7.0 Server repeats a write when a
+1.8.0 Store reports a [Raft completion timeout](#raft-completion-timeouts). The
+repeat can overwrite a newer change to the same vertex or edge. To rule that out,
+stop writes before Step 1 and start them again when all Servers run 1.8.0.
 
 ### Upgrade Procedure
 
