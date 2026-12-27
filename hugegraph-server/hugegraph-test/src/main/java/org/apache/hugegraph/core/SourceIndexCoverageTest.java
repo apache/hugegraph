@@ -28,8 +28,10 @@ import org.apache.hugegraph.backend.serializer.AbstractSerializer;
 import org.apache.hugegraph.backend.store.BackendEntry;
 import org.apache.hugegraph.backend.store.BackendStore;
 import org.apache.hugegraph.backend.tx.GraphIndexTransaction;
+import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.exception.LimitExceedException;
 import org.apache.hugegraph.exception.NoIndexException;
+import org.apache.hugegraph.job.system.DeleteExpiredJob;
 import org.apache.hugegraph.query.Condition;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.Query;
@@ -37,6 +39,7 @@ import org.apache.hugegraph.schema.SchemaManager;
 import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.SchemaLabel;
 import org.apache.hugegraph.struct.schema.VertexLabel;
+import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.tinkerpop.TestGraph;
@@ -653,6 +656,59 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
                     .hasLabel(P.neq("unrelated")).has("coverageName", "same").toList());
         } finally {
             Query.defaultCapacity(old);
+        }
+    }
+
+    @Test
+    public void testExpiredVerticesConsumeNegativeLabelCapacity() {
+        Assume.assumeFalse(storeFeatures().supportsTtl());
+        this.nameIndex("coverageA");
+        this.nameIndex("coverageB");
+        this.addVertices();
+        this.assertExpiredCapacity(() -> graph().traversal().V().hasLabel(P.neq("unrelated"))
+                                                .has("coverageName", "same").toList());
+    }
+
+    @Test
+    public void testExpiredEdgesConsumeNegativeLabelCapacity() {
+        Assume.assumeFalse(storeFeatures().supportsTtl());
+        SchemaManager schema = graph().schema();
+        for (String label : List.of("linkA", "linkB")) {
+            schema.edgeLabel(label).link("coverageA", "coverageB").properties("coverageName").create();
+            schema.indexLabel(label + "ByName").onE(label).by("coverageName").secondary().create();
+        }
+        schema.edgeLabel("excluded").link("coverageA", "coverageB").create();
+        Iterator<Vertex> vertices = this.addVertices().iterator();
+        Vertex a = vertices.next();
+        Vertex b = vertices.next();
+        a.addEdge("linkA", b, "coverageName", "same");
+        a.addEdge("linkB", b, "coverageName", "same");
+        this.commitTx();
+        this.assertExpiredCapacity(() -> graph().traversal().E().hasLabel(P.neq("excluded"))
+                                                .has("coverageName", "same").toList());
+    }
+
+    private void assertExpiredCapacity(Runnable query) {
+        // Simulate rows expiring after the index lookup. Keep both index
+        // cursors live and avoid relying on sleeps or backend cleanup timing.
+        GraphTransaction tx = params().graphTransaction();
+        AbstractSerializer original = Whitebox.getInternalState(tx, "serializer");
+        AbstractSerializer observed = Mockito.mock(AbstractSerializer.class,
+                                                    AdditionalAnswers.delegatesTo(original));
+        Mockito.doAnswer(call -> {
+            HugeVertex vertex = original.readVertex(call.getArgument(0), call.getArgument(1));
+            vertex.expiredTime(1L);
+            vertex.getEdges().forEach(edge -> edge.expiredTime(1L));
+            return vertex;
+        }).when(observed).readVertex(Mockito.any(), Mockito.any());
+        Whitebox.setInternalState(tx, "serializer", observed);
+        long old = Query.defaultCapacity(1L);
+        try (var cleanup = Mockito.mockStatic(DeleteExpiredJob.class)) {
+            Assert.assertThrows(LimitExceedException.class, query::run);
+            cleanup.verify(() -> DeleteExpiredJob.asyncDeleteExpiredObject(Mockito.any(), Mockito.any()));
+        } finally {
+            Query.defaultCapacity(old);
+            Whitebox.setInternalState(tx, "serializer", original);
         }
     }
 

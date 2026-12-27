@@ -491,7 +491,9 @@ behavior. Child edge labels need their own compatible indexes. Shared
 parent indexes can include excluded siblings. Hidden or deleting labels
 outside the query's visibility do not block paging on other labels.
 
-The capacity bound applies across all index cursors. Pending writes and
+The capacity bound applies across all index cursors. Each vertex or edge
+returned by the backend counts before the Server filters expired records.
+Pending writes and
 indexes being rebuilt require a bounded, non-paged scan. This also applies
 to Gremlin jobs with capacity disabled, which must have a complete index
 plan and no pending writes to run these queries.
