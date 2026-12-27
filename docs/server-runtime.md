@@ -612,6 +612,27 @@ The list holds single IPv4 addresses. Behind a proxy or load balancer the Server
 of the proxy instead of the client's. The Gremlin Server port and the static `/swagger-ui` pages
 aren't covered.
 
+### Upgrade with HStore
+
+HStore Servers up to 1.7.0 each keep their own list and status in memory. Neither is moved to PD.
+An upgraded Server finds no list in PD and doesn't check addresses until the list is set and turned
+on again, so Servers can apply different rules during the upgrade.
+
+1. Before the upgrade, save the list of every Server with `GET /whiteiplist` and decide on one list
+   for the cluster. The response doesn't say whether the list is on. If it is, a request from an
+   address outside the list gets HTTP 403.
+2. Check that `rest-server.properties` of every Server has the same value for `white_ip.status`. A
+   Server without `white_ip.status=enable` never checks addresses.
+3. Upgrade all Servers.
+4. Add the addresses with `POST /whiteiplist` and the body
+   `{"action": "load", "ips": ["10.0.0.1", "10.0.0.2"]}`. If the list should be on, turn it on with
+   `PUT /whiteiplist?status=true` afterwards. Send each request once, to any Server. The others
+   follow within about 5 seconds.
+
+Step 4 can also come right after the first Server is upgraded, if both requests go directly to that
+Server. Each Server upgraded later then uses the list from its first request on. A Server on the
+older version keeps its own list until it restarts.
+
 ## Cypher HTTP contracts
 
 ### Request forms
