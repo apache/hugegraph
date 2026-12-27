@@ -65,7 +65,7 @@ encode_prop_value() {
     printf '%s' "${encoded}"
 }
 
-protect_auth_config() (
+prepare_config() (
     local file="$1" tmp
     # A writable mount may contain readable files owned by a different UID.
     # Replace them in the same directory before writing any new credentials.
@@ -85,6 +85,10 @@ set_prop_encoded() {
     local key="$1" encoded_val="$2" file="$3"
     local esc_key esc_val key_re
 
+    # An append to a missing key cannot replace a read-only file like sed -i.
+    if [[ -f "$file" && ! -w "$file" ]]; then
+        prepare_config "$file"
+    fi
     esc_key=$(printf '%s' "$key" | sed -e 's/[][(){}.^$*+?|\\/]/\\&/g')
     esc_val=$(printf '%s' "$encoded_val" | sed -e 's/[&|\\~]/\\&/g')
     key_re="^[[:space:]]*${esc_key}([[:space:]]*[:=]|[[:space:]]+|[[:space:]]*$)"
@@ -246,6 +250,13 @@ case "${DEPLOY_IN_K8S}" in
        exit 1 ;;
 esac
 
+# A mapping such as usePD can append to a root-owned file before
+# auth is configured. Protect both paths before any edit or backup.
+if [[ -n "${AUTH_TOKEN_SECRET_ENCODED}" ]]; then
+    prepare_config "${REST_SERVER_CONF}"
+    prepare_config "${GRAPH_CONF}"
+fi
+
 # ── Map env → properties file ─────────────────────────────────────────
 # TODO: drop the Helm chart's (helm/hugegraph) rest-server.properties wrapper once its minimum
 # Server image has the server.urls_to_pd and server.deploy_in_k8s mappings below. A read-only root
@@ -280,17 +291,23 @@ fi
 [[ -n "${HG_SERVER_MIN_FREE_MEMORY:-}" ]] && set_prop "restserver.min_free_memory" \
     "${HG_SERVER_MIN_FREE_MEMORY}" "${REST_SERVER_CONF}"
 if [[ -n "${AUTH_TOKEN_SECRET_ENCODED}" ]]; then
-    # Restrict both files before the first secret write and before
-    # enable-auth.sh creates any backup copies.
-    protect_auth_config "${REST_SERVER_CONF}"
-    protect_auth_config "${GRAPH_CONF}"
-    set_prop_encoded "auth.token_secret" "${AUTH_TOKEN_SECRET_ENCODED}" \
-        "${REST_SERVER_CONF}"
-    set_prop_encoded "auth.token_secret" "${AUTH_TOKEN_SECRET_ENCODED}" \
-        "${GRAPH_CONF}"
+    for file in "${REST_SERVER_CONF}" "${GRAPH_CONF}"; do
+        # Give the bundled helper only the value it is writing. A key
+        # reused from an existing file is already encoded for that file.
+        if [[ -x ./bin/auth-config.sh && -n "${HG_SERVER_AUTH_TOKEN_SECRET:-}" ]]; then
+            HG_SERVER_AUTH_TOKEN_SECRET="$HG_SERVER_AUTH_TOKEN_SECRET" \
+                ./bin/auth-config.sh set-from-env "$file" auth.token_secret HG_SERVER_AUTH_TOKEN_SECRET
+        else
+            set_prop_encoded "auth.token_secret" "${AUTH_TOKEN_SECRET_ENCODED}" "$file"
+        fi
+    done
 fi
 if [[ -n "${PASSWORD:-}" ]]; then
-    set_prop_encoded "auth.admin_pa" "${AUTH_ADMIN_PASSWORD_ENCODED}" "${REST_SERVER_CONF}"
+    if [[ -x ./bin/auth-config.sh ]]; then
+        PASSWORD="$PASSWORD" ./bin/auth-config.sh set-from-env "${REST_SERVER_CONF}" auth.admin_pa PASSWORD
+    else
+        set_prop_encoded "auth.admin_pa" "${AUTH_ADMIN_PASSWORD_ENCODED}" "${REST_SERVER_CONF}"
+    fi
     # This script is idempotent and must run outside the initialization guard:
     # an upgrade can preserve the marker from an unauthenticated deployment.
     ./bin/enable-auth.sh

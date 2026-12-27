@@ -68,8 +68,9 @@ The Server entrypoint keeps bootstrap credentials out of the Server JVM's
 environment. Only the storage readiness check receives `PD_AUTH_PASSWORD`.
 On first initialization the entrypoint sends the administrator password to
 `init-store.sh` on standard input. It restricts the REST and graph properties
-files to their owner before writing credentials. Mount writable configuration
-directories. The Server user must be able to read and replace files owned
+files to their owner before the first configuration edit. If the image
+ships `bin/auth-config.sh`, each `set-from-env` invocation receives only
+the credential it writes. Mount writable configuration directories. The Server user must be able to read and replace files owned
 by a different user. Protect backups and access to the container runtime.
 Container specifications can still contain the supplied environment values,
 and the Server reads the configured keys.

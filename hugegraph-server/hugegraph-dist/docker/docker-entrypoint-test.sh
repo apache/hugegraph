@@ -601,5 +601,49 @@ for invalid_k8s_flag in 1 0 enabled "t rue" "tr ue"; do
         "${TEST_HOME}/conf/graphs/hugegraph.properties"
 done
 
+# Both mappings append missing keys before authentication is configured.
+# A writable directory can contain configuration files we cannot append to.
+(
+    cd "${TEST_HOME}"
+    printf '# usePD=true\n' > conf/rest-server.properties
+    printf '# backend=hstore\n' > conf/graphs/hugegraph.properties
+    chmod 0444 conf/rest-server.properties conf/graphs/hugegraph.properties
+    HG_SERVER_USE_PD=true HG_SERVER_BACKEND=hstore PASSWORD=fixture bash ./docker-entrypoint.sh
+    grep -qx 'usePD=true' conf/rest-server.properties
+    grep -qx 'backend=hstore' conf/graphs/hugegraph.properties
+    for config in conf/rest-server.properties conf/graphs/hugegraph.properties; do
+        [[ -z "$(find "$config" -perm /077 -print)" ]]
+        grep -q '^auth.token_secret=' "$config"
+    done
+)
+
+# Newer images ship the native configuration writer. Check the environment
+# of each invocation separately, including startup with an existing marker.
+cat > "${TEST_HOME}/bin/auth-config.sh" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+[[ $# == 4 && $1 == set-from-env && -z "${PD_AUTH_PASSWORD+x}" ]]
+[[ -z "${AUTH_TOKEN_SECRET_ENCODED+x}" && -z "${AUTH_ADMIN_PASSWORD_ENCODED+x}" ]]
+case "$3:$4" in
+    auth.token_secret:HG_SERVER_AUTH_TOKEN_SECRET)
+        [[ "$HG_SERVER_AUTH_TOKEN_SECRET" == 12345678901234567890123456789012 && -z "${PASSWORD+x}" ]] ;;
+    auth.admin_pa:PASSWORD)
+        [[ "$PASSWORD" == 'fixture password' && -z "${HG_SERVER_AUTH_TOKEN_SECRET+x}" ]] ;;
+    *) exit 93 ;;
+esac
+printf '%s %s\n' "$2" "$3" >> ./docker/helper-calls
+EOF
+chmod +x "${TEST_HOME}/bin/auth-config.sh"
+(
+    cd "${TEST_HOME}"
+    touch docker/init_complete
+    PD_AUTH_PASSWORD=probe-test-only PASSWORD='fixture password' \
+        HG_SERVER_AUTH_TOKEN_SECRET=12345678901234567890123456789012 bash ./docker-entrypoint.sh
+    [[ $(wc -l < docker/helper-calls) -eq 3 ]]
+    grep -Fxq './conf/rest-server.properties auth.token_secret' docker/helper-calls
+    grep -Fxq './conf/graphs/hugegraph.properties auth.token_secret' docker/helper-calls
+    grep -Fxq './conf/rest-server.properties auth.admin_pa' docker/helper-calls
+)
+
 echo "PASS: Docker entrypoint configures HStore discovery and authentication"
 bash "${SCRIPT_DIR}/test/test-docker-entrypoint-process.sh"
