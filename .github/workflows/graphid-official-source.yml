@@ -15,27 +15,21 @@ on:
   pull_request:
     paths:
       - 'hugegraph-store/hg-store-test/src/test/graphid-rekey/official-17-source.py'
+      - 'hugegraph-store/hg-store-test/src/test/graphid-rekey/compose-17.yml'
       - '.github/workflows/graphid-official-source.yml'
 permissions:
   contents: read
 jobs:
   official-source:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # Leave room for graceful JVM shutdown and sparse archives, including on failure.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: actions/setup-java@v6
-        with:
-          distribution: zulu
-          java-version: '17'
-      - uses: actions/setup-java@v6
-        with:
-          distribution: zulu
-          java-version: '11'
-      - name: Generate stopped official 1.7 source in isolated directories
+      - name: Generate stopped HStore source with the official 1.7.0 images
         shell: bash
         run: |
           set -euo pipefail
