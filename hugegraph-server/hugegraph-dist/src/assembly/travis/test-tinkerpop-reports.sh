@@ -68,8 +68,6 @@ for filename in ("server-tests.yml", "pd-store-ci.yml"):
     expression = re.search(r"RUN_TINKERPOP_TESTS: >-\s*\$\{\{(.*?)\}\}", source, re.S).group(1)
     expression = " ".join(expression.split()).replace("||", "or")
     cases = [
-        ("123/merge", "task/groovy-policy-asf-master", "master", True),
-        ("123/merge", "task/groovy-policy-asf-master-extra", "master", False),
         ("123/merge", "upgrade/1.8.0", "master", False),
         ("master", "", "", False),
         ("123/merge", "task/tp381-3-upgrade-validation", "master", False),
@@ -89,6 +87,7 @@ for filename in ("server-tests.yml", "pd-store-ci.yml"):
         assert actual is expected, (filename, ref, head, base, actual)
     matrix = re.search(r"SCRIPT_SECURITY_MODE: >-\s*\$\{\{(.*?)\}\}", source, re.S).group(1)
     matrix = " ".join(matrix.split()).replace("&&", "and").replace("||", "or")
+    assert not re.search(r"github\.head_ref\s*==", expression + " " + matrix), filename
     for ref, head, base, event, full in cases:
         github = SimpleNamespace(ref_name=ref, head_ref=head, base_ref=base, event_name=event)
         for backend in ("memory", "rocksdb", "hbase"):

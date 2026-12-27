@@ -617,7 +617,6 @@ jobs:
           ${{ fromJSON(
             (
               github.event_name == 'schedule' ||
-              github.head_ref == 'task/groovy-policy-asf-master' ||
               startsWith(github.ref_name, 'release-') ||
               startsWith(github.ref_name, 'test-') ||
               startsWith(github.ref_name, 'tinkerpop-') ||
@@ -640,7 +639,6 @@ jobs:
       RUN_TINKERPOP_TESTS: >-
         ${{
           github.event_name == 'schedule' ||
-          github.head_ref == 'task/groovy-policy-asf-master' ||
           startsWith(github.ref_name, 'release-') ||
           startsWith(github.ref_name, 'test-') ||
           startsWith(github.ref_name, 'tinkerpop-') ||
