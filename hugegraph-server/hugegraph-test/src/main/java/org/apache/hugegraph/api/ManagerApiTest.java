@@ -299,6 +299,75 @@ public class ManagerApiTest extends BaseApiTest {
                 "The graph space '" + this.fixtureName("nonexist") + "' does not exist"));
     }
 
+    @Test
+    public void testSpaceManagerUserPermission() {
+        this.createFixtureSpace("space1");
+        this.createFixtureSpace("space2");
+        this.createUser("manager1");
+        this.createUser("member2");
+        assertResponseStatus(201, client().post(managerPath("space1"),
+                                                this.role("manager1", "SPACE")));
+        assertResponseStatus(201, client().post(managerPath("space2"),
+                                                this.role("member2", "SPACE")));
+
+        RestClient manager1 = this.roleClient("manager1");
+        String userPath = "graphspaces/%s/auth/users";
+        String space1Path = String.format(userPath, this.fixtureName("space1"));
+        String space2Path = String.format(userPath, this.fixtureName("space2"));
+
+        // Only the manager of the requested space can create users
+        assertResponseStatus(403, this.postFixtureUser(manager1, space2Path, "new1"));
+        assertResponseStatus(403, this.postFixtureUser(manager1, USER_PATH, "new1"));
+        assertResponseStatus(201, this.postFixtureUser(manager1, space1Path, "new1"));
+
+        // The manager can find any user by name, but not get one by id
+        String member2 = this.fixtureName("member2");
+        assertResponseStatus(403, manager1.get(space1Path, member2));
+        assertResponseStatus(200, manager1.get(space1Path,
+                                               ImmutableMap.of("name", member2)));
+        String self = assertResponseStatus(200, manager1.get(
+                USER_PATH, ImmutableMap.of("name", this.fixtureName("manager1"))));
+        Assert.assertFalse(self.contains("user_password"));
+
+        // The manager can still add a user who has a role in another space
+        assertResponseStatus(201, manager1.post(managerPath("space1"),
+                                                this.role("member2", "SPACE_MEMBER")));
+    }
+
+    @Test
+    public void testSpaceManagerFindsMemberOfTwoSpaces() {
+        this.createFixtureSpace("space1");
+        this.createFixtureSpace("space2");
+        this.createUser("manager1");
+        this.createUser("member1");
+        assertResponseStatus(201, client().post(managerPath("space1"),
+                                                this.role("manager1", "SPACE")));
+        for (String space : new String[]{"space1", "space2"}) {
+            assertResponseStatus(201, client().post(managerPath(space),
+                                                    this.role("member1", "SPACE_MEMBER")));
+        }
+
+        String member1 = this.fixtureName("member1");
+        String path = "graphspaces/" + this.fixtureName("space1") + "/auth/users";
+        String found = assertResponseStatus(200, this.roleClient("manager1").get(
+                path, ImmutableMap.of("name", member1)));
+        Assert.assertTrue(found.contains(member1));
+        Assert.assertFalse(found.contains("user_password"));
+    }
+
+    @Test
+    public void testNewAdminManagerCanAddManager() {
+        this.createUser("admin1");
+        this.createUser("admin2");
+
+        // Cache the role of the user before it changes
+        RestClient admin1 = this.roleClient("admin1");
+        assertResponseStatus(403, this.postAdminRole(admin1, "admin2"));
+
+        assertResponseStatus(201, this.postAdminRole(this.client(), "admin1"));
+        assertResponseStatus(201, this.postAdminRole(admin1, "admin2"));
+    }
+
     private void createUser(String alias) {
         try (Response response = this.postFixtureUser(this.client(), USER_PATH, alias)) {
             assertResponseStatus(201, response);
