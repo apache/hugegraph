@@ -498,10 +498,12 @@ outside the query's visibility do not block paging on other labels.
 
 The capacity bound applies across all index cursors. Each vertex or edge
 returned by the backend counts before the Server filters expired records.
-The planner skips rebuilding indexes when selecting a matching index.
-Pending writes or a lack of usable coverage require a bounded, non-paged scan. This also applies
-to Gremlin jobs with capacity disabled, which must have a complete index
-plan and no pending writes to run these queries.
+The planner skips rebuilding indexes. For a SHARD index, range comparisons
+must come last in the matched prefix. For example, an equality on `name`
+and a range on `score` can use `(name, score)`. The reverse order cannot
+cover both conditions. Pending writes or a lack of usable coverage require
+a bounded, non-paged scan. Gremlin jobs with capacity disabled need a
+complete index plan and no pending writes to run these queries.
 
 ### Predicate and value compatibility
 

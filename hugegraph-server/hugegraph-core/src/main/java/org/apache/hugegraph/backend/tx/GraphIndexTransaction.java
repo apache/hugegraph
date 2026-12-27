@@ -940,7 +940,7 @@ public class GraphIndexTransaction extends AbstractTransaction {
             return null;
         }
         // Try to match single or composite index
-        Set<IndexLabel> matchedILs = matchSingleOrCompositeIndex(query, ils);
+        Set<IndexLabel> matchedILs = matchSingleOrCompositeIndex(query, ils, usableOnly);
         if (matchedILs.isEmpty()) {
             // Try to match joint indexes
             matchedILs = matchJointIndexes(query, ils);
@@ -1025,7 +1025,8 @@ public class GraphIndexTransaction extends AbstractTransaction {
 
     private static Set<IndexLabel> matchSingleOrCompositeIndex(
             ConditionQuery query,
-            Set<IndexLabel> indexLabels) {
+            Set<IndexLabel> indexLabels,
+            boolean usableOnly) {
         if (query.hasNeqCondition()) {
             return ImmutableSet.of();
         }
@@ -1054,6 +1055,15 @@ public class GraphIndexTransaction extends AbstractTransaction {
             }
             if (requireRange && !indexType.isNumeric()) {
                 continue;
+            }
+            if (usableOnly && requireRange && indexType.isShard()) {
+                // constructShardConditions() stops at the first range.
+                // Only the last field in the matched prefix may use one.
+                Id last = indexFields.get(queryPropKeys.size() - 1);
+                if (query.userpropRelations().stream().anyMatch(
+                        r -> r.relation().isRangeType() && !last.equals(r.key()))) {
+                    continue;
+                }
             }
             return ImmutableSet.of(indexLabel);
         }

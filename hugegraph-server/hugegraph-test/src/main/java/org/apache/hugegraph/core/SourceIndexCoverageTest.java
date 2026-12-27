@@ -889,6 +889,38 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
     }
 
     @Test
+    public void testNegativeLabelSkipsShardWithRangeBeforeEquality() {
+        SchemaManager schema = graph().schema();
+        schema.indexLabel("scoreName").onV("coverageA")
+              .by("coverageScore", "coverageName").shard().create();
+        IndexLabel usable = schema.indexLabel("nameScore").onV("coverageA")
+                                  .by("coverageName", "coverageScore").shard().create();
+        this.addVertices();
+        this.params().schemaTransaction().updateSchemaStatus(usable, SchemaStatus.REBUILDING);
+        try (IndexCursorTracker tracker = new IndexCursorTracker(null)) {
+            Assert.assertEquals(List.of("coverageA"), this.negativeShardQuery().label().toList());
+            tracker.assertCounts(0, 0);
+            long old = Query.defaultCapacity(Query.NO_CAPACITY);
+            try {
+                Assert.assertThrows(NoIndexException.class, () -> this.negativeShardQuery().toList());
+            } finally {
+                Query.defaultCapacity(old);
+            }
+        } finally {
+            this.params().schemaTransaction().updateSchemaStatus(usable, SchemaStatus.CREATED);
+        }
+        try (IndexCursorTracker tracker = new IndexCursorTracker(null)) {
+            Assert.assertEquals(List.of("coverageA"), this.negativeShardQuery().label().toList());
+            tracker.assertCounts(1, 1);
+        }
+    }
+
+    private GraphTraversal<Vertex, Vertex> negativeShardQuery() {
+        return graph().traversal().V().hasLabel(P.neq("coverageB"))
+                      .has("coverageScore", P.gt(5)).has("coverageName", "same");
+    }
+
+    @Test
     public void testNegativeLabelPagingRequiresSingleIndexPerLabel() {
         Assume.assumeTrue(storeFeatures().supportsQueryByPage());
         this.nameIndex("coverageA");
