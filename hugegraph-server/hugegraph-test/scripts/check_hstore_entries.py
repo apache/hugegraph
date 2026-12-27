@@ -19,8 +19,10 @@
 """Check a small frozen HStore fixture through each Server before resuming writes.
 
 Use a full, uncompressed Tools backup with vertices, edges and a single-field
-secondary vertex index in the default graph space. Start after all partitions
-and leaders are ready. Supply a direct REST URL for each distinct Server.
+secondary vertex index. Choose a SINGLE property for the equality lookup.
+Other properties may be SET or LIST. Pass the known index value as JSON.
+Start after all partitions and leaders are ready. Supply a direct REST URL
+for each Server with server.path_graphspace set to DEFAULT.
 
 python3 check_hstore_entries.py backup hugegraph byZone '"west"' responses.jsonl \
     http://127.0.0.1:8080 http://127.0.0.1:8081
@@ -96,8 +98,10 @@ def check_server(log, server, graph, source, index, value, matches, sets):
         expected = source[kind]
         page = request(log, f"{base}/graph/{kind}?limit={len(expected) + 1}")
         check_rows(kind, expected, page[kind], sets)
-    params = urlencode({"label": label, "properties": canonical({field: value}), "limit": len(matches) + 1})
-    page = request(log, base + "/graph/vertices?" + params)
+    params = {"label": label, "properties": canonical({field: value}), "limit": len(matches) + 1}
+    if isinstance(value, str) and value.startswith("P."):
+        params["keep_start_p"] = "true"
+    page = request(log, base + "/graph/vertices?" + urlencode(params))
     check_rows(index["name"], matches, page["vertices"], sets)
 
     for traversal, expected in (("g.V().id()", source["vertices"]), ("g.E().id()", source["edges"]),
@@ -135,7 +139,11 @@ def verify(source, graph, name, value, servers, log):
             index["status"] != "CREATED" or len(index["fields"]) != 1):
         raise ValueError("Expected a ready single-field secondary vertex index")
     field, = index["fields"]
-    sets = {p["name"] for p in map(json.loads, source["propertykeys"].values()) if p["cardinality"] == "SET"}
+    properties = list(map(json.loads, source["propertykeys"].values()))
+    indexed = [p for p in properties if p["name"] == field]
+    if len(indexed) != 1 or indexed[0]["cardinality"] != "SINGLE":
+        raise ValueError(f"Expected a SINGLE property for index field {field}")
+    sets = {p["name"] for p in properties if p["cardinality"] == "SET"}
     matches = {}
     for key, row in source["vertices"].items():
         vertex = json.loads(row)

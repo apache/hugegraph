@@ -16,9 +16,11 @@
 #/
 
 import io
+import json
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 from urllib.response import addinfourl
 
 import check_hstore_entries as entries
@@ -30,11 +32,15 @@ class HStoreEntriesTest(unittest.TestCase):
         self.index = dict(id=2, name="byZone", base_type="VERTEX_LABEL", base_value="city",
                           index_type="SECONDARY", fields=["zone"], status="CREATED")
         self.label = dict(id=1, name="city", status="CREATED", index_labels=["byZone"])
-        self.vertex = dict(id="a/b", label="city", properties={"zone": "west", "codes": [1, 2]})
+        self.vertex = dict(id="a/b", label="city", properties={"zone": "west", "codes": [1, 2], "ranks": [1, 2]})
         self.edge = dict(id="e", label="next", outV="a/b", inV="a/b", properties={"distance": 5})
-        rows = dict(indexlabels=self.index, vertexlabels=self.label, vertices=self.vertex, edges=self.edge,
-                    propertykeys=dict(name="codes", id=3, cardinality="SET"))
+        rows = dict(indexlabels=self.index, vertexlabels=self.label, vertices=self.vertex, edges=self.edge)
         self.source = {kind: {row["id"]: entries.canonical(row)} for kind, row in rows.items()}
+        self.source["propertykeys"] = {
+            1: entries.canonical(dict(name="zone", id=1, cardinality="SINGLE")),
+            2: entries.canonical(dict(name="codes", id=2, cardinality="SET")),
+            3: entries.canonical(dict(name="ranks", id=3, cardinality="LIST"))
+        }
         self.servers = ["http://localhost:8080", "http://localhost:8081"]
         self.log = io.StringIO()
 
@@ -54,6 +60,39 @@ class HStoreEntriesTest(unittest.TestCase):
         urls = [c.args[1] for c in send.call_args_list]
         self.assertEqual([s + "/graphs/hugegraph/graph/vertices/%22a%2Fb%22" for s in self.servers] * 3,
                          [u for u in urls if "%22a%2Fb%22" in u])
+
+    def test_literal_index_value(self):
+        cases = [("west", None), (7, None), ("P.west", ["true"]), ("P.gt(18)", ["true"])]
+        for value, keep_start_p in cases:
+            with self.subTest(value=value):
+                self.vertex["properties"]["zone"] = value
+                self.source["vertices"][self.vertex["id"]] = entries.canonical(self.vertex)
+                with patch.object(entries, "request", side_effect=self.responses() * 6) as send:
+                    self.run_check(value)
+                urls = [call.args[1] for call in send.call_args_list if "properties=" in call.args[1]]
+                self.assertEqual(6, len(urls))
+                for url in urls:
+                    query = parse_qs(urlsplit(url).query)
+                    self.assertEqual({"zone": value}, json.loads(query["properties"][0]))
+                    self.assertEqual(keep_start_p, query.get("keep_start_p"))
+                payloads = [call.args[2] for call in send.call_args_list if call.args[1].endswith("/gremlin")]
+                self.assertEqual([value] * 6, [p["bindings"]["wanted"] for p in payloads if "has(" in p["gremlin"]])
+
+    def test_reject_collection_index_before_requests(self):
+        with patch.object(entries, "request") as send:
+            for field in ("codes", "ranks"):
+                with self.subTest(field=field):
+                    index = dict(self.index, fields=[field])
+                    self.source["indexlabels"][index["id"]] = entries.canonical(index)
+                    with self.assertRaisesRegex(ValueError, "SINGLE"):
+                        self.run_check(1)
+            send.assert_not_called()
+
+    def test_nonindexed_list_order_matters(self):
+        self.vertex["properties"]["ranks"].reverse()
+        with patch.object(entries, "request", side_effect=self.responses()):
+            with self.assertRaisesRegex(ValueError, "vertex a/b"):
+                self.run_check()
 
     def test_empty_result_stops_second_server_without_retry(self):
         responses = self.responses() * 6

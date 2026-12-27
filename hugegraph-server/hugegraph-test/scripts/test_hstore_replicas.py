@@ -42,6 +42,19 @@ class HStoreReplicaTest(unittest.TestCase):
     def test_leadership_can_move_after_restart(self):
         verify(capture(30), capture(42), capture(42, owner=3), 1)
 
+    def test_new_group_can_start_at_zero(self):
+        verify(capture(0), capture(1), capture(1, owner=2), 1)
+        with self.assertRaisesRegex(ValueError, "no progress"):
+            verify(capture(0), capture(0), capture(1), 1)
+        with self.assertRaisesRegex(ValueError, "regressed"):
+            verify(capture(0), capture(1), capture(0), 1)
+
+    def test_reject_invalid_starting_index(self):
+        for index in (-1, False, 0.0):
+            with self.subTest(index=index):
+                with self.assertRaisesRegex(ValueError, "index"):
+                    verify(capture(index), capture(1), capture(1), 1)
+
     def test_missing_and_duplicate_groups(self):
         for count in (0, 2):
             with self.subTest(count=count):

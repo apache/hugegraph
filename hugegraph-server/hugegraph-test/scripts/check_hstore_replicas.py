@@ -21,6 +21,8 @@
 Capture one JSON object per checkpoint mapping each Store's Raft address
 (host:port) to the partitions array from /v1/partitions. Use the same three voters before
 writes, after the offline Store catches up and after a full restart.
+A group can start at index zero. Every group must advance after writes
+and retain at least that index after restart.
 Check exported records separately with check_hstore_restore.py.
 """
 
@@ -61,7 +63,7 @@ def checkpoint(stores, group_count):
             if address(row["leader"]) != owner:
                 raise ValueError(f"Group {group}: {store} disagrees on leader")
             index = row["logIndex"]
-            if type(index) is not int or index <= 0 or index != leader["logIndex"]:
+            if type(index) is not int or index < 0 or index != leader["logIndex"]:
                 raise ValueError(f"Group {group}: {store} has inconsistent applied index {index}")
         indexes[group] = leader["logIndex"]
     return indexes
