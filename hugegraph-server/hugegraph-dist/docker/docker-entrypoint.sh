@@ -77,7 +77,10 @@ prepare_config() (
     trap 'rm -f -- "$tmp"' EXIT
     cat -- "$file" > "$tmp"
     chmod 600 -- "$tmp"
-    mv -T -- "$tmp" "$file"
+    if ! mv -T -- "$tmp" "$file"; then
+        log "ERROR: cannot replace $file with an owner-only copy. Mount a writable configuration directory instead of a single file." >&2
+        exit 1
+    fi
     trap - EXIT
 )
 

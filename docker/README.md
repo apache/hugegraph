@@ -70,8 +70,14 @@ On first initialization the entrypoint sends the administrator password to
 `init-store.sh` on standard input. It restricts the REST and graph properties
 files to their owner before the first configuration edit. If the image
 ships `bin/auth-config.sh`, each `set-from-env` invocation receives only
-the credential it writes. Mount writable configuration directories. The Server user must be able to read and replace files owned
-by a different user. Protect backups and access to the container runtime.
+the credential it writes.
+
+Mount writable configuration directories for files the entrypoint edits.
+The Server user must be able to read and replace files owned by another
+user. A single-file bind mount can prevent replacement even if the file
+is writable. If the entrypoint cannot create an owner-only copy, it stops
+before writing credentials. Mount the parent directory with write access
+for UID `10001` and restart. Protect backups and access to the container runtime.
 Container specifications can still contain the supplied environment values,
 and the Server reads the configured keys.
 
