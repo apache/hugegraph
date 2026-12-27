@@ -165,17 +165,23 @@ public class SharedQueryTest {
         for (Condition condition : Arrays.asList(
              Condition.and(Condition.gte(key, 0), Condition.lt(key, 30)),
              Condition.or(Condition.lt(key, 18), Condition.gt(key, 20)))) {
-            ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
-            query.query(condition);
+            for (boolean paging : new boolean[]{false, true}) {
+                ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+                query.query(condition);
+                query.page(paging ? "" : null);
 
-            // The first batch has the stale entry, the next one the correct
-            query.recordIndexValue(key, id, 17);
-            Assert.assertFalse(query.test(vertexWithAge(id, key, 25)));
-            Assert.assertTrue(query.existLeftIndex(id));
-            query.recordIndexValue(key, id, 25);
-            Assert.assertTrue(query.test(vertexWithAge(id, key, 25)));
+                // The first batch has the stale entry, the next one the correct
+                query.recordIndexValue(key, id, 17);
+                Assert.assertEquals(!paging, query.test(vertexWithAge(id, key, 25)));
+                Assert.assertTrue(query.existLeftIndex(id));
+                query.recordIndexValue(key, id, 25);
+                Assert.assertEquals(paging, query.test(vertexWithAge(id, key, 25)));
+            }
 
             // Not committed yet, so its value can't be in the index
+            ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+            query.query(condition);
+            query.recordIndexValue(key, id, 17);
             BaseVertex fresh = vertexWithAge(id, key, 26);
             fresh.fresh(true);
             Assert.assertTrue(query.test(fresh));

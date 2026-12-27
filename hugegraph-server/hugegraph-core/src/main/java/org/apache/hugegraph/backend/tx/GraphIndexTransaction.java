@@ -1798,9 +1798,7 @@ public class GraphIndexTransaction extends AbstractTransaction {
                 HugeElement newest = this.newestElement(element);
                 AbstractSerializer serializer = this.tx.serializer;
                 for (Object value : indexValues) {
-                    Index index = new Index(this.graph(), indexLabel);
-                    index.elementIds(element.id());
-                    index.fieldValues(value);
+                    Index index = this.rangeIndex(indexLabel, element.id(), value);
                     if (this.hasValue(newest, index)) {
                         // Correct now: stored again, or the query saw an old element
                         continue;
@@ -1840,7 +1838,14 @@ public class GraphIndexTransaction extends AbstractTransaction {
             Object value = element == null ? null :
                            element.getPropertyValue(indexLabel.indexField());
             return value != null && index.fieldValues().equals(
-                   indexLabel.validValue(NumericUtil.convertToNumber(value)));
+                   this.rangeIndex(indexLabel, element.id(), value).fieldValues());
+        }
+
+        private Index rangeIndex(IndexLabel indexLabel, Id elementId, Object value) {
+            Index index = new Index(this.graph(), indexLabel);
+            index.elementIds(elementId);
+            index.fieldValues(indexLabel.validValue(NumericUtil.convertToNumber(value)));
+            return index;
         }
 
         private IndexLabel findMatchedIndexLabel(ConditionQuery query,
@@ -1894,6 +1899,10 @@ public class GraphIndexTransaction extends AbstractTransaction {
                 }
                 // Delete index with error property
                 this.tx.updateIndex(il.id(), deletion, true);
+                if (il.indexType().isRange()) {
+                    this.removed.add(this.rangeIndex(il, element.id(),
+                                     deletion.getPropertyValue(il.indexField())));
+                }
                 // Rebuild index if delete correct index part
                 if (il.indexType().isSecondary()) {
                     /*

@@ -904,24 +904,38 @@ public class ConditionQuery extends IdQuery {
          * so don't break early even if test() return false.
         */
         boolean valid = true;
-        // The value of a fresh (not committed) element isn't in the index yet
-        boolean checkIndex = this.element2IndexValueMap != null &&
-                             !element.fresh();
-        Map<Id, Boolean> rangeIndexMatches = checkIndex ? new HashMap<>() : null;
         for (Condition cond : this.conditions) {
             valid &= cond.test(element);
-            /*
-             * Check nested conditions of queries on one property only: with
-             * more properties an index may be read in part, so a missing
-             * index value doesn't mean that the element isn't matched.
-             */
-            if (checkIndex && (cond.isRelation() ||
-                               this.userpropKeys().size() == 1)) {
-                valid &= this.element2IndexValueMap.checkRangeIndex(
-                         element, cond, rangeIndexMatches);
-            }
         }
-        return valid;
+        // The value of a fresh (not committed) element isn't in the index yet
+        if (this.element2IndexValueMap == null || element.fresh()) {
+            return valid;
+        }
+
+        /*
+         * An element with a left index entry is found again by its right one.
+         * With a nested condition accept it the first time, because a query
+         * may end before the right entry, at its limit for example. Only
+         * paging waits for the right entry: each page is a new query.
+         */
+        boolean waitForRightIndex = this.paging() &&
+                                    this.userpropKeys().size() == 1;
+        // The next query with this limit may also end before the right entry
+        boolean keepLeftIndex = valid && !this.paging() && !this.noLimit();
+        Map<Id, Boolean> rangeIndexMatches = new HashMap<>();
+        boolean once = false;
+        for (Condition cond : this.conditions) {
+            boolean nested = !cond.isRelation() && !waitForRightIndex;
+            once |= nested;
+            if (nested && keepLeftIndex) {
+                continue;
+            }
+            boolean matched = this.element2IndexValueMap.checkRangeIndex(
+                              element, cond, rangeIndexMatches);
+            valid &= nested || matched;
+        }
+        return valid && (!once ||
+                         this.element2IndexValueMap.firstMatch(element.id()));
     }
 
     public void checkFlattened() {
@@ -1040,10 +1054,12 @@ public class ConditionQuery extends IdQuery {
 
         private final Map<Id, Set<LeftIndex>> leftIndexMap;
         private final Map<Id, Map<Id, Set<Object>>> filed2IndexValues;
+        private final Set<Id> matchedElements;
         private Id selectedIndexField;
 
         public Element2IndexValueMap() {
             this.filed2IndexValues = new HashMap<>();
+            this.matchedElements = new HashSet<>();
             // The clean-up job removes elements from it in another thread
             this.leftIndexMap = new ConcurrentHashMap<>();
         }
@@ -1092,6 +1108,10 @@ public class ConditionQuery extends IdQuery {
 
         public void selectedIndexField(Id indexField) {
             this.selectedIndexField = indexField;
+        }
+
+        public boolean firstMatch(Id elementId) {
+            return this.matchedElements.add(elementId);
         }
 
         public Set<Object> toRemoveIndexValues(Id indexField, Id elementId) {

@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Queue;
+import java.util.function.Function;
 
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
@@ -52,6 +53,7 @@ import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.HugeKeys;
 import org.apache.hugegraph.type.define.SchemaStatus;
 import org.apache.hugegraph.unit.FakeObjects;
+import org.apache.tinkerpop.gremlin.process.traversal.P;
 import org.apache.tinkerpop.gremlin.structure.T;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
 import org.junit.Test;
@@ -131,23 +133,37 @@ public class GraphTransactionTest {
                     public void committed() {
                         throw new IllegalStateException("Must not stop the next job");
                     }
-                }, job, new EphemeralJob<Void>() {
-                    @Override
-                    public String type() {
-                        return "writer";
-                    }
-
-                    @Override
-                    public Void execute() throws Exception {
-                        // Another thread, the batch isn't committed yet
-                        Thread thread = new Thread(() -> fixture.write(1));
-                        thread.start();
-                        thread.join();
-                        return null;
-                    }
-                });
+                }, job, fixture.writerJob(1));
                 fixture.assertIndexed(1);
             }
+        }
+    }
+
+    @Test
+    public void testRangeIndexCleanupRestoresBoundStoredDuringBatch() throws Exception {
+        // The clean-up also removes the entry of the value in the condition
+        try (RangeFixture fixture = new RangeFixture(true, key -> Condition.gt(key, 3))) {
+            fixture.write(6);
+            fixture.write(5);
+            RemoveLeftIndexJob job = fixture.jobForLeftValue(6);
+            fixture.run(job, fixture.writerJob(3));
+            fixture.assertIndexed(3);
+        }
+    }
+
+    @Test
+    public void testNestedConditionWithOldVertexInCache() throws Exception {
+        try (RangeFixture fixture = new RangeFixture(true)) {
+            fixture.write(1);
+            HugeVertex old = fixture.vertex();
+            fixture.write(5);
+            fixture.run(fixture.jobForLeftValue(1));
+            fixture.cache().update(fixture.id, old);
+            // Both the old and the new value match
+            Assert.assertEquals(1, fixture.graph.traversal().V().hasLabel("row")
+                                                .has("num", P.between(0, 10)).toList().size());
+            fixture.cache().clear();
+            fixture.assertIndexed(5);
         }
     }
 
@@ -335,6 +351,10 @@ public class GraphTransactionTest {
         private final ConditionQuery query;
 
         private RangeFixture(boolean queryLabel) {
+            this(queryLabel, key -> Condition.gte(key, 0));
+        }
+
+        private RangeFixture(boolean queryLabel, Function<Id, Condition> condition) {
             this.graph = HugeFactory.open(FakeObjects.newConfig());
             this.params = Whitebox.getInternalState(this.graph, "params");
             this.graph.schema().propertyKey("num").asInt().create();
@@ -352,7 +372,7 @@ public class GraphTransactionTest {
             if (queryLabel) {
                 this.query.eq(HugeKeys.LABEL, this.graph.vertexLabel("row").id());
             }
-            this.query.query(Condition.gte(this.key, 0));
+            this.query.query(condition.apply(this.key));
             this.query.optimized(OptimizedType.INDEX);
         }
 
@@ -379,6 +399,24 @@ public class GraphTransactionTest {
                             ConditionQuery.class, HugeElement.class);
             constructor.setAccessible(true);
             return constructor.newInstance(this.query, vertex);
+        }
+
+        private EphemeralJob<?> writerJob(int num) {
+            return new EphemeralJob<Void>() {
+                @Override
+                public String type() {
+                    return "writer";
+                }
+
+                @Override
+                public Void execute() throws Exception {
+                    // Another thread, the batch isn't committed yet
+                    Thread thread = new Thread(() -> RangeFixture.this.write(num));
+                    thread.start();
+                    thread.join();
+                    return null;
+                }
+            };
         }
 
         private void run(EphemeralJob<?>... jobs) throws Exception {

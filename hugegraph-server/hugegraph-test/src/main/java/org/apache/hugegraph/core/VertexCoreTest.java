@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.backend.Shard;
+import org.apache.hugegraph.backend.cache.Cache;
 import org.apache.hugegraph.backend.cache.CachedGraphTransaction;
 import org.apache.hugegraph.backend.id.SnowflakeIdGenerator;
 import org.apache.hugegraph.backend.page.IdHolderList;
@@ -62,6 +63,7 @@ import org.apache.hugegraph.struct.schema.SchemaLabel;
 import org.apache.hugegraph.struct.schema.Userdata;
 import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.HugeElement;
+import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.FakeObjects;
 import org.apache.hugegraph.testutil.Utils;
@@ -559,7 +561,7 @@ public class VertexCoreTest extends BaseCoreTest {
         int count = 0;
         for (P<Integer> range : Arrays.asList(
              P.between(0, 2 * rows), P.inside(-1, 2 * rows), P.outside(-2, -1),
-             P.lt(rows).or(P.gte(rows)), P.gte(0))) {
+             P.lt(rows).or(P.gte(rows)), P.lt(2 * rows).or(P.gt(1)), P.gte(0))) {
             // New rows, a query removes the old index entries that it meets
             String label = "row" + count++;
             this.initOverwrittenRows(label, rows);
@@ -597,10 +599,11 @@ public class VertexCoreTest extends BaseCoreTest {
         for (P<Integer> range : Arrays.asList(
              P.between(0, 2 * rows), P.inside(-1, 2 * rows), P.outside(-2, -1),
              P.lt(rows).or(P.gte(rows)))) {
-            Set<Object> ids = graph().traversal().V().hasLabel("row")
-                                     .has("num", range).has("rank", P.gte(0))
-                                     .id().toSet();
+            List<Object> ids = graph().traversal().V().hasLabel("row")
+                                      .has("num", range).has("rank", P.gte(0))
+                                      .id().toList();
             Assert.assertEquals(rows, ids.size());
+            Assert.assertEquals(rows, new HashSet<>(ids).size());
         }
     }
 
@@ -622,15 +625,117 @@ public class VertexCoreTest extends BaseCoreTest {
         Assert.assertEquals(2, g.V().has("level", P.outside(-1, 5)).toList().size());
     }
 
-    private void initOverwrittenRows(String label, int rows) {
-        HugeGraph graph = graph();
-        SchemaManager schema = graph.schema();
+    @Test
+    public void testRangeIndexAfterOverwriteWithLimit() {
+        final int rows = 20;
+        int count = 0;
+        for (P<Integer> range : Arrays.asList(
+             P.between(0, 2 * rows), P.inside(-1, 2 * rows), P.outside(-2, -1),
+             P.lt(rows).or(P.gte(rows)))) {
+            String label = "row" + count++;
+            this.initOverwrittenRows(label, rows);
+            List<Object> ids = graph().traversal().V().hasLabel(label)
+                                      .has("num", range).limit(10).id().toList();
+            Assert.assertEquals(10, ids.size());
+            Assert.assertEquals(10, new HashSet<>(ids).size());
+        }
+    }
+
+    @Test
+    public void testRangeIndexAfterOverwriteWithLimitAgain() throws InterruptedException {
+        final int rows = 20;
+        // The clean-up of a query must not take rows from the next one
+        this.initOverwrittenRows("row", rows);
+        for (int i = 0; i < 3; i++) {
+            Assert.assertEquals(10, graph().traversal().V().hasLabel("row")
+                                           .has("num", P.between(0, rows + 10))
+                                           .limit(10).toList().size());
+            // The clean-up is asynchronous
+            Thread.sleep(200L);
+        }
+
+        // Old entries that lead to other rows are removed, so they can't hide these
+        int count = 0;
+        for (int i = 0; i < 50 && count < 5; i++) {
+            count = graph().traversal().V().hasLabel("row")
+                           .has("num", P.between(5, rows + 5)).limit(5).toList().size();
+            Thread.sleep(100L);
+        }
+        Assert.assertEquals(5, count);
+    }
+
+    @Test
+    public void testRangeIndexAfterOverwriteInPagesAboveBatchSize() {
+        Assume.assumeTrue("Not support paging", storeFeatures().supportsQueryByPage());
+        final int rows = 700;
+        int count = 0;
+        for (P<Integer> range : Arrays.asList(P.between(0, 2 * rows), P.gte(0))) {
+            String label = "row" + count++;
+            this.initNumberRows(label);
+            // Both entries of a row are in the same batch
+            for (int add : new int[]{0, 1}) {
+                for (int i = 0; i < rows; i++) {
+                    graph().addVertex(T.label, label, T.id, label + i, "num", 2 * i + add);
+                }
+                this.commitTx();
+            }
+
+            List<Object> ids = new ArrayList<>();
+            String page = PageInfo.PAGE_NONE;
+            while (page != null) {
+                GraphTraversal<Vertex, Vertex> query = graph().traversal().V()
+                        .hasLabel(label).has("num", range).has("~page", page).limit(1000);
+                query.forEachRemaining(vertex -> ids.add(vertex.id()));
+                page = TraversalUtil.page(query);
+                CloseableIterator.closeIterator(query);
+            }
+            Assert.assertEquals(rows, ids.size());
+            Assert.assertEquals(rows, new HashSet<>(ids).size());
+        }
+    }
+
+    @Test
+    public void testRangeIndexInPagesWithOldVertexInCache() {
+        Assume.assumeTrue("Not support paging", storeFeatures().supportsQueryByPage());
+        this.initNumberRows("row");
+        graph().addVertex(T.label, "row", T.id, "row1", "num", 1);
+        this.commitTx();
+        Cache<Id, Object> cache = Whitebox.getInternalState(params().graphTransaction(),
+                                                            "verticesCache");
+        cache.clear();
+        HugeVertex old = (HugeVertex) graph().vertex("row1");
+        cache.clear();
+        // Remove its index entry too, like the clean-up of a query on another server
+        graph().vertex("row1").remove();
+        this.commitTx();
+        graph().addVertex(T.label, "row", T.id, "row1", "num", 5);
+        this.commitTx();
+
+        for (P<Integer> range : Arrays.asList(P.between(0, 10), P.gte(0))) {
+            cache.update(old.id(), old);
+            GraphTraversal<Vertex, Vertex> query = graph().traversal().V().hasLabel("row")
+                    .has("num", range).has("~page", PageInfo.PAGE_NONE).limit(3);
+            List<Vertex> vertices = query.toList();
+            CloseableIterator.closeIterator(query);
+            Assert.assertEquals(1, vertices.size());
+            Assert.assertEquals(5, (int) vertices.get(0).value("num"));
+        }
+        cache.clear();
+    }
+
+    private void initNumberRows(String label) {
+        SchemaManager schema = graph().schema();
         schema.propertyKey("num").asInt().ifNotExist().create();
         schema.propertyKey("rank").asInt().ifNotExist().create();
         schema.vertexLabel(label).useCustomizeStringId()
-              .properties("num", "rank").create();
+              .properties("num", "rank").nullableKeys("rank").create();
         schema.indexLabel(label + "ByNum").onV(label).range().by("num").create();
         schema.indexLabel(label + "ByRank").onV(label).range().by("rank").create();
+    }
+
+    private void initOverwrittenRows(String label, int rows) {
+        HugeGraph graph = graph();
+        this.initNumberRows(label);
 
         // All index entries of the first write are before those of the second
         for (int offset : new int[]{0, rows}) {

@@ -132,7 +132,8 @@ public abstract class IdHolder {
 
             PageIds result = this.fetcher.apply((ConditionQuery) this.query);
             assert result != null;
-            if (result.ids().size() < pageSize || result.page() == null) {
+            // Not the size of ids, two index entries of a page can have the same id
+            if (result.pageState().total() < pageSize || result.page() == null) {
                 this.exhausted = true;
             }
             return result;
