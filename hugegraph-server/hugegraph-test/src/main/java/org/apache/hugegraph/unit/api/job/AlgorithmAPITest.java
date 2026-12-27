@@ -132,23 +132,29 @@ public class AlgorithmAPITest {
     }
 
     @Test
-    public void testOnlyExplicitlyOpenPdSpaceSkipsGrants() {
+    public void testPdSpaceFlagDoesNotGrantTaskExecution() {
         GraphSpace target = new GraphSpace(SPACE);
-        target.auth(false);
+        Mockito.when(this.manager.isPDEnabled()).thenReturn(true);
         Mockito.when(this.manager.graphSpace(SPACE)).thenReturn(target);
         this.deny(RolePermission.NONE);
-
-        Mockito.when(this.manager.isPDEnabled()).thenReturn(true);
         target.auth(true);
         this.deny(RolePermission.NONE);
         target.auth(false);
+        this.deny(RolePermission.NONE);
         AuthContext.setContext(User.ANONYMOUS.toJson());
         Assert.assertThrows(ForbiddenException.class, this::submit);
+        Mockito.verifyNoInteractions(this.scheduler);
+        this.checkSubmitter();
+    }
 
-        User caller = new User("member", RolePermission.NONE);
-        AuthContext.setContext(caller.toJson());
-        Assert.assertEquals(Map.of("task_id", IdGenerator.of(42L)), this.submit());
-        Assert.assertEquals(caller, User.fromJson(this.task().context()));
+    @Test
+    public void testDefaultSpaceRequiresTaskGrants() {
+        Mockito.when(this.manager.isPDEnabled()).thenReturn(true);
+        Mockito.when(this.manager.graphSpace("DEFAULT")).thenReturn(new GraphSpace("DEFAULT"));
+        AuthContext.setContext(new User("reader", RolePermission.NONE).toJson());
+        Assert.assertThrows(ForbiddenException.class, () ->
+                this.api.post(this.manager, "DEFAULT", GRAPH, "count_vertex", Map.of()));
+        Mockito.verify(this.manager, Mockito.never()).graph("DEFAULT", GRAPH);
     }
 
     @Test

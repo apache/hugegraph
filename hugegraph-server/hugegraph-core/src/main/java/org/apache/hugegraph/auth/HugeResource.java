@@ -43,12 +43,16 @@ import org.apache.tinkerpop.shaded.jackson.core.JsonToken;
 import org.apache.tinkerpop.shaded.jackson.core.type.TypeReference;
 import org.apache.tinkerpop.shaded.jackson.databind.DeserializationContext;
 import org.apache.tinkerpop.shaded.jackson.databind.SerializerProvider;
+import org.apache.tinkerpop.shaded.jackson.databind.annotation.JsonDeserialize;
+import org.apache.tinkerpop.shaded.jackson.databind.annotation.JsonSerialize;
 import org.apache.tinkerpop.shaded.jackson.databind.deser.std.StdDeserializer;
-import org.apache.tinkerpop.shaded.jackson.databind.module.SimpleModule;
 import org.apache.tinkerpop.shaded.jackson.databind.ser.std.StdSerializer;
 
 import com.google.common.collect.ImmutableSet;
 
+// A role can cause Jackson to cache this type before its static initializer runs.
+@JsonDeserialize(using = HugeResource.HugeResourceDeser.class)
+@JsonSerialize(using = HugeResource.HugeResourceSer.class)
 public class HugeResource {
 
     public static final String ANY = "*";
@@ -65,15 +69,6 @@ public class HugeResource {
 
     private static final Set<ResourceType> CHECK_NAME_RESS = ImmutableSet.of(
             ResourceType.META);
-
-    static {
-        SimpleModule module = new SimpleModule();
-
-        module.addSerializer(HugeResource.class, new HugeResourceSer());
-        module.addDeserializer(HugeResource.class, new HugeResourceDeser());
-
-        JsonUtil.registerModule(module);
-    }
 
     @JsonProperty("type")
     private ResourceType type = ResourceType.NONE;
@@ -326,7 +321,7 @@ public class HugeResource {
         }
     }
 
-    private static class HugeResourceSer extends StdSerializer<HugeResource> {
+    static final class HugeResourceSer extends StdSerializer<HugeResource> {
 
         private static final long serialVersionUID = -138482122210181714L;
 
@@ -348,7 +343,7 @@ public class HugeResource {
         }
     }
 
-    private static class HugeResourceDeser extends StdDeserializer<HugeResource> {
+    static final class HugeResourceDeser extends StdDeserializer<HugeResource> {
 
         private static final long serialVersionUID = -2499038590503066483L;
 

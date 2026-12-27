@@ -34,11 +34,22 @@ import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.type.define.IdStrategy;
 import org.apache.hugegraph.unit.FakeObjects;
+import org.apache.tinkerpop.shaded.jackson.databind.ObjectMapper;
 import org.junit.Test;
 
 import com.google.common.collect.ImmutableMap;
 
 public class RolePermissionTest {
+
+    @Test
+    public void testResourceValidationWithFreshMapper() {
+        ObjectMapper mapper = new ObjectMapper();
+        mapper.readerFor(RolePermission.class);
+        String invalid = "{\"type\":\"VERTEX\",\"label\":\"person\"," +
+                         "\"properties\":{\"city\":\"P.(1)\"}}";
+        Assert.assertThrows(HugeException.class, () -> mapper.readValue(invalid, HugeResource.class),
+                            e -> Assert.assertContains("Invalid predicate: P.(1)", e.getMessage()));
+    }
 
     @Test
     public void testBuiltinAdmin() {

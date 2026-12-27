@@ -430,11 +430,10 @@ on the target graph and both `WRITE` and `EXECUTE` on its `TASK` resource.
 The Server checks the target graph space and graph before allocating a task
 ID. A `GREMLIN` execution grant alone does not authorize algorithm jobs.
 The task records the authenticated submitter even when the graph uses a
-scheduler without the login proxy. In PD deployments, a graph space with
-authorization explicitly disabled accepts authenticated submitters without
-these grants and still records their identity. Standalone Servers with
-authentication enabled enforce the grants on the default graph space.
-Submission with authentication disabled
+scheduler without the login proxy. When the Server requires authentication,
+these checks also apply to the default graph space and PD graph spaces with
+`auth=false`. This flag defaults to false and does not grant permission to
+submit a background task. Submission on a Server with authentication disabled
 is unchanged.
 
 ### First query after startup
