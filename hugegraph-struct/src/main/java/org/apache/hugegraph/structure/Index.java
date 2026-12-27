@@ -319,6 +319,10 @@ public class Index implements GraphType, Cloneable {
     }
 
     public static Number bytes2number(byte[] bytes, Class<?> clazz) {
+        if (clazz == Byte.class) {
+            // A byte is stored as integer, see number2bytes()
+            clazz = Integer.class;
+        }
         return NumericUtil.sortableBytesToNumber(bytes, clazz);
     }
 

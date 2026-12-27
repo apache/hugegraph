@@ -90,8 +90,6 @@ import org.apache.hugegraph.util.InsertionOrderUtil;
 import org.apache.hugegraph.util.LockUtil;
 import org.apache.hugegraph.util.LongEncoding;
 import org.apache.hugegraph.util.NumericUtil;
-import org.apache.tinkerpop.gremlin.structure.Edge;
-import org.apache.tinkerpop.gremlin.structure.Vertex;
 import org.apache.tinkerpop.gremlin.structure.util.CloseableIterator;
 
 import com.google.common.collect.ImmutableList;
@@ -705,11 +703,11 @@ public class GraphIndexTransaction extends AbstractTransaction {
                                                             entries.next());
                 this.removeExpiredIndexIfNeeded(index, query.showExpired());
                 ids.addAll(index.elementIds());
+                this.recordIndexValue(query, index);
                 if (query.reachLimit(ids.size())) {
                     break;
                 }
                 Query.checkForceCapacity(ids.size());
-                this.recordIndexValue(query, index);
             }
             // If there is no data, the entries is not a Metadatable object
             if (ids.isEmpty()) {
@@ -1717,6 +1715,7 @@ public class GraphIndexTransaction extends AbstractTransaction {
         private final HugeElement element;
         private GraphIndexTransaction tx;
         private final Set<ConditionQuery.LeftIndex> leftIndexes;
+        private final List<Index> removed;
 
         private RemoveLeftIndexJob(ConditionQuery query, HugeElement element) {
             E.checkArgumentNotNull(query, "query");
@@ -1724,7 +1723,10 @@ public class GraphIndexTransaction extends AbstractTransaction {
             this.query = query;
             this.element = element;
             this.tx = null;
-            this.leftIndexes = query.getLeftIndexOfElement(element.id());
+            Set<ConditionQuery.LeftIndex> left = query.getLeftIndexOfElement(element.id());
+            // Copy, the query can add more while the job waits
+            this.leftIndexes = left == null ? null : new HashSet<>(left);
+            this.removed = new ArrayList<>();
         }
 
         @Override
@@ -1793,18 +1795,52 @@ public class GraphIndexTransaction extends AbstractTransaction {
                     continue;
                 }
 
+                HugeElement newest = this.newestElement(element);
                 AbstractSerializer serializer = this.tx.serializer;
                 for (Object value : indexValues) {
                     Index index = new Index(this.graph(), indexLabel);
                     index.elementIds(element.id());
                     index.fieldValues(value);
+                    if (this.hasValue(newest, index)) {
+                        // Correct now: stored again, or the query saw an old element
+                        continue;
+                    }
                     this.tx.doEliminate(serializer.writeIndex(index));
+                    this.removed.add(index);
                     count++;
                 }
             }
             // Remove LeftIndex after constructing remove job
             this.query.removeElementLeftIndex(element.id());
             return count;
+        }
+
+        /**
+         * The element may have got a removed value after it was read above and
+         * before the removal was committed. Write such an entry again.
+         */
+        @Override
+        public void committed() {
+            HugeElement newest = this.removed.isEmpty() ? null :
+                                 this.newestElement(this.element);
+            if (newest == null) {
+                return;
+            }
+            // Only indexes of its own or parent label, a query can match others too
+            IndexBuilder.forEachIndexLabelId(newest.element(), this.graph()::edgeLabel, id -> {
+                if (this.removed.stream().anyMatch(index -> index.indexLabelId().equals(id) &&
+                                                            this.hasValue(newest, index))) {
+                    this.tx.updateIndex(id, newest, false);
+                }
+            });
+        }
+
+        private boolean hasValue(HugeElement element, Index index) {
+            IndexLabel indexLabel = index.indexLabel();
+            Object value = element == null ? null :
+                           element.getPropertyValue(indexLabel.indexField());
+            return value != null && index.fieldValues().equals(
+                   indexLabel.validValue(NumericUtil.convertToNumber(value)));
         }
 
         private IndexLabel findMatchedIndexLabel(ConditionQuery query,
@@ -1932,15 +1968,14 @@ public class GraphIndexTransaction extends AbstractTransaction {
         }
 
         private HugeElement newestElement(HugeElement element) {
-            boolean isVertex = element instanceof HugeVertex;
-            if (isVertex) {
-                Iterator<Vertex> iter = this.graph().vertices(element.id());
-                return (HugeVertex) QueryResults.one(iter);
-            } else {
-                assert element instanceof HugeEdge;
-                Iterator<Edge> iter = this.graph().edges(element.id());
-                return (HugeEdge) QueryResults.one(iter);
+            // Read the store, the cache of the graph may have an old version
+            BackendEntry entry = this.tx.query(element.type(), element.id());
+            HugeVertex vertex = this.tx.serializer.readVertex(this.graph(), entry);
+            if (vertex == null || element instanceof HugeVertex) {
+                return vertex;
             }
+            assert element instanceof HugeEdge;
+            return (HugeEdge) QueryResults.one(vertex.getEdges().iterator());
         }
 
         @Override

@@ -22,6 +22,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.hugegraph.id.Id;
@@ -137,6 +138,101 @@ public class SharedQueryTest {
         Assert.assertEquals(Collections.singleton(17),
                             query.getLeftIndexOfElement(id).iterator().next()
                                  .indexFieldValues());
+    }
+
+    @Test
+    public void testLeftIndexKeepsValuesOfItsBatch() {
+        Id key = IdGenerator.of(10L);
+        Id id = IdGenerator.of(123L);
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.query(Condition.gte(key, 0));
+
+        // The first batch has only the stale entry
+        query.recordIndexValue(key, id, 17);
+        Assert.assertFalse(query.test(vertexWithAge(id, key, 25)));
+        ConditionQuery.LeftIndex left = query.getLeftIndexOfElement(id).iterator().next();
+        // The next batch has the correct one
+        query.recordIndexValue(key, id, 25);
+        Assert.assertEquals(Collections.singleton(17), left.indexFieldValues());
+        Assert.assertTrue(query.test(vertexWithAge(id, key, 25)));
+    }
+
+    @Test
+    public void testRangeIndexValueCheckedInNestedCondition() {
+        Id key = IdGenerator.of(10L);
+        Id id = IdGenerator.of(123L);
+        // P.between(0, 30) and P.outside(18, 20)
+        for (Condition condition : Arrays.asList(
+             Condition.and(Condition.gte(key, 0), Condition.lt(key, 30)),
+             Condition.or(Condition.lt(key, 18), Condition.gt(key, 20)))) {
+            ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+            query.query(condition);
+
+            // The first batch has the stale entry, the next one the correct
+            query.recordIndexValue(key, id, 17);
+            Assert.assertFalse(query.test(vertexWithAge(id, key, 25)));
+            Assert.assertTrue(query.existLeftIndex(id));
+            query.recordIndexValue(key, id, 25);
+            Assert.assertTrue(query.test(vertexWithAge(id, key, 25)));
+
+            // Not committed yet, so its value can't be in the index
+            BaseVertex fresh = vertexWithAge(id, key, 26);
+            fresh.fresh(true);
+            Assert.assertTrue(query.test(fresh));
+        }
+    }
+
+    @Test
+    public void testNestedConditionOfTwoProperties() {
+        Id key = IdGenerator.of(10L);
+        Id id = IdGenerator.of(123L);
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.query(Condition.and(Condition.gte(key, 0), Condition.lt(key, 30)));
+        query.query(Condition.neq(IdGenerator.of(11L), 1));
+
+        // Only a part of the index was read, it had just the stale entry
+        query.recordIndexValue(key, id, 17);
+        BaseVertex vertex = vertexWithAge(id, key, 25);
+        vertex.addProperty(property(IdGenerator.of(11L), "rank"), 2);
+        Assert.assertTrue(query.test(vertex));
+    }
+
+    @Test
+    public void testLeftIndexRemovedByAnotherThread() throws Exception {
+        Id key = IdGenerator.of(10L);
+        Id id = IdGenerator.of(123L);
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.query(Condition.gte(key, 0));
+        query.recordIndexValue(key, id, 17);
+        BaseVertex vertex = vertexWithAge(id, key, 25);
+
+        AtomicBoolean stop = new AtomicBoolean();
+        Thread cleanup = new Thread(() -> {
+            while (!stop.get()) {
+                query.removeElementLeftIndex(id);
+            }
+        });
+        cleanup.start();
+        try {
+            for (int i = 0; i < 200000; i++) {
+                Assert.assertFalse(query.test(vertex));
+            }
+        } finally {
+            stop.set(true);
+            cleanup.join();
+        }
+    }
+
+    private static BaseVertex vertexWithAge(Id id, Id key, int age) {
+        BaseVertex vertex = new BaseVertex(id);
+        vertex.addProperty(property(key, "age"), age);
+        return vertex;
+    }
+
+    private static PropertyKey property(Id key, String name) {
+        PropertyKey property = new PropertyKey(null, key, name);
+        property.dataType(DataType.INT);
+        return property;
     }
 
     @Test

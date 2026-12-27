@@ -554,6 +554,95 @@ public class VertexCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testRangeIndexAfterOverwriteInBatches() {
+        final int rows = 20;
+        int count = 0;
+        for (P<Integer> range : Arrays.asList(
+             P.between(0, 2 * rows), P.inside(-1, 2 * rows), P.outside(-2, -1),
+             P.lt(rows).or(P.gte(rows)), P.gte(0))) {
+            // New rows, a query removes the old index entries that it meets
+            String label = "row" + count++;
+            this.initOverwrittenRows(label, rows);
+            List<Object> ids = graph().traversal().V().hasLabel(label)
+                                      .has("num", range).id().toList();
+            Assert.assertEquals(rows, ids.size());
+            Assert.assertEquals(rows, new HashSet<>(ids).size());
+        }
+    }
+
+    @Test
+    public void testRangeIndexAfterOverwriteInPages() {
+        Assume.assumeTrue("Not support paging", storeFeatures().supportsQueryByPage());
+        final int rows = 20;
+        this.initOverwrittenRows("row", rows);
+
+        List<Object> ids = new ArrayList<>();
+        String page = PageInfo.PAGE_NONE;
+        while (page != null) {
+            GraphTraversal<Vertex, Vertex> query = graph().traversal().V()
+                    .hasLabel("row").has("num", P.between(0, 2 * rows))
+                    .has("~page", page).limit(3);
+            query.forEachRemaining(vertex -> ids.add(vertex.id()));
+            page = TraversalUtil.page(query);
+            CloseableIterator.closeIterator(query);
+        }
+        Assert.assertEquals(rows, ids.size());
+        Assert.assertEquals(rows, new HashSet<>(ids).size());
+    }
+
+    @Test
+    public void testRangeIndexAfterOverwriteWithTwoProperties() {
+        final int rows = 20;
+        this.initOverwrittenRows("row", rows);
+        for (P<Integer> range : Arrays.asList(
+             P.between(0, 2 * rows), P.inside(-1, 2 * rows), P.outside(-2, -1),
+             P.lt(rows).or(P.gte(rows)))) {
+            Set<Object> ids = graph().traversal().V().hasLabel("row")
+                                     .has("num", range).has("rank", P.gte(0))
+                                     .id().toSet();
+            Assert.assertEquals(rows, ids.size());
+        }
+    }
+
+    @Test
+    public void testRangeIndexOfByteProperty() {
+        HugeGraph graph = graph();
+        SchemaManager schema = graph.schema();
+        schema.propertyKey("level").asByte().create();
+        schema.vertexLabel("row").useCustomizeStringId().properties("level").create();
+        schema.indexLabel("rowByLevel").onV("row").range().by("level").create();
+        for (byte level : new byte[]{-5, -1, 0, 5, 127}) {
+            graph.addVertex(T.label, "row", T.id, "row" + level, "level", level);
+        }
+        this.commitTx();
+
+        GraphTraversalSource g = graph.traversal();
+        Assert.assertEquals(5, g.V().has("level", P.gte(-5)).toList().size());
+        Assert.assertEquals(3, g.V().has("level", P.between(-1, 127)).toList().size());
+        Assert.assertEquals(2, g.V().has("level", P.outside(-1, 5)).toList().size());
+    }
+
+    private void initOverwrittenRows(String label, int rows) {
+        HugeGraph graph = graph();
+        SchemaManager schema = graph.schema();
+        schema.propertyKey("num").asInt().ifNotExist().create();
+        schema.propertyKey("rank").asInt().ifNotExist().create();
+        schema.vertexLabel(label).useCustomizeStringId()
+              .properties("num", "rank").create();
+        schema.indexLabel(label + "ByNum").onV(label).range().by("num").create();
+        schema.indexLabel(label + "ByRank").onV(label).range().by("rank").create();
+
+        // All index entries of the first write are before those of the second
+        for (int offset : new int[]{0, rows}) {
+            for (int i = 0; i < rows; i++) {
+                graph.addVertex(T.label, label, T.id, label + i,
+                                "num", offset + i, "rank", i);
+            }
+            this.commitTx();
+        }
+    }
+
+    @Test
     public void testLeftUnionIndex() {
         HugeGraph graph = graph();
         SchemaManager schema = graph.schema();
