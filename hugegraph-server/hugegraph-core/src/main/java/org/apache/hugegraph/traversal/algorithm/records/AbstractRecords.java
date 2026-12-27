@@ -17,6 +17,8 @@
 
 package org.apache.hugegraph.traversal.algorithm.records;
 
+import java.util.function.Supplier;
+
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.perf.PerfUtil.Watched;
@@ -29,16 +31,18 @@ import org.apache.hugegraph.util.collection.ObjectIntMappingFactory;
 public abstract class AbstractRecords implements Records {
 
     private final ObjectIntMapping<Id> idMapping;
-    private final RecordType type;
-    private final boolean concurrent;
+    private final Supplier<Record> recordSupplier;
     private Record currentRecord;
     private Record parentRecord;
 
     public AbstractRecords(RecordType type, boolean concurrent) {
-        this.type = type;
-        this.concurrent = concurrent;
-        this.parentRecord = null;
-        this.idMapping = ObjectIntMappingFactory.newObjectIntMapping(this.concurrent);
+        this(() -> RecordFactory.newRecord(type, concurrent), concurrent);
+    }
+
+    protected AbstractRecords(Supplier<Record> recordSupplier,
+                              boolean concurrent) {
+        this.recordSupplier = recordSupplier;
+        this.idMapping = ObjectIntMappingFactory.newObjectIntMapping(concurrent);
     }
 
     @Watched
@@ -63,7 +67,7 @@ public abstract class AbstractRecords implements Records {
     }
 
     protected final Record newRecord() {
-        return RecordFactory.newRecord(this.type, this.concurrent);
+        return this.recordSupplier.get();
     }
 
     protected final Record currentRecord() {

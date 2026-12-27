@@ -49,8 +49,9 @@ import org.apache.hugegraph.rest.RestHeaders;
 import org.apache.hugegraph.rest.RestResult;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
-import org.apache.hugegraph.unit.BaseUnitTest;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.mockito.Mockito;
 
 import com.google.common.collect.ImmutableList;
@@ -69,6 +70,9 @@ import okhttp3.Response;
 public class RestClientTest {
 
     private static final String TEST_URL = "http://localhost:8080";
+
+    @Rule
+    public final TemporaryFolder temporary = new TemporaryFolder();
 
     @Test
     public void testPost() {
@@ -127,34 +131,24 @@ public class RestClientTest {
     }
 
     @Test
-    public void testPostHttpsWithAllParams() {
-        String url = "https://github.com/apache/hugegraph-doc/" +
-                     "raw/master/dist/commons/cacerts.jks";
-        String trustStoreFile = "src/test/resources/cacerts.jks";
-        BaseUnitTest.downloadFileByUrl(url, trustStoreFile);
-
-        String trustStorePassword = "changeit";
+    public void testPostHttpsWithAllParams() throws Exception {
+        String trustStoreFile = this.localTrustStore().toString();
         RestClientConfig restClientConfig =
                 RestClientConfig.builder().user("user").password("").timeout(1000).maxConns(10)
                                 .maxConnsPerRoute(5).trustStoreFile(trustStoreFile)
-                                .trustStorePassword(trustStorePassword).build();
+                                .trustStorePassword("test-password").build();
         RestClient client = new RestClientImpl(TEST_URL, restClientConfig, 200);
         RestResult restResult = client.post("path", "body");
         Assert.assertEquals(200, restResult.status());
     }
 
     @Test
-    public void testPostHttpsWithTokenAndAllParams() {
-        String url = "https://github.com/apache/hugegraph-doc/" +
-                     "raw/master/dist/commons/cacerts.jks";
-        String trustStoreFile = "src/test/resources/cacerts.jks";
-        BaseUnitTest.downloadFileByUrl(url, trustStoreFile);
-
-        String trustStorePassword = "changeit";
+    public void testPostHttpsWithTokenAndAllParams() throws Exception {
+        String trustStoreFile = this.localTrustStore().toString();
         RestClientConfig restClientConfig =
                 RestClientConfig.builder().token("token").timeout(1000).maxConns(10)
                                 .maxConnsPerRoute(5).trustStoreFile(trustStoreFile)
-                                .trustStorePassword(trustStorePassword).build();
+                                .trustStorePassword("test-password").build();
         RestClient client = new RestClientImpl(TEST_URL, restClientConfig, 200);
         RestResult restResult = client.post("path", "body");
         Assert.assertEquals(200, restResult.status());
@@ -216,6 +210,23 @@ public class RestClientTest {
         return store;
     }
 
+    private Path localTrustStore() throws Exception {
+        Path directory = this.temporary.getRoot().toPath();
+        Path server = createServerStore(directory, "server", "dns:localhost");
+        Path trustStore = directory.resolve("trust.jks");
+        writeTrustStore(server, trustStore);
+        return trustStore;
+    }
+
+    private static void writeTrustStore(Path trustedStore, Path trustStore) throws Exception {
+        KeyStore trusted = KeyStore.getInstance("JKS");
+        trusted.load(null, null);
+        trusted.setCertificateEntry("server", readStore(trustedStore).getCertificate("server"));
+        try (OutputStream output = Files.newOutputStream(trustStore)) {
+            trusted.store(output, "test-password".toCharArray());
+        }
+    }
+
     private static void assertHttpsRequest(Path serverStore, Path trustedStore, String hostname,
                                            Class<? extends Throwable> failure) throws Exception {
         KeyStore keys = readStore(serverStore);
@@ -235,12 +246,7 @@ public class RestClientTest {
         Path trustStore = Files.createTempFile(serverStore.getParent(), "trust-", ".jks");
         server.start();
         try {
-            KeyStore trusted = KeyStore.getInstance("JKS");
-            trusted.load(null, null);
-            trusted.setCertificateEntry("server", readStore(trustedStore).getCertificate("server"));
-            try (OutputStream output = Files.newOutputStream(trustStore)) {
-                trusted.store(output, "test-password".toCharArray());
-            }
+            writeTrustStore(trustedStore, trustStore);
             RestClientConfig config = RestClientConfig.builder().timeout(5000)
                     .trustStoreFile(trustStore.toString()).trustStorePassword("test-password").build();
             String url = "https://" + hostname + ":" + server.getAddress().getPort();

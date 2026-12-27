@@ -285,6 +285,9 @@ paths a non-default `start` used. `restart-hugegraph-store.sh` validates
 `-c`/`-l`/`-o` before stopping the running Store, so an unusable override is
 rejected while the old process is still up rather than after it has been killed.
 
+Store applies script policies to scan filters by default. See the
+[migration and rollback guide](../docs/security/groovy-script-policies.md#upgrade-checklist).
+
 The launcher always loads `bin/jvm-module.options`, including with custom `JAVA_OPTIONS` or `-j`.
 Keep this file in the distribution: it grants the Java 17 access required by Hessian Raft serialization;
 startup fails if the file is missing or unreadable. Direct Java launches must include `@bin/jvm-module.options`.

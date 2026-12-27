@@ -76,6 +76,7 @@ final class NodeTxExecutor {
             nkv -> nkv.getNodeId(), Collectors.mapping(NodeTkv::getKey, Collectors.toList()));
     private Map<Long, HgStoreSession> sessions = new HashMap<>(TX_SESSIONS_MAP_CAPACITY, 1);
     private boolean isTx;
+    private boolean stagingWrites;
     private List<HgPair<HgTriple<String, HgOwnerKey, Object>,
             Function<NodeTkv, Boolean>>> entries = new LinkedList<>();
 
@@ -122,14 +123,11 @@ final class NodeTxExecutor {
 
     void doCommit() {
         try {
-            this.retryingInvoke(() -> {
+            this.retryingWrite(() -> {
                 if (this.entries.isEmpty()) {
                     return true;
                 }
-                for (HgPair<HgTriple<String, HgOwnerKey, Object>, Function<NodeTkv, Boolean>> e :
-                        this.entries) {
-                    doAction(e.getKey(), e.getValue());
-                }
+                this.stageWrites();
                 this.commitSessions(this.sessions.values());
                 return true;
             });
@@ -140,6 +138,19 @@ final class NodeTxExecutor {
             this.isTx = false;
             this.entries = new LinkedList<>();
             this.sessions = new HashMap<>(TX_SESSIONS_MAP_CAPACITY, 1);
+        }
+    }
+
+    private void stageWrites() {
+        // Every attempt stages all entries again, so start without the sessions of the last one
+        this.sessions.clear();
+        this.stagingWrites = true;
+        try {
+            for (var entry : this.entries) {
+                doAction(entry.getKey(), entry.getValue());
+            }
+        } finally {
+            this.stagingWrites = false;
         }
     }
 
@@ -238,7 +249,8 @@ final class NodeTxExecutor {
     static HgStoreClientException aggregate(Collection<Throwable> failures) {
         Iterator<Throwable> it = failures.iterator();
         Throwable first = it.next();
-        Throwable cause = first.getCause() != null ? first.getCause() : first;
+        Throwable cause = first instanceof HgStoreClientException || first.getCause() == null ?
+                          first : first.getCause();
         HgStoreClientException result = cause instanceof HgStoreClientException failure ?
                                         failure :
                                         HgStoreClientException.of(cause);
@@ -286,6 +298,11 @@ final class NodeTxExecutor {
         HgStoreSession res = this.sessions.get(node.getNodeId());
         if (res instanceof HgStoreNodeSession session &&
             session.getStoreNode() != node) {
+            if (this.stagingWrites) {
+                // Dropping the session would lose the writes staged in it, retry them all
+                throw HgStoreClientException.of(
+                        "Store node " + node.getNodeId() + " changed while staging writes");
+            }
             // A retry can receive the same node ID backed by a new Store process.
             this.sessions.remove(node.getNodeId());
             res = null;
@@ -353,22 +370,32 @@ final class NodeTxExecutor {
 
     private boolean isAllTrue(HgTriple<String, HgOwnerKey, Object> nodeParams,
                               Function<NodeTkv, Boolean> action) {
-        Optional<Boolean> res = retryingInvoke(() -> doAction(nodeParams, action));
+        Optional<Boolean> res = retryingWrite(() -> doAction(nodeParams, action));
         return res.orElse(false);
     }
 
     boolean isAllTrue(Supplier<Stream<HgPair<HgStoreNode, NodeTkv>>> dataSource,
                       Function<SessionData<NodeTkv>, Boolean> action) {
-        Optional<Boolean> res = retryingInvoke(
-                () -> dataSource.get()
-                                .parallel()
-                                .map(
-                                        pair -> new SessionData<NodeTkv>(
-                                                openNodeSession(pair.getKey()),
-                                                pair.getValue())
-                                ).map(action)
-                                .allMatch(Boolean::booleanValue)
-        );
+        Optional<Boolean> res = retryingWrite(() -> {
+            // Look up all nodes first, so a failed lookup can't hide a request already sent
+            List<HgPair<HgStoreNode, NodeTkv>> targets =
+                    dataSource.get().collect(Collectors.toList());
+            // Keep all failures: a stream only throws one, and that may hide a deadline
+            Queue<Throwable> failures = new ConcurrentLinkedQueue<>();
+            boolean allTrue = targets.parallelStream().allMatch(pair -> {
+                try {
+                    return action.apply(new SessionData<>(openNodeSession(pair.getKey()),
+                                                          pair.getValue()));
+                } catch (Throwable t) {
+                    failures.add(t);
+                    return false;
+                }
+            });
+            if (!failures.isEmpty()) {
+                throw aggregate(failures);
+            }
+            return allTrue;
+        });
 
         return res.orElse(false);
     }
@@ -392,6 +419,14 @@ final class NodeTxExecutor {
     }
 
     <T> Optional<T> retryingInvoke(Supplier<T> supplier) {
+        return this.retryingInvoke(supplier, true);
+    }
+
+    private <T> Optional<T> retryingWrite(Supplier<T> supplier) {
+        return this.retryingInvoke(supplier, false);
+    }
+
+    private <T> Optional<T> retryingInvoke(Supplier<T> supplier, boolean retryDeadline) {
         // Deadlines are counted per call, whatever fails in between: a deadline, a fast
         // NOT_LEADER/UNAVAILABLE while raft is still electing, then another deadline on the
         // same stalled store must not restart the budget, or one call could wait on up to
@@ -416,21 +451,23 @@ final class NodeTxExecutor {
                                         buffer = supplier.get();
                                     } catch (Throwable t) {
                                         Failure failure = classify(t);
-                                        if (failure == Failure.FATAL) {
-                                            // The caller's thread was interrupted or the
-                                            // call was cancelled: fail fast.
+                                        if (failure == Failure.FATAL ||
+                                            failure == Failure.DEADLINE && !retryDeadline) {
+                                            // The caller's thread was interrupted, the call
+                                            // was cancelled, or a write ran into a deadline
+                                            // and may have been applied: fail fast.
                                             log.warn("Not retrying after: {}",
                                                      t.getMessage(), t);
                                             throw HgStoreClientException.of(
                                                     t.getMessage(), t);
                                         }
                                         if (failure == Failure.DEADLINE) {
-                                            // One retry: the NOT_WORK notice sent for the
-                                            // failed RPC reloads the partition leaders, so
-                                            // the next attempt can reach a new leader. A
-                                            // second deadline in this call would only wait
-                                            // the full deadline again on the same stalled
-                                            // store.
+                                            // One retry: if the store didn't answer, the
+                                            // NOT_WORK notice for the failed RPC reloads the
+                                            // partition leaders, so the next attempt can
+                                            // reach a new leader. A second deadline in this
+                                            // call would only wait the full deadline again on
+                                            // the same stalled store.
                                             if (++deadlines[0] > 1) {
                                                 log.warn("Not retrying a second deadline: {}",
                                                          t.getMessage(), t);
@@ -471,9 +508,10 @@ final class NodeTxExecutor {
 
     /**
      * How a failed attempt is treated by {@link #retryingInvoke}: FATAL is never retried (the
-     * caller's thread was interrupted, or the call was cancelled), DEADLINE is retried exactly
-     * once per call (the partition leader may have moved after the failed RPC invalidated the
-     * partition cache; a second deadline, with or without other failures in between, would
+     * caller's thread was interrupted, or the call was cancelled), DEADLINE is never retried for
+     * a write, because the first attempt may still be applied, and exactly once per call for a
+     * read (the partition leader may have moved, and a store that didn't answer invalidated
+     * the partition cache; a second deadline, with or without other failures in between, would
      * only wait the full deadline again on the same stalled store, so a call blocks on at
      * most two deadlines), everything else (transport errors, NOT_LEADER, store replacement)
      * is retried up to NODE_MAX_RETRYING_TIMES as before. For a parallel commit the failures of
