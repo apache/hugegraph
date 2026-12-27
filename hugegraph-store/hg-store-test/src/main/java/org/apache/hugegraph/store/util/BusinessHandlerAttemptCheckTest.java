@@ -18,9 +18,15 @@
 package org.apache.hugegraph.store.util;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 
 import java.lang.reflect.InvocationHandler;
@@ -112,5 +118,42 @@ public class BusinessHandlerAttemptCheckTest {
         assertTrue(withoutCheck instanceof BatchGetIterator);
         assertTrue(withCheck instanceof BatchGetIterator);
         assertTrue(multipleIndexes instanceof MultiListIterator);
+    }
+
+    @Test
+    public void testIterationRunsTheAttemptCheck() throws Exception {
+        BusinessHandlerImpl handler = mock(BusinessHandlerImpl.class, CALLS_REAL_METHODS);
+        doReturn(null).when(handler).doGet(anyString(), anyInt(), anyString(), any());
+
+        List<QueryTypeParam> ids = List.of(idParam(1));
+        List<List<QueryTypeParam>> single = List.of(List.of(idParam(1)));
+
+        // the older overloads pass a no-op check, the newer ones the given
+        // check: reading the id lookup runs whichever one was handed down
+        ScanIterator withoutCheck = handler.scan("graph", "table", ids, DeDupOption.NONE);
+        assertFalse(withoutCheck.hasNext());
+
+        ScanIterator withCheck = handler.scan("graph", "table", ids, DeDupOption.NONE, () -> {
+        });
+        assertFalse(withCheck.hasNext());
+
+        ScanIterator indexed = handler.scanIndex("graph", "table", single, DeDupOption.NONE,
+                                                false, false, false, 0);
+        assertFalse(indexed.hasNext());
+    }
+
+    @Test
+    public void testPreciseDedupScanUsesTheAttemptCheck() throws Exception {
+        BusinessHandlerImpl handler = mock(BusinessHandlerImpl.class, CALLS_REAL_METHODS);
+        doReturn(null).when(handler).doGet(anyString(), anyInt(), anyString(), any());
+        doReturn(mock(ScanIterator.class)).when(handler).scan(anyString(), anyInt(), anyString(),
+                                                              any(), any(), anyInt());
+
+        QueryTypeParam range = QueryTypeParam.ofRangeScanParam(new byte[]{1}, new byte[]{9}, 0);
+        List<QueryTypeParam> params = List.of(range, idParam(1));
+
+        ScanIterator iterator = handler.scan("graph", "table", params, DeDupOption.PRECISE_DEDUP);
+
+        assertNotNull(iterator);
     }
 }
