@@ -410,6 +410,14 @@ public class GraphIdUpgradeTest {
         assertTrue(failure.getMessage().contains("Pending file deletion"));
         assertThrows(IOException.class, () -> this.run("--stage"));
         assertFalse(Files.exists(this.output));
+
+        // The maintenance host sees a different mount point until cutover.
+        Path mounted = Files.move(this.source, this.tmp.newFolder("maintenance").toPath().resolve("storage"));
+        assertFalse(Files.exists(Path.of(active)));
+        IOException moved = assertThrows(IOException.class, () ->
+                GraphIdUpgrade.execute(new String[]{"--stage", GRAPH, mounted.toString()}));
+        assertTrue(moved.getMessage().contains("Pending file deletion"));
+        assertFalse(Files.exists(mounted.resolveSibling("storage.graphid-1.8")));
     }
 
     @Test

@@ -81,7 +81,11 @@ needs a single view of all stopped roots with reliable POSIX locks, stable paths
 and writable parent directories. Mount the volume containing each Store
 directory so the original and staged roots can be renamed on that volume.
 The root itself cannot be a mount point. Keep paths stable and exclusive
-until cutover. Each root contains `db`, `raft` and `hgstore-metadata`.
+until cutover. A deletion path absent on the maintenance host can refer to
+a live directory when the volume returns to its original location. The tool
+therefore refuses every pending deletion record.
+
+Each root contains `db`, `raft` and `hgstore-metadata`.
 Each partition needs exactly one DB directory, such as `00000` or
 `00000_52` after an earlier snapshot install. Split data paths, multiple
 DB versions, custom tables, symlinks, learners and membership changes
@@ -124,8 +128,8 @@ a zero exit, the final `All roots staged` message and a complete set of sibling
 roots with no `INCOMPLETE` marker. The tool runs GNU `sync -f` on the staging
 volumes to persist the markers, then all outputs before clearing any marker,
 and finally the removals. A missing marker alone cannot establish success.
-After any interruption or error, leave everything stopped and
-quarantine the entire output set away from the Store discovery paths. Resolve
+On failure some markers may already be gone. Treat every output as unusable.
+Keep services stopped and quarantine the whole set outside Store discovery paths. Resolve
 the cause and rerun from the unchanged originals. Existing outputs block a
 retry. Never use an individual verified DB or a subset of the staged roots.
 
@@ -264,7 +268,7 @@ uses the official 1.7.0 PD, Store and Server images pinned by digest. It
 checks 29 vertices, 63 edges, four index states and 16 query answers. It
 archives the stopped 1.7 source. Upgrade acceptance requires separate tests.
 
-To reproduce the source check on Linux with Docker Compose v2+, Python 3
+To reproduce the source check on Linux with Docker Compose v2+, Python 3.9+
 and curl, select a fresh output directory and run
 
 ```bash
