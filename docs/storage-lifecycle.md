@@ -45,9 +45,16 @@ Normal half-close stays serialized with sends. Closing a composite iterator clos
 started children once. A closed multi-partition iterator is terminal: later probes do
 not reopen another partition, including after a child cleanup failure.
 
+A sequenced Store scan closes each empty source before advancing. At the result limit
+it closes all remaining sources without requesting another page. If a read or seek
+fails, the caller receives that failure with any cleanup errors attached.
+
 Accepting a response refreshes the watchdog before parsing starts. Completion preserves
 an accepted batch while it is being parsed; cancellation and errors can discard it.
 The state lock protects these transitions rather than response extraction.
+
+Closing a Store page scanner wakes a reader waiting for the next page without
+waiting for a server acknowledgement. Repeated closes send at most one stop request.
 
 ### Server worker and cleanup ownership
 
@@ -698,6 +705,9 @@ admission and standalone recovery installation.
 
 - [CommonKvStreamObserver](../hugegraph-store/hg-store-client/src/main/java/org/apache/hugegraph/store/client/query/CommonKvStreamObserver.java)
   owns client stream state and response delivery.
+- [TopWorkIteratorProxy](../hugegraph-store/hg-store-client/src/main/java/org/apache/hugegraph/store/client/TopWorkIteratorProxy.java)
+  closes exhausted sources during round-robin scans. Early close and result limits
+  release each remaining source once, even if another source fails to close.
 - [KvBatchScanner](../hugegraph-store/hg-store-client/src/main/java/org/apache/hugegraph/store/client/grpc/KvBatchScanner.java)
   sends batch scan feedback and distinguishes early cancellation from half-close.
 - [ScanResponseObserver](../hugegraph-store/hg-store-node/src/main/java/org/apache/hugegraph/store/node/grpc/scan/ScanResponseObserver.java)

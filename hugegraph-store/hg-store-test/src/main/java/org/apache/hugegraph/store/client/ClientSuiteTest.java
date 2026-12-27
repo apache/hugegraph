@@ -38,10 +38,12 @@ import org.junit.runners.Suite;
         KvPageScannerTest.class,
         NodeTxSessionProxyTest.class,
         OrderedKvIteratorTest.class,
+        SequencedIteratorTest.class,
         CommonKvStreamObserverTest.class,
         KvStreamTypeTest.class,
         MultiStreamIteratorTest.class,
         HgAssertTest.class,
+        TopWorkIteratorProxyTest.class,
         HgBufferProxyTest.class
 })
 public class ClientSuiteTest {

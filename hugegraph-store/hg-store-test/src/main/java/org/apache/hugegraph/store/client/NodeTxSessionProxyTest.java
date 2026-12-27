@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.apache.hugegraph.store.HgKvEntry;
 import org.apache.hugegraph.store.HgKvIterator;
+import org.apache.hugegraph.store.HgKvOrderedIterator;
 import org.apache.hugegraph.store.HgOwnerKey;
 import org.apache.hugegraph.store.HgScanQuery;
 import org.apache.hugegraph.store.HgStoreSession;
@@ -311,6 +312,40 @@ public class NodeTxSessionProxyTest {
         } finally {
             restoreNodePartitioner(manager, oldPartitioner);
         }
+    }
+
+    @Test
+    public void testSequencedLimitClosesAtPageBoundary() {
+        PagedStream stream = new PagedStream(List.of(List.of(1), List.of(2)), -1);
+        var source = pagedSource(stream);
+        var scan = new SequencedIterator(new ArrayList<>(List.of(source)), 1);
+        assertStopsAfterFirstPage(scan, stream);
+        Assert.assertArrayEquals(source.position(), scan.position());
+    }
+
+    @Test
+    public void testRoundRobinLimitClosesAtPageBoundary() {
+        PagedStream stream = new PagedStream(List.of(List.of(1), List.of(2)), -1);
+        var scan = new TopWorkIteratorProxy(List.of(pagedSource(stream)), 1);
+        assertStopsAfterFirstPage(scan, stream);
+    }
+
+    private static HgKvOrderedIterator<HgKvEntry> pagedSource(PagedStream stream) {
+        HgStoreNodeSession session = new PagedRecordingSession("graph", 1L, stream).proxy();
+        return (HgKvOrderedIterator<HgKvEntry>) session.scanIterator(
+                ScanStreamReq.newBuilder().setTable("table").setMethod(ScanMethod.ALL).setPageSize(1));
+    }
+
+    private static void assertStopsAfterFirstPage(HgKvIterator<HgKvEntry> scan, PagedStream stream) {
+        try (scan) {
+            Assert.assertTrue(scan.hasNext());
+            Assert.assertEquals(1, key(scan.next()));
+            Assert.assertEquals(1, stream.dataRequests);
+            Assert.assertEquals(1, stream.closeRequests);
+            Assert.assertFalse(scan.hasNext());
+        }
+        Assert.assertEquals(1, stream.dataRequests);
+        Assert.assertEquals(1, stream.closeRequests);
     }
 
     private static void assertOrderedRangeBuilder(Builder builder, long limit,
