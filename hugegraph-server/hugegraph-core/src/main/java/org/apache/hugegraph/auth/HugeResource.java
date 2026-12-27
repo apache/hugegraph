@@ -355,30 +355,30 @@ public class HugeResource {
         public HugeResource deserialize(JsonParser parser,
                                         DeserializationContext ctxt)
                 throws IOException {
+            if (!parser.isExpectedStartObjectToken()) {
+                return ctxt.reportInputMismatch(HugeResource.class, "Expected a resource object");
+            }
             HugeResource res = new HugeResource();
             while (parser.nextToken() != JsonToken.END_OBJECT) {
-                String key = parser.getCurrentName();
+                if (!parser.hasToken(JsonToken.FIELD_NAME)) {
+                    return ctxt.reportInputMismatch(HugeResource.class, "Expected a resource field");
+                }
+                String key = parser.currentName();
+                JsonToken value = parser.nextToken();
+                if (value == null) {
+                    return ctxt.reportInputMismatch(HugeResource.class, "Missing resource field value");
+                }
                 if ("type".equals(key)) {
-                    if (parser.nextToken() != JsonToken.VALUE_NULL) {
-                        res.type = ctxt.readValue(parser, ResourceType.class);
-                    } else {
-                        res.type = null;
-                    }
+                    res.type = value == JsonToken.VALUE_NULL ? null : ctxt.readValue(parser, ResourceType.class);
                 } else if ("label".equals(key)) {
-                    if (parser.nextToken() != JsonToken.VALUE_NULL) {
-                        res.label = parser.getValueAsString();
-                    } else {
-                        res.label = null;
-                    }
+                    res.label = parser.getValueAsString();
                 } else if ("properties".equals(key)) {
-                    if (parser.nextToken() != JsonToken.VALUE_NULL) {
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> prop = ctxt.readValue(parser,
-                                                                  Map.class);
-                        res.properties = prop;
-                    } else {
-                        res.properties = null;
-                    }
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> properties = value == JsonToken.VALUE_NULL ? null :
+                                                     ctxt.readValue(parser, Map.class);
+                    res.properties = properties;
+                } else {
+                    parser.skipChildren();
                 }
             }
             res.checkFormat();

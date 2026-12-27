@@ -51,6 +51,22 @@ public class RolePermissionTest {
                             e -> Assert.assertContains("Invalid predicate: P.(1)", e.getMessage()));
     }
 
+    @Test(timeout = 5000L)
+    public void testRejectMalformedResourceObjects() {
+        Assert.assertThrows(HugeException.class, () -> HugeResource.parseResource("\"x\""));
+        Assert.assertThrows(HugeException.class, () -> HugeResource.parseResources("[\"x\"]"));
+        Assert.assertThrows(HugeException.class, () -> HugeResource.parseResource("[]"));
+        Assert.assertThrows(HugeException.class, () -> HugeResource.parseResource("{\"label\":"));
+        Assert.assertThrows(HugeException.class, () -> HugeResource.parseResource("{\"label\":\"v\""));
+    }
+
+    @Test
+    public void testUnknownResourceFieldDoesNotConsumeSiblingFields() {
+        String json = "{\"extra\":{\"label\":\"nested\"},\"label\":\"person\",\"type\":\"VERTEX\"}";
+        Assert.assertEquals(new HugeResource(ResourceType.VERTEX, "person", null),
+                            HugeResource.parseResource(json));
+    }
+
     @Test
     public void testBuiltinAdmin() {
         String adminAll = "{\"roles\":{\"*\":{\"*\":{\"ADMIN\":{\"ALL" +
