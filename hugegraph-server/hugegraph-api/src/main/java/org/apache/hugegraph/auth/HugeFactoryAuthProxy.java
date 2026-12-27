@@ -164,7 +164,7 @@ public final class HugeFactoryAuthProxy {
                                            "lambda$24", "access$8", "access$9", "access$10",
                                            "setContext", "getContext", "runAsAdmin",
                                            "setRequestGraphSpace", "authManagerFor",
-                                           "useWhiteIpListOf");
+                                           "useWhiteIpListOf", "originGraph");
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.AuthManagerProxy.class, "authManager",
                                           "whiteIpManager", "this$0");
         Reflection.registerMethodsToFilter(HugeGraphAuthProxy.AuthManagerProxy.class,
