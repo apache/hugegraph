@@ -340,6 +340,90 @@ public class NodeTxSessionProxyTest {
     }
 
     @Test
+    public void testFilteredScansCloseBothStoresAtSharedLimit() throws Exception {
+        HgOwnerKey start = HgOwnerKey.of(keyBytes(9), keyBytes(1));
+        HgOwnerKey end = HgOwnerKey.of(keyBytes(9), keyBytes(5));
+        byte[] query = keyBytes(7);
+
+        assertSharedLimit(session -> session.scanIterator("table", 3L, query),
+                          session -> session.scanIterator("table", HgStoreClientConst.ALL_PARTITION_OWNER_KEY,
+                                                          3L, query));
+        assertSharedLimit(session -> session.scanIterator("table", start, 3L));
+        assertSharedLimit(session -> session.scanIterator("table", start, 3L, query));
+        assertSharedLimit(session -> session.scanIterator("table", start, end, 3L));
+        assertSharedLimit(session -> session.scanIterator("table", start, end, 3L, query));
+        assertSharedLimit(session -> session.scanIterator("table", start, end, 3L, 123, query));
+    }
+
+    private static void assertSharedLimit(
+            Function<HgStoreSession, HgKvIterator<HgKvEntry>> scan) throws Exception {
+        assertSharedLimit(scan, scan);
+    }
+
+    private static void assertSharedLimit(
+            Function<HgStoreSession, HgKvIterator<HgKvEntry>> scan,
+            Function<HgStoreSession, HgKvIterator<HgKvEntry>> storeScan) throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        var left = new TestIterator(1, 3);
+        var right = new TestIterator(2, 4);
+        when(storeScan.apply(first)).thenReturn(left);
+        when(storeScan.apply(second)).thenReturn(right);
+
+        try (var rows = scan.apply(twoStores(first, second))) {
+            Assert.assertEquals(List.of(1, 2, 3), keys(rows));
+            Assert.assertTrue(left.closed);
+            Assert.assertTrue(right.closed);
+            Assert.assertEquals(1, right.nextCalls);
+        }
+    }
+
+    @Test
+    public void testCodeScanKeepsBothPartitionsOnTheSameStore() throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        byte[] query = keyBytes(7);
+        when(first.scanIterator("table", 10, 20, 123, query)).thenReturn(new TestIterator(10, 11));
+        when(first.scanIterator("table", 20, 30, 123, query)).thenReturn(new TestIterator(20));
+        when(second.scanIterator("table", 30, 40, 123, query)).thenReturn(new TestIterator(30));
+
+        try (var rows = twoStores(first, second).scanIterator("table", 10, 40, 123, query)) {
+            Assert.assertEquals(List.of(10, 20, 30, 11), keys(rows));
+        }
+    }
+
+    @Test
+    public void testParallelOpenRetainsBothStoreFailures() throws Exception {
+        var left = new IllegalStateException("left");
+        var right = new IllegalStateException("right");
+        var failure = failBothStores(left, right);
+
+        Assert.assertEquals(1, failure.getSuppressed().length);
+        Assert.assertEquals(Set.of(left, right), Set.of(failure, failure.getSuppressed()[0]));
+    }
+
+    @Test
+    public void testParallelOpenAvoidsSelfSuppression() throws Exception {
+        var shared = new IllegalStateException("shared");
+        Assert.assertSame(shared, failBothStores(shared, shared));
+        Assert.assertEquals(0, shared.getSuppressed().length);
+    }
+
+    private static IllegalStateException failBothStores(IllegalStateException left,
+                                                        IllegalStateException right) throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        when(first.scanIterator("table", 3L)).thenThrow(left);
+        when(second.scanIterator("table", 3L)).thenThrow(right);
+
+        var proxy = twoStores(first, second);
+        var failure = Assert.assertThrows(IllegalStateException.class, () -> proxy.scanIterator("table", 3L));
+        verify(first).scanIterator("table", 3L);
+        verify(second).scanIterator("table", 3L);
+        return failure;
+    }
+
+    @Test
     public void testTableScanClosesSourceOnOpenFailure() throws Exception {
         assertScanClosesSource(session -> session.scanIterator("table", 5L));
         byte[] query = keyBytes(7);
