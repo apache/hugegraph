@@ -3536,11 +3536,17 @@ public class GraphManagerConfigTest {
         properties.setProperty(CoreOptions.SCHEMA_CACHE_CAPACITY.name(), 1000L);
         properties.setProperty(
                 CoreOptions.SERIALIZER_BUFFER_MAX_CAPACITY.name(), 8388608);
+        properties.setProperty(CoreOptions.VERTEX_CACHE_CAPACITY.name(), 2000L);
+        properties.setProperty(CoreOptions.EDGE_CACHE_CAPACITY.name(), 0L);
         GraphManager manager = newManager(properties);
 
         try {
             Map<String, Object> attached = attach(manager, new HashMap<>());
 
+            Assert.assertEquals("2000", attached.get(
+                    CoreOptions.VERTEX_CACHE_CAPACITY.name()));
+            Assert.assertEquals("0", attached.get(
+                    CoreOptions.EDGE_CACHE_CAPACITY.name()));
             Assert.assertEquals(1000L, attached.get(
                     CoreOptions.SCHEMA_CACHE_CAPACITY.name()));
             Assert.assertEquals(8388608, attached.get(
@@ -3613,6 +3619,10 @@ public class GraphManagerConfigTest {
                     CoreOptions.SCHEMA_CACHE_CAPACITY.name()));
             Assert.assertFalse(attached.containsKey(
                     CoreOptions.SERIALIZER_BUFFER_MAX_CAPACITY.name()));
+            Assert.assertFalse(attached.containsKey(
+                    CoreOptions.VERTEX_CACHE_CAPACITY.name()));
+            Assert.assertFalse(attached.containsKey(
+                    CoreOptions.EDGE_CACHE_CAPACITY.name()));
         } finally {
             manager.close();
         }

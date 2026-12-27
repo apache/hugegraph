@@ -2400,15 +2400,15 @@ public final class GraphManager {
             attachedConfigs.putIfAbsent(CoreOptions.EDGE_CACHE_EXPIRE.name(),
                                         String.valueOf(value));
         }
-        value = this.config.get(CoreOptions.EDGE_CACHE_CAPACITY);
-        if (Objects.nonNull(value)) {
-            attachedConfigs.putIfAbsent(CoreOptions.EDGE_CACHE_CAPACITY.name(),
-                                        String.valueOf(value));
+        if (this.config.containsKey(CoreOptions.EDGE_CACHE_CAPACITY.name())) {
+            attachedConfigs.putIfAbsent(
+                    CoreOptions.EDGE_CACHE_CAPACITY.name(),
+                    String.valueOf(this.config.get(CoreOptions.EDGE_CACHE_CAPACITY)));
         }
-        value = this.config.get(CoreOptions.VERTEX_CACHE_CAPACITY);
-        if (Objects.nonNull(value)) {
-            attachedConfigs.putIfAbsent(CoreOptions.VERTEX_CACHE_CAPACITY.name(),
-                                        String.valueOf(value));
+        if (this.config.containsKey(CoreOptions.VERTEX_CACHE_CAPACITY.name())) {
+            attachedConfigs.putIfAbsent(
+                    CoreOptions.VERTEX_CACHE_CAPACITY.name(),
+                    String.valueOf(this.config.get(CoreOptions.VERTEX_CACHE_CAPACITY)));
         }
         value = this.config.get(CoreOptions.QUERY_TRUST_INDEX);
         if (Objects.nonNull(value)) {

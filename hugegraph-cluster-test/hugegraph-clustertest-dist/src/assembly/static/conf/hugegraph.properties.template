@@ -20,11 +20,11 @@ gremlin.graph=org.apache.hugegraph.auth.HugeFactoryAuthProxy
 
 # cache config
 #schema.cache_capacity=100000
-# vertex-cache default is 1000w, 10min expired
+# vertex-cache default is 1000w, 10min expired; off for hstore/hbase unless the capacity is set
 vertex.cache_type=l2
 #vertex.cache_capacity=10000000
 #vertex.cache_expire=600
-# edge-cache default is 100w, 10min expired
+# edge-cache default is 100w, 10min expired; off for hstore/hbase unless the capacity is set
 edge.cache_type=l2
 #edge.cache_capacity=1000000
 #edge.cache_expire=600

@@ -40,6 +40,7 @@ import org.apache.hugegraph.backend.store.BackendStore;
 import org.apache.hugegraph.backend.store.BackendStoreProvider;
 import org.apache.hugegraph.backend.store.ram.RamTable;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
+import org.apache.hugegraph.config.ConfigOption;
 import org.apache.hugegraph.config.CoreOptions;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.event.EventHub;
@@ -95,13 +96,13 @@ public final class CachedGraphTransaction extends GraphTransaction {
         HugeConfig conf = graph.configuration();
 
         String type = conf.get(CoreOptions.VERTEX_CACHE_TYPE);
-        long capacity = conf.get(CoreOptions.VERTEX_CACHE_CAPACITY);
+        long capacity = this.cacheCapacity(conf, CoreOptions.VERTEX_CACHE_CAPACITY);
         int expire = conf.get(CoreOptions.VERTEX_CACHE_EXPIRE);
         this.verticesCache = this.cache("vertex", type, capacity,
                                         AVG_VERTEX_ENTRY_SIZE, expire);
 
         type = conf.get(CoreOptions.EDGE_CACHE_TYPE);
-        capacity = conf.get(CoreOptions.EDGE_CACHE_CAPACITY);
+        capacity = this.cacheCapacity(conf, CoreOptions.EDGE_CACHE_CAPACITY);
         expire = conf.get(CoreOptions.EDGE_CACHE_EXPIRE);
         this.edgesCache = this.cache("edge", type, capacity,
                                      AVG_EDGE_ENTRY_SIZE, expire);
@@ -116,6 +117,19 @@ public final class CachedGraphTransaction extends GraphTransaction {
         } finally {
             this.unlistenChanges();
         }
+    }
+
+    /**
+     * Other Servers can write to a shared storage, and a commit only updates the
+     * caches of the Server that made it. So the caches of vertices and edges are
+     * off for a shared storage unless their capacity is configured.
+     */
+    private long cacheCapacity(HugeConfig conf, ConfigOption<Long> option) {
+        if (!conf.containsKey(option.name()) &&
+            this.storeFeatures().supportsSharedStorage()) {
+            return 0L;
+        }
+        return conf.get(option);
     }
 
     private Cache<Id, Object> cache(String prefix, String type, long capacity,
