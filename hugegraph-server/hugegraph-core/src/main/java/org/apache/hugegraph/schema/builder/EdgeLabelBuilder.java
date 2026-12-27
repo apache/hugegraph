@@ -148,9 +148,12 @@ public class EdgeLabelBuilder extends AbstractBuilder
         edgeLabel.userdata(this.userdata);
         if (this.edgeLabelType.sub()) {
             edgeLabel.edgeLabelType(EdgeLabelType.SUB);
-            EdgeLabel fatherEl = graph.edgeLabel(this.fatherLabel);
-            edgeLabel.fatherId(fatherEl.id());
-            registerInfoToFatherEl(fatherEl, edgeLabel);
+            // Through the graph, which also checks the permission to read it
+            this.lockCheckAndUpdateSchema(HugeType.EDGE_LABEL, this.fatherLabel,
+                                          name -> graph.edgeLabel(name), father -> {
+                edgeLabel.fatherId(father.id());
+                registerInfoToFatherEl(father, edgeLabel);
+            });
         } else {
             edgeLabel.edgeLabelType(this.edgeLabelType);
         }
@@ -224,17 +227,23 @@ public class EdgeLabelBuilder extends AbstractBuilder
 
     /**
      * Check whether this has same properties with existedEdgeLabel.
-     * Only sourceId, targetId, frequency, enableLabelIndex, properties, sortKeys,
-     * nullableKeys are checked.
+     * Only the label type, links, base label, frequency, enableLabelIndex, properties,
+     * sortKeys and nullableKeys are checked.
      * The id, ttl, ttlStartTime, userdata are not checked.
      *
      * @param existedEdgeLabel to be compared with
-     * @return true if this has same properties with existedVertexLabel
+     * @return true if this has same properties with existedEdgeLabel
      */
     private boolean hasSameProperties(EdgeLabel existedEdgeLabel) {
         HugeGraph graph = this.graph();
-        boolean parent = this.edgeLabelType.parent() &&
-                         existedEdgeLabel.edgeLabelType().parent();
+        if (this.edgeLabelType != existedEdgeLabel.edgeLabelType()) {
+            return false;
+        }
+        if (this.edgeLabelType.sub() &&
+            !graph.edgeLabel(this.fatherLabel).id().equals(existedEdgeLabel.fatherId())) {
+            return false;
+        }
+        boolean parent = this.edgeLabelType.parent();
         if (parent) {
             // Parent links are derived from sub-labels and are not supplied
             // while recreating the parent itself.
@@ -242,6 +251,9 @@ public class EdgeLabelBuilder extends AbstractBuilder
                 return false;
             }
         } else {
+            if (this.links.size() != existedEdgeLabel.links().size()) {
+                return false;
+            }
             for (Pair<Id, Id> link : existedEdgeLabel.links()) {
                 String sourceName = graph.vertexLabel(link.getLeft()).name();
                 String targetName = graph.vertexLabel(link.getRight()).name();
@@ -313,47 +325,42 @@ public class EdgeLabelBuilder extends AbstractBuilder
 
     @Override
     public EdgeLabel append() {
-        EdgeLabel edgeLabel = this.edgeLabelOrNull(this.name);
-        if (edgeLabel == null) {
-            throw new NotFoundException("Can't update edge label '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
-        // These methods will check params and fill to member variables
-        this.checkStableVars();
-        this.checkProperties(Action.APPEND);
-        this.checkNullableKeys(Action.APPEND);
-        Userdata.check(this.userdata, Action.APPEND);
+        return this.lockCheckAndUpdateSchema(HugeType.EDGE_LABEL, this.name,
+                                             this::edgeLabelOrNull, edgeLabel -> {
+            // These methods will check params and fill to member variables
+            this.checkStableVars();
+            this.checkProperties(Action.APPEND);
+            this.checkNullableKeys(Action.APPEND);
+            Userdata.check(this.userdata, Action.APPEND);
 
-        for (String key : this.properties) {
-            PropertyKey propertyKey = this.graph().propertyKey(key);
-            edgeLabel.property(propertyKey.id());
-        }
-        for (String key : this.nullableKeys) {
-            PropertyKey propertyKey = this.graph().propertyKey(key);
-            edgeLabel.nullableKey(propertyKey.id());
-        }
-        this.updateTTL(edgeLabel);
-        edgeLabel.userdata(this.userdata);
-        this.graph().updateEdgeLabel(edgeLabel);
-        return edgeLabel;
+            // First, so that no insert finds a new property that isn't nullable
+            for (String key : this.nullableKeys) {
+                PropertyKey propertyKey = this.graph().propertyKey(key);
+                edgeLabel.nullableKey(propertyKey.id());
+            }
+            for (String key : this.properties) {
+                PropertyKey propertyKey = this.graph().propertyKey(key);
+                edgeLabel.property(propertyKey.id());
+            }
+            this.updateTTL(edgeLabel);
+            edgeLabel.userdata(this.userdata);
+            this.graph().updateEdgeLabel(edgeLabel);
+        });
     }
 
     @Override
     public EdgeLabel eliminate() {
-        EdgeLabel edgeLabel = this.edgeLabelOrNull(this.name);
-        if (edgeLabel == null) {
-            throw new NotFoundException("Can't update edge label '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
-        // Only allowed to eliminate user data
-        this.checkStableVars();
-        this.checkProperties(Action.ELIMINATE);
-        this.checkNullableKeys(Action.ELIMINATE);
-        Userdata.check(this.userdata, Action.ELIMINATE);
+        return this.lockCheckAndUpdateSchema(HugeType.EDGE_LABEL, this.name,
+                                             this::edgeLabelOrNull, edgeLabel -> {
+            // Only allowed to eliminate user data
+            this.checkStableVars();
+            this.checkProperties(Action.ELIMINATE);
+            this.checkNullableKeys(Action.ELIMINATE);
+            Userdata.check(this.userdata, Action.ELIMINATE);
 
-        edgeLabel.removeUserdata(this.userdata);
-        this.graph().updateEdgeLabel(edgeLabel);
-        return edgeLabel;
+            edgeLabel.removeUserdata(this.userdata);
+            this.graph().updateEdgeLabel(edgeLabel);
+        });
     }
 
     @Override
@@ -377,6 +384,12 @@ public class EdgeLabelBuilder extends AbstractBuilder
     @Override
     public EdgeLabel.Builder asBase() {
         this.edgeLabelType = EdgeLabelType.PARENT;
+        return this;
+    }
+
+    @Override
+    public EdgeLabel.Builder asGeneral() {
+        this.edgeLabelType = EdgeLabelType.GENERAL;
         return this;
     }
 

@@ -18,11 +18,13 @@
 package org.apache.hugegraph.schema.builder;
 
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.backend.tx.ISchemaTransaction;
 import org.apache.hugegraph.exception.ExistedException;
+import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
@@ -75,6 +77,52 @@ public abstract class AbstractBuilder {
         } finally {
             locks.unlock();
         }
+    }
+
+    /**
+     * Update an existing schema element while holding the write lock of its
+     * id, which is also the lock that the schema transaction saves it under.
+     * The element comes from the schema cache and is shared by all threads,
+     * so the checks, the changes and the save must all be done in the lock.
+     *
+     * @param type    the schema type
+     * @param name    the schema name
+     * @param loader  returns the current element by name, or null
+     * @param updater checks, changes and saves the element
+     * @return the updated element
+     */
+    protected <V extends SchemaElement> V lockCheckAndUpdateSchema(
+            HugeType type, String name, Function<String, V> loader,
+            Consumer<V> updater) {
+        String spaceGraph = this.graph.spaceGraphName();
+        LockUtil.Locks locks = new LockUtil.Locks(spaceGraph);
+        V schema = loadSchema(type, name, loader);
+        while (true) {
+            try {
+                locks.lockWrites(LockUtil.hugeType2Group(type), schema.id());
+                // It may have been changed or replaced while waiting
+                V current = loadSchema(type, name, loader);
+                if (current.id().equals(schema.id())) {
+                    updater.accept(current);
+                    return current;
+                }
+                // Recreated with another id, so another lock is needed
+                schema = current;
+            } finally {
+                locks.unlock();
+            }
+        }
+    }
+
+    private static <V extends SchemaElement> V loadSchema(
+            HugeType type, String name, Function<String, V> loader) {
+        V schema = loader.apply(name);
+        if (schema == null) {
+            throw new NotFoundException("Can't update %s '%s' " +
+                                        "since it doesn't exist",
+                                        type.readableName(), name);
+        }
+        return schema;
     }
 
     protected void updateSchemaStatus(SchemaElement element,

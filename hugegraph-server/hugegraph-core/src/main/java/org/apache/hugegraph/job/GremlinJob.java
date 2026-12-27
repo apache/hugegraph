@@ -19,14 +19,26 @@ package org.apache.hugegraph.job;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
-import org.apache.hugegraph.query.Query;
+import javax.script.ScriptException;
+
+import org.apache.hugegraph.config.CoreOptions;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.exception.LimitExceedException;
+import org.apache.hugegraph.query.Query;
+import org.apache.hugegraph.security.script.ScriptBindings;
+import org.apache.hugegraph.security.script.ScriptExecutionBudget;
+import org.apache.hugegraph.security.script.ScriptJobContext;
+import org.apache.hugegraph.security.script.ScriptPolicyRuntime;
 import org.apache.hugegraph.traversal.optimize.HugeScriptTraversal;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.JsonUtil;
+import org.apache.tinkerpop.gremlin.process.traversal.util.TraversalInterruptedException;
+import org.apache.tinkerpop.gremlin.structure.util.CloseableIterator;
 
 public class GremlinJob extends UserJob<Object> {
 
@@ -68,33 +80,120 @@ public class GremlinJob extends UserJob<Object> {
         @SuppressWarnings("unchecked")
         Map<String, String> aliases = (Map<String, String>) value;
 
+        boolean policy = ScriptPolicyRuntime.enabled();
+        long timeout = 0L;
+        if (policy) {
+            bindings = ScriptBindings.client(bindings);
+            timeout = this.graph().option(CoreOptions.TASK_GREMLIN_TIMEOUT);
+        }
         bindings.put(TASK_BIND_NAME, new GremlinJobProxy());
 
         HugeScriptTraversal<?, ?> traversal = new HugeScriptTraversal<>(
                 this.graph().traversal(),
                 language, gremlin,
                 bindings, aliases);
+        if (!policy) {
+            Object result;
+            try {
+                result = this.collectResults(traversal);
+            } finally {
+                traversal.close();
+                this.graph().tx().commit();
+            }
+            checkResultsSize(result);
+            return result;
+        }
+
+        // The first hasNext() evaluates the script. Its lazy results must
+        // share the same deadline, including a tighter enclosing budget.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeout);
+        Long previous = ScriptExecutionBudget.enter(deadline);
+        boolean succeeded = false;
+        try {
+            Object result;
+            try (traversal) {
+                this.checkActive();
+                result = this.collectResults(traversal);
+                checkResultsSize(result);
+            }
+            // An empty final hasNext() or close() can itself take time.
+            this.checkActive();
+            succeeded = true;
+            return result;
+        } catch (RuntimeException error) {
+            // Compilation and budget checks can wrap an interrupt. HugeTask
+            // needs an interruption as the root cause while cancel() runs.
+            if (this.task().cancelled() && isScriptInterruption(error)) {
+                TraversalInterruptedException interrupted = new TraversalInterruptedException();
+                interrupted.addSuppressed(error);
+                throw interrupted;
+            }
+            // A shorter enclosing budget or an interrupt can report the same timeout.
+            if (!Thread.currentThread().isInterrupted() && ScriptExecutionBudget.deadline() == deadline &&
+                System.nanoTime() - deadline >= 0 && isExecutionTimeout(HugeException.rootCause(error))) {
+                throw new HugeException("SCRIPT_EXECUTION_TIMEOUT: Gremlin job exceeded its %d-second limit (%s)",
+                                        error, timeout, CoreOptions.TASK_GREMLIN_TIMEOUT.name());
+            }
+            throw error;
+        } finally {
+            ScriptExecutionBudget.exit(previous);
+            if (succeeded) {
+                this.graph().tx().commit();
+            } else {
+                this.graph().tx().rollback();
+            }
+        }
+    }
+
+    private static boolean isScriptInterruption(RuntimeException error) {
+        Throwable cause = HugeException.rootCause(error);
+        return (cause instanceof ScriptException && "SCRIPT_COMPILE_INTERRUPTED".equals(cause.getMessage())) ||
+               isExecutionTimeout(cause);
+    }
+
+    private static boolean isExecutionTimeout(Throwable cause) {
+        // Lazy results can propagate the budget's IllegalStateException directly.
+        return (cause instanceof ScriptException || cause instanceof IllegalStateException) &&
+               "SCRIPT_EXECUTION_TIMEOUT".equals(cause.getMessage());
+    }
+
+    private void checkActive() throws InterruptedException {
+        if (this.task().cancelled() || Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Gremlin job interrupted");
+        }
+        ScriptExecutionBudget.check(ScriptExecutionBudget.deadline());
+    }
+
+    private Object collectResults(HugeScriptTraversal<?, ?> traversal)
+            throws InterruptedException {
         List<Object> results = new ArrayList<>();
         long capacity = Query.defaultCapacity(Query.NO_CAPACITY);
         try {
-            while (traversal.hasNext()) {
-                Object result = traversal.next();
-                results.add(result);
-                checkResultsSize(results);
-                Thread.yield();
+            this.drain(traversal, results);
+            Object result = traversal.result();
+            if (ScriptPolicyRuntime.enabled() && result instanceof Iterator<?> iterator) {
+                try {
+                    this.drain(iterator, results);
+                    return results;
+                } finally {
+                    CloseableIterator.closeIterator(iterator);
+                }
             }
+            return result != null ? result : results;
         } finally {
             Query.defaultCapacity(capacity);
-            traversal.close();
-            this.graph().tx().commit();
         }
+    }
 
-        Object result = traversal.result();
-        if (result != null) {
-            checkResultsSize(result);
-            return result;
-        } else {
-            return results;
+    private void drain(Iterator<?> iterator, List<Object> results)
+            throws InterruptedException {
+        while (iterator.hasNext()) {
+            if (ScriptPolicyRuntime.enabled()) {
+                this.checkActive();
+            }
+            results.add(iterator.next());
+            checkResultsSize(results);
+            Thread.yield();
         }
     }
 
@@ -114,7 +213,7 @@ public class GremlinJob extends UserJob<Object> {
      * Used by gremlin script
      */
     @SuppressWarnings("unused")
-    private class GremlinJobProxy {
+    private class GremlinJobProxy implements ScriptJobContext {
 
         public void setMinSaveInterval(long seconds) {
             GremlinJob.this.setMinSaveInterval(seconds);

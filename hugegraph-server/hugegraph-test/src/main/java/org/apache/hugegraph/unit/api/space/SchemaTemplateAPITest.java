@@ -19,10 +19,13 @@
 
 package org.apache.hugegraph.unit.api.space;
 
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import org.apache.hugegraph.api.space.SchemaTemplateAPI;
 import org.apache.hugegraph.auth.AuthManager;
+import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.junit.Test;
@@ -35,6 +38,24 @@ public class SchemaTemplateAPITest {
 
     private static final String GRAPHSPACE = "space";
     private static final String CREATOR = "creator";
+
+    @Test
+    public void testMemberListsTemplatesInSelectedSpace() {
+        SecurityContext member = Mockito.mock(SecurityContext.class);
+        Mockito.when(member.isUserInRole("space_member")).thenReturn(true);
+        GraphManager manager = Mockito.mock(GraphManager.class);
+        Mockito.when(manager.isPDEnabled()).thenReturn(true);
+        Mockito.when(manager.schemaTemplates("DEFAULT"))
+               .thenReturn(Set.of("default-template"));
+        Mockito.when(manager.schemaTemplates(GRAPHSPACE))
+               .thenReturn(Set.of("space-template"));
+
+        SchemaTemplateAPI api = new SchemaTemplateAPI();
+        Assert.assertEquals(Map.of("schema_templates", Set.of("default-template")),
+                            api.list(manager, "DEFAULT", member));
+        Assert.assertEquals(Map.of("schema_templates", Set.of("space-template")),
+                            api.list(manager, GRAPHSPACE, member));
+    }
 
     @Test
     public void testCreatorCanManageTemplate() {

@@ -29,6 +29,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
+import javax.script.SimpleBindings;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
@@ -53,16 +55,25 @@ import org.apache.hugegraph.auth.StandardAuthManagerV2;
 import org.apache.hugegraph.auth.UserWithRole;
 import org.apache.hugegraph.backend.cache.Cache;
 import org.apache.hugegraph.backend.cache.RamCache;
+import org.apache.hugegraph.backend.tx.ISchemaTransaction;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.config.AuthOptions;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.meta.MetaManager;
+import org.apache.hugegraph.query.Query;
+import org.apache.hugegraph.schema.SchemaManager;
+import org.apache.hugegraph.security.script.PolicyScriptEngine;
+import org.apache.hugegraph.security.script.ScriptExecutionProfile;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.IndexLabel;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.task.TaskManager;
 import org.apache.hugegraph.task.TaskScheduler;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
+import org.apache.hugegraph.type.define.SchemaStatus;
 import org.apache.hugegraph.unit.BaseUnitTest;
 import org.apache.hugegraph.util.Reflection;
 import org.apache.hugegraph.util.RateLimiter;
@@ -75,13 +86,80 @@ import org.apache.logging.log4j.core.LoggerContext;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.LoggerConfig;
 import org.apache.logging.log4j.core.config.Property;
+import org.apache.tinkerpop.gremlin.process.traversal.Traversal;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversalSource;
 import org.junit.After;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import jakarta.ws.rs.ForbiddenException;
+
 public class HugeGraphAuthProxyTest extends BaseUnitTest {
+
+    @Test
+    public void testAttachedIndexReadinessUsesVisibleLabelsAndCachedIds() throws Exception {
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        Mockito.when(graph.name()).thenReturn("indexes");
+        Mockito.when(graph.graphSpace()).thenReturn("DEFAULT");
+        Mockito.when(graph.spaceGraphName()).thenReturn("DEFAULT-indexes");
+        Mockito.when(graph.configuration()).thenReturn(new HugeConfig(Map.of()));
+        Mockito.when(graph.authManager()).thenReturn(Mockito.mock(AuthManager.class));
+        Mockito.when(graph.taskScheduler()).thenReturn(Mockito.mock(TaskScheduler.class));
+        SchemaManager schema = new SchemaManager(Mockito.mock(ISchemaTransaction.class), graph);
+        Mockito.when(graph.schema()).thenReturn(schema);
+        HugeGraphAuthProxy proxy = new HugeGraphAuthProxy(graph);
+        setContext(HugeGraphAuthProxy.Context.admin());
+        proxy.schema().checkAttachedIndexesReady();
+
+        VertexLabel vertex = new VertexLabel(graph, IdGenerator.of(1L), "person");
+        EdgeLabel edge = new EdgeLabel(graph, IdGenerator.of(2L), "knows");
+        IndexLabel first = new IndexLabel(graph, IdGenerator.of(11L), "by_age");
+        IndexLabel second = new IndexLabel(graph, IdGenerator.of(22L), "by_date");
+        vertex.addIndexLabel(first.id());
+        edge.addIndexLabel(second.id());
+        Mockito.when(graph.vertexLabels()).thenReturn(List.of(vertex));
+        Mockito.when(graph.edgeLabels()).thenReturn(List.of(edge));
+        Mockito.when(graph.indexLabel(first.id())).thenReturn(first);
+        Mockito.when(graph.indexLabel(second.id())).thenReturn(second);
+        Mockito.when(graph.vertices(Mockito.any(Query.class))).thenReturn(Collections.emptyIterator());
+        Mockito.when(graph.vertices(Mockito.any(Object[].class))).thenReturn(Collections.emptyIterator());
+
+        // Run the chart's smoke query with authenticated graph and g aliases.
+        String script = "graph.schema().checkAttachedIndexesReady();\ng.V().limit(1).count()";
+        try (PolicyScriptEngine engine = new PolicyScriptEngine(ScriptExecutionProfile.QUERY);
+             GraphTraversalSource g = proxy.traversal()) {
+            SimpleBindings bindings = new SimpleBindings(Map.of("graph", proxy, "g", g));
+            try (Traversal<?, ?> result = (Traversal<?, ?>) engine.eval(script, bindings)) {
+                Assert.assertEquals(0L, result.next());
+            }
+        }
+        Mockito.verify(graph).indexLabel(first.id());
+        Mockito.verify(graph).indexLabel(second.id());
+
+        for (IndexLabel index : List.of(first, second)) {
+            for (SchemaStatus status : SchemaStatus.values()) {
+                if (status == SchemaStatus.CREATED) {
+                    continue;
+                }
+                index.status(status);
+                Throwable failure = Assert.assertThrows(IllegalStateException.class,
+                                                        schema::checkAttachedIndexesReady);
+                Assert.assertEquals("Index " + index.name() + " is " + status.name() +
+                                    " (CREATED expected)", failure.getMessage());
+            }
+            index.status(SchemaStatus.CREATED);
+        }
+        Mockito.when(graph.indexLabel(first.id())).thenThrow(
+                new jakarta.ws.rs.ForbiddenException("Read denied for " + first.name() + " " + first.id()));
+        Throwable denied = Assert.assertThrows(jakarta.ws.rs.ForbiddenException.class,
+                                               schema::checkAttachedIndexesReady);
+        Assert.assertEquals("Permission denied while checking attached indexes", denied.getMessage());
+        Assert.assertNull(denied.getCause());
+
+        Mockito.verify(graph, Mockito.never()).indexLabels();
+        Mockito.verify(graph, Mockito.never()).indexLabel(Mockito.anyString());
+    }
 
     @Test
     public void testLoadingOwnershipRequiresStatusWriteAndUsesAuthenticatedPrincipal() {
@@ -1226,6 +1304,103 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
 
         Mockito.verify(authManager).logoutUser(token);
         Mockito.verify(authManager, Mockito.times(2)).validateUser(token);
+    }
+
+    @Test
+    public void testCreateUserRequiresAdminOrSpaceManager() {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        Mockito.when(origin.isAdminManager("custom_admin")).thenReturn(true);
+        Mockito.when(origin.isSpaceManager("space1", "space_manager"))
+               .thenReturn(true);
+        AuthManager proxy = mockAuthManagerProxy(origin);
+        HugeUser user = new HugeUser("new_user");
+
+        for (String space : new String[]{null, "space1", "space2"}) {
+            HugeGraphAuthProxy.setRequestGraphSpace(space);
+            setUserContext("reader", RolePermission.all("hugegraph"));
+            Assert.assertThrows(ForbiddenException.class,
+                                () -> proxy.createUser(user));
+            if (!"space1".equals(space)) {
+                setUserContext("space_manager", RolePermission.all("hugegraph"));
+                Assert.assertThrows(ForbiddenException.class,
+                                    () -> proxy.createUser(user));
+            }
+        }
+        Mockito.verify(origin, Mockito.never()).createUser(Mockito.any());
+        // The auth manager may cache the user passed to rolePermission()
+        Mockito.verify(origin, Mockito.never()).rolePermission(Mockito.any());
+
+        HugeGraphAuthProxy.setRequestGraphSpace("space1");
+        setUserContext("space_manager", RolePermission.all("hugegraph"));
+        proxy.createUser(user);
+        HugeGraphAuthProxy.setRequestGraphSpace(null);
+
+        setUserContext("custom_admin", RolePermission.all("hugegraph"));
+        proxy.createUser(user);
+        setUserContext("admin", RolePermission.admin());
+        proxy.createUser(user);
+        Mockito.verify(origin, Mockito.times(3)).createUser(user);
+    }
+
+    @Test
+    public void testFindUserRequiresReadPermission() {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        HugeUser target = new HugeUser("target");
+        Mockito.when(origin.findUser("target")).thenReturn(target);
+        Mockito.when(origin.rolePermission(target))
+               .thenReturn(RolePermission.none());
+        Mockito.when(origin.isSpaceManager("space1", "space_manager"))
+               .thenReturn(true);
+        Mockito.when(origin.isAdminManager("custom_admin")).thenReturn(true);
+        AuthManager proxy = mockAuthManagerProxy(origin);
+
+        setUserContext("reader", RolePermission.none());
+        Assert.assertThrows(ForbiddenException.class,
+                            () -> proxy.findUser("target"));
+        Assert.assertNull(proxy.findUser("missing"));
+
+        setUserContext("target", RolePermission.none());
+        Assert.assertSame(target, proxy.findUser("target"));
+
+        // Space managers look up any user before granting a role
+        setUserContext("space_manager", RolePermission.none());
+        Assert.assertThrows(ForbiddenException.class,
+                            () -> proxy.findUser("target"));
+        HugeGraphAuthProxy.setRequestGraphSpace("space1");
+        Assert.assertSame(target, proxy.findUser("target"));
+        HugeGraphAuthProxy.setRequestGraphSpace(null);
+
+        // The cached role of a user who was just made admin manager is outdated
+        setUserContext("custom_admin", RolePermission.none());
+        Assert.assertSame(target, proxy.findUser("target"));
+
+        setUserContext("admin", RolePermission.admin());
+        Assert.assertSame(target, proxy.findUser("target"));
+    }
+
+    private static void setUserContext(String name, RolePermission role) {
+        setContext(new HugeGraphAuthProxy.Context(
+                new HugeAuthenticator.User(name, role)));
+    }
+
+    private static AuthManager mockAuthManagerProxy(AuthManager origin) {
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        HugeConfig config = Mockito.mock(HugeConfig.class);
+        // Caches are shared by graph name, don't mix with the other tests
+        Mockito.when(graph.spaceGraphName()).thenReturn("user_auth_graph");
+        Mockito.when(graph.graphSpace()).thenReturn("DEFAULT");
+        Mockito.when(graph.name()).thenReturn("hugegraph");
+        Mockito.when(graph.configuration()).thenReturn(config);
+        Mockito.when(graph.authManager()).thenReturn(origin);
+        Mockito.when(graph.taskScheduler())
+               .thenReturn(Mockito.mock(TaskScheduler.class));
+        Mockito.when(config.get(AuthOptions.AUTH_CACHE_EXPIRE))
+               .thenReturn(3600L);
+        Mockito.when(config.get(AuthOptions.AUTH_CACHE_CAPACITY))
+               .thenReturn(100L);
+        Mockito.when(config.get(AuthOptions.AUTH_AUDIT_LOG_RATE))
+               .thenReturn(1000D);
+        return new HugeGraphAuthProxy(graph).authManager();
     }
 
     @Test

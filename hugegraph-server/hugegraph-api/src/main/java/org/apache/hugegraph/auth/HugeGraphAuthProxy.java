@@ -68,6 +68,7 @@ import org.apache.hugegraph.kvstore.KvStore;
 import org.apache.hugegraph.masterelection.GlobalMasterInfo;
 import org.apache.hugegraph.rpc.RpcServiceConfig4Client;
 import org.apache.hugegraph.rpc.RpcServiceConfig4Server;
+import org.apache.hugegraph.security.script.ScriptPolicyRuntime;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.PropertyKey;
@@ -79,7 +80,6 @@ import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.HugeEdge;
 import org.apache.hugegraph.structure.HugeElement;
 import org.apache.hugegraph.structure.HugeFeatures;
-import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.task.HugeTask;
 import org.apache.hugegraph.task.ServerInfoManager;
 import org.apache.hugegraph.task.TaskManager;
@@ -289,6 +289,14 @@ public final class HugeGraphAuthProxy implements HugeGraph {
     public HugeGraph hugegraph() {
         // Only for administrators, others work on this proxy
         this.authManager.verifyAdmin();
+        return this.hugegraph;
+    }
+
+    /**
+     * Identity unwrap for server graph lifecycle. Event workers do not carry
+     * a request user, so drop/create matching must not require admin context.
+     */
+    HugeGraph originGraph() {
         return this.hugegraph;
     }
 
@@ -573,9 +581,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
     @Override
     public Vertex addVertex(Object... keyValues) {
-        return verifyElemPermission(HugePermission.WRITE, () -> {
-            return (HugeVertex) this.hugegraph.addVertex(keyValues);
-        });
+        return this.hugegraph.addVertexWithCheck(
+                vertex -> verifyElemPermission(HugePermission.WRITE, vertex), keyValues);
     }
 
     @Override
@@ -603,9 +610,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
     @Override
     public Edge addEdge(Edge edge) {
-        return verifyElemPermission(HugePermission.WRITE, () -> {
-            return (HugeEdge) this.hugegraph.addEdge(edge);
-        });
+        this.canAddEdge(edge);
+        return this.hugegraph.addEdge(edge);
     }
 
     @Override
@@ -1342,8 +1348,14 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         }
 
         V result = ro.operated();
-        // Verify role permission
-        if (!RolePerm.match(role, actionPerm, ro)) {
+        // A script can also reach a registered graph through a global binding.
+        // Recheck its actual target without the legacy EXECUTE fallback.
+        boolean checkGremlin = actionPerm == HugePermission.EXECUTE &&
+                               ro.type() == ResourceType.GREMLIN && ScriptPolicyRuntime.enabled() &&
+                               !RolePermission.isAdmin(context.user().role());
+        boolean allowed = checkGremlin ? RolePerm.canExecute(context.user(), ro) :
+                          RolePerm.match(role, actionPerm, ro);
+        if (!allowed) {
             result = null;
         }
         // Verify permission for one access another, like: granted <= user role
@@ -1702,6 +1714,12 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             return null;
         }
 
+        private boolean isRequestSpaceManager(String username) {
+            String graphSpace = getRequestGraphSpace();
+            return graphSpace != null &&
+                   this.authManager.isSpaceManager(graphSpace, username);
+        }
+
         @Override
         public void init() {
             // Clearing a graph calls this too. In PD the auth data isn't in the graph
@@ -1721,6 +1739,15 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         public Id createUser(HugeUser user) {
             E.checkArgument(!HugeAuthenticator.USER_ADMIN.equals(user.name()),
                             "Invalid user name '%s'", user.name());
+            String username = currentUsername();
+            // Don't call verifyUserPermission() with a user that isn't stored yet:
+            // the auth manager may cache it as if it was the stored one
+            if (!HugeAuthenticator.USER_ADMIN.equals(username) &&
+                !this.authManager.isAdminManager(username) &&
+                !this.isRequestSpaceManager(username)) {
+                throw new ForbiddenException("Permission denied: only admin or " +
+                                             "space manager can create user");
+            }
             this.updateCreator(user);
             return this.authManager.createUser(user);
         }
@@ -1760,6 +1787,14 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public HugeUser findUser(String name) {
             HugeUser user = this.authManager.findUser(name);
+            String username = currentUsername();
+            // Managers need to look up any user to grant roles. Don't rely on the
+            // role in the context: it's cached and may predate the manager role
+            if (user != null && !user.name().equals(username) &&
+                !this.authManager.isAdminManager(username) &&
+                !this.isRequestSpaceManager(username)) {
+                verifyUserPermission(HugePermission.READ, user);
+            }
             return user;
         }
 

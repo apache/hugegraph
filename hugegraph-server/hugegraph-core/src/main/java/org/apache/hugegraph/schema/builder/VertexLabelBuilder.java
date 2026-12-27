@@ -31,7 +31,6 @@ import org.apache.hugegraph.HugeGraphSupplier;
 import org.apache.hugegraph.backend.tx.ISchemaTransaction;
 import org.apache.hugegraph.exception.ExistedException;
 import org.apache.hugegraph.exception.NotAllowException;
-import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.struct.schema.PropertyKey;
@@ -201,47 +200,41 @@ public class VertexLabelBuilder extends AbstractBuilder implements VertexLabel.B
 
     @Override
     public VertexLabel append() {
-        VertexLabel vertexLabel = this.vertexLabelOrNull(this.name);
-        if (vertexLabel == null) {
-            throw new NotFoundException("Can't update vertex label '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
+        return this.lockCheckAndUpdateSchema(HugeType.VERTEX_LABEL, this.name,
+                                             this::vertexLabelOrNull, vertexLabel -> {
+            this.checkStableVars();
+            this.checkProperties(Action.APPEND);
+            this.checkNullableKeys(Action.APPEND);
+            Userdata.check(this.userdata, Action.APPEND);
 
-        this.checkStableVars();
-        this.checkProperties(Action.APPEND);
-        this.checkNullableKeys(Action.APPEND);
-        Userdata.check(this.userdata, Action.APPEND);
-
-        for (String key : this.properties) {
-            PropertyKey propertyKey = this.graph().propertyKey(key);
-            vertexLabel.property(propertyKey.id());
-        }
-        for (String key : this.nullableKeys) {
-            PropertyKey propertyKey = this.graph().propertyKey(key);
-            vertexLabel.nullableKey(propertyKey.id());
-        }
-        this.updateTTL(vertexLabel);
-        vertexLabel.userdata(this.userdata);
-        this.graph().updateVertexLabel(vertexLabel);
-        return vertexLabel;
+            // First, so that no insert finds a new property that isn't nullable
+            for (String key : this.nullableKeys) {
+                PropertyKey propertyKey = this.graph().propertyKey(key);
+                vertexLabel.nullableKey(propertyKey.id());
+            }
+            for (String key : this.properties) {
+                PropertyKey propertyKey = this.graph().propertyKey(key);
+                vertexLabel.property(propertyKey.id());
+            }
+            this.updateTTL(vertexLabel);
+            vertexLabel.userdata(this.userdata);
+            this.graph().updateVertexLabel(vertexLabel);
+        });
     }
 
     @Override
     public VertexLabel eliminate() {
-        VertexLabel vertexLabel = this.vertexLabelOrNull(this.name);
-        if (vertexLabel == null) {
-            throw new NotFoundException("Can't update vertex label '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
-        // Only allowed to eliminate user data
-        this.checkStableVars();
-        this.checkProperties(Action.ELIMINATE);
-        this.checkNullableKeys(Action.ELIMINATE);
-        Userdata.check(this.userdata, Action.ELIMINATE);
+        return this.lockCheckAndUpdateSchema(HugeType.VERTEX_LABEL, this.name,
+                                             this::vertexLabelOrNull, vertexLabel -> {
+            // Only allowed to eliminate user data
+            this.checkStableVars();
+            this.checkProperties(Action.ELIMINATE);
+            this.checkNullableKeys(Action.ELIMINATE);
+            Userdata.check(this.userdata, Action.ELIMINATE);
 
-        vertexLabel.removeUserdata(this.userdata);
-        this.graph().updateVertexLabel(vertexLabel);
-        return vertexLabel;
+            vertexLabel.removeUserdata(this.userdata);
+            this.graph().updateVertexLabel(vertexLabel);
+        });
     }
 
     @Override

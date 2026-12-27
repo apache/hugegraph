@@ -31,6 +31,13 @@ For a standalone legacy graph with no GraphSpace, use `<graph>` and
 configured GraphSpace and graph. Verify the configured names before treating a
 `Could not rebind` response as a graph-registration failure.
 
+## Work with schema templates
+
+Select the graph space explicitly when working with its schema templates. In PD mode,
+members can list the templates in the selected space. The `DEFAULT` space follows the
+same convention. The creator, a manager of the selected space, or a global
+administrator can update or delete a template.
+
 ## Count vertices reached by a traversal
 
 `POST /graphspaces/{graphspace}/graphs/{graph}/traversers/count` requires a
@@ -56,8 +63,16 @@ curl -X POST 'http://localhost:8080/graphspaces/DEFAULT/graphs/hugegraph/jobs/gr
 The response contains `task_id`. Poll
 `GET /graphspaces/DEFAULT/graphs/hugegraph/tasks/{task_id}` until the task reports
 a terminal status, then inspect `task_result`. A running task has not completed
-its count. The job binds `graph` and `g` for the graph selected in its path.
+its count. Omit `aliases` from the request. The job binds `graph` and `g` for
+the graph selected in its path. In policy mode the graph name is also an alias
+when it is a valid script variable and does not conflict with a server binding.
 Use the same authentication as for the other Server APIs.
+
+In policy mode an asynchronous Gremlin job has a separate execution budget.
+Set `task.gremlin_timeout` in the graph properties to **1–86400 seconds**
+(default **300**). This leaves the synchronous policy limit at 30 seconds.
+See [scheduled queries](security/groovy-script-policies.md#migrating-scheduled-queries)
+for timeout and transaction behavior.
 
 ## Filter traversal sources by property
 

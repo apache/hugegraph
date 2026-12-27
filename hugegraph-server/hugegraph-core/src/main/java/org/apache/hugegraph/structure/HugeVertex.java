@@ -255,16 +255,16 @@ public class HugeVertex extends HugeElement implements Vertex, Cloneable {
 
         HugeEdge edge = this.constructEdge(label, targetVertex, keyValues);
 
-        // Attach edge to vertex
-        this.addOutEdge(edge);
-        targetVertex.addInEdge(edge.switchOwner());
-
         if (this.fresh()) {
             this.graph().canAddEdge(edge);
-            return this.tx().addEdge(edge);
+            edge = this.tx().addEdge(edge);
         } else {
-            return (HugeEdge) this.graph().addEdge(edge);
+            edge = (HugeEdge) this.graph().addEdge(edge);
         }
+        // Attach only after the graph has authorized and accepted the write.
+        this.addOutEdge(edge);
+        targetVertex.addInEdge(edge.switchOwner());
+        return edge;
     }
 
     public HugeEdge constructEdge(String label, HugeVertex vertex,
