@@ -120,9 +120,11 @@ public class SequencedIterator implements HgKvIterator {
         if (source == null) {
             throw new NoSuchElementException();
         }
+        HgKvEntry next;
+        byte[] position;
         try {
-            this.entry = source.next();
-            this.position = source.position();
+            next = source.next();
+            position = source.position();
         } catch (RuntimeException | Error failure) {
             this.closeAll(failure);
             throw failure;
@@ -130,6 +132,8 @@ public class SequencedIterator implements HgKvIterator {
         if (++this.count >= this.limit) {
             this.close();
         }
+        this.entry = next;
+        this.position = position;
         return this.entry;
     }
 

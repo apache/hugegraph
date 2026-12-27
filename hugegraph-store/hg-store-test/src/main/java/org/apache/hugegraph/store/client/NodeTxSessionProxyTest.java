@@ -17,6 +17,12 @@
 
 package org.apache.hugegraph.store.client;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -30,7 +36,9 @@ import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import org.apache.hugegraph.store.HgKvEntry;
 import org.apache.hugegraph.store.HgKvIterator;
@@ -316,6 +324,96 @@ public class NodeTxSessionProxyTest {
     }
 
     @Test
+    public void testFailedBuilderScanWaitsForSlowStoreAndClosesIt() throws Exception {
+        HgStoreSession slow = mock(HgStoreSession.class);
+        HgStoreSession failing = mock(HgStoreSession.class);
+        HgKvIterator<HgKvEntry> source = mock(HgKvIterator.class);
+        CountDownLatch opening = new CountDownLatch(1);
+        CountDownLatch failed = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        RuntimeException failure = new IllegalStateException("open");
+        RuntimeException cleanup = new IllegalStateException("close");
+        doThrow(cleanup).when(source).close();
+        when(slow.scanIterator(any(Builder.class))).thenAnswer(call -> {
+            opening.countDown();
+            Assert.assertTrue(release.await(5, TimeUnit.SECONDS));
+            return source;
+        });
+        when(failing.scanIterator(any(Builder.class))).thenAnswer(call -> {
+            Assert.assertTrue(opening.await(5, TimeUnit.SECONDS));
+            failed.countDown();
+            throw failure;
+        });
+
+        var session = twoStores(slow, failing);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var result = executor.submit(() -> Assert.assertThrows(IllegalStateException.class,
+                    () -> session.scanIterator(ScanStreamReq.newBuilder().setTable("table"))));
+            Assert.assertTrue(failed.await(5, TimeUnit.SECONDS));
+            Assert.assertThrows(TimeoutException.class, () -> result.get(200, TimeUnit.MILLISECONDS));
+            release.countDown();
+            Assert.assertSame(failure, result.get(5, TimeUnit.SECONDS));
+            Assert.assertArrayEquals(new Throwable[]{cleanup}, failure.getSuppressed());
+            verify(source).close();
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+            Assert.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    public void testBuilderScanClosesEarlierStoreWithoutMaskingOpenError() throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        HgKvIterator<HgKvEntry> source = mock(HgKvIterator.class);
+        CountDownLatch opened = new CountDownLatch(1);
+        Error failure = new AssertionError("open");
+        doThrow(failure).when(source).close();
+        when(first.scanIterator(any(Builder.class))).thenAnswer(call -> {
+            opened.countDown();
+            return source;
+        });
+        when(second.scanIterator(any(Builder.class))).thenAnswer(call -> {
+            Assert.assertTrue(opened.await(5, TimeUnit.SECONDS));
+            throw failure;
+        });
+        var session = twoStores(first, second);
+        Assert.assertSame(failure, Assert.assertThrows(AssertionError.class,
+                () -> session.scanIterator(ScanStreamReq.newBuilder().setTable("table"))));
+        verify(source).close();
+    }
+
+    @Test
+    public void testBuilderScanPreservesStoreOrderWhenSecondOpensFirst() throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        CountDownLatch secondOpened = new CountDownLatch(1);
+        when(first.scanIterator(any(Builder.class))).thenAnswer(call -> {
+            Assert.assertTrue(secondOpened.await(5, TimeUnit.SECONDS));
+            return new TestIterator(1, 3);
+        });
+        when(second.scanIterator(any(Builder.class))).thenAnswer(call -> {
+            secondOpened.countDown();
+            return new TestIterator(2, 4);
+        });
+        try (var scan = twoStores(first, second).scanIterator(ScanStreamReq.newBuilder().setTable("table"))) {
+            Assert.assertEquals(List.of(1, 2, 3, 4), keys(scan));
+        }
+    }
+
+    private static NodeTxSessionProxy twoStores(HgStoreSession first, HgStoreSession second) throws Exception {
+        var constructor = HgStoreNodeManager.class.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        HgStoreNodeManager manager = constructor.newInstance();
+        manager.addNode("graph", new RecordingStoreNode(1L, first));
+        manager.addNode("graph", new RecordingStoreNode(2L, second));
+        manager.setNodePartitioner(new RecordingPartitioner(1L, 2L));
+        return new NodeTxSessionProxy("graph", manager);
+    }
+
+    @Test
     public void testSeekPastFirstStoreKeepsSecondScanOpen() throws Exception {
         HgStoreNodeManager manager = HgStoreNodeManager.getInstance();
         HgStoreNodePartitioner oldPartitioner = manager.getNodePartitioner();
@@ -360,6 +458,41 @@ public class NodeTxSessionProxyTest {
         PagedStream stream = new PagedStream(List.of(List.of(1), List.of(2)), -1);
         var scan = new TopWorkIteratorProxy(List.of(pagedSource(stream)), 1);
         assertStopsAfterFirstPage(scan, stream);
+    }
+
+    @Test
+    public void testSequencedLimitFailureKeepsLastDeliveredRowAndPosition() {
+        for (int limit : List.of(1, 2)) {
+            PagedStream stream = new PagedStream(List.of(List.of(1), List.of(2), List.of(3)), -1);
+            var scan = new SequencedIterator(List.of(pagedSource(stream)), limit);
+            assertFailedLimit(scan, stream, limit);
+        }
+    }
+
+    @Test
+    public void testRoundRobinLimitFailureKeepsLastDeliveredRow() {
+        for (int limit : List.of(1, 2)) {
+            PagedStream stream = new PagedStream(List.of(List.of(1), List.of(2), List.of(3)), -1);
+            var scan = new TopWorkIteratorProxy(List.of(pagedSource(stream)), limit);
+            assertFailedLimit(scan, stream, limit);
+        }
+    }
+
+    private static void assertFailedLimit(HgKvIterator<HgKvEntry> scan, PagedStream stream, int limit) {
+        stream.closeFailure = new UnsupportedOperationException("stop");
+        if (limit == 2) {
+            Assert.assertEquals(1, key(scan.next()));
+        }
+        byte[] position = scan.position();
+        byte[] delivered = limit == 1 ? null : keyBytes(1);
+        Assert.assertSame(stream.closeFailure, Assert.assertThrows(UnsupportedOperationException.class, scan::next));
+        Assert.assertArrayEquals(delivered, scan.key());
+        Assert.assertArrayEquals(delivered, scan.value());
+        Assert.assertArrayEquals(position, scan.position());
+        Assert.assertFalse(scan.hasNext());
+        scan.close();
+        Assert.assertEquals(limit, stream.dataRequests);
+        Assert.assertEquals(1, stream.closeRequests);
     }
 
     private static HgKvOrderedIterator<HgKvEntry> pagedSource(PagedStream stream) {
@@ -719,6 +852,7 @@ public class NodeTxSessionProxyTest {
         private int page;
         private int dataRequests;
         private int closeRequests;
+        private RuntimeException closeFailure;
         private boolean clientCompleted;
 
         private PagedStream(List<List<Integer>> pages, int failPage) {
@@ -744,6 +878,9 @@ public class NodeTxSessionProxyTest {
                 public void onNext(ScanStreamReq request) {
                     if (request.getCloseFlag() != 0) {
                         closeRequests++;
+                        if (closeFailure != null) {
+                            throw closeFailure;
+                        }
                         response.onCompleted();
                         return;
                     }

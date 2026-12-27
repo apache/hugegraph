@@ -102,6 +102,28 @@ public class SequencedIteratorTest {
     }
 
     @Test
+    public void testSkippedSourceCloseFailureStopsBeforeResuming() {
+        HgKvOrderedIterator<HgKvEntry> skipped = source();
+        HgKvOrderedIterator<HgKvEntry> pending = source();
+        RuntimeException failure = new IllegalStateException("skipped");
+        RuntimeException cleanup = new IllegalStateException("remaining");
+        doThrow(failure).when(skipped).close();
+        doThrow(cleanup).when(pending).close();
+        SequencedIterator scan = new SequencedIterator(Arrays.asList(skipped, pending), 0);
+        byte[] position = {2};
+        scan.seek(position);
+
+        Assert.assertSame(failure, Assert.assertThrows(IllegalStateException.class, scan::hasNext));
+        Assert.assertArrayEquals(new Throwable[]{cleanup}, failure.getSuppressed());
+        Assert.assertFalse(scan.hasNext());
+        scan.close();
+        verify(skipped).seek(position);
+        verify(skipped).close();
+        verify(pending, never()).hasNext();
+        verify(pending).close();
+    }
+
+    @Test
     public void testSeekFailureClosesCurrentAndRemainingSources() {
         HgKvOrderedIterator<HgKvEntry> active = source();
         HgKvOrderedIterator<HgKvEntry> pending = source();

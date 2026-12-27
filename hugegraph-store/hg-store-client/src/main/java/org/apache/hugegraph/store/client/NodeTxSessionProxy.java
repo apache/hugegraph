@@ -31,6 +31,8 @@ import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -553,17 +555,35 @@ public class NodeTxSessionProxy implements HgStoreSession {
 
     @Override
     public HgKvIterator<HgKvEntry> scanIterator(Builder scanReqBuilder) {
-        List<NodeTkv> nodeTKvs = this.toNodeTkvList(scanReqBuilder);
+        List<NodeTkv> nodes = this.toNodeTkvList(scanReqBuilder);
         ScanStreamReq request = scanReqBuilder.build();
-        Function<NodeTkv, HgKvIterator<HgKvEntry>> hgKvIteratorFunction = e -> {
-            HgStoreSession session = this.getStoreNode(e.getNodeId())
-                                         .openSession(this.graphName);
-            return session.scanIterator(request.toBuilder());
-        };
-        List<HgKvIterator> iterators = nodeTKvs.parallelStream()
-                                               .map(hgKvIteratorFunction)
-                                               .collect(Collectors.toList());
-        return this.toHgKvIteratorProxy(iterators, request.getLimit());
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        // Finish every parallel open before releasing the successful sources.
+        var iterators = nodes.parallelStream().map(node -> {
+            try {
+                HgStoreSession session = this.getStoreNode(node.getNodeId()).openSession(this.graphName);
+                return Objects.requireNonNull(session.scanIterator(request.toBuilder()));
+            } catch (RuntimeException | Error e) {
+                Throwable first = failure.compareAndExchange(null, e);
+                if (first != null && first != e) {
+                    first.addSuppressed(e);
+                }
+                return null;
+            }
+        }).filter(Objects::nonNull).toList();
+
+        try {
+            if (failure.get() instanceof RuntimeException e) {
+                throw e;
+            }
+            if (failure.get() instanceof Error e) {
+                throw e;
+            }
+            return this.toHgKvIteratorProxy(new ArrayList<>(iterators), request.getLimit());
+        } catch (RuntimeException | Error e) {
+            closeIteratorsAfterFailure(iterators, e);
+            throw e;
+        }
     }
 
     @Override
@@ -690,7 +710,9 @@ public class NodeTxSessionProxy implements HgStoreSession {
             try {
                 iterator.close();
             } catch (RuntimeException | Error closeFailure) {
-                failure.addSuppressed(closeFailure);
+                if (failure != closeFailure) {
+                    failure.addSuppressed(closeFailure);
+                }
             }
         }
     }

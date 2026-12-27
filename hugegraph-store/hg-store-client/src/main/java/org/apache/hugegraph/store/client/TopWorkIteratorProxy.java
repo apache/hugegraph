@@ -116,8 +116,9 @@ class TopWorkIteratorProxy implements HgKvIterator {
         if (source == null) {
             throw new NoSuchElementException();
         }
+        HgKvEntry next;
         try {
-            this.entry = source.next();
+            next = source.next();
         } catch (RuntimeException | Error failure) {
             this.closeAll(failure);
             throw failure;
@@ -126,6 +127,7 @@ class TopWorkIteratorProxy implements HgKvIterator {
         if (++this.count >= this.limit) {
             this.close();
         }
+        this.entry = next;
         return this.entry;
     }
 

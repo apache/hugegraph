@@ -45,11 +45,16 @@ Normal half-close stays serialized with sends. Closing a composite iterator clos
 started children once. A closed multi-partition iterator is terminal: later probes do
 not reopen another partition, including after a child cleanup failure.
 
-A sequenced Store scan closes each empty source before advancing. Each Store has
-its own request, so resuming at a later Store can stop skipped scans without
-stopping the resumed scan. At the result limit it closes all remaining sources
-without requesting another page. If a read or seek fails, the caller receives
-that failure with any cleanup errors attached.
+A scan opened from a request builder starts its Store sources in parallel. If
+one open fails, it waits for the others and closes every successful source.
+The first failure is reported with subsequent failures attached.
+
+A sequenced scan closes each empty or skipped source before advancing. Closing a
+skipped source cannot stop another Store's request. If cleanup fails, the scan
+ends and closes the remaining sources. At the result limit, both sequenced and
+round-robin scans close their sources before returning the final row. If close
+fails, the last delivered key and value stay unchanged, as does the sequenced
+cursor. Read and seek failures retain any cleanup errors as suppressed exceptions.
 
 Accepting a response refreshes the watchdog before parsing starts. Completion preserves
 an accepted batch while it is being parsed; cancellation and errors can discard it.
