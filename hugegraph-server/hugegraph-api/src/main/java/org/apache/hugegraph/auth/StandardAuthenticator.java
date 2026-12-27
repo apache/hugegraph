@@ -240,28 +240,49 @@ public class StandardAuthenticator implements HugeAuthenticator {
             credentials.put(KEY_TOKEN, token);
 
             try {
+                HugeGraphAuthProxy.resetContext();
+                AuthManager manager = authManager();
+                if (this.token == null) {
+                    // Capture values before password validation. A user cache
+                    // can return the same mutable account on both reads.
+                    HugeUser before = manager.findUser(this.username);
+                    if (before == null) {
+                        throw new AuthenticationException("Incorrect username or password");
+                    }
+                    this.created = before.create().getTime();
+                    this.updated = before.update().getTime();
+                }
                 User user = authenticate(credentials);
-                HugeUser account = authManager().findUser(user.username());
+                HugeUser account = manager.findUser(user.username());
                 if (account == null) {
                     throw new AuthenticationException("Account unavailable");
                 }
-                // Snapshot the grant, independent of any mutable user cache.
+                if (this.token != null) {
+                    this.created = account.create().getTime();
+                    this.updated = account.update().getTime();
+                } else if (!this.username.equals(user.username()) || !this.sameVersion(account)) {
+                    throw new AuthenticationException("Account changed during authentication");
+                }
                 this.owner = User.fromJson(user.toJson());
-                this.created = account.create().getTime();
-                this.updated = account.update().getTime();
                 return user;
             } catch (RuntimeException failure) {
                 GremlinConnectionAuth.logStoreFailure("login", failure);
                 throw new AuthenticationException("Account unavailable", failure);
             } finally {
                 this.password = null;
-                if (this.token != null) {
-                    this.username = this.owner == null ? null : this.owner.username();
-                }
                 if (this.owner == null) {
+                    this.username = null;
                     this.token = null;
+                    HugeGraphAuthProxy.resetContext();
+                } else if (this.token != null) {
+                    this.username = this.owner.username();
                 }
             }
+        }
+
+        private boolean sameVersion(HugeUser account) {
+            return account.create().getTime() == this.created &&
+                   account.update().getTime() == this.updated;
         }
 
         boolean isCurrent(User user) {
@@ -280,8 +301,7 @@ public class StandardAuthenticator implements HugeAuthenticator {
                 }
             }
             HugeUser account = manager.findUser(user.username());
-            if (account == null || account.create().getTime() != this.created ||
-                account.update().getTime() != this.updated) {
+            if (account == null || !this.sameVersion(account)) {
                 return false;
             }
             RolePermission current = USER_ADMIN.equals(user.username()) ?

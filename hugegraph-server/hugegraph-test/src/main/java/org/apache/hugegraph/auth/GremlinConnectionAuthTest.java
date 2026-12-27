@@ -127,6 +127,23 @@ public class GremlinConnectionAuthTest {
     }
 
     @Test
+    public void testPasswordLoginRejectsAccountChangedDuringValidation() throws Exception {
+        StandardAuthenticator.TokenSaslAuthenticator login = (StandardAuthenticator.TokenSaslAuthenticator)
+                this.authenticator.newSaslNegotiator(null);
+        Mockito.when(this.manager.validateUser("reader", "secret")).thenAnswer(call -> {
+            // A cache may return the same mutable object on both reads.
+            this.account.update(new Date(this.account.update().getTime() + 1L));
+            return new UserWithRole(this.account.id(), "reader", this.role);
+        });
+        login.evaluateResponse(credentials("reader", "secret"));
+        Assert.assertThrows(AuthenticationException.class, login::getAuthenticatedUser);
+        Assert.assertNull(Whitebox.getInternalState(login, "owner"));
+        Assert.assertNull(Whitebox.getInternalState(login, "password"));
+        Assert.assertNull(HugeGraphAuthProxy.getContext());
+        Assert.assertFalse(login.isComplete());
+    }
+
+    @Test
     public void testRejectedWorkerSubmissionClosesChannel() {
         login(false);
         this.channel.pipeline().replace(GremlinConnectionAuth.class, "stopping", new GremlinConnectionAuth(task -> {

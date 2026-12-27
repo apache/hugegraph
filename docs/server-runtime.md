@@ -53,16 +53,19 @@ operation.
 With the standard HugeGraph WebSocket and HTTP channelizer and
 `StandardAuthenticator`, the server rechecks the signed-in account and its
 permissions before dispatching each WebSocket request. This includes Bytecode
-and session requests. Token logins also go through the configured token
-validator. Changes take effect when the authentication store and its caches
-reflect them.
+and session requests. Password logins fail if the account changes between
+the reads before and after credential validation. Token logins also go
+through the configured token validator. Changes take effect when the
+authentication store and its caches reflect them.
 
 If the account changes, its permissions change, the token becomes invalid or
 the check fails, the server rejects the request and closes that connection.
-The associated sessions end with the connection. Reconnect with valid
-credentials and start a new session. Check the outcome of any outstanding
-transaction before retrying a write. An update does not cancel work already
-dispatched or proactively close idle connections.
+An account or permission update alone does not close idle connections
+or cancel work already dispatched. When a failed check closes the
+connection, the associated sessions end. In policy mode, session cleanup
+can interrupt work still running. Reconnect with valid credentials and
+start a new session. Check the outcome of any outstanding transaction
+before retrying a write.
 
 Each connection queues at most `maxWorkQueueSize` requests for these checks
 (minimum one). Excess requests receive `TOO_MANY_REQUESTS`. HTTP requests
