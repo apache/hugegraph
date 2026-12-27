@@ -52,17 +52,23 @@ reports the first recorded failure with later failures suppressed.
 A sequenced scan closes each empty or skipped source before advancing. Closing a
 skipped source cannot stop another Store's request. If cleanup fails, the scan
 ends and closes the remaining sources. At the result limit, both sequenced and
-round-robin scans close their sources before returning the final row. If close
-fails, the last delivered key and value stay unchanged, as does the sequenced
-cursor. Read and seek failures retain any cleanup errors as suppressed exceptions.
+round-robin scans close their sources before returning the final row. If an
+explicit `close()` claims the sources first, `next()` discards that row and throws
+`NoSuchElementException` without waiting for cleanup. The caller of `close()`
+receives any cleanup error. A discarded row or failed cleanup leaves the last
+delivered key, value and sequenced cursor unchanged. Read and seek failures
+retain any cleanup errors as suppressed exceptions.
 
 Accepting a response refreshes the watchdog before parsing starts. Completion preserves
 an accepted batch while it is being parsed; cancellation and errors can discard it.
 The state lock protects these transitions rather than response extraction.
 
-Closing a Store page scanner wakes a reader waiting for the next page without
-waiting for a server acknowledgement. Readers can drain pages queued before
-close only if no stream error was recorded. The buffer discards later arrivals.
+Closing an active Store page scanner wakes a reader waiting for the next page
+without waiting for a server acknowledgement. If a response callback has already
+marked the request complete, that callback closes the buffer. In particular,
+an `UNAVAILABLE` callback retires the failed connection pool before publishing
+the error and waking the reader. Readers can drain pages queued before close
+only if no stream error was recorded. The buffer discards later arrivals.
 Repeated closes send at most one stop request. Neither a successful client return
 nor sending a stop request confirms that server-side cleanup has finished.
 

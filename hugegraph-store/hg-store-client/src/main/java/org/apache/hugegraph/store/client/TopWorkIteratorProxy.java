@@ -105,7 +105,7 @@ class TopWorkIteratorProxy implements HgKvIterator {
                 source.close();
             }
         } catch (RuntimeException | Error failure) {
-            this.closeAll(failure);
+            this.closeRemaining(failure);
             throw failure;
         }
     }
@@ -120,12 +120,12 @@ class TopWorkIteratorProxy implements HgKvIterator {
         try {
             next = source.next();
         } catch (RuntimeException | Error failure) {
-            this.closeAll(failure);
+            this.closeRemaining(failure);
             throw failure;
         }
         this.iterator = null;
-        if (++this.count >= this.limit) {
-            this.close();
+        if (++this.count >= this.limit && !this.closeRemaining(null)) {
+            throw new NoSuchElementException();
         }
         this.entry = next;
         return this.entry;
@@ -133,25 +133,20 @@ class TopWorkIteratorProxy implements HgKvIterator {
 
     @Override
     public void close() {
-        Throwable failure = this.closeAll(null);
-        if (failure instanceof RuntimeException e) {
-            throw e;
-        }
-        if (failure instanceof Error e) {
-            throw e;
-        }
+        this.closeRemaining(null);
     }
 
-    private Throwable closeAll(Throwable failure) {
+    private boolean closeRemaining(Throwable readFailure) {
         Queue<HgKvIterator> remaining;
         synchronized (this) {
             if (this.queue.isEmpty()) {
-                return failure;
+                return false;
             }
             remaining = this.queue;
             this.queue = new ArrayDeque<>();
             this.iterator = null;
         }
+        Throwable failure = readFailure;
         for (HgKvIterator source : remaining) {
             try {
                 source.close();
@@ -163,6 +158,12 @@ class TopWorkIteratorProxy implements HgKvIterator {
                 }
             }
         }
-        return failure;
+        if (readFailure == null && failure instanceof RuntimeException e) {
+            throw e;
+        }
+        if (readFailure == null && failure instanceof Error e) {
+            throw e;
+        }
+        return true;
     }
 }

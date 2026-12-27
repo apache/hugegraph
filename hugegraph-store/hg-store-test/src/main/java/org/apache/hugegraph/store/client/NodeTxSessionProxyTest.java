@@ -18,8 +18,10 @@
 package org.apache.hugegraph.store.client;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -380,6 +382,18 @@ public class NodeTxSessionProxyTest {
         var proxy = twoStores(first, second);
         Assert.assertSame(failure, Assert.assertThrows(IllegalStateException.class, () -> scan.apply(proxy)));
         verify(source).close();
+        assertPartitionCodes(first);
+        assertPartitionCodes(second);
+    }
+
+    private static void assertPartitionCodes(HgStoreSession store) {
+        var calls = mockingDetails(store).getInvocations();
+        Assert.assertEquals(1, calls.size());
+        for (Object argument : calls.iterator().next().getArguments()) {
+            if (argument instanceof HgOwnerKey key) {
+                Assert.assertEquals(-1, key.getKeyCode());
+            }
+        }
     }
 
     @Test
@@ -536,6 +550,98 @@ public class NodeTxSessionProxyTest {
         PagedStream stream = new PagedStream(List.of(List.of(1), List.of(2)), -1);
         var scan = new TopWorkIteratorProxy(List.of(pagedSource(stream)), 1);
         assertStopsAfterFirstPage(scan, stream);
+    }
+
+    @Test
+    public void testCloseCancelsSequencedLimitRow() throws Exception {
+        var source = mock(HgKvOrderedIterator.class);
+        assertCloseCancelsLimitRow(new SequencedIterator(List.of(source), 2), source);
+    }
+
+    @Test
+    public void testCloseCancelsRoundRobinLimitRow() throws Exception {
+        var source = mock(HgKvIterator.class);
+        assertCloseCancelsLimitRow(new TopWorkIteratorProxy(List.of(source), 2), source);
+    }
+
+    private static void assertCloseCancelsLimitRow(HgKvIterator<?> scan, HgKvIterator source) throws Exception {
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch closing = new CountDownLatch(1);
+        CountDownLatch releaseClose = new CountDownLatch(1);
+        RuntimeException failure = new IllegalStateException("close");
+        HgKvEntry first = new TestEntry(keyBytes(1));
+        when(source.hasNext()).thenReturn(true);
+        when(source.position()).thenReturn(keyBytes(3), keyBytes(4));
+        when(source.next()).thenReturn(first).thenAnswer(call -> {
+            reading.countDown();
+            Assert.assertTrue(closing.await(5, TimeUnit.SECONDS));
+            return new TestEntry(keyBytes(2));
+        });
+        doAnswer(call -> {
+            closing.countDown();
+            Assert.assertTrue(releaseClose.await(5, TimeUnit.SECONDS));
+            throw failure;
+        }).when(source).close();
+
+        Assert.assertSame(first, scan.next());
+        byte[] position = scan.position();
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var read = executor.submit(() -> Assert.assertThrows(NoSuchElementException.class, scan::next));
+            Assert.assertTrue(reading.await(5, TimeUnit.SECONDS));
+            var close = executor.submit(() -> Assert.assertThrows(IllegalStateException.class, scan::close));
+            read.get(5, TimeUnit.SECONDS);
+            Assert.assertArrayEquals(first.key(), scan.key());
+            Assert.assertArrayEquals(first.value(), scan.value());
+            Assert.assertArrayEquals(position, scan.position());
+            releaseClose.countDown();
+            Assert.assertSame(failure, close.get(5, TimeUnit.SECONDS));
+            Assert.assertFalse(scan.hasNext());
+            scan.close();
+            verify(source).close();
+        } finally {
+            releaseClose.countDown();
+            executor.shutdownNow();
+            Assert.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    public void testConcurrentCloseDoesNotInterruptLimitCleanup() throws Exception {
+        for (boolean sequenced : List.of(true, false)) {
+            var source = mock(HgKvOrderedIterator.class);
+            HgKvIterator<?> scan = sequenced ? new SequencedIterator(List.of(source), 1) :
+                                   new TopWorkIteratorProxy(List.of(source), 1);
+            CountDownLatch closing = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            HgKvEntry row = new TestEntry(keyBytes(1));
+            when(source.hasNext()).thenReturn(true);
+            when(source.next()).thenReturn(row);
+            when(source.position()).thenReturn(keyBytes(2));
+            doAnswer(call -> {
+                closing.countDown();
+                Assert.assertTrue(release.await(5, TimeUnit.SECONDS));
+                return null;
+            }).when(source).close();
+
+            var executor = Executors.newFixedThreadPool(2);
+            try {
+                var read = executor.submit(scan::next);
+                Assert.assertTrue(closing.await(5, TimeUnit.SECONDS));
+                executor.submit(scan::close).get(5, TimeUnit.SECONDS);
+                Assert.assertNull(scan.key());
+                Assert.assertNull(scan.value());
+                Assert.assertArrayEquals(new byte[0], scan.position());
+                release.countDown();
+                Assert.assertSame(row, read.get(5, TimeUnit.SECONDS));
+                Assert.assertFalse(scan.hasNext());
+                verify(source).close();
+            } finally {
+                release.countDown();
+                executor.shutdownNow();
+                Assert.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+            }
+        }
     }
 
     @Test

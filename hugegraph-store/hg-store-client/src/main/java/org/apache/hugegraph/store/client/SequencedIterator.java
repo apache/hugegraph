@@ -109,7 +109,7 @@ public class SequencedIterator implements HgKvIterator {
             }
             return null;
         } catch (RuntimeException | Error failure) {
-            this.closeAll(failure);
+            this.closeRemaining(failure);
             throw failure;
         }
     }
@@ -126,11 +126,11 @@ public class SequencedIterator implements HgKvIterator {
             next = source.next();
             position = source.position();
         } catch (RuntimeException | Error failure) {
-            this.closeAll(failure);
+            this.closeRemaining(failure);
             throw failure;
         }
-        if (++this.count >= this.limit) {
-            this.close();
+        if (++this.count >= this.limit && !this.closeRemaining(null)) {
+            throw new NoSuchElementException();
         }
         this.entry = next;
         this.position = position;
@@ -139,17 +139,15 @@ public class SequencedIterator implements HgKvIterator {
 
     @Override
     public void close() {
-        Throwable failure = this.closeAll(null);
-        if (failure instanceof RuntimeException e) {
-            throw e;
-        }
-        if (failure instanceof Error e) {
-            throw e;
-        }
+        this.closeRemaining(null);
     }
 
-    private Throwable closeAll(Throwable failure) {
+    private boolean closeRemaining(Throwable readFailure) {
         int first = this.index.getAndSet(this.sources.size());
+        if (first == this.sources.size()) {
+            return false;
+        }
+        Throwable failure = readFailure;
         for (int i = first; i < this.sources.size(); i++) {
             try {
                 this.sources.get(i).close();
@@ -161,6 +159,12 @@ public class SequencedIterator implements HgKvIterator {
                 }
             }
         }
-        return failure;
+        if (readFailure == null && failure instanceof RuntimeException e) {
+            throw e;
+        }
+        if (readFailure == null && failure instanceof Error e) {
+            throw e;
+        }
+        return true;
     }
 }
