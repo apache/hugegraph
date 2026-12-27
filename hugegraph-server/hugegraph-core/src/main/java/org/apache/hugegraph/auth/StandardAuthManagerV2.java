@@ -422,6 +422,10 @@ public class StandardAuthManagerV2 implements AuthManager {
 
     @Override
     public HugeUser findUser(String name) {
+        if (this.usersCache.capacity() <= 0L) {
+            // Without a cache, getOrFetch() returns null and loads nothing
+            return this.loadUser(name);
+        }
         return this.usersCache.getOrFetch(IdGenerator.of(name), id -> this.loadUser(name));
     }
 

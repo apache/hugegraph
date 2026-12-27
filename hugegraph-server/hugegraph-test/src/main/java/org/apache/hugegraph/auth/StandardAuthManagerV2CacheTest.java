@@ -25,13 +25,16 @@ import java.util.function.Consumer;
 import org.apache.commons.configuration2.PropertiesConfiguration;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.HugeGraphParams;
+import org.apache.hugegraph.backend.cache.Cache;
 import org.apache.hugegraph.backend.cache.CacheManager;
+import org.apache.hugegraph.config.AuthOptions;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.meta.MetaDriver;
 import org.apache.hugegraph.meta.MetaManager;
 import org.apache.hugegraph.meta.managers.AuthMetaManager;
+import org.apache.hugegraph.meta.managers.SpaceMetaManager;
 import org.apache.hugegraph.task.TaskScheduler;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
@@ -46,7 +49,6 @@ import org.mockito.Mockito;
  */
 public class StandardAuthManagerV2CacheTest {
 
-    // The role of admin needs no graph space listing
     private static final String NAME = "admin";
     private static final Id ID = IdGenerator.of(NAME);
 
@@ -60,6 +62,7 @@ public class StandardAuthManagerV2CacheTest {
     private AtomicBoolean listening;
     private boolean originListening;
     private Object originMetaManager;
+    private Object originSpaceManager;
 
     // Writes to PD like another Server does
     private AuthMetaManager otherServer;
@@ -101,6 +104,10 @@ public class StandardAuthManagerV2CacheTest {
                                                            "authMetaManager");
         this.otherServer = new AuthMetaManager(driver, "cluster");
         Whitebox.setInternalState(MetaManager.instance(), "authMetaManager", this.otherServer);
+        this.originSpaceManager = Whitebox.getInternalState(MetaManager.instance(),
+                                                            "spaceMetaManager");
+        Whitebox.setInternalState(MetaManager.instance(), "spaceMetaManager",
+                                  new SpaceMetaManager(driver, "cluster"));
         this.listening = Whitebox.getInternalState(StandardAuthManagerV2.class, "LISTENING");
         this.originListening = this.listening.getAndSet(false);
 
@@ -108,7 +115,7 @@ public class StandardAuthManagerV2CacheTest {
         user.password(StringEncoding.hashPassword("old"));
         user.creator("system");
         this.otherServer.createUser(user);
-        this.auth = authManager();
+        this.auth = authManager(AuthOptions.AUTH_CACHE_CAPACITY.defaultValue());
         CacheManager.instance().caches().values().forEach(cache -> cache.clear());
     }
 
@@ -119,6 +126,8 @@ public class StandardAuthManagerV2CacheTest {
         this.listening.set(this.originListening);
         Whitebox.setInternalState(MetaManager.instance(), "authMetaManager",
                                   this.originMetaManager);
+        Whitebox.setInternalState(MetaManager.instance(), "spaceMetaManager",
+                                  this.originSpaceManager);
     }
 
     @Test
@@ -199,6 +208,31 @@ public class StandardAuthManagerV2CacheTest {
                                                        this.auth.getUser(ID).password()));
     }
 
+    @Test
+    public void testFindAndDeleteUserWithZeroCapacity() throws Exception {
+        Id id = IdGenerator.of("guest");
+        HugeUser guest = new HugeUser("guest");
+        guest.password(StringEncoding.hashPassword("guest"));
+        guest.creator(NAME);
+        this.otherServer.createUser(guest);
+
+        // The caches keep the capacity they were created with
+        Map<String, Cache<Id, ?>> caches =
+                Whitebox.getInternalState(CacheManager.instance(), "caches");
+        Map<String, Cache<Id, ?>> origin = new HashMap<>(caches);
+        caches.clear();
+        try {
+            this.auth = authManager(0L);
+            Assert.assertEquals("guest", this.auth.findUser("guest").name());
+            Assert.assertEquals(id, this.auth.deleteUser(id).id());
+            Assert.assertNull(this.auth.findUser("guest"));
+            Assert.assertNull(this.otherServer.findUser("guest"));
+        } finally {
+            caches.clear();
+            caches.putAll(origin);
+        }
+    }
+
     private void changePassword(String password) {
         try {
             HugeUser user = this.otherServer.findUser(NAME);
@@ -213,8 +247,10 @@ public class StandardAuthManagerV2CacheTest {
         return this.auth.validateUser(NAME, password).role() != null;
     }
 
-    private static AuthManager authManager() {
-        HugeConfig config = new HugeConfig(new PropertiesConfiguration());
+    private static AuthManager authManager(long capacity) {
+        PropertiesConfiguration options = new PropertiesConfiguration();
+        options.setProperty(AuthOptions.AUTH_CACHE_CAPACITY.name(), capacity);
+        HugeConfig config = new HugeConfig(options);
         HugeGraph graph = Mockito.mock(HugeGraph.class);
         Mockito.when(graph.graphSpace()).thenReturn("DEFAULT");
         Mockito.when(graph.spaceGraphName()).thenReturn("DEFAULT-auth_cache_test");
