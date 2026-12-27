@@ -31,7 +31,6 @@ import org.apache.hugegraph.backend.tx.ISchemaTransaction;
 import org.apache.hugegraph.config.CoreOptions;
 import org.apache.hugegraph.exception.ExistedException;
 import org.apache.hugegraph.exception.NotAllowException;
-import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.struct.schema.IndexLabel;
@@ -278,31 +277,25 @@ public class IndexLabelBuilder extends AbstractBuilder
 
     @Override
     public IndexLabel append() {
-        IndexLabel indexLabel = this.indexLabelOrNull(this.name);
-        if (indexLabel == null) {
-            throw new NotFoundException("Can't update index label '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
-        this.checkStableVars();
-        Userdata.check(this.userdata, Action.APPEND);
-        indexLabel.userdata(this.userdata);
-        this.graph().updateIndexLabel(indexLabel);
-        return indexLabel;
+        return this.lockCheckAndUpdateSchema(HugeType.INDEX_LABEL, this.name,
+                                             this::indexLabelOrNull, indexLabel -> {
+            this.checkStableVars();
+            Userdata.check(this.userdata, Action.APPEND);
+            indexLabel.userdata(this.userdata);
+            this.graph().updateIndexLabel(indexLabel);
+        });
     }
 
     @Override
     public IndexLabel eliminate() {
-        IndexLabel indexLabel = this.indexLabelOrNull(this.name);
-        if (indexLabel == null) {
-            throw new NotFoundException("Can't update index label '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
-        this.checkStableVars();
-        Userdata.check(this.userdata, Action.ELIMINATE);
+        return this.lockCheckAndUpdateSchema(HugeType.INDEX_LABEL, this.name,
+                                             this::indexLabelOrNull, indexLabel -> {
+            this.checkStableVars();
+            Userdata.check(this.userdata, Action.ELIMINATE);
 
-        indexLabel.removeUserdata(this.userdata);
-        this.graph().updateIndexLabel(indexLabel);
-        return indexLabel;
+            indexLabel.removeUserdata(this.userdata);
+            this.graph().updateIndexLabel(indexLabel);
+        });
     }
 
     @Override
