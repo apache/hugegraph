@@ -138,6 +138,12 @@
                     <execution>
                         <id>unit-test</id>
                         <configuration>
+                            <!-- The REST parity fixtures use custom codecs, arbitrary Java
+                                 bindings and thread controls. PolicyServerModeTest exercises
+                                 unconfigured and explicit modes in independent JVMs. -->
+                            <systemPropertyVariables>
+                                <hugegraph.script.security.mode>legacy</hugegraph.script.security.mode>
+                            </systemPropertyVariables>
                             <failIfNoSpecifiedTests>true</failIfNoSpecifiedTests>
                             <testSourceDirectory>${basedir}/src/main/java/
                             </testSourceDirectory>
