@@ -20,6 +20,7 @@ package org.apache.hugegraph.store;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -47,6 +48,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -64,6 +66,7 @@ import org.apache.hugegraph.store.meta.ShardGroup;
 import org.apache.hugegraph.store.meta.Store;
 import org.apache.hugegraph.store.meta.StoreMetadata;
 import org.apache.hugegraph.store.options.HgStoreEngineOptions;
+import org.apache.hugegraph.store.options.PartitionEngineOptions;
 import org.apache.hugegraph.store.pd.DefaultPdProvider;
 import org.apache.hugegraph.store.pd.PdProvider;
 import org.apache.hugegraph.store.util.PartitionMetaStoreWrapper;
@@ -74,6 +77,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import com.alipay.sofa.jraft.JRaftUtils;
+import com.alipay.sofa.jraft.Node;
 import com.alipay.sofa.jraft.conf.Configuration;
 import com.alipay.sofa.jraft.conf.ConfigurationManager;
 import com.alipay.sofa.jraft.core.NodeImpl;
@@ -205,6 +209,42 @@ public class PartitionRecoveryMembershipTest {
         engines.clear();
         for (Map.Entry<String, Object> field : originalFields.entrySet()) {
             setField(engine, field.getKey(), field.getValue());
+        }
+    }
+
+    @Test
+    public void testPartitionsDoNotShareLeaderNotifications() throws Exception {
+        PartitionEngine first = new PartitionEngine(engine, mock(ShardGroup.class));
+        PartitionEngine second = new PartitionEngine(engine, mock(ShardGroup.class));
+        Field event = PartitionEngine.class.getDeclaredField("leaderChangedEvent");
+        event.setAccessible(true);
+        assertNotSame(event.get(first), event.get(second));
+    }
+
+    @Test
+    public void testFollowerWakesLeaderWaiterWithoutListingPeers() throws Exception {
+        PartitionEngine partition = new PartitionEngine(engine, mock(ShardGroup.class));
+        Node node = mock(Node.class);
+        setField(partition, "raftNode", node);
+        setField(partition, "options", new PartitionEngineOptions());
+        var leader = JRaftUtils.getPeerId(OTHER_ADDRESS);
+        CountDownLatch checkedUnderLock = new CountDownLatch(1);
+        when(node.getLeaderId()).thenReturn(null).thenAnswer(invocation -> {
+            checkedUnderLock.countDown();
+            return null;
+        }).thenReturn(leader);
+        when(node.listPeers()).thenThrow(new IllegalStateException("Not leader"));
+
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var waiting = executor.submit(() -> partition.waitForLeader(30000));
+            assertTrue(checkedUnderLock.await(5, TimeUnit.SECONDS));
+            partition.onStartFollowing(leader, 1L);
+            assertEquals(leader.getEndpoint(), waiting.get(5, TimeUnit.SECONDS));
+            verify(node, never()).listPeers();
+            verify(node, never()).listLearners();
+        } finally {
+            executor.shutdownNow();
         }
     }
 
