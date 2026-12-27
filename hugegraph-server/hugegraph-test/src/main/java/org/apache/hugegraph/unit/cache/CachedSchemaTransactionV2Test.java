@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -43,6 +44,8 @@ import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 
+import javax.script.SimpleBindings;
+
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.backend.cache.Cache;
@@ -60,6 +63,7 @@ import org.apache.hugegraph.meta.PdMetaDriver;
 import org.apache.hugegraph.meta.managers.SchemaMetaManager;
 import org.apache.hugegraph.pd.client.KvClient;
 import org.apache.hugegraph.pd.grpc.kv.WatchResponse;
+import org.apache.hugegraph.security.HugeSecurityManager;
 import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.struct.schema.SchemaElement;
 import org.apache.hugegraph.testutil.Assert;
@@ -70,6 +74,7 @@ import org.apache.hugegraph.unit.BaseUnitTest;
 import org.apache.hugegraph.unit.FakeObjects;
 import org.apache.hugegraph.util.Events;
 import org.apache.hugegraph.util.LockUtil;
+import org.apache.tinkerpop.gremlin.groovy.jsr223.GremlinGroovyScriptEngine;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -459,6 +464,39 @@ public class CachedSchemaTransactionV2Test extends BaseUnitTest {
 
         // added, updated, removed, added again, cleared
         Assert.assertEquals(Arrays.asList(1, 2, -1, 3, -1), seen);
+    }
+
+    @Test
+    public void testFirstChangeFromGremlinThread() throws Exception {
+        GremlinGroovyScriptEngine engine = new GremlinGroovyScriptEngine();
+        SimpleBindings bindings = new SimpleBindings();
+        Method request = pendingClearEvents().getClass().getDeclaredMethod(
+                "request", String.class, String.class);
+        request.setAccessible(true);
+        Callable<Object> change = () -> request.invoke(pendingClearEvents(), GRAPH_SPACE,
+                                                       this.graphName);
+        bindings.put("change", change);
+        // Load the classes before the security manager restricts file access
+        engine.eval("change.call()", bindings);
+        resetPendingClearEvents();
+
+        // A Server that has just opened its graph and changed no schema yet
+        ExecutorService used = Whitebox.getInternalState(pendingClearEvents(), "executor");
+        used.shutdownNow();
+        Whitebox.setInternalState(pendingClearEvents(), "executor", null);
+        this.tx.close();
+        this.tx = new CachedSchemaTransactionV2(this.store.driver, CLUSTER, this.params);
+
+        SecurityManager previous = System.getSecurityManager();
+        String name = Thread.currentThread().getName();
+        Thread.currentThread().setName("gremlin-server-exec-schema-test");
+        System.setSecurityManager(new HugeSecurityManager());
+        try {
+            engine.eval("change.call()", bindings);
+        } finally {
+            System.setSecurityManager(previous);
+            Thread.currentThread().setName(name);
+        }
     }
 
     // ------------------------------------------------------------ failed write

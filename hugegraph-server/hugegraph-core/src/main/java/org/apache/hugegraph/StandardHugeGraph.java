@@ -77,6 +77,7 @@ import org.apache.hugegraph.masterelection.GlobalMasterInfo;
 import org.apache.hugegraph.memory.MemoryManager;
 import org.apache.hugegraph.memory.util.RoundUtil;
 import org.apache.hugegraph.meta.MetaManager;
+import org.apache.hugegraph.meta.lock.LockResult;
 import org.apache.hugegraph.perf.PerfUtil.Watched;
 import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.rpc.RpcServiceConfig4Client;
@@ -96,6 +97,7 @@ import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.structure.HugeVertexProperty;
 import org.apache.hugegraph.structure.builder.IndexBuilder;
 import org.apache.hugegraph.task.EphemeralJobQueue;
+import org.apache.hugegraph.task.HugeTaskResult;
 import org.apache.hugegraph.task.ServerInfoManager;
 import org.apache.hugegraph.task.TaskManager;
 import org.apache.hugegraph.task.TaskScheduler;
@@ -165,6 +167,11 @@ public class StandardHugeGraph implements HugeGraph {
     );
 
     private static final Logger LOG = Log.logger(StandardHugeGraph.class);
+
+    // Longer than the lease, after which the lock of a dead server is free
+    private static final long SYSTEM_SCHEMA_TIMEOUT = 2000L * MetaManager.LOCK_DEFAULT_LEASE;
+    private static final long SYSTEM_SCHEMA_INTERVAL = 200L;
+
     private final String name;
     private final StandardHugeGraphParams params;
     private final HugeConfig configuration;
@@ -618,12 +625,74 @@ public class StandardHugeGraph implements HugeGraph {
     @Override
     public void initSystemInfo() {
         try {
-            this.taskScheduler().init();
+            this.initSystemSchema(HugeTaskResult.P.TASKRESULT,
+                                  () -> this.taskScheduler().init());
             this.authManager().init();
         } finally {
             this.closeTx();
         }
         LOG.debug("Graph '{}' system info has been initialized", this);
+    }
+
+    /**
+     * The servers of a cluster share the schema of a graph, but each server
+     * takes schema ids from its own block. If two servers create the system
+     * schema at the same time, they overwrite each other's names, and a label
+     * can keep property ids that no name leads to. So one server creates it
+     * while the others wait, and they load it afterwards.
+     *
+     * @param lastLabel the vertex label that 'init' creates last
+     * @param init      creates the part of the schema that is missing
+     */
+    private void initSystemSchema(String lastLabel, Runnable init) {
+        if (!this.isHstore()) {
+            init.run();
+            return;
+        }
+
+        MetaManager meta = MetaManager.instance();
+        String key = String.join(MetaManager.META_PATH_DELIMITER, meta.cluster(),
+                                 this.spaceGraphName(), "SYSTEM_SCHEMA");
+        long start = System.currentTimeMillis();
+        boolean waiting = false;
+        while (!this.existsVertexLabel(lastLabel)) {
+            LockResult lock = meta.tryLock(key);
+            if (lock.lockSuccess()) {
+                try {
+                    init.run();
+                } finally {
+                    this.unlockSystemSchema(key, lock);
+                }
+                return;
+            }
+
+            if (!waiting) {
+                LOG.info("Wait for another server to create the system schema " +
+                         "of graph '{}'", this.spaceGraphName());
+                waiting = true;
+            }
+            if (System.currentTimeMillis() - start > SYSTEM_SCHEMA_TIMEOUT) {
+                throw new BackendException("No system schema '%s' of graph '%s' after " +
+                                           "%sms, another server still holds the lock '%s'",
+                                           lastLabel, this.spaceGraphName(),
+                                           SYSTEM_SCHEMA_TIMEOUT, key);
+            }
+            try {
+                Thread.sleep(SYSTEM_SCHEMA_INTERVAL);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new BackendException("Interrupted while waiting for the system " +
+                                           "schema of graph '%s'", e, this.spaceGraphName());
+            }
+        }
+    }
+
+    private void unlockSystemSchema(String key, LockResult lock) {
+        try {
+            MetaManager.instance().unlock(key, lock);
+        } catch (Throwable e) {
+            LOG.warn("Failed to unlock '{}', it is free when its lease ends", key, e);
+        }
     }
 
     @Override
@@ -1304,7 +1373,8 @@ public class StandardHugeGraph implements HugeGraph {
             this.variables = new HugeVariables(this.params);
         }
         // Ensure variables() work after variables schema was cleared
-        this.variables.initSchemaIfNeeded();
+        this.initSystemSchema(Graph.Hidden.hide(HugeVariables.VARIABLES),
+                              this.variables::initSchemaIfNeeded);
         return this.variables;
     }
 

@@ -109,6 +109,7 @@ import org.apache.hugegraph.unit.core.HugePrimaryKeyTest;
 import org.apache.hugegraph.unit.core.IdHolderTest;
 import org.apache.hugegraph.unit.core.LocksTableTest;
 import org.apache.hugegraph.unit.core.PageStateTest;
+import org.apache.hugegraph.unit.core.PdDistributedLockTest;
 import org.apache.hugegraph.unit.core.QueryResultsTest;
 import org.apache.hugegraph.unit.core.QueryTest;
 import org.apache.hugegraph.unit.core.RangeTest;
@@ -121,6 +122,7 @@ import org.apache.hugegraph.unit.core.SecurityManagerTest;
 import org.apache.hugegraph.unit.core.SerialEnumTest;
 import org.apache.hugegraph.unit.core.ServerInfoManagerTest;
 import org.apache.hugegraph.unit.core.StandardHugeGraphClearBackendTest;
+import org.apache.hugegraph.unit.core.StandardHugeGraphSystemSchemaTest;
 import org.apache.hugegraph.unit.core.SystemSchemaStoreTest;
 import org.apache.hugegraph.unit.core.TaskSchedulerServerInfoTest;
 import org.apache.hugegraph.unit.core.TraversalSourcePredicateTest;
@@ -275,7 +277,9 @@ import org.junit.runners.Suite;
         PolicyGraphModeTest.class,
         StackSnapshotReuseTest.class,
         HugeFeaturesTest.class,
+        PdDistributedLockTest.class,
         StandardHugeGraphClearBackendTest.class,
+        StandardHugeGraphSystemSchemaTest.class,
         ConditionQueryFlattenTest.class,
         // Run the real graph fixture before SecurityManagerTest shuts down the shared executors.
         TraversalSourcePredicateTest.class,

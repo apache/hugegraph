@@ -174,7 +174,7 @@ public class TaskTransaction extends GraphTransaction {
         return name;
     }
 
-    private IndexLabel createIndexLabel(VertexLabel label, String field) {
+    protected IndexLabel createIndexLabel(VertexLabel label, String field) {
         HugeGraph graph = this.graph();
         SchemaManager schema = graph.schema();
         String name = Graph.Hidden.hide("task-index-by-" + field);

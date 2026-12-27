@@ -62,7 +62,7 @@ public class HugeVariables implements Graph.Variables {
     private static final Logger LOG = Log.logger(HugeVariables.class);
 
     // Variables vertex label
-    private static final String VARIABLES = "variables";
+    public static final String VARIABLES = "variables";
 
     // Variables properties
     private static final String VARIABLE_KEY = "varKey";

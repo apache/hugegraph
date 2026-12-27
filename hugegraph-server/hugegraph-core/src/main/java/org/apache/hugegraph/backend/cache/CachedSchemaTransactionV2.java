@@ -127,6 +127,7 @@ public class CachedSchemaTransactionV2 extends SchemaTransactionV2 {
             attachment = this.idCache.attachment(new SchemaCaches<>(acSize));
         }
         this.arrayCaches = attachment;
+        PENDING_CLEAR_EVENTS.start();
         this.listenChanges();
     }
 
@@ -795,6 +796,15 @@ public class CachedSchemaTransactionV2 extends SchemaTransactionV2 {
         // The number of the newest scheduled retry
         private long retryEpoch;
 
+        // Called when a graph is opened: the first schema change of a Server
+        // can come from a Gremlin thread, which must not start a thread in
+        // the legacy script mode
+        synchronized void start() {
+            if (this.executor == null) {
+                this.executor().execute(() -> { });
+            }
+        }
+
         synchronized void request(String graphSpace, String graph) {
             GraphRef ref = new GraphRef(graphSpace, graph);
             if (!this.scheduledClears.containsKey(ref)) {
@@ -857,7 +867,7 @@ public class CachedSchemaTransactionV2 extends SchemaTransactionV2 {
                                                 delay, TimeUnit.MILLISECONDS);
         }
 
-        // Called with this monitor held; one lazy scheduler serves all graphs.
+        // Called with this monitor held; one scheduler serves all graphs.
         private ScheduledExecutorService executor() {
             if (this.executor == null) {
                 this.executor = Executors.newSingleThreadScheduledExecutor(r -> {

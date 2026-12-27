@@ -17,7 +17,6 @@
 
 package org.apache.hugegraph.meta.lock;
 
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -31,14 +30,18 @@ public class PdDistributedLock {
 
     private static final int poolSize = 8;
     private final KvClient<?> client;
-    private final ScheduledExecutorService service = new ScheduledThreadPoolExecutor(poolSize, r -> {
-        Thread t = new Thread(r, "keepalive");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ScheduledThreadPoolExecutor service =
+            new ScheduledThreadPoolExecutor(poolSize, r -> {
+                Thread t = new Thread(r, "keepalive");
+                t.setDaemon(true);
+                return t;
+            });
 
     public PdDistributedLock(KvClient<?> client) {
         this.client = client;
+        // A Gremlin thread can take a lock too, but in the legacy script mode
+        // it must not start a thread
+        this.service.prestartAllCoreThreads();
     }
 
     public LockResult lock(String key, long second) {
@@ -66,17 +69,18 @@ public class PdDistributedLock {
     }
 
     public void unLock(String key, LockResult lockResult) {
+        // Stop it first: if the unlock fails, the lock must be able to expire
+        if (lockResult.getFuture() != null) {
+            // TODO: why synchronized?
+            synchronized (lockResult) {
+                lockResult.getFuture().cancel(true);
+            }
+        }
         try {
             LockResponse response = this.client.unlock(key);
             boolean succeed = response.getSucceed();
             if (!succeed) {
                 throw new HugeException("Failed to unlock '%s' to pd", key);
-            }
-            if (lockResult.getFuture() != null) {
-                // TODO: why synchronized?
-                synchronized (lockResult) {
-                    lockResult.getFuture().cancel(true);
-                }
             }
         } catch (PDException e) {
             throw new HugeException("Failed to unlock '%s' to pd", e, key);

@@ -66,6 +66,12 @@ public class TaskAndResultTransaction extends TaskTransaction {
     public void initSchema() {
         super.initSchema();
 
+        VertexLabel task = this.graph().vertexLabel(TASK);
+        if (task.indexLabels().isEmpty()) {
+            // A server that stopped after it created the label left no index
+            this.createIndexLabel(task, HugeTask.P.STATUS);
+        }
+
         if (this.graph().existsVertexLabel(TASKRESULT)) {
             return;
         }
