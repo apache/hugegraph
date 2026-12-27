@@ -20,11 +20,23 @@ package org.apache.hugegraph.unit.auth;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.commons.configuration2.PropertiesConfiguration;
 import org.apache.hugegraph.HugeFactory;
+import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.api.filter.AuthenticationFilter;
+import org.apache.hugegraph.api.profile.WhiteIpListAPI;
 import org.apache.hugegraph.auth.AuthManager;
+import org.apache.hugegraph.auth.StandardAuthManagerV2;
 import org.apache.hugegraph.auth.StandardAuthenticator;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.OptionSpace;
@@ -32,6 +44,10 @@ import org.apache.hugegraph.config.ServerOptions;
 import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.core.WhiteIpChecker;
 import org.apache.hugegraph.exception.HugeException;
+import org.apache.hugegraph.meta.MetaDriver;
+import org.apache.hugegraph.meta.MetaManager;
+import org.apache.hugegraph.meta.lock.LockResult;
+import org.apache.hugegraph.meta.managers.LockMetaManager;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.glassfish.grizzly.http.server.Request;
@@ -42,6 +58,8 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.mockito.Mockito;
 
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 
 import jakarta.inject.Provider;
@@ -53,6 +71,7 @@ public class WhiteIpListTest {
 
     private static final String IP1 = "10.0.0.1";
     private static final String IP2 = "10.0.0.2";
+    private static final String IP3 = "10.0.0.3";
     private static final String GRAPHS = "graphspaces/DEFAULT/graphs";
 
     @Rule
@@ -63,6 +82,14 @@ public class WhiteIpListTest {
     private final AuthenticationFilter filter = new AuthenticationFilter();
     private volatile String listedIp = IP1;
     private volatile boolean status = true;
+
+    private final MetaManager meta = MetaManager.instance();
+    private final Object originDriver = Whitebox.getInternalState(this.meta, "metaDriver");
+    private final Object originLocks = Whitebox.getInternalState(this.meta, "lockMetaManager");
+    // The values and the locked key in PD, shared by all servers
+    private final Map<String, String> store = new ConcurrentHashMap<>();
+    private final AtomicReference<String> locked = new AtomicReference<>();
+    private final ScheduledFuture<?> renewal = Mockito.mock(ScheduledFuture.class);
 
     @Before
     public void setup() {
@@ -79,6 +106,8 @@ public class WhiteIpListTest {
     @After
     public void teardown() {
         this.checker.close();
+        Whitebox.setInternalState(this.meta, "metaDriver", this.originDriver);
+        Whitebox.setInternalState(this.meta, "lockMetaManager", this.originLocks);
         Whitebox.setInternalState(AuthenticationFilter.class, "enabledWhiteIpCheck", null);
     }
 
@@ -142,6 +171,133 @@ public class WhiteIpListTest {
         Assert.assertFalse(this.start(" ").getWhiteIpStatus());
         Assert.assertThrows(IllegalArgumentException.class, () -> this.start("10.0.0.0/8"));
         Assert.assertThrows(IllegalArgumentException.class, () -> this.start(","));
+    }
+
+    @Test
+    public void testChangesOfTwoServersAtTheSameTime() throws Exception {
+        MetaDriver pd = this.connectPD();
+        this.meta.setWhiteIpList(ImmutableList.of(IP1, IP2));
+        // Both servers read the list before one writes it, unless a lock prevents it
+        CountDownLatch reads = new CountDownLatch(2);
+        Mockito.when(pd.get(Mockito.anyString())).thenAnswer(call -> {
+            String value = this.store.getOrDefault(call.<String>getArgument(0), "");
+            reads.countDown();
+            reads.await(1L, TimeUnit.SECONDS);
+            return value;
+        });
+        GraphManager server1 = server("", authManagerV2());
+        GraphManager server2 = server("", authManagerV2());
+
+        CompletableFuture<Map<String, Object>> load = CompletableFuture.supplyAsync(
+                () -> change(server1, "load", IP3));
+        Map<String, Object> removed = change(server2, "remove", IP2);
+
+        Assert.assertEquals(ImmutableSet.of(IP3), load.get().get("added_ips"));
+        Assert.assertEquals(ImmutableSet.of(IP2), removed.get("removed_ips"));
+        Assert.assertEquals(ImmutableSet.of(IP1, IP3),
+                            ImmutableSet.copyOf(this.meta.getWhiteIpList()));
+        Assert.assertNull(this.locked.get());
+        Mockito.verify(this.renewal, Mockito.times(2)).cancel(false);
+    }
+
+    @Test
+    public void testNoChangeWithoutLock() {
+        MetaDriver pd = this.connectPD();
+        GraphManager server = server("", authManagerV2());
+
+        // The lock ends after the list was read, and another server takes it
+        Mockito.when(pd.get(Mockito.anyString())).thenAnswer(call -> {
+            this.locked.set("other");
+            return "";
+        });
+        Assert.assertThrows(HugeException.class, () -> change(server, "load", IP1), e -> {
+            Assert.assertContains("Failed to keepAlive", e.getMessage());
+        });
+        // The other server keeps it
+        Assert.assertThrows(HugeException.class, () -> change(server, "load", IP1), e -> {
+            Assert.assertContains("Nothing was changed", e.getMessage());
+        });
+        Mockito.verify(pd, Mockito.never()).put(Mockito.anyString(), Mockito.anyString());
+    }
+
+    @Test
+    public void testLockIsLostWhileListIsWritten() {
+        MetaDriver pd = this.connectPD();
+        Mockito.doAnswer(call -> this.locked.getAndSet("other"))
+               .when(pd).put(Mockito.anyString(), Mockito.anyString());
+        Assert.assertThrows(HugeException.class,
+                            () -> change(server("", authManagerV2()), "load", IP1), e -> {
+            Assert.assertContains("Failed to unlock", e.getMessage());
+        });
+    }
+
+    @Test
+    public void testChangeWithoutPD() {
+        MetaDriver pd = this.connectPD();
+        // The list of the auth server, which can have PD itself
+        Mockito.when(this.auth.supportsGraphSpaceAuth()).thenReturn(true);
+        change(server("127.0.0.1:8899", this.auth), "load", IP2);
+        Mockito.verify(this.auth).setWhiteIPs(ImmutableSet.of(IP1, IP2));
+        // The list of this server
+        Mockito.when(this.auth.supportsGraphSpaceAuth()).thenReturn(false);
+        change(server("", this.auth), "load", IP3);
+        Mockito.verify(this.auth).setWhiteIPs(ImmutableSet.of(IP1, IP3));
+        Mockito.verifyNoInteractions(pd);
+    }
+
+    private MetaDriver connectPD() {
+        MetaDriver pd = Mockito.mock(MetaDriver.class);
+        Mockito.when(pd.get(Mockito.anyString())).thenAnswer(
+                call -> this.store.getOrDefault(call.<String>getArgument(0), ""));
+        Mockito.doAnswer(call -> this.store.put(call.getArgument(0), call.getArgument(1)))
+               .when(pd).put(Mockito.anyString(), Mockito.anyString());
+        Mockito.when(pd.tryLock(Mockito.anyString(), Mockito.anyLong(), Mockito.anyLong()))
+               .thenAnswer(call -> {
+                   LockResult result = new LockResult();
+                   result.lockSuccess(this.locked.compareAndSet(null, call.getArgument(0)));
+                   result.setFuture(this.renewal);
+                   return result;
+               });
+        Mockito.when(pd.keepAlive(Mockito.anyString(), Mockito.anyLong())).thenAnswer(call -> {
+            if (!call.getArgument(0).equals(this.locked.get())) {
+                throw new HugeException("Failed to keepAlive");
+            }
+            return 1L;
+        });
+        Mockito.doAnswer(call -> {
+            if (!this.locked.compareAndSet(call.getArgument(0), null)) {
+                throw new HugeException("Failed to unlock");
+            }
+            return null;
+        }).when(pd).unlock(Mockito.anyString(), Mockito.any());
+        Whitebox.setInternalState(this.meta, "metaDriver", pd);
+        Whitebox.setInternalState(this.meta, "lockMetaManager", new LockMetaManager(pd, "hg"));
+        return pd;
+    }
+
+    private static AuthManager authManagerV2() {
+        HugeGraphParams params = Mockito.mock(HugeGraphParams.class);
+        Mockito.when(params.graph()).thenReturn(Mockito.mock(HugeGraph.class));
+        Mockito.when(params.configuration())
+               .thenReturn(new HugeConfig(new PropertiesConfiguration()));
+        return new StandardAuthManagerV2(params);
+    }
+
+    private static GraphManager server(String authRemoteUrl, AuthManager auth) {
+        GraphManager server = Mockito.mock(GraphManager.class, Mockito.CALLS_REAL_METHODS);
+        PropertiesConfiguration conf = new PropertiesConfiguration();
+        conf.setProperty(ServerOptions.AUTH_REMOTE_URL.name(), authRemoteUrl);
+        Whitebox.setInternalState(server, "conf", new HugeConfig(conf));
+        Whitebox.setInternalState(server, "metaManager", MetaManager.instance());
+        Mockito.doReturn(auth).when(server).authManager();
+        Mockito.doReturn(new WhiteIpChecker(auth)).when(server).whiteIpChecker();
+        return server;
+    }
+
+    private static Map<String, Object> change(GraphManager server, String action, String ip) {
+        List<String> ips = ImmutableList.of(ip);
+        return new WhiteIpListAPI().updateWhiteIPs(server, ImmutableMap.of("action", action,
+                                                                           "ips", ips));
     }
 
     private AuthManager start(String whiteIpList) throws Exception {

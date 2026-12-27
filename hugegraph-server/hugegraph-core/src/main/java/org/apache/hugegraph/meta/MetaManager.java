@@ -21,11 +21,14 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hugegraph.auth.HugeAccess;
@@ -36,6 +39,7 @@ import org.apache.hugegraph.auth.HugeProject;
 import org.apache.hugegraph.auth.HugeRole;
 import org.apache.hugegraph.auth.HugeTarget;
 import org.apache.hugegraph.auth.HugeUser;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.meta.lock.LockResult;
@@ -123,6 +127,7 @@ public class MetaManager {
     public static final String META_PATH_WHITE_IP_STATUS = "WHITE_IP_STATUS";
     public static final long LOCK_DEFAULT_LEASE = 30L;
     public static final long LOCK_DEFAULT_TIMEOUT = 10L;
+    private static final long LOCK_RETRY_INTERVAL_MS = 100L;
     public static final int RANDOM_USER_ID = 100;
     private static final String SCHEMA_CACHE_CLEAR_GRAPH_KEY = "graph";
     private static final String SCHEMA_CACHE_CLEAR_SOURCE_KEY = "source";
@@ -1329,6 +1334,60 @@ public class MetaManager {
 
         String val = String.join(",", whiteIpList);
         this.metaDriver.put(key, val);
+    }
+
+    /**
+     * Change the white ip list. The servers share it, so a server locks it from
+     * the read to the write. Otherwise it could undo the change of another one.
+     *
+     * @param change gets the current list and changes it
+     * @return the result of `change`
+     */
+    public <T> T updateWhiteIpList(Function<Set<String>, T> change) {
+        String key = this.whiteIpListKey();
+        LockResult lock = this.waitForLock(key);
+        T result;
+        try {
+            Set<String> ips = new HashSet<>(this.getWhiteIpList());
+            result = change.apply(ips);
+            // Fails if the lock has ended and another server has taken it
+            this.metaDriver.keepAlive(key, lock.getLeaseId());
+            this.setWhiteIpList(new ArrayList<>(ips));
+        } catch (Throwable e) {
+            try {
+                this.unlock(key, lock);
+            } catch (Throwable unlockError) {
+                e.addSuppressed(unlockError);
+            }
+            throw e;
+        }
+        // Fails too if another server has the lock, the change may be lost then
+        this.unlock(key, lock);
+        return result;
+    }
+
+    private LockResult waitForLock(String key) {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(LOCK_DEFAULT_TIMEOUT);
+        LockResult lock = this.tryLock(key);
+        while (!lock.lockSuccess()) {
+            if (System.nanoTime() - end > 0L) {
+                throw new HugeException("Nothing was changed, '%s' is still locked by another " +
+                                        "change after %s seconds, please try again",
+                                        key, LOCK_DEFAULT_TIMEOUT);
+            }
+            try {
+                Thread.sleep(LOCK_RETRY_INTERVAL_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new HugeException("Interrupted while waiting for the lock of '%s'", e, key);
+            }
+            lock = this.tryLock(key);
+        }
+        if (lock.getFuture() != null) {
+            // Don't renew it, so that it ends on its own if the unlock fails
+            lock.getFuture().cancel(false);
+        }
+        return lock;
     }
 
     public String getCompStatus(String statuskey) {

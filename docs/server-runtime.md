@@ -603,10 +603,14 @@ last one still needs the administrator login, so the list can be corrected from 
 
 - HStore: the list and its status are kept in PD and shared by all Servers. A change applies at
   once on the Server that receives it and within about 5 seconds on the others. While PD is
-  unreachable, each Server goes on with the last list it read.
+  unreachable, each Server goes on with the last list it read, and changes fail.
+  Several Servers can change the list at the same time. A change waits up to 10 seconds for
+  another one to end, then it fails and the list stays as it is. If a Server stops in the middle
+  of a change, the others can change the list again after at most 30 seconds.
 - Other backends: each Server keeps its list in memory, so a change lasts until it restarts.
-  `white_ip.list=10.0.0.1,10.0.0.2` sets the list a Server starts with and turns it on. With
-  `auth.remote_url`, the list of the auth Server applies.
+  `white_ip.list=10.0.0.1,10.0.0.2` sets the list a Server starts with and turns it on.
+- `auth.remote_url`: the list of the auth Server applies, whatever the backend. Change it through
+  one Server at a time.
 
 The list holds single IPv4 addresses. Behind a proxy or load balancer the Server sees the address
 of the proxy instead of the client's. The Gremlin Server port and the static `/swagger-ui` pages

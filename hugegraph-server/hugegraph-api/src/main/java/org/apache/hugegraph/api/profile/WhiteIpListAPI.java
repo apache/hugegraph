@@ -81,7 +81,6 @@ public class WhiteIpListAPI extends API {
                                                            Map<String, Object> actionMap) {
         E.checkArgument(actionMap != null,
                         "Missing argument: actionMap");
-        Set<String> whiteIpList = new HashSet<>(manager.authManager().listWhiteIPs());
         Object ipListRaw = actionMap.get("ips");
         E.checkArgument(ipListRaw instanceof List,
                         "Invalid ips type '%s', must be list", ipListRaw.getClass());
@@ -95,6 +94,14 @@ public class WhiteIpListAPI extends API {
         String action = (String) actionRaw;
         E.checkArgument(StringUtils.isNotEmpty(action),
                         "Missing argument: action");
+        Map<String, Object> result = manager.updateWhiteIPs(
+                whiteIpList -> change(whiteIpList, action, ipList));
+        manager.whiteIpChecker().refresh();
+        return result;
+    }
+
+    private static Map<String, Object> change(Set<String> whiteIpList, String action,
+                                              List<String> ipList) {
         Set<String> existedIPs = new HashSet<>();
         Set<String> loadedIPs = new HashSet<>();
         Set<String> illegalIPs = new HashSet<>();
@@ -130,8 +137,6 @@ public class WhiteIpListAPI extends API {
                                                        "'load' or 'remove'",
                                                        action));
         }
-        manager.authManager().setWhiteIPs(whiteIpList);
-        manager.whiteIpChecker().refresh();
         return result;
     }
 
