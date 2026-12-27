@@ -30,7 +30,9 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.event.EventHub;
+import org.apache.hugegraph.security.script.ScriptPolicyRuntime;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.tinkerpop.gremlin.driver.Client;
 import org.apache.tinkerpop.gremlin.driver.Cluster;
@@ -298,19 +300,34 @@ public class GremlinConnectionAuthTest {
         settings.threadPoolWorker = 1;
         settings.threadPoolBoss = 1;
         settings.channelizer = WsAndHttpChannelizer.class.getName();
+        settings.scriptEngines.clear();
+        settings.scriptEngines.put("gremlin-groovy", new Settings.ScriptEngineSettings());
         settings.authentication.authenticator = TestAuthenticator.class.getName();
         settings.authentication.authenticationHandler = WsAndHttpBasicAuthHandler.class.getName();
         TestAuthenticator.MANAGER.set(this.manager);
         ContextGremlinServer server = new ContextGremlinServer(settings, new EventHub("session-auth", 1));
         try {
+            RolePermission grant = RolePermission.role("g", HugePermission.EXECUTE);
+            Mockito.when(this.manager.validateUser("reader", "secret"))
+                   .thenReturn(new UserWithRole(this.account.id(), "reader", grant));
+            Mockito.when(this.manager.rolePermission(this.account)).thenReturn(grant);
+            if (ScriptPolicyRuntime.enabled()) {
+                // The policy guard checks every registered graph for unaliased requests.
+                HugeGraph graph = Mockito.mock(HugeGraph.class);
+                HugeGraphAuthProxy proxy = Mockito.mock(HugeGraphAuthProxy.class);
+                Mockito.when(graph.name()).thenReturn("g");
+                Mockito.when(proxy.graphSpace()).thenReturn("DEFAULT");
+                Mockito.when(proxy.originGraph()).thenReturn(graph);
+                server.getServerGremlinExecutor().getGraphManager().putGraph("graph", proxy);
+            }
             server.start().get(30, TimeUnit.SECONDS);
             Channel socket = Whitebox.getInternalState(server, "serverSocketChannel");
             int port = ((InetSocketAddress) socket.localAddress()).getPort();
             HugeUser other = new HugeUser("other");
             Mockito.when(this.manager.findUser("other")).thenReturn(other);
             Mockito.when(this.manager.validateUser("other", "secret"))
-                   .thenReturn(new UserWithRole(other.id(), "other", this.role));
-            Mockito.when(this.manager.rolePermission(other)).thenReturn(this.role);
+                   .thenReturn(new UserWithRole(other.id(), "other", grant));
+            Mockito.when(this.manager.rolePermission(other)).thenReturn(grant);
             Cluster cluster = Cluster.build(settings.host).port(port)
                                      .credentials("reader", "secret").create();
             Cluster unaffected = Cluster.build(settings.host).port(port)
@@ -337,12 +354,19 @@ public class GremlinConnectionAuthTest {
                     Thread.sleep(20L);
                 }
                 Assert.assertFalse("Rejected session was retained", sessions.containsKey(id));
-                Mockito.when(this.manager.rolePermission(this.account)).thenReturn(this.role);
+                Mockito.when(this.manager.rolePermission(this.account)).thenReturn(grant);
                 Cluster fresh = Cluster.build(settings.host).port(port)
                                        .credentials("reader", "secret").create();
                 try {
                     Client reconnected = fresh.connect(id);
-                    Assert.assertEquals(0, evaluate(reconnected, "binding.hasVariable('marker') ? 1 : 0"));
+                    if (ScriptPolicyRuntime.enabled()) {
+                        ExecutionException missing = Assert.assertThrows(ExecutionException.class,
+                                () -> evaluate(reconnected, "marker"));
+                        Assert.assertTrue(missing.toString(), missing.toString().contains("SCRIPT_COMPILE_DENIED"));
+                        Assert.assertEquals(5, evaluate(reconnected, "marker = 5"));
+                    } else {
+                        Assert.assertEquals(0, evaluate(reconnected, "binding.hasVariable('marker') ? 1 : 0"));
+                    }
                 } finally {
                     fresh.close();
                 }
