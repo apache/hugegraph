@@ -435,6 +435,11 @@ Validate service-created data and Raft logs separately from the synthetic JNI ch
 successful JNI compatibility run does not establish that a cluster rolling upgrade or
 downgrade is safe.
 
+If you plan a rolling upgrade with RPC peers, test the exact version pair in a staging
+cluster first. After restarting a Server, wait for it to become ready. Confirm a
+normal application call between peers in each direction before proceeding to the next
+Server. Repeat the check across hosts if your deployment spans multiple hosts.
+
 ### RocksDB compatibility runner
 
 The permanent [compatibility
