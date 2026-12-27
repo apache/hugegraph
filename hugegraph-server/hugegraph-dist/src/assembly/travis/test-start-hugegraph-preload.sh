@@ -28,6 +28,7 @@ root=$(pwd -P)
 cat > bin/util.sh <<'STUB'
 read_property() { echo http://127.0.0.1:8080; }
 check_port() { :; }
+wait_for_startup() { wait "$1"; }
 sed() {
     if [[ "${!#}" == "$FAIL_SED" ]]; then
         return 1
@@ -44,7 +45,8 @@ chmod +x bin/hugegraph-server.sh
 yaml="$root/conf/gremlin-server-preload.yaml"
 groovy="$root/scripts/example-preload.groovy"
 failures=0
-for scenario in copy-yaml copy-groovy edit-yaml edit-groovy success; do
+run_case() {
+    local scenario=$1 daemon=$2 status=0
     echo 'files: [scripts/empty-sample.groovy]' > conf/gremlin-server.yaml
     printf '%s\n' 'registerBackends()' 'load()' 'serverStarted()' > scripts/example.groovy
     echo stale > "$yaml"
@@ -58,19 +60,24 @@ for scenario in copy-yaml copy-groovy edit-yaml edit-groovy success; do
         edit-groovy) FAIL_SED="$groovy" ;;
     esac
 
-    status=0
-    bash bin/start-hugegraph.sh -d false -p true || status=$?
+    bash bin/start-hugegraph.sh -d "$daemon" -p true || status=$?
     if [[ "$scenario" == success ]]; then
         if [[ $status == 0 && -s bin/pid && $(cat launched) == "$yaml" &&
               $(cat "$yaml") == 'files: [scripts/example-preload.groovy]' && $(cat "$groovy") == 'load()' ]]; then
-            echo "PASS: $scenario"
-            continue
+            echo "PASS: $scenario (daemon=$daemon)"
+            return 0
         fi
     elif [[ $status != 0 && ! -e launched && ! -e bin/pid ]]; then
-        echo "PASS: $scenario"
-        continue
+        echo "PASS: $scenario (daemon=$daemon)"
+        return 0
     fi
-    echo "FAIL: $scenario (exit $status)" >&2
+    echo "FAIL: $scenario (daemon=$daemon, exit $status)" >&2
     failures=$((failures + 1))
+}
+
+for scenario in copy-yaml copy-groovy edit-yaml edit-groovy; do
+    run_case "$scenario" false
+    run_case "$scenario" true
 done
+run_case success false
 exit "$failures"
