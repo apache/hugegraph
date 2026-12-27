@@ -371,6 +371,9 @@ public class HugeResource {
                 if ("type".equals(key)) {
                     res.type = value == JsonToken.VALUE_NULL ? null : ctxt.readValue(parser, ResourceType.class);
                 } else if ("label".equals(key)) {
+                    if (!value.isScalarValue()) {
+                        return ctxt.reportInputMismatch(HugeResource.class, "Expected a scalar resource label");
+                    }
                     res.label = parser.getValueAsString();
                 } else if ("properties".equals(key)) {
                     @SuppressWarnings("unchecked")

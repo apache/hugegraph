@@ -61,6 +61,21 @@ public class RolePermissionTest {
     }
 
     @Test
+    public void testResourceLabelMustBeScalar() {
+        for (String label : new String[]{"{\"type\":\"ALL\"}", "[]", "[\"person\"]"}) {
+            String json = "{\"type\":\"VERTEX\",\"label\":" + label + ",\"properties\":null}";
+            Assert.assertThrows(HugeException.class, () -> HugeResource.parseResource(json));
+            Assert.assertThrows(HugeException.class, () -> HugeResource.parseResources("[" + json + "]"));
+        }
+        for (String label : new String[]{"42", "false", "null"}) {
+            String json = "{\"label\":" + label + ",\"type\":\"VERTEX\"}";
+            String expected = "null".equals(label) ? null : label;
+            Assert.assertEquals(new HugeResource(ResourceType.VERTEX, expected, null),
+                                HugeResource.parseResource(json));
+        }
+    }
+
+    @Test
     public void testUnknownResourceFieldDoesNotConsumeSiblingFields() {
         String json = "{\"extra\":{\"label\":\"nested\"},\"label\":\"person\",\"type\":\"VERTEX\"}";
         Assert.assertEquals(new HugeResource(ResourceType.VERTEX, "person", null),
