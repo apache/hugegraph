@@ -21,6 +21,8 @@
 Run backup --compress false on a frozen source and again after RESTORING
 into an empty target, before the first write. Pass the two backup directories
 in that order. Use a fixture with all four schema types, vertices and edges.
+For isolation tests, pass --second-graph with another source and target.
+Use overlapping vertex and edge IDs with different properties in each graph.
 This checks visible records only. Independently verify the source fixture.
 """
 
@@ -87,7 +89,7 @@ def snapshot(directory):
     return result
 
 
-def compare(source, target):
+def verified_snapshot(source, target):
     if source.samefile(target):
         raise ValueError("Source and target must be different backup directories")
     expected = snapshot(source)
@@ -102,15 +104,38 @@ def compare(source, target):
             differences.append(f"{kind}: missing={missing} extra={extra} changed={changed}")
     if differences:
         raise ValueError("\n".join(differences))
-    return {kind: len(rows) for kind, rows in expected.items()}
+    return expected
+
+
+def compare(source, target, second_graph=None):
+    first = verified_snapshot(source, target)
+    if second_graph is None:
+        return {kind: len(rows) for kind, rows in first.items()}
+
+    other_source, other_target = second_graph
+    if target.samefile(other_target):
+        raise ValueError("Expected separate target exports for the two graphs")
+    second = verified_snapshot(other_source, other_target)
+    distinct = {}
+    for kind in ("vertices", "edges"):
+        left, right = first[kind], second[kind]
+        distinct[kind] = sum(
+            canonical(json.loads(left[key])["properties"]) !=
+            canonical(json.loads(right[key])["properties"])
+            for key in left.keys() & right.keys()
+        )
+        if not distinct[kind]:
+            raise ValueError(f"No shared IDs with different properties in {kind}")
+    return {"shared_ids_with_distinct_properties": distinct}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path)
+    parser.add_argument("--second-graph", nargs=2, type=Path, metavar=("SOURCE", "TARGET"))
     args = parser.parse_args()
     try:
-        print(compare(args.source, args.target))
+        print(compare(args.source, args.target, args.second_graph))
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         parser.exit(1, f"{error}\n")

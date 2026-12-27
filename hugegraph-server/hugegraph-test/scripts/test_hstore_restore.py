@@ -17,6 +17,7 @@
 #/
 
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -94,3 +95,34 @@ class HStoreRestoreTest(unittest.TestCase):
         path.write_text(data, encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Duplicate JSON field"):
             compare(self.source, self.target)
+
+    def second_graph(self):
+        other = self.source.parent / "other"
+        restored = self.source.parent / "restored"
+        shutil.copytree(self.source, other)
+        write(other, "vertices0", [dict(self.vertex, properties={"tags": ["other"]})])
+        write(other, "edges0", [dict(self.edge, properties={"tags": ["other"]})])
+        shutil.copytree(other, restored)
+        return other, restored
+
+    def test_two_graphs_with_shared_ids(self):
+        result = compare(self.source, self.target, self.second_graph())
+        self.assertEqual(result["shared_ids_with_distinct_properties"], {"vertices": 1, "edges": 1})
+
+    def test_cross_graph_overwrite_preserves_counts(self):
+        other, restored = self.second_graph()
+        write(restored, "edges0", [self.edge])
+        with self.assertRaisesRegex(ValueError, "edges: .*changed=1"):
+            compare(self.source, self.target, (other, restored))
+
+    def test_indistinguishable_edge_data(self):
+        other, restored = self.second_graph()
+        for path in (other, restored):
+            write(path, "edges0", [self.edge])
+        with self.assertRaisesRegex(ValueError, "No shared IDs .* in edges"):
+            compare(self.source, self.target, (other, restored))
+
+    def test_reused_target_export(self):
+        other, _ = self.second_graph()
+        with self.assertRaisesRegex(ValueError, "separate target exports"):
+            compare(self.source, self.target, (other, self.target))
