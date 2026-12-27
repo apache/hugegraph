@@ -20,6 +20,11 @@ cd docker
 
 Standalone uses `hugegraph/hugegraph:${HUGEGRAPH_VERSION:-latest}`. The HStore topologies use the matching `hugegraph/pd`, `hugegraph/store`, and `hugegraph/server` tags. Hubble is selected independently with `${HUBBLE_IMAGE:-hugegraph/hubble:latest}`.
 
+Server and Store default to [Groovy script policies](../docs/security/groovy-script-policies.md#upgrade-checklist).
+On Server, `HG_SERVER_TASK_GREMLIN_TIMEOUT` sets the asynchronous job timeout
+in seconds only for PD-managed graphs without an explicit `task.gremlin_timeout`.
+File-backed graphs use their own properties.
+
 ### Create the authentication environment
 
 Create `.env` once. Replace `replace-with-your-password` with an administrator password that you choose; the command generates and persists a random 32-byte JWT secret. For this simple single-quoted format, do not use a password that contains a single quote or newline.

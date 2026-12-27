@@ -105,6 +105,7 @@ assert_auth_readback() {
     HG_SERVER_BACKEND=hstore \
     HG_SERVER_PD_PEERS=pd:8686 \
     HG_SERVER_CLUSTER=hg \
+    HG_SERVER_TASK_GREMLIN_TIMEOUT=600 \
     HG_SERVER_USE_PD=true \
     HG_SERVER_REST_URL=http://server:8080 \
     HG_SERVER_MIN_FREE_MEMORY=0 \
@@ -118,6 +119,11 @@ grep -qx 'pd.peers=pd:8686' "${TEST_HOME}/conf/graphs/hugegraph.properties"
 grep -qx 'usePD=true' "${TEST_HOME}/conf/rest-server.properties"
 grep -qx 'pd.peers=pd:8686' "${TEST_HOME}/conf/rest-server.properties"
 grep -qx 'cluster=hg' "${TEST_HOME}/conf/rest-server.properties"
+grep -qx 'task.gremlin_timeout=600' "${TEST_HOME}/conf/rest-server.properties"
+if grep -q '^task.gremlin_timeout=' "${TEST_HOME}/conf/graphs/hugegraph.properties"; then
+    echo "Server fallback must stay out of local graph properties" >&2
+    exit 1
+fi
 grep -qx 'restserver.url=http://server:8080' \
     "${TEST_HOME}/conf/rest-server.properties"
 grep -qx 'restserver.min_free_memory=0' \

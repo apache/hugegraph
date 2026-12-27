@@ -17,16 +17,20 @@
 
 package org.apache.hugegraph.schema;
 
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.backend.tx.ISchemaTransaction;
 import org.apache.hugegraph.exception.NotFoundException;
+import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.schema.builder.EdgeLabelBuilder;
 import org.apache.hugegraph.schema.builder.IndexLabelBuilder;
 import org.apache.hugegraph.schema.builder.PropertyKeyBuilder;
 import org.apache.hugegraph.schema.builder.VertexLabelBuilder;
+import org.apache.hugegraph.security.script.ScriptExecutionBudget;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.PropertyKey;
@@ -35,6 +39,8 @@ import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.util.E;
 import org.apache.tinkerpop.gremlin.structure.Graph;
+
+import jakarta.ws.rs.ForbiddenException;
 
 public class SchemaManager {
 
@@ -121,6 +127,36 @@ public class SchemaManager {
         return this.graph.indexLabels().stream()
                          .filter(il -> !Graph.Hidden.isHidden(il.name()))
                          .collect(Collectors.toList());
+    }
+
+    /**
+     * Check attached indexes through the same local ID cache as queries.
+     * Listing indexes or resolving names could refresh the state being checked.
+     */
+    public void checkAttachedIndexesReady() {
+        long deadline = ScriptExecutionBudget.deadline();
+        Set<Id> ids = new LinkedHashSet<>();
+        for (VertexLabel label : this.getVertexLabels()) {
+            ScriptExecutionBudget.check(deadline);
+            ids.addAll(label.indexLabels());
+        }
+        for (EdgeLabel label : this.getEdgeLabels()) {
+            ScriptExecutionBudget.check(deadline);
+            ids.addAll(label.indexLabels());
+        }
+        for (Id id : ids) {
+            ScriptExecutionBudget.check(deadline);
+            IndexLabel index;
+            try {
+                index = this.graph.indexLabel(id);
+            } catch (ForbiddenException denied) {
+                // The label can be visible even when its attached index is not.
+                throw new ForbiddenException("Permission denied while checking attached indexes");
+            }
+            E.checkState(index.status().ok(), "Index %s is %s (CREATED expected)",
+                         index.name(), index.status().name());
+        }
+        ScriptExecutionBudget.check(deadline);
     }
 
     public void copyFrom(SchemaManager schema) {

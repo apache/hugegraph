@@ -47,7 +47,8 @@ cp -rf $TRAVIS_DIR/conf-raft1/. $RAFT1_DIR/conf/
 cp -rf $TRAVIS_DIR/conf-raft2/. $RAFT2_DIR/conf/
 cp -rf $TRAVIS_DIR/conf-raft3/. $RAFT3_DIR/conf/
 
-# start server
+# The authenticated API suite uses the same administrative setup scripts on all three nodes.
+export SERVER_JAVA_OPTIONS="-Dhugegraph.script.security.mode=legacy${SERVER_JAVA_OPTIONS:+ $SERVER_JAVA_OPTIONS}"
 $TRAVIS_DIR/start-server.sh $RAFT1_DIR $BACKEND $JACOCO_PORT || (cat $RAFT1_DIR/logs/hugegraph-server.log && exit 1) &
 $TRAVIS_DIR/start-server.sh $RAFT2_DIR $BACKEND || (cat $RAFT2_DIR/logs/hugegraph-server.log && exit 1) &
 $TRAVIS_DIR/start-server.sh $RAFT3_DIR $BACKEND || (cat $RAFT3_DIR/logs/hugegraph-server.log && exit 1)
