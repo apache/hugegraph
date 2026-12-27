@@ -985,8 +985,8 @@ Limits:
 
 - A logout shortly before or during a PD leader change can become visible later on some
   Servers.
-- With `raft.mode=true`, requests with a token fail on a Server that has no leader or is
-  more than 2 seconds behind.
+- With `raft.mode=true`, each token check does a Raft read (ReadIndex). The request fails if
+  there is no leader, or if the read takes longer than its timeout, 2 seconds by default.
 - An open WebSocket connection is checked only when it connects. A logout does not close it.
 
 With HStore, clearing a graph does not change the records. With other backends, take care
