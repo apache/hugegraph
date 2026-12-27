@@ -45,6 +45,7 @@ import org.slf4j.Logger;
         EdgeLabelCoreTest.class,
         IndexLabelCoreTest.class,
         SchemaConcurrentUpdateCoreTest.class,
+        SingleSourceShortestPathCoreTest.class,
         VertexCoreTest.class,
         SourceIndexCoverageTest.class,
         EdgeCoreTest.class,

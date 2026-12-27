@@ -28,7 +28,6 @@ import java.util.Set;
 
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.id.Id;
-import org.apache.hugegraph.backend.query.QueryResults;
 import org.apache.hugegraph.structure.HugeEdge;
 import org.apache.hugegraph.type.define.Directions;
 import org.apache.hugegraph.util.CollectionUtil;
@@ -244,37 +243,19 @@ public class SingleSourceShortestPathTraverser extends HugeTraverser {
         public void forward() {
             long degree = this.skipDegree > 0L ? this.skipDegree : this.degree;
             for (NodeWithWeight node : this.sources) {
-                Iterator<Edge> edges = edgesOfVertex(node.node().id(),
-                                                     this.direction,
-                                                     this.label, degree);
-                edges = this.skipSuperNodeIfNeeded(edges);
-                while (edges.hasNext()) {
-                    HugeEdge edge = (HugeEdge) edges.next();
-                    Id target = edge.id().otherVertexId();
-
-                    this.edgeCount += 1L;
-
-                    if (this.foundNodes.containsKey(target) ||
-                        this.source.equals(target)) {
-                        // Already find shortest path for target, skip
-                        continue;
-                    }
-
-                    this.edgeRecord.addEdge(node.node().id(), target, edge);
-
-                    double currentWeight = this.edgeWeight(edge);
-                    double weight = currentWeight + node.weight();
-                    NodeWithWeight nw = new NodeWithWeight(weight, target, node);
-                    NodeWithWeight exist = this.findingNodes.get(target);
-                    if (exist == null || weight < exist.weight()) {
-                        /*
-                         * There are 2 scenarios to update finding nodes:
-                         * 1. The 'target' found first time, add current path
-                         * 2. Already exist path for 'target' and current
-                         *    path is shorter, update path for 'target'
-                         */
-                        this.findingNodes.put(target, nw);
-                    }
+                Iterator<Edge> sourceEdges = edgesOfVertex(node.node().id(),
+                                                           this.direction,
+                                                           this.label, degree);
+                Throwable failure = null;
+                try {
+                    this.forward(node, skipSuperNodeIfNeeded(sourceEdges,
+                                                             this.degree,
+                                                             this.skipDegree));
+                } catch (RuntimeException | Error e) {
+                    failure = e;
+                    throw e;
+                } finally {
+                    closeIterator(sourceEdges, failure);
                 }
             }
             this.vertexCount += sources.size();
@@ -286,7 +267,8 @@ public class SingleSourceShortestPathTraverser extends HugeTraverser {
             for (Map.Entry<Id, NodeWithWeight> entry : sorted.entrySet()) {
                 Id id = entry.getKey();
                 NodeWithWeight wn = entry.getValue();
-                if (minWeight == 0) {
+                if (newSources.isEmpty()) {
+                    // The first one is the smallest, note it may be 0
                     minWeight = wn.weight();
                 } else if (wn.weight() > minWeight) {
                     break;
@@ -308,6 +290,38 @@ public class SingleSourceShortestPathTraverser extends HugeTraverser {
             }
         }
 
+        private void forward(NodeWithWeight node, Iterator<Edge> edges) {
+            while (edges.hasNext()) {
+                HugeEdge edge = (HugeEdge) edges.next();
+                Id target = edge.id().otherVertexId();
+
+                this.edgeCount += 1L;
+
+                if (this.foundNodes.containsKey(target) ||
+                    this.source.equals(target)) {
+                    // Already find shortest path for target, skip
+                    continue;
+                }
+
+                double currentWeight = this.edgeWeight(edge);
+                double weight = currentWeight + node.weight();
+                NodeWithWeight nw = new NodeWithWeight(weight, target, node);
+                NodeWithWeight exist = this.findingNodes.get(target);
+                if (exist == null || weight < exist.weight()) {
+                    /*
+                     * There are 2 scenarios to update finding nodes:
+                     * 1. The 'target' found first time, add current path
+                     * 2. Already exist path for 'target' and current
+                     *    path is shorter, update path for 'target'
+                     */
+                    this.findingNodes.put(target, nw);
+                    // Only record the edge used by the path, there may be
+                    // other edges between the same vertices
+                    this.edgeRecord.addEdge(node.node().id(), target, edge);
+                }
+            }
+        }
+
         public boolean done() {
             return this.done;
         }
@@ -326,24 +340,6 @@ public class SingleSourceShortestPathTraverser extends HugeTraverser {
                         edge.value(this.weight)).doubleValue();
             }
             return edgeWeight;
-        }
-
-        private Iterator<Edge> skipSuperNodeIfNeeded(Iterator<Edge> edges) {
-            if (this.skipDegree <= 0L) {
-                return edges;
-            }
-            List<Edge> edgeList = newList();
-            int count = 0;
-            while (edges.hasNext()) {
-                if (count < this.degree) {
-                    edgeList.add(edges.next());
-                }
-                if (count >= this.skipDegree) {
-                    return QueryResults.emptyIterator();
-                }
-                count++;
-            }
-            return edgeList.iterator();
         }
     }
 }
