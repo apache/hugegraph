@@ -26,11 +26,28 @@ script policies enabled.
    and a completed job with the intended accounts before switching traffic.
    With Helm, [upgrade all Server Pods](../../helm/hugegraph/README.md#upgrade-and-verify)
    before running `helm test`.
-4. For a temporary rollback, set `-Dhugegraph.script.security.mode=legacy` in
-   the JVM options of each affected Server and Store and restart them. Keep
-   the Server security check enabled in legacy mode. This removes the new
-   script restrictions. Restrict access, migrate the remaining scripts, then
-   remove the override and restart all affected processes.
+4. **Temporary rollback.** Add `-Dhugegraph.script.security.mode=legacy` to
+   each affected Server and Store, preserving heap flags and other JVM options.
+   Keep the Server security check enabled (`-s true`) and restart all affected
+   instances. Legacy mode removes the new script restrictions. Limit access
+   until migration is complete, then remove the override and restart.
+
+<details>
+<summary>Where to set the rollback option</summary>
+
+- **Packaged Server and Store.** When `JAVA_OPTIONS` is unset or empty, pass
+  the flag through `-j` to `bin/start-hugegraph.sh` or `bin/start-hugegraph-store.sh`.
+  A nonempty `JAVA_OPTIONS` overrides `-j` and skips automatic heap sizing.
+  In that case, add the flag to the existing `JAVA_OPTIONS` value.
+- **Docker.** Both entrypoints pass `JAVA_OPTS` through `-j`. Update the
+  affected services and recreate their containers.
+- **Helm.** Update `server.javaOpts` and `store.javaOpts` as applicable and
+  roll out the change. The chart rejects `JAVA_OPTS` and `JAVA_OPTIONS` in `extraEnv`.
+
+A Docker `JAVA_OPTS` override or a nonempty Helm `javaOpts` value replaces
+the image's `JAVA_OPTS`. Include any image defaults you need to keep.
+
+</details>
 
 ### Migrate callers
 
@@ -52,8 +69,13 @@ the following JSON body.
 Supply an ID if the label requires one. Use `addE()` for edges. Store filters
 operate on `element` and cannot run traversals.
 
-With authentication, resend the aliases on **every Session request**, including
-commit and rollback. Authorization runs before saved bindings are restored.
+**Outside a Session**, omit a trailing `graph.tx().commit()` or `g.tx().commit()`.
+Use `iterate()` for writes that return no data. Server
+[commits successful HTTP requests before serialization](../gremlin-rest-execution.md#preserved-behavior).
+
+**Use a Session** for explicit commit or rollback across requests. With
+authentication, resend the aliases on every request, including commit and
+rollback. Authorization runs before saved bindings are restored.
 
 Grant Gremlin EXECUTE for each selected graph in addition to the data
 permissions required by the query. Even scalar expressions require EXECUTE.
