@@ -18,19 +18,19 @@ all writers, take snapshots with 1.7, and stop the Stores before copying their
 files. A stopped process alone does not prove that WAL-disabled writes were
 flushed; retain the Raft logs together with the data and snapshots.
 
-From the 1.8 Store distribution, using that Store's effective local configuration:
-
-```bash
-bin/hugegraph-store-check.sh --check
-```
-
-An explicit configuration directory and multiple data roots are supported:
+From the 1.8 Store distribution, point the checker at the stopped Store's
+effective 1.7 configuration and absolute data paths. Keep the roots in their
+original order. Store reads `hgstore-metadata` under the first root.
 
 ```bash
 bin/hugegraph-store-check.sh --check \
-  --config /srv/hugegraph-store/conf \
+  --config /srv/hugegraph-store-1.7/conf \
   --data-path /srv/store-data-a,/srv/store-data-b
 ```
+
+Without these options the checker uses the distribution's own configuration.
+Compare the reported metadata, databases and snapshots with the original
+inventory before relying on the result.
 
 Run the command with Java 17, selected through `JAVA_HOME` or `java` on `PATH`.
 It uses the RocksDB dependencies already in the Store distribution, needs no
@@ -79,6 +79,10 @@ has no matching database under either the configured roots or its stored locatio
 the offline command refuses to certify the inspection. The location may be stale
 after migration; verify the Store paths, backups and partition ownership before
 proceeding. Normal startup retains its existing stale-location cleanup behavior.
+
+An access error or a file in place of a configured data directory stops both
+inspection and startup, even on a secondary path. Check mounts, permissions and
+the configured paths before retrying. Keep all original roots in the check.
 
 Store startup performs the same GraphID scans before the Store engine,
 RocksDB factory, Raft groups and Store registration initialize. Unlike the offline

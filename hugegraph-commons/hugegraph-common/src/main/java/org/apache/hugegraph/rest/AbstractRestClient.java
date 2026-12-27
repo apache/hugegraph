@@ -62,6 +62,9 @@ import okio.Okio;
  */
 public abstract class AbstractRestClient implements RestClient {
 
+    private static final int DEFAULT_IDLE_TIME_SECONDS = 30;
+    private static final int DEFAULT_MAX_IDLE_CONNECTIONS = 5;
+
     private final ThreadLocal<String> authContext;
 
     private final OkHttpClient client;
@@ -191,11 +194,13 @@ public abstract class AbstractRestClient implements RestClient {
             builder.readTimeout(config.getReadTimeout(), TimeUnit.MILLISECONDS);
         }
 
-        if (config.getMaxIdleConns() != null || config.getIdleTime() != null) {
-            ConnectionPool connectionPool = new ConnectionPool(config.getMaxIdleConns(),
-                                                               config.getIdleTime(),
-                                                               TimeUnit.SECONDS);
-            builder.connectionPool(connectionPool);
+        Integer maxIdleConnections = config.getMaxIdleConns();
+        Integer idleTime = config.getIdleTime();
+        if (maxIdleConnections != null || idleTime != null) {
+            builder.connectionPool(new ConnectionPool(
+                    Objects.requireNonNullElse(maxIdleConnections, DEFAULT_MAX_IDLE_CONNECTIONS),
+                    Objects.requireNonNullElse(idleTime, DEFAULT_IDLE_TIME_SECONDS),
+                    TimeUnit.SECONDS));
         }
 
         // auth header interceptor

@@ -25,7 +25,8 @@ for the Struct job and downstream build setup.
 
 ## Compatibility
 
-- Server core has separate query, ID and serializer implementations;
-  matching class names do not guarantee matching behavior.
+- Server and Store both use the Struct implementations of `Id`, `ConditionQuery`, `BytesBuffer`
+  and `BinaryElementSerializer`. Server core's `BinarySerializer` adapts the graph engine's
+  backend operations and delegates shared binary encoding.
 - Type codes, ID encoding and binary layout affect persisted data and Store decoding.
   Check corresponding Server and Store readers/writers before changing the format.

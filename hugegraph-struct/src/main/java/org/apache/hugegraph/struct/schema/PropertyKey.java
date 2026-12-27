@@ -27,6 +27,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -590,22 +591,27 @@ public class PropertyKey extends SchemaElement implements Propfiable {
                 case P.NAME:
                     break;
                 case P.STATUS:
-                    propertyKey.status(SchemaStatus.valueOf(((String) entry.getValue()).toUpperCase()));
+                    propertyKey.status(SchemaStatus.valueOf(
+                            ((String) entry.getValue()).toUpperCase(Locale.ROOT)));
                     break;
                 case P.USERDATA:
                     propertyKey.userdata((Map<String, Object>) entry.getValue());
                     break;
                 case P.AGGREGATE_TYPE:
-                    propertyKey.aggregateType(AggregateType.valueOf(((String) entry.getValue()).toUpperCase()));
+                    propertyKey.aggregateType(AggregateType.valueOf(
+                            ((String) entry.getValue()).toUpperCase(Locale.ROOT)));
                     break;
                 case P.WRITE_TYPE:
-                    propertyKey.writeType(WriteType.valueOf(((String) entry.getValue()).toUpperCase()));
+                    propertyKey.writeType(WriteType.valueOf(
+                            ((String) entry.getValue()).toUpperCase(Locale.ROOT)));
                     break;
                 case P.DATA_TYPE:
-                    propertyKey.dataType(DataType.valueOf(((String) entry.getValue()).toUpperCase()));
+                    propertyKey.dataType(DataType.valueOf(
+                            ((String) entry.getValue()).toUpperCase(Locale.ROOT)));
                     break;
                 case P.CARDINALITY:
-                    propertyKey.cardinality(Cardinality.valueOf(((String) entry.getValue()).toUpperCase()));
+                    propertyKey.cardinality(Cardinality.valueOf(
+                            ((String) entry.getValue()).toUpperCase(Locale.ROOT)));
                     break;
                 default:
                     throw new AssertionError(String.format(

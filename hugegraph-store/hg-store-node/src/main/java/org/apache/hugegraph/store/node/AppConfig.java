@@ -272,7 +272,7 @@ public class AppConfig {
         @Value("${job.uninterruptibleThreadPool.core:0}")
         private int uninterruptibleCore;
 
-        @Value("${job.uninterruptibleThreadPool.max:256}")
+        @Value("${job.uninterruptibleThreadPool.max:0}")
         private int uninterruptibleMax;
 
         @Value("${job.uninterruptibleThreadPool.queue:" + Integer.MAX_VALUE + "}")
@@ -336,10 +336,23 @@ public class AppConfig {
         jobOptions.setMax(jobConfig.getMax() == 0 ? cpus * 4 : jobConfig.getMax());
         jobOptions.setQueueSize(jobConfig.getQueueSize());
         jobOptions.setBatchSize(jobConfig.getBatchSize());
-        int uninterruptibleCore = jobOptions.getUninterruptibleCore();
-        jobOptions.setUninterruptibleCore(uninterruptibleCore == 0 ? cpus : uninterruptibleCore);
-        int uninterruptibleMax = jobOptions.getUninterruptibleMax();
-        jobOptions.setUninterruptibleMax(uninterruptibleMax == 0 ? cpus * 4 : uninterruptibleMax);
+        int configuredCore = jobConfig.getUninterruptibleCore();
+        int configuredMax = jobConfig.getUninterruptibleMax();
+        if (configuredCore < 0 || configuredMax < 0) {
+            throw new IllegalArgumentException(String.format(
+                    "job.uninterruptibleThreadPool.core=%d and job.uninterruptibleThreadPool.max=%d " +
+                    "must be nonnegative (0 means automatic)", configuredCore, configuredMax));
+        }
+
+        int max = configuredMax == 0 ? Math.max(cpus * 4, configuredCore) : configuredMax;
+        int core = configuredCore == 0 ? Math.min(cpus, max) : configuredCore;
+        if (core > max) {
+            throw new IllegalArgumentException(String.format(
+                    "job.uninterruptibleThreadPool.core=%d must not exceed " +
+                    "job.uninterruptibleThreadPool.max=%d", core, max));
+        }
+        jobOptions.setUninterruptibleCore(core);
+        jobOptions.setUninterruptibleMax(max);
         jobOptions.setUninterruptibleQueueSize(jobConfig.getUninterruptibleQueueSize());
         return jobOptions;
     }

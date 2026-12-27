@@ -22,6 +22,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -380,14 +381,14 @@ public class IndexLabel extends SchemaElement {
                     break;
                 case P.STATUS:
                     indexLabel.status(
-                            SchemaStatus.valueOf(((String) entry.getValue()).toUpperCase()));
+                            SchemaStatus.valueOf(((String) entry.getValue()).toUpperCase(Locale.ROOT)));
                     break;
                 case P.USERDATA:
                     indexLabel.userdata(new Userdata((Map<String, Object>) entry.getValue()));
                     break;
                 case P.BASE_TYPE:
                     HugeType hugeType =
-                            HugeType.valueOf(((String) entry.getValue()).toUpperCase());
+                            HugeType.valueOf(((String) entry.getValue()).toUpperCase(Locale.ROOT));
                     indexLabel.baseType(hugeType);
                     break;
                 case P.BASE_VALUE:
@@ -397,7 +398,7 @@ public class IndexLabel extends SchemaElement {
                     break;
                 case P.INDEX_TYPE:
                     IndexType indexType =
-                            IndexType.valueOf(((String) entry.getValue()).toUpperCase());
+                            IndexType.valueOf(((String) entry.getValue()).toUpperCase(Locale.ROOT));
                     indexLabel.indexType(indexType);
                     break;
                 case P.INDEX_FIELDS:

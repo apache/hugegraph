@@ -285,7 +285,7 @@ kubectl -n hugegraph logs -l app.kubernetes.io/instance=hugegraph,app.kubernetes
   --all-containers --prefix --tail=200
 
 curl -fsS -u "$HG_USERNAME:$HG_PASSWORD" -H 'Content-Type: application/json' \
-  "$HG_URL/gremlin" -d '{"gremlin":"graph.traversal().V().hasLabel(\"seatunnel_demo_person\").count()","aliases":{"graph":"DEFAULT-graph_a"}}'
+  "$HG_URL/gremlin" -d '{"gremlin":"g.V().hasLabel(\"seatunnel_demo_person\").count()","aliases":{"graph":"DEFAULT-graph_a","g":"__g_DEFAULT-graph_a"}}'
 ```
 
 The count query should return `result.data: [10]`. A cluster job can execute on
@@ -317,8 +317,15 @@ python3 helm/hugegraph/examples/seatunnel/clone/copy-schema.py \
 ```
 
 The script reads `HG_SOURCE_USERNAME/HG_SOURCE_PASSWORD` and
-`HG_TARGET_USERNAME/HG_TARGET_PASSWORD`. Configure corresponding credentials in
-the engine Pods through Secrets, plus `HG_SOURCE_HOST/PORT/PROTOCOL` and
+`HG_TARGET_USERNAME/HG_TARGET_PASSWORD`. Use the final URL for each graph.
+If a proxy responds with an HTTP redirect, the script stops. Correct the URL
+and inspect the target before retrying. If the target has partial Schema or
+is still in RESTORING mode, retry using a new empty target graph in NONE mode.
+For a replacement with a different name, update the target graph URL and the
+Sink `graph_name` in all four clone job configurations before running them.
+
+Configure corresponding credentials in the engine Pods through Secrets,
+plus `HG_SOURCE_HOST/PORT/PROTOCOL` and
 `HG_TARGET_HOST/PORT/PROTOCOL`. Addresses must be reachable from the engine Pods,
 not merely local port-forward addresses.
 

@@ -26,12 +26,6 @@ import org.apache.commons.collections.IteratorUtils;
 import org.apache.hugegraph.perf.PerfUtil;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.unit.BaseUnitTest;
-import org.apache.hugegraph.unit.perf.testclass.TestClass;
-import org.apache.hugegraph.unit.perf.testclass.TestClass.Bar;
-import org.apache.hugegraph.unit.perf.testclass.TestClass.Base;
-import org.apache.hugegraph.unit.perf.testclass.TestClass.Foo;
-import org.apache.hugegraph.unit.perf.testclass.TestClass.ManuallyProfile;
-import org.apache.hugegraph.unit.perf.testclass.TestClass.Sub;
 import org.apache.hugegraph.util.ReflectionUtil;
 import org.junit.Test;
 
@@ -70,18 +64,16 @@ public class ReflectionUtilTest extends BaseUnitTest {
     public void testGetMethodsAnnotatedWith() {
         List<Method> methods;
 
-        methods = ReflectionUtil.getMethodsAnnotatedWith(Sub.class,
-                                                         PerfUtil.Watched.class,
-                                                         false);
+        methods = ReflectionUtil.getMethodsAnnotatedWith(MethodFixture.Child.class,
+                                                         PerfUtil.Watched.class, false);
         methods.sort((m1, m2) -> m1.getName().compareTo(m2.getName()));
         Assert.assertEquals(2, methods.size());
         Assert.assertEquals("func1", methods.get(0).getName());
         Assert.assertEquals("func3", methods.get(1).getName());
 
 
-        methods = ReflectionUtil.getMethodsAnnotatedWith(Sub.class,
-                                                         PerfUtil.Watched.class,
-                                                         true);
+        methods = ReflectionUtil.getMethodsAnnotatedWith(MethodFixture.Child.class,
+                                                         PerfUtil.Watched.class, true);
         methods.sort((m1, m2) -> m1.getName().compareTo(m2.getName()));
         Assert.assertEquals(3, methods.size());
         Assert.assertEquals("func", methods.get(0).getName());
@@ -108,24 +100,23 @@ public class ReflectionUtilTest extends BaseUnitTest {
 
     @Test
     public void testSuperClasses() throws NotFoundException {
-        List<String> classes = ReflectionUtil.superClasses(Sub.class.getName());
+        List<String> classes = ReflectionUtil.superClasses(MethodFixture.Child.class.getName());
         Assert.assertEquals(2, classes.size());
         classes.sort(String::compareTo);
         Assert.assertEquals(Object.class.getName(), classes.get(0));
-        Assert.assertEquals(Base.class.getName(), classes.get(1));
+        Assert.assertEquals(MethodFixture.Parent.class.getName(), classes.get(1));
     }
 
     @Test
     public void testNestedClasses() throws NotFoundException {
-        List<String> classes = ReflectionUtil.nestedClasses(
-                               TestClass.class.getName());
+        List<String> classes = ReflectionUtil.nestedClasses(MethodFixture.class.getName());
         Assert.assertEquals(5, classes.size());
         classes.sort(String::compareTo);
-        Assert.assertEquals(Bar.class.getName(), classes.get(0));
-        Assert.assertEquals(Base.class.getName(), classes.get(1));
-        Assert.assertEquals(Foo.class.getName(), classes.get(2));
-        Assert.assertEquals(ManuallyProfile.class.getName(), classes.get(3));
-        Assert.assertEquals(Sub.class.getName(), classes.get(4));
+        Assert.assertEquals(MethodFixture.Auxiliary.class.getName(), classes.get(0));
+        Assert.assertEquals(MethodFixture.Child.class.getName(), classes.get(1));
+        Assert.assertEquals(MethodFixture.Empty.class.getName(), classes.get(2));
+        Assert.assertEquals(MethodFixture.Marker.class.getName(), classes.get(3));
+        Assert.assertEquals(MethodFixture.Parent.class.getName(), classes.get(4));
     }
 
     @Test
@@ -182,5 +173,39 @@ public class ReflectionUtilTest extends BaseUnitTest {
         void old();
 
         void current();
+    }
+
+    // Keep reflective class loading separate from the fixtures used for bytecode instrumentation.
+    public static class MethodFixture {
+
+        public static class Auxiliary {
+        }
+
+        public static class Child extends Parent {
+
+            @PerfUtil.Watched
+            public void func1() {
+            }
+
+            public void func2() {
+            }
+
+            @PerfUtil.Watched
+            public void func3() {
+            }
+        }
+
+        public static class Empty {
+        }
+
+        public interface Marker {
+        }
+
+        public static class Parent {
+
+            @PerfUtil.Watched
+            public void func() {
+            }
+        }
     }
 }

@@ -176,11 +176,15 @@ public abstract class AbstractNodeWrapper implements BaseNodeWrapper {
      * also removes the directory.
      */
     public void restart() {
-        if (this.instance != null && this.instance.isAlive()) {
-            this.instance.destroy();
+        Process oldProcess = this.instance;
+        if (oldProcess != null && oldProcess.isAlive()) {
+            oldProcess.destroy();
             try {
-                if (!this.instance.waitFor(20, TimeUnit.SECONDS)) {
-                    this.instance.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+                if (!oldProcess.waitFor(20, TimeUnit.SECONDS)) {
+                    oldProcess.destroyForcibly();
+                    if (!oldProcess.waitFor(10, TimeUnit.SECONDS)) {
+                        throw new AssertionError(getID() + " did not stop after forced termination");
+                    }
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

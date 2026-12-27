@@ -64,7 +64,7 @@ public class EdgesApiTest extends BaseApiTest {
         r = client().get(EDGE_PATH, ImmutableMultimap.of("ids", edgeId));
         content = assertResponseStatus(200, r);
         List<?> edges2 = assertJsonContains(content, "edges");
-        Assert.assertEquals(1, edges.size());
+        Assert.assertEquals(1, edges2.size());
         Assert.assertEquals(edges.get(0), edges2.get(0));
     }
 

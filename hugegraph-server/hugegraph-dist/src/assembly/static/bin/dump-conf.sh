@@ -15,37 +15,34 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+set -e
+
 abs_path() {
-    SOURCE="${BASH_SOURCE[0]}"
-    while [ -h "$SOURCE" ]; do
-        DIR="$( cd -P "$( dirname "$SOURCE" )" && pwd )"
-        SOURCE="$(readlink "$SOURCE")"
-        [[ $SOURCE != /* ]] && SOURCE="$DIR/$SOURCE"
+    local source="${BASH_SOURCE[0]}" dir
+    while [[ -L "$source" ]]; do
+        dir=$(cd -P "$(dirname "$source")" && pwd) || return
+        source=$(readlink "$source") || return
+        [[ "$source" = /* ]] || source="$dir/$source"
     done
-    echo "$( cd -P "$( dirname "$SOURCE" )" && pwd )"
+    cd -P "$(dirname "$source")" && pwd
 }
 
-BIN=`abs_path`
-TOP="$(cd $BIN/../ && pwd)"
-CONF=$TOP/conf
-LIB=$TOP/lib
+BIN=$(abs_path)
+TOP=$(cd "$BIN/.." && pwd)
+JAVA=${JAVA_HOME:+$JAVA_HOME/bin/}java
 
-if [ -n "$JAVA_HOME" ]; then
-    JAVA="$JAVA_HOME"/bin/java
-else
-    JAVA=java
+if [[ "$#" -gt 1 ]]; then
+    echo "Usage: dump-conf.sh [config-file]" >&2
+    exit 2
 fi
 
-conf=$1
-if [ $# -eq 0 ]; then
-    conf=$CONF/hugegraph.properties
+if [[ "$#" -eq 0 ]]; then
+    set -- "$TOP/conf/graphs/hugegraph.properties"
+elif [[ "$1" != /* ]]; then
+    set -- "$PWD/$1"
 fi
 
-cd $TOP
-
-echo "Dumping HugeGraph Config($conf)..."
-
-dump_conf_ext_jar_path=$LIB/hugegraph-dist-*.jar
-for i in $LIB/*.jar; do dump_conf_ext_jar_path=$dump_conf_ext_jar_path:$i;  export dump_conf_ext_jar_path; done
-exec $JAVA -cp dump_conf_ext_jar_path \
-org.apache.hugegraph.cmd.ConfDumper $conf
+cd "$TOP"
+exec "$JAVA" @"$BIN/jvm-module.options" \
+    -Dlog4j.configurationFile=classpath:log4j2-dump-conf.xml -cp "$TOP/lib/*" \
+    org.apache.hugegraph.cmd.ConfDumper "$1"

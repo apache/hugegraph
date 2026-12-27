@@ -212,8 +212,7 @@ public class EtcdMetaDriver implements MetaDriver {
             try {
                 kvClient.delete(toByteSequence(key)).get();
             } catch (Throwable t) {
-                throw new HugeException("Failed to put '%s:%s' to etcd",
-                                        e, key, value);
+                throw new HugeException("Failed to put '%s' to etcd", e, key);
             }
         }
     }

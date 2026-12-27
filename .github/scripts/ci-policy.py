@@ -87,7 +87,8 @@ DISTRIBUTED_SERVER_INPUTS = (
     "hugegraph-server/hugegraph-hstore/", SERVER_CORE + "backend/", SERVER_CORE + "meta/",
     SERVER_CORE + "space/", SERVER_CORE + "task/", SERVER_CORE + "masterelection/", SERVER_CORE + "HugeGraph",
     SERVER_CORE + "StandardHugeGraph", SERVER_API + "core/", SERVER_API + "rpc/",
-    SERVER_API + "api/raft/", SERVER_API + "api/space/",
+    SERVER_API + "api/raft/", SERVER_API + "api/space/", SERVER_API + "api/auth/ManagerAPI.java",
+    "hugegraph-server/hugegraph-test/src/main/java/org/apache/hugegraph/api/ManagerApiTest.java",
     "hugegraph-server/hugegraph-test/src/main/java/org/apache/hugegraph/store/",
     "hugegraph-server/hugegraph-test/src/main/java/org/apache/hugegraph/meta/",
 )

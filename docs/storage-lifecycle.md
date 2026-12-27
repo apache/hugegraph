@@ -14,6 +14,8 @@ atomic restore across all databases in a graph.
   cancellation, iterator cleanup and callback dispatch.
 - [PD client and snapshot I/O](#pd-client-and-snapshot-io): interrupted waits and
   complete snapshot archives.
+- [RAM table snapshots](#ram-table-snapshots): edge counts and compatibility with
+  existing exports.
 - [Shutdown coordination](#shutdown-coordination): admission, worker drain, TTL cleanup
   and [Store node shutdown](#store-node-shutdown).
 - [Standalone snapshot recovery](#standalone-snapshot-recovery): pending records,
@@ -403,6 +405,17 @@ new pending metadata or deleting data. If marker existence cannot be determined,
 fails with the recovery material preserved rather than bypassing a possible pending
 restore.
 
+## RAM table snapshots
+
+Server restores the edge count from the saved adjacency offsets, including when an
+older RAM table snapshot contains unused edge slots. Counts include both incoming
+and outgoing adjacency entries.
+
+New exports save the occupied edge entries and use the existing length-prefixed
+format, which older readers can load. Restore with the same vertex capacity
+used to export the snapshot, so that the two vertex tables still index the same
+IDs. The configured edge capacity must accommodate the stored edge array.
+
 ## Runtime compatibility and upgrades
 
 The standard runtime uses RocksDB JNI 8.10.2. Validate existing data before upgrading
@@ -659,6 +672,21 @@ use a forced kill as evidence of normal resource cleanup.
 To return to standard RocksDB, stop the component, unset `TOPLINGDB_ROCKSDB_PROVIDER`
 and set its business provider back to `rocksdb`. Use the corresponding standard-provider
 data directory; do not test a provider switch by reusing the other provider's database.
+
+## Inspect the packaged Server configuration
+
+From the Server distribution, run `bash bin/dump-conf.sh` to inspect
+`conf/graphs/hugegraph.properties`. Pass an explicit path to inspect another
+properties, YAML, or XML file. Relative paths resolve from the calling directory.
+
+The command writes `<input>.default` beside its input. It lists registered Server
+options in key order and uses their defaults when no value is supplied. The report
+shows effective values, so a URL written without a scheme can appear with `http://`.
+The input file stays unchanged. Known credential fields and URLs containing
+credentials, query strings, or fragments are masked. The report is intended for
+inspection. Each successful run replaces it, and a failed run leaves it intact.
+An input symlink that points to the report path is rejected. A failed export
+prints a generic message to standard error and leaves Server log files untouched.
 
 ## Implementation navigation
 

@@ -11,6 +11,24 @@ The runtime uses TinkerPop 3.8.1 and Groovy 4.0.25. Build and run every module w
 17. Applications migrating from TinkerPop 3.5.1 must review the full version interval,
 including the configuration changes below.
 
+### Upgrading Gremlin scripts
+
+Server queries, jobs, schema templates and Store scan filters now use
+[Groovy script policies](security/groovy-script-policies.md) by default.
+Test scripts and serializers before upgrading. Use the REST management APIs for
+account and role administration. The Server startup flag `-s` does not select
+the script mode.
+
+### Server example data
+
+Runnable Server examples load `hugegraph-example.properties` from their classpath. Each JVM
+uses a dedicated graph name and a new `hugegraph-example-*` directory under the Java
+temporary directory, with separate `data` and `wal` subdirectories. Reloading without
+a reset reuses that JVM's example data. The default reset clears only the example graph.
+Each new JVM run leaves its own directory for inspection. For repeated runs, set
+`-Djava.io.tmpdir` to a dedicated scratch directory. Inspect or remove the
+`hugegraph-example-*` directories after the JVMs using them have exited.
+
 ### Required JVM module options
 
 Server, store initialization, store dumping and Gremlin Console always load the
@@ -32,14 +50,16 @@ operation.
 
 ### Gremlin and HStore transport reconnection
 
-The Gremlin security manager permits reads of the gRPC shaded Netty boolean property
+In legacy mode, the Gremlin security manager permits reads of the gRPC shaded Netty property
 `io.grpc.netty.shaded.io.grpc.netty.useCustomAllocator` and the DNS cache setting
 `networkaddress.cache.ttl`. gRPC reads these settings when it builds a DNS resolver or
 rebuilds a transport, including after a PD or Store restart during a Gremlin request.
 Gremlin cannot set or clear these system properties. It also cannot change the separate
 JDK security property `networkaddress.cache.ttl` through `java.security.Security.setProperty`.
 Trusted code outside Gremlin can still configure these settings. Sensitive system
-properties such as `user.home` remain unreadable from Gremlin.
+properties such as `user.home` remain unreadable from Gremlin. The allocator flag is read
+on every allocator invocation. Its whitelist entry permits direct script reads of this
+exact property, but does not permit other gRPC properties or bulk property enumeration.
 
 HStore constructs each target's lazy channel and stub pools on the calling thread so
 initialization retains the caller's Gremlin security context. The client publishes
@@ -353,6 +373,15 @@ paths. Cyclic results and nesting deeper than 32 levels are rejected.
 The default script engine is Gremlin Groovy. Validate application scripts against the
 full TinkerPop 3.5.1 to 3.8.1 upgrade interval before deploying.
 
+## HStore backend metrics
+
+The `GET /metrics/backend` response reports the active HStore node count for
+each HStore graph in the integer `nodes` field. When PD returns an empty store
+list, `nodes` is `0` and there is no `exception` field. If the PD lookup fails,
+`nodes` remains `0` for compatibility and `exception` reports the PD error code
+or gRPC status. Use both response fields to distinguish an empty cluster from a
+failed metrics lookup.
+
 ## YAML configuration safety
 
 Jackson JSON and YAML modules share the root BOM version. Fabric8 kubeconfig extensions
@@ -546,6 +575,31 @@ configured channelizer is TinkerPop's standard `WsAndHttpChannelizer`; HugeGraph
 its compatibility implementation at startup and retains TinkerPop's WebSocket handling.
 Custom channelizer classes keep their configured behavior. Unknown aliases still require
 the caller to use a graph or traversal-source name exposed by the server.
+
+## REST request metrics
+
+REST counters and histograms use `<route>/<method>/<metric>` keys. The route comes
+from the matched resource templates, with parameter names in place of request
+values. For example, a vertex lookup uses
+`graphspaces/graphspace/graphs/graph/graph/vertices/id/GET/TOTAL_COUNTER` for its
+total counter. Equivalent requests share that key even when a parameter matches
+a fixed path segment. Requests matched to a resource method retain the HTTP
+method, including resource-defined extensions. Requests without a matched
+resource method use `_unmatched`.
+Their `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS` methods
+retain their names. Other methods share `_other`.
+
+Slow-query log entries use the same matched route for the `path` field. If
+no resource method matches, the log keeps the request path for diagnosis.
+
+## REST request admission
+
+The REST worker-load counter increases when a request enters worker-load
+admission. The response filter releases that request's count, including when
+admission rejects it. Requests on the allowlist and requests stopped before
+admission leave the counter unchanged. The
+`restserver.max_worker_threads` and `restserver.min_free_memory` settings continue
+to control admission rejections with HTTP 503.
 
 ## Cypher HTTP contracts
 

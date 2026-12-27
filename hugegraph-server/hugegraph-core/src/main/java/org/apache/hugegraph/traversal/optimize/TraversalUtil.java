@@ -2266,8 +2266,20 @@ public final class TraversalUtil {
                 params = predicateNumbers(value, 2);
                 v1 = validPropertyValue(params[0], pk);
                 v2 = validPropertyValue(params[1], pk);
-                return Condition.and(Condition.lt(pk.id(), v1),
-                                     Condition.gt(pk.id(), v2));
+                Condition upper;
+                if (Condition.RelationType.GT.test(v1, v2)) {
+                    // Split overlapping ranges at the first bound to avoid duplicate results.
+                    upper = Condition.gte(pk.id(), v1);
+                } else {
+                    upper = Condition.gt(pk.id(), v2);
+                }
+                DataType type = pk.dataType();
+                if (type == DataType.FLOAT || type == DataType.DOUBLE) {
+                    // Limit the upper range to infinity to match Gremlin's exclusion of NaN.
+                    Number infinity = type.valueToNumber(Double.POSITIVE_INFINITY);
+                    upper = Condition.and(upper, Condition.lte(pk.id(), infinity));
+                }
+                return Condition.or(Condition.lt(pk.id(), v1), upper);
             case "within":
                 List<T> values = predicateArgs(value);
                 List<T> validValues = new ArrayList<>(values.size());

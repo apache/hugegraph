@@ -72,22 +72,43 @@ public final class IntLongMap implements RamMap {
 
     @Override
     public void writeTo(DataOutputStream buffer) throws IOException {
-        buffer.writeInt(this.array.length);
-        for (long value : this.array) {
-            buffer.writeLong(value);
+        buffer.writeInt(this.size);
+        for (int i = 0; i < this.size; i++) {
+            buffer.writeLong(this.array[i]);
         }
     }
 
     @Override
     public void readFrom(DataInputStream buffer) throws IOException {
-        int size = buffer.readInt();
-        if (size > this.array.length) {
-            throw new HugeException("Invalid size %s, expect < %s",
-                                    size, this.array.length);
+        int storedSize = readStoredSize(buffer);
+        readValues(buffer, storedSize);
+    }
+
+    void readFrom(DataInputStream buffer, int usedSize) throws IOException {
+        int storedSize = readStoredSize(buffer);
+        if (usedSize < 1 || usedSize > storedSize) {
+            throw new HugeException("Invalid edge entry count %s, stored count is %s",
+                                    usedSize, storedSize);
         }
+        readValues(buffer, usedSize);
+        // Read the legacy padding to detect a truncated snapshot.
+        for (int i = usedSize; i < storedSize; i++) {
+            buffer.readLong();
+        }
+    }
+
+    private int readStoredSize(DataInputStream buffer) throws IOException {
+        int storedSize = buffer.readInt();
+        if (storedSize < 0 || storedSize > this.array.length) {
+            throw new HugeException("Invalid size %s, expected between 0 and %s",
+                                    storedSize, this.array.length);
+        }
+        return storedSize;
+    }
+
+    private void readValues(DataInputStream buffer, int size) throws IOException {
         for (int i = 0; i < size; i++) {
-            long value = buffer.readLong();
-            this.array[i] = value;
+            this.array[i] = buffer.readLong();
         }
         this.size = size;
     }

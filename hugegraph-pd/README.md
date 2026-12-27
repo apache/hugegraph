@@ -109,7 +109,15 @@ Key configuration file: `conf/application.yml`
 | `raft.address` | `127.0.0.1:8610` | Raft service address for this PD node |
 | `raft.peers-list` | `127.0.0.1:8610` | Comma-separated list of all PD nodes in the Raft cluster |
 | `pd.data-path` | `./pd_data` | Directory for storing PD metadata and Raft logs |
+| `pd.debug-rest.enabled` | `false` | Register development-only REST routes in an isolated development PD |
 | `auth.secret-key` | none (required) | Password required by the REST API with an internal service name (`hg`, `store`, `hubble`, `vermeer`) via HTTP Basic auth. No default is shipped; generate one per deployment and configure every REST client (e.g. Hubble's `operations.pd.password`) with the same value |
+
+#### Development REST routes
+
+PD leaves its `/test` routes unregistered by default. To use them in an isolated
+development instance, set `pd.debug-rest.enabled: true` in `conf/application.yml`
+and restart PD. Keep the default for deployed clusters. Regular management,
+health and metrics routes use their existing settings.
 
 #### Single-Node Example
 

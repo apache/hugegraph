@@ -24,8 +24,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -62,7 +64,8 @@ import com.google.protobuf.Int64Value;
 public final class LegacyGraphIdChecker {
 
     private static final byte[] LEGACY = {(byte) 0xFF, (byte) 0xFE};
-    private static final Pattern DB_NAME = Pattern.compile("([0-9]{5,})(?:_[0-9]+){0,2}");
+    private static final Pattern DB_NAME =
+            Pattern.compile("(\\p{javaDigit}{5,})(?:_\\p{javaDigit}+){0,2}");
     private static final Pattern SNAPSHOT_NAME = Pattern.compile("snapshot_([0-9]+)");
 
     private LegacyGraphIdChecker() {
@@ -147,8 +150,11 @@ public final class LegacyGraphIdChecker {
             if (value.isBlank()) {
                 throw new IOException("Empty Store data path");
             }
-            Path root = Path.of(value).toAbsolutePath().normalize();
-            if (offline && !Files.isDirectory(root)) {
+            // Store resolves .. on disk, where the preceding component may be a symlink.
+            Path root = Path.of(value).toAbsolutePath();
+            boolean present = entryExists(root);
+            if ((!present && offline) ||
+                (present && !Files.readAttributes(root, BasicFileAttributes.class).isDirectory())) {
                 throw new IOException("Expected an existing stopped Store data directory: " + root);
             }
             roots.add(root);
@@ -158,7 +164,7 @@ public final class LegacyGraphIdChecker {
         }
         try (DatabaseLocks locks = new DatabaseLocks(offline)) {
             Path metadata = roots.get(0).resolve("hgstore-metadata");
-            boolean metadataExists = Files.exists(metadata, LinkOption.NOFOLLOW_LINKS);
+            boolean metadataExists = entryExists(metadata);
             if (metadataExists) {
                 requireCurrent(metadata);
                 locks.add(metadata);
@@ -213,18 +219,21 @@ public final class LegacyGraphIdChecker {
                                  Set<Path> snapshots, Set<Integer> discovered) throws IOException {
         for (Path path : children(root.resolve("db"))) {
             Matcher match = DB_NAME.matcher(path.getFileName().toString());
-            if (Files.isDirectory(path) && match.matches()) {
+            if (match.matches() && Files.readAttributes(path, BasicFileAttributes.class).isDirectory()) {
                 int partition = Integer.parseInt(match.group(1));
                 if (onlyPartition == null || onlyPartition == partition) {
                     // Inspect retained versions without invoking findLatestDBPath(), which deletes older DBs.
                     databases.add(path.toRealPath());
-                    discovered.add(partition);
+                    // Only the current Store spelling can remap a configured partition at startup.
+                    if (onlyPartition != null || match.group(1).equals(String.format("%05d", partition))) {
+                        discovered.add(partition);
+                    }
                 }
             }
         }
         // Snapshots live on the data disk even when Raft logs use a separate disk.
         for (Path partition : children(root.resolve("raft"))) {
-            if (!partition.getFileName().toString().matches("[0-9]{5,}") ||
+            if (!partition.getFileName().toString().matches("\\p{javaDigit}{5,}") ||
                 onlyPartition != null && Integer.parseInt(partition.getFileName().toString()) != onlyPartition) {
                 continue;
             }
@@ -242,13 +251,23 @@ public final class LegacyGraphIdChecker {
             }
             if (latest != null) {
                 // Local should_not_load does not prevent this checkpoint being sent to a new replica.
-                snapshots.add(latest.resolve("data").toAbsolutePath().normalize());
+                snapshots.add(latest.resolve("data").toAbsolutePath());
             }
         }
     }
 
+    // Only absence is optional. Files.exists also returns false on access and I/O errors.
+    private static boolean entryExists(Path path) throws IOException {
+        try {
+            Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return true;
+        } catch (NoSuchFileException e) {
+            return false;
+        }
+    }
+
     private static List<Path> children(Path parent) throws IOException {
-        if (!Files.exists(parent)) {
+        if (!entryExists(parent)) {
             return List.of();
         }
         try (var stream = Files.list(parent)) {

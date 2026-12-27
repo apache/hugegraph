@@ -213,31 +213,8 @@ public class QueryExecutor {
                         }
                     }
                 },
-
-                response -> {
-                    // is OK | is finished
-                    // T | T  -> finished
-                    // T | F  -> has more result
-                    // F | T  -> busy
-                    // F | F  -> error
-                    var ok = response.getIsOk();
-                    var finished = response.getIsFinished();
-
-                    if (ok & finished) {
-                        return ResultState.FINISHED;
-                    }
-
-                    if (ok & !finished) {
-                        return ResultState.IDLE;
-                    }
-
-                    if (finished) {
-                        return ResultState.ERROR.setMessage("server is busy");
-                    }
-                    return ResultState.ERROR.setMessage(response.getMessage());
-                }
-
-        );
+                QueryExecutor::responseState,
+                QueryExecutor::responseErrorMessage);
 
         observer.setWatcherQueryId(request.getQueryId() + '-' + address);
         stub.query(new ClientResponseObserver<QueryRequest, QueryResponse>() {
@@ -273,6 +250,18 @@ public class QueryExecutor {
         var itr = new StreamKvIterator<>(b -> observer.clear(), observer::consume);
         observer.sendRequest();
         return itr;
+    }
+
+    static ResultState responseState(QueryResponse response) {
+        if (!response.getIsOk()) {
+            return ResultState.ERROR;
+        }
+        return response.getIsFinished() ? ResultState.FINISHED : ResultState.IDLE;
+    }
+
+    static String responseErrorMessage(QueryResponse response) {
+        // A failed response that also marks the stream finished means the server is busy.
+        return response.getIsFinished() ? "server is busy" : response.getMessage();
     }
 
     private static <E> boolean isEmpty(Collection<E> c) {

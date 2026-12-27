@@ -148,6 +148,14 @@ Extract the distribution package and edit `conf/application.yml`:
 | `app.data-path` | `./storage` | Directory for RocksDB data storage (supports multiple paths for multi-disk setups) |
 | `app.fake-pd` | `false` | Enable built-in PD mode for standalone testing (not for production) |
 
+#### Development REST routes
+
+Store leaves its `/test` routes unregistered by default. To use them in an isolated
+development instance, append `-Dapp.debug-rest.enabled=true` to the Store service's
+local `JDK_JAVA_OPTIONS` and restart Store. Set it in the service environment if
+it should survive restarts. The switch is read from the Store JVM only. Regular
+management, health and metrics routes use their existing settings.
+
 #### Single-Node Development Example (with fake-pd)
 
 ```yaml
@@ -261,6 +269,9 @@ bin/start-hugegraph-store.sh [-g GC_TYPE] [-j "JVM_OPTIONS"] [-d DAEMON]
   launcher's direct-memory cap, so pass one with it; otherwise the RocksDB budget counts a second heap
   of direct memory (see the deployment guide's Store Configuration).
 - `-d`: Daemon mode (`true` = daemon, `false` = foreground; default: `true`). Set to `false` when running under Docker or a process supervisor so the container exits if Java dies.
+
+Store applies script policies to scan filters by default. See the
+[migration and rollback guide](../docs/security/groovy-script-policies.md#upgrade-checklist).
 
 The launcher always loads `bin/jvm-module.options`, including with custom `JAVA_OPTIONS` or `-j`.
 Keep this file in the distribution: it grants the Java 17 access required by Hessian Raft serialization;
@@ -485,7 +496,7 @@ Comprehensive documentation for HugeGraph Store:
 - **Default Partitioning**: Hash-based (configurable in PD)
 - **Partition Count**: Recommended 3-5x the number of Store nodes for balanced distribution
 - **Replica Count**: 3 replicas per partition for production (configurable)
-- **Rebalancing**: Automatic partition rebalancing triggered by PD patrol (default: 30 minutes interval)
+- **Rebalancing**: [Request replica or leader balancing](docs/operations-guide.md#issue-2-partition-imbalance) from the PD leader
 
 ### Network Requirements
 

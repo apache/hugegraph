@@ -20,6 +20,11 @@ cd docker
 
 Standalone uses `hugegraph/hugegraph:${HUGEGRAPH_VERSION:-latest}`. The HStore topologies use the matching `hugegraph/pd`, `hugegraph/store`, and `hugegraph/server` tags. Hubble is selected independently with `${HUBBLE_IMAGE:-hugegraph/hubble:latest}`.
 
+Server and Store default to [Groovy script policies](../docs/security/groovy-script-policies.md#upgrade-checklist).
+On Server, `HG_SERVER_TASK_GREMLIN_TIMEOUT` sets the asynchronous job timeout
+in seconds only for PD-managed graphs without an explicit `task.gremlin_timeout`.
+File-backed graphs use their own properties.
+
 ### Create the authentication environment
 
 Create `.env` once. Replace `replace-with-your-password` with an administrator password that you choose; the command generates and persists a random 32-byte JWT secret. For this simple single-quoted format, do not use a password that contains a single quote or newline.
@@ -519,6 +524,7 @@ The three small files under `conf/hubble/` contain only topology-specific discov
 - `conf/hubble/hstore-ha.properties.example` uses all three PD peers and all three allowed Store REST targets.
 
 The two HStore topologies mount the generated `*.local.properties` next to these examples (see `set-hubble-pd-password.sh`), never the examples themselves, so the PD secret stays out of tracked files.
+Docker also excludes those generated files and their backups from the build context.
 
 Hubble detects Server authentication through the Server API. Do not add an `auth.enabled` property or duplicate auth-on/auth-off configurations.
 
@@ -536,6 +542,9 @@ bash test-compose.sh render
 ```
 
 The HA render is mandatory even when local resources are insufficient to start its ten containers.
+The render mode also checks loopback binding for the tracing example. Each test run generates its
+own Hubble configs under a temporary directory and leaves the checkout's local property files
+untouched. HStore smoke tests mount the test copy. The script removes its test files on exit.
 
 Run auth-on smoke checks for standalone and minimal HStore:
 

@@ -42,6 +42,7 @@ import org.junit.runners.Suite;
         CypherApiTest.class,
         ArthasApiTest.class,
         GraphSpaceApiTest.class,
+        ManagerApiTest.class,
         GraphSpaceApiStandaloneTest.class,
         ManagerApiStandaloneTest.class,
         GraphsApiStandaloneTest.class,

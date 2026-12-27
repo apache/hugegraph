@@ -752,9 +752,9 @@ public class GraphsAPI extends API {
                                           JsonLoadingOwner owner,
                                           @Context ContainerRequestContext requestContext) {
         E.checkArgument(owner != null && owner.epoch != null, "Loading owner body and epoch are required");
+        // Read the filter's Authorizer rather than Jersey's injected SecurityContext wrapper.
+        SecurityContext securityContext = requestContext == null ? null : requestContext.getSecurityContext();
         if ("recover".equals(owner.action)) {
-            // Read the filter's Authorizer rather than Jersey's injected SecurityContext wrapper.
-            SecurityContext securityContext = requestContext == null ? null : requestContext.getSecurityContext();
             if (!(securityContext instanceof Authorizer) ||
                 !RolePermission.isAdmin(((Authorizer) securityContext).role())) {
                 throw new ForbiddenException("Loading recovery requires administrator permission");
@@ -769,8 +769,14 @@ public class GraphsAPI extends API {
             if ("recover".equals(owner.action)) {
                 return graph.recoverLoadingMode(owner.instance, owner.epoch, owner.revision);
             }
+            String principal;
+            if (securityContext instanceof Authorizer) {
+                principal = ((Authorizer) securityContext).username();
+            } else {
+                principal = HugeGraphAuthProxy.username();
+            }
             return graph.loadingMode(owner.action, owner.instance, owner.epoch, owner.token,
-                                     HugeGraphAuthProxy.username());
+                                     principal);
         } catch (LoadingMode.ConflictException e) {
             throw new ClientErrorException(e.getMessage(), Response.Status.CONFLICT, e);
         }

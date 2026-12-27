@@ -49,8 +49,9 @@ import org.apache.hugegraph.rest.RestHeaders;
 import org.apache.hugegraph.rest.RestResult;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
-import org.apache.hugegraph.unit.BaseUnitTest;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.mockito.Mockito;
 
 import com.google.common.collect.ImmutableList;
@@ -60,6 +61,7 @@ import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 
 import lombok.SneakyThrows;
+import okhttp3.ConnectionPool;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -68,6 +70,9 @@ import okhttp3.Response;
 public class RestClientTest {
 
     private static final String TEST_URL = "http://localhost:8080";
+
+    @Rule
+    public final TemporaryFolder temporary = new TemporaryFolder();
 
     @Test
     public void testPost() {
@@ -126,34 +131,24 @@ public class RestClientTest {
     }
 
     @Test
-    public void testPostHttpsWithAllParams() {
-        String url = "https://github.com/apache/hugegraph-doc/" +
-                     "raw/master/dist/commons/cacerts.jks";
-        String trustStoreFile = "src/test/resources/cacerts.jks";
-        BaseUnitTest.downloadFileByUrl(url, trustStoreFile);
-
-        String trustStorePassword = "changeit";
+    public void testPostHttpsWithAllParams() throws Exception {
+        String trustStoreFile = this.localTrustStore().toString();
         RestClientConfig restClientConfig =
                 RestClientConfig.builder().user("user").password("").timeout(1000).maxConns(10)
                                 .maxConnsPerRoute(5).trustStoreFile(trustStoreFile)
-                                .trustStorePassword(trustStorePassword).build();
+                                .trustStorePassword("test-password").build();
         RestClient client = new RestClientImpl(TEST_URL, restClientConfig, 200);
         RestResult restResult = client.post("path", "body");
         Assert.assertEquals(200, restResult.status());
     }
 
     @Test
-    public void testPostHttpsWithTokenAndAllParams() {
-        String url = "https://github.com/apache/hugegraph-doc/" +
-                     "raw/master/dist/commons/cacerts.jks";
-        String trustStoreFile = "src/test/resources/cacerts.jks";
-        BaseUnitTest.downloadFileByUrl(url, trustStoreFile);
-
-        String trustStorePassword = "changeit";
+    public void testPostHttpsWithTokenAndAllParams() throws Exception {
+        String trustStoreFile = this.localTrustStore().toString();
         RestClientConfig restClientConfig =
                 RestClientConfig.builder().token("token").timeout(1000).maxConns(10)
                                 .maxConnsPerRoute(5).trustStoreFile(trustStoreFile)
-                                .trustStorePassword(trustStorePassword).build();
+                                .trustStorePassword("test-password").build();
         RestClient client = new RestClientImpl(TEST_URL, restClientConfig, 200);
         RestResult restResult = client.post("path", "body");
         Assert.assertEquals(200, restResult.status());
@@ -215,6 +210,23 @@ public class RestClientTest {
         return store;
     }
 
+    private Path localTrustStore() throws Exception {
+        Path directory = this.temporary.getRoot().toPath();
+        Path server = createServerStore(directory, "server", "dns:localhost");
+        Path trustStore = directory.resolve("trust.jks");
+        writeTrustStore(server, trustStore);
+        return trustStore;
+    }
+
+    private static void writeTrustStore(Path trustedStore, Path trustStore) throws Exception {
+        KeyStore trusted = KeyStore.getInstance("JKS");
+        trusted.load(null, null);
+        trusted.setCertificateEntry("server", readStore(trustedStore).getCertificate("server"));
+        try (OutputStream output = Files.newOutputStream(trustStore)) {
+            trusted.store(output, "test-password".toCharArray());
+        }
+    }
+
     private static void assertHttpsRequest(Path serverStore, Path trustedStore, String hostname,
                                            Class<? extends Throwable> failure) throws Exception {
         KeyStore keys = readStore(serverStore);
@@ -234,12 +246,7 @@ public class RestClientTest {
         Path trustStore = Files.createTempFile(serverStore.getParent(), "trust-", ".jks");
         server.start();
         try {
-            KeyStore trusted = KeyStore.getInstance("JKS");
-            trusted.load(null, null);
-            trusted.setCertificateEntry("server", readStore(trustedStore).getCertificate("server"));
-            try (OutputStream output = Files.newOutputStream(trustStore)) {
-                trusted.store(output, "test-password".toCharArray());
-            }
+            writeTrustStore(trustedStore, trustStore);
             RestClientConfig config = RestClientConfig.builder().timeout(5000)
                     .trustStoreFile(trustStore.toString()).trustStorePassword("test-password").build();
             String url = "https://" + hostname + ":" + server.getAddress().getPort();
@@ -416,6 +423,60 @@ public class RestClientTest {
 
         client.resetAuthContext();
         Assert.assertNull(client.getAuthContext());
+    }
+
+    @Test
+    public void testConnectionPoolUsesOkHttpDefaultsWhenOptionsAreUnset() {
+        MockRestClientImpl client = new MockRestClientImpl(TEST_URL, 1000);
+        assertConnectionPool(client, new ConnectionPool());
+    }
+
+    @Test
+    public void testConnectionPoolAcceptsOnlyIdleTime() {
+        RestClientConfig config = RestClientConfig.builder().idleTime(12).build();
+        MockRestClientImpl client = new MockRestClientImpl(TEST_URL, config);
+        assertConnectionPool(client, new ConnectionPool(5, 12, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void testConnectionPoolAcceptsOnlyMaxIdleConnections() {
+        RestClientConfig config = RestClientConfig.builder().maxIdleConns(0).build();
+        MockRestClientImpl client = new MockRestClientImpl(TEST_URL, config);
+        assertConnectionPool(client, new ConnectionPool(0, 30, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void testConnectionPoolUsesBothExplicitOptions() {
+        RestClientConfig config = RestClientConfig.builder()
+                                                  .maxIdleConns(2)
+                                                  .idleTime(12)
+                                                  .build();
+        MockRestClientImpl client = new MockRestClientImpl(TEST_URL, config);
+        assertConnectionPool(client, new ConnectionPool(2, 12, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void testConstructorAcceptsIdleTime() {
+        MockRestClientImpl client = new MockRestClientImpl(TEST_URL, 1000, 12, 10, 5);
+        assertConnectionPool(client, new ConnectionPool(5, 12, TimeUnit.SECONDS));
+    }
+
+    private static void assertConnectionPool(MockRestClientImpl restClient, ConnectionPool expected) {
+        try {
+            OkHttpClient client = Whitebox.getInternalState(restClient, "client");
+            Object actualPool = Whitebox.getInternalState(client.connectionPool(), "delegate");
+            Object expectedPool = Whitebox.getInternalState(expected, "delegate");
+            int maxIdleConnections = Whitebox.getInternalState(expectedPool, "maxIdleConnections");
+            long keepAliveDuration = Whitebox.getInternalState(expectedPool, "keepAliveDurationNs");
+            Assert.assertEquals(maxIdleConnections,
+                                Whitebox.<Integer>getInternalState(actualPool, "maxIdleConnections")
+                                        .intValue());
+            Assert.assertEquals(keepAliveDuration,
+                                Whitebox.<Long>getInternalState(actualPool, "keepAliveDurationNs")
+                                        .longValue());
+        } finally {
+            restClient.close();
+        }
     }
 
     @SneakyThrows
@@ -604,6 +665,11 @@ public class RestClientTest {
 
         public MockRestClientImpl(String url, int timeout) {
             super(url, timeout);
+        }
+
+        public MockRestClientImpl(String url, int timeout, int idleTime,
+                                  int maxConns, int maxConnsPerRoute) {
+            super(url, timeout, idleTime, maxConns, maxConnsPerRoute);
         }
 
         public MockRestClientImpl(String url, RestClientConfig config) {

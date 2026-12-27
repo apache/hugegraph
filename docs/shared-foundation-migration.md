@@ -232,6 +232,8 @@ Shared `Shard` preserves its GraphSON tag and fields, and query decoding retains
 
 Schema maps preserve wire field names and ID identity. Two decoder fixes accompany relocation: primary-key and edge sort-key lists retain order and duplicates rather than passing through a set, and redundant edge endpoints are resolved consistently regardless of map field order. Matching `links` and source/target fields are accepted; legacy source/target-only maps remain readable; conflicting or malformed endpoints are rejected. Ordered-schema and endpoint-map tests cover generated vertex/edge IDs and query values, but do not establish all distributed or packaged release gates.
 
+Shared schema readers interpret existing enum names independently of the JVM locale. BLOB conversion from a Java `ByteBuffer` copies the bytes between its position and limit. Heap, direct and read-only buffers are supported, and the caller retains its cursor.
+
 Query JSON still uses Java names for some relation values. Decoder mappings must read historical names, and historical values still require Kryo decoding where applicable. Replacing these Java names with value tags would require a separate wire-format compatibility policy.
 
 ### System-vertex classification

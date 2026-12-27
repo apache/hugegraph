@@ -28,6 +28,10 @@ import com.google.common.collect.ImmutableMap;
 
 public class SchemaTemplate {
 
+    /**
+     * The format used for persisted template dates. Synchronize on the current
+     * formatter instance when using or configuring it directly.
+     */
     public static SimpleDateFormat FORMATTER = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS");
     protected Date createTime;
     protected Date updateTime;
@@ -60,15 +64,16 @@ public class SchemaTemplate {
     }
 
     public static SchemaTemplate fromMap(Map<String, String> map) {
+        SimpleDateFormat formatter = FORMATTER;
         try {
-            SchemaTemplate template = new SchemaTemplate(map.get("name"),
-                                                         map.get("schema"),
-                                                         FORMATTER.parse(map.get("create")),
-                                                         map.get("creator"));
-
-            template.updateTime(FORMATTER.parse(map.get("update")));
-            return template;
-
+            synchronized (formatter) {
+                SchemaTemplate template = new SchemaTemplate(map.get("name"),
+                                                             map.get("schema"),
+                                                             formatter.parse(map.get("create")),
+                                                             map.get("creator"));
+                template.updateTime(formatter.parse(map.get("update")));
+                return template;
+            }
         } catch (ParseException e) {
             e.printStackTrace();
         }
@@ -125,8 +130,13 @@ public class SchemaTemplate {
     }
 
     public Map<String, String> asMap() {
-        String createStr = FORMATTER.format(this.createTime);
-        String updateStr = FORMATTER.format(this.updateTime);
+        SimpleDateFormat formatter = FORMATTER;
+        String createStr;
+        String updateStr;
+        synchronized (formatter) {
+            createStr = formatter.format(this.createTime);
+            updateStr = formatter.format(this.updateTime);
+        }
         return new ImmutableMap.Builder<String, String>()
                 .put("name", this.name)
                 .put("schema", this.schema)

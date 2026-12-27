@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one or more
+  contributor license agreements.  See the NOTICE file distributed with
+  this work for additional information regarding copyright ownership.
+  The ASF licenses this file to You under the Apache License, Version 2.0
+  (the "License"); you may not use this file except in compliance with
+  the License.  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+  -->
+<assembly xmlns="http://maven.apache.org/ASSEMBLY/2.1.1"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/ASSEMBLY/2.1.1 https://maven.apache.org/xsd/assembly-2.1.1.xsd">
+    <id>microbenchmarks</id>
+    <formats>
+        <format>jar</format>
+    </formats>
+    <includeBaseDirectory>false</includeBaseDirectory>
+    <fileSets>
+        <fileSet>
+            <directory>${project.build.testOutputDirectory}</directory>
+            <outputDirectory>/</outputDirectory>
+            <includes>
+                <include>org/apache/hugegraph/benchmark/**/*.class</include>
+            </includes>
+            <excludes>
+                <exclude>org/apache/hugegraph/benchmark/map/MapRandomGetPutWorkloadTest.class</exclude>
+            </excludes>
+        </fileSet>
+    </fileSets>
+    <files>
+        <file>
+            <source>${project.build.testOutputDirectory}/META-INF/BenchmarkList</source>
+            <outputDirectory>META-INF</outputDirectory>
+        </file>
+        <file>
+            <source>${project.build.testOutputDirectory}/META-INF/CompilerHints</source>
+            <outputDirectory>META-INF</outputDirectory>
+        </file>
+    </files>
+    <dependencySets>
+        <dependencySet>
+            <scope>test</scope>
+            <useProjectArtifact>false</useProjectArtifact>
+            <useStrictFiltering>true</useStrictFiltering>
+            <unpack>true</unpack>
+            <includes>
+                <include>org.openjdk.jmh:jmh-core</include>
+                <include>net.sf.jopt-simple:jopt-simple</include>
+                <include>org.apache.commons:commons-math3</include>
+                <include>org.apache.hugegraph:hugegraph-core</include>
+                <include>org.apache.hugegraph:hugegraph-struct</include>
+                <include>org.apache.hugegraph:hugegraph-common</include>
+                <include>com.google.guava:guava</include>
+                <include>org.eclipse.collections:eclipse-collections</include>
+                <include>org.eclipse.collections:eclipse-collections-api</include>
+            </includes>
+            <unpackOptions>
+                <excludes>
+                    <exclude>META-INF/MANIFEST.MF</exclude>
+                    <exclude>META-INF/*.SF</exclude>
+                    <exclude>META-INF/*.RSA</exclude>
+                    <exclude>META-INF/*.DSA</exclude>
+                    <exclude>module-info.class</exclude>
+                    <exclude>META-INF/versions/**/module-info.class</exclude>
+                </excludes>
+            </unpackOptions>
+        </dependencySet>
+    </dependencySets>
+</assembly>

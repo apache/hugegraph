@@ -26,13 +26,17 @@ import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 
@@ -41,6 +45,7 @@ import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.store.meta.MetadataKeyHelper;
 import org.apache.hugegraph.store.upgrade.LegacyGraphIdChecker;
 import org.apache.hugegraph.store.util.HgStoreException;
+import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
@@ -262,6 +267,50 @@ public class LegacyGraphIdCheckerTest {
     }
 
     @Test
+    public void testDeniedMetadataLookupIsNotAFreshStore() throws Exception {
+        Path root = this.temporary.newFolder().toPath();
+        storeLocation(root, root, 7);
+        write(root.resolve("db/00007"), "g+v", LEGACY_KEY, VALUE);
+        assertDeniedLookup(root, root, root.resolve("hgstore-metadata"));
+    }
+
+    @Test
+    public void testDeniedPartitionLookupIsNotAnEmptyDatabaseList() throws Exception {
+        Path root = this.temporary.newFolder().toPath();
+        Path partition = root.resolve("db/00007");
+        write(partition, "g+v", LEGACY_KEY, VALUE);
+        assertDeniedLookup(root, root.resolve("db"), partition);
+    }
+
+    @Test
+    public void testDeniedSnapshotLookupIsNotAnAbsentSnapshot() throws Exception {
+        Path root = this.temporary.newFolder().toPath();
+        write(root.resolve("db/00007"), "g+v", LEGAL_KEY, VALUE);
+        Path partition = root.resolve("raft/00007");
+        write(partition.resolve("snapshot/snapshot_42/data"), "g+v", LEGACY_KEY, VALUE);
+        assertDeniedLookup(root, partition, partition.resolve("snapshot"));
+    }
+
+    private static void assertDeniedLookup(Path root, Path parent, Path child) throws Exception {
+        Assume.assumeTrue(Files.getFileStore(parent).supportsFileAttributeView("posix"));
+        Set<PosixFilePermission> saved = Files.getPosixFilePermissions(parent);
+        try {
+            // A directory can be listed without permission to look up its entries.
+            Files.setPosixFilePermissions(parent, Set.of(PosixFilePermission.OWNER_READ));
+            Assume.assumeFalse(Files.isExecutable(parent));
+            AccessDeniedException offline = assertThrows(AccessDeniedException.class,
+                    () -> LegacyGraphIdChecker.checkOffline(root.toString(), config));
+            assertEquals(child.toString(), offline.getFile());
+            HgStoreException startup = assertThrows(LegacyGraphIdChecker.StartupPreflightException.class,
+                    () -> LegacyGraphIdChecker.checkStore(root.toString(), config));
+            assertTrue(startup.getCause() instanceof AccessDeniedException);
+            assertTrue(startup.getMessage(), startup.getMessage().contains(child.toString()));
+        } finally {
+            Files.setPosixFilePermissions(parent, saved);
+        }
+    }
+
+    @Test
     public void testStartupChecksCheckpointWithoutLock() throws Exception {
         Path root = this.temporary.newFolder().toPath();
         Path database = root.resolve("db/00000_42");
@@ -333,6 +382,18 @@ public class LegacyGraphIdCheckerTest {
     }
 
     @Test
+    public void testParentAfterSymlinkUsesStoreDirectory() throws Exception {
+        for (String child : List.of("db/00007", "raft/00007/snapshot/snapshot_42/data")) {
+            Path base = this.temporary.newFolder().toPath();
+            Path target = Files.createDirectories(base.resolve("disk/child"));
+            Path root = Files.createSymbolicLink(base.resolve("link"), target).resolve("../data");
+            write(base.resolve("data").resolve(child), "g+v", LEGAL_KEY, VALUE);
+            write(base.resolve("disk/data").resolve(child), "g+v", LEGACY_KEY, VALUE);
+            assertLegacyInBothModes(root);
+        }
+    }
+
+    @Test
     public void testWhitespaceInConfiguredDirectoryIsNotTrimmed() throws Exception {
         Path root = this.temporary.newFolder(" store ").toPath();
         write(root.resolve("db/00000"), "g+v", LEGACY_KEY, VALUE);
@@ -341,6 +402,41 @@ public class LegacyGraphIdCheckerTest {
                 () -> LegacyGraphIdChecker.checkStore(root.toString(), config));
         assertTrue(failure.getMessage(), failure.getMessage().contains(root.toString()));
         assertEquals(before, hashes(root));
+    }
+
+    @Test
+    public void testLocalizedStoreDirectoriesAreInspected() throws Exception {
+        Locale locale = Locale.forLanguageTag("ar-EG");
+        String partition = String.format(locale, "%05d", 7);
+        String version = String.format(locale, "%s_%d_%d", partition, 42, 5);
+        for (String child : List.of("db/" + partition, "db/" + version,
+                                    "raft/" + partition + "/snapshot/snapshot_42/data")) {
+            Path root = this.temporary.newFolder().toPath();
+            write(root.resolve(child), "g+v", LEGACY_KEY, VALUE);
+            assertLegacyInBothModes(root);
+        }
+    }
+
+    @Test
+    public void testOtherLocaleCannotMaskStoredPartition() throws Exception {
+        Path root = this.temporary.newFolder().toPath();
+        Path stored = this.temporary.newFolder().toPath();
+        String name = String.format("%05d", 7);
+        String other = name.equals("00007") ?
+                String.format(Locale.forLanguageTag("ar-EG"), "%05d", 7) : "00007";
+        write(root.resolve("db").resolve(other), "g+v", LEGAL_KEY, VALUE);
+        write(stored.resolve("db").resolve(name), "g+v", LEGACY_KEY, VALUE);
+        storeLocation(root, stored, 7);
+        assertLegacyInBothModes(root);
+    }
+
+    private static void assertLegacyInBothModes(Path root) {
+        IllegalStateException offline = assertThrows(IllegalStateException.class,
+                () -> LegacyGraphIdChecker.checkOffline(root.toString(), config));
+        assertTrue(offline.getMessage(), offline.getMessage().contains("Legacy GraphID 0xFFFE"));
+        HgStoreException startup = assertThrows(LegacyGraphIdChecker.StartupPreflightException.class,
+                () -> LegacyGraphIdChecker.checkStore(root.toString(), config));
+        assertTrue(startup.getMessage(), startup.getMessage().contains("Legacy GraphID 0xFFFE"));
     }
 
     @Test
@@ -415,8 +511,9 @@ public class LegacyGraphIdCheckerTest {
     public void testMovedConfiguredPartitionSupersedesStoredLocation() throws Exception {
         Path root = this.temporary.newFolder().toPath();
         Path stored = this.temporary.newFolder().toPath();
-        write(root.resolve("db/00007"), "g+v", LEGAL_KEY, VALUE);
-        write(stored.resolve("db/00007"), "g+v", LEGACY_KEY, VALUE);
+        String path = String.format("db/%05d", 7);
+        write(root.resolve(path), "g+v", LEGAL_KEY, VALUE);
+        write(stored.resolve(path), "g+v", LEGACY_KEY, VALUE);
         storeLocation(root, stored, 7);
         Map<String, String> before = hashes(this.temporary.getRoot().toPath());
         LegacyGraphIdChecker.checkStore(root.toString(), config);
@@ -467,6 +564,7 @@ public class LegacyGraphIdCheckerTest {
         Path root = this.temporary.newFolder().toPath();
         Path missing = root.resolve("missing");
         assertThrows(IOException.class, () -> LegacyGraphIdChecker.checkOffline(missing.toString(), config));
+        LegacyGraphIdChecker.checkStore(missing.toString(), config);
         assertFalse(Files.exists(missing));
         Path database = root.resolve("db/00000");
         write(database, "g+v", LEGAL_KEY, VALUE);
