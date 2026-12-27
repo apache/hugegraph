@@ -58,8 +58,19 @@ class HStoreEntriesTest(unittest.TestCase):
         with patch.object(entries, "request", side_effect=self.responses() * 6) as send:
             self.run_check()
         urls = [c.args[1] for c in send.call_args_list]
-        self.assertEqual([s + "/graphs/hugegraph/graph/vertices/%22a%2Fb%22" for s in self.servers] * 3,
-                         [u for u in urls if "%22a%2Fb%22" in u])
+        path = "/graphspaces/DEFAULT/graphs/hugegraph/graph/vertices/%22a%2Fb%22"
+        self.assertEqual([s + path for s in self.servers] * 3, [u for u in urls if "%22a%2Fb%22" in u])
+
+    def test_rest_and_gremlin_use_the_same_default_graph(self):
+        with patch.object(entries, "request", side_effect=self.responses() * 6) as send:
+            entries.verify(self.source, "atlas", "byZone", "west", self.servers, self.log)
+        for call in send.call_args_list:
+            path = urlsplit(call.args[1]).path
+            if len(call.args) == 2:
+                self.assertTrue(path.startswith("/graphspaces/DEFAULT/graphs/atlas/"), path)
+            else:
+                self.assertEqual("/gremlin", path)
+                self.assertEqual({"graph": "DEFAULT-atlas", "g": "__g_DEFAULT-atlas"}, call.args[2]["aliases"])
 
     def test_literal_index_value(self):
         cases = [("west", None), (7, None), ("P.west", ["true"]), ("P.gt(18)", ["true"])]

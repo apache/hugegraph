@@ -21,8 +21,8 @@
 Use a full, uncompressed Tools backup with vertices, edges and a single-field
 secondary vertex index. Choose a SINGLE property for the equality lookup.
 Other properties may be SET or LIST. Pass the known index value as JSON.
-Start after all partitions and leaders are ready. Supply a direct REST URL
-for each Server with server.path_graphspace set to DEFAULT.
+Supply a direct REST URL for each Server after all partitions and leaders
+are ready. Both REST and Gremlin target the DEFAULT graph space.
 
 python3 check_hstore_entries.py backup hugegraph byZone '"west"' responses.jsonl \
     http://127.0.0.1:8080 http://127.0.0.1:8081
@@ -73,7 +73,8 @@ def check_rows(kind, expected, rows, sets):
 
 
 def check_server(log, server, graph, source, index, value, matches, sets):
-    base = f"{server}/graphs/{quote(graph, safe='')}"
+    graphspace = "DEFAULT"
+    base = f"{server}/graphspaces/{graphspace}/graphs/{quote(graph, safe='')}"
     label = index["base_value"]
     field, = index["fields"]
     current = request(log, base + "/schema/indexlabels/" + quote(index["name"], safe=""))
@@ -104,11 +105,12 @@ def check_server(log, server, graph, source, index, value, matches, sets):
     page = request(log, base + "/graph/vertices?" + urlencode(params))
     check_rows(index["name"], matches, page["vertices"], sets)
 
+    alias = f"{graphspace}-{graph}"
     for traversal, expected in (("g.V().id()", source["vertices"]), ("g.E().id()", source["edges"]),
                                 ("g.V().hasLabel(vLabel).has(prop, wanted).id()", matches)):
         payload = {"gremlin": traversal, "language": "gremlin-groovy",
                    "bindings": {"vLabel": label, "prop": field, "wanted": value},
-                   "aliases": {"graph": f"DEFAULT-{graph}", "g": f"__g_DEFAULT-{graph}"}}
+                   "aliases": {"graph": alias, "g": f"__g_{alias}"}}
         response = request(log, server + "/gremlin", payload)
         ids = response["result"]["data"]
         if (response["status"]["code"] != 200 or not isinstance(ids, list) or
