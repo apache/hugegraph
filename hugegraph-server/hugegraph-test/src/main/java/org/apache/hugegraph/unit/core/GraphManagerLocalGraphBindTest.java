@@ -162,26 +162,32 @@ public class GraphManagerLocalGraphBindTest {
         var bindings = server.getGraphManager();
         Assert.assertNull(bindings.getGraph("DEFAULT-bind_missing"));
 
-        String request = JsonUtil.toJson(Map.of(
-                "gremlin", "graph.traversal().V().count()",
-                "aliases", Map.of("graph", "DEFAULT-bind_missing")));
+        List<String> requests = List.of(
+                JsonUtil.toJson(Map.of("gremlin", "graph.traversal().V().count()",
+                                       "aliases", Map.of("graph", "DEFAULT-bind_missing"))),
+                JsonUtil.toJson(Map.of("gremlin", "g.V().count()",
+                                       "aliases", Map.of("g", "__g_DEFAULT-bind_missing"))));
         HugeConfig config = new HugeConfig(new PropertiesConfiguration());
         try (var executor = new EmbeddedGremlinRestExecutor(config, server)) {
             executor.initialize(new GraphSONUntypedMessageSerializerV1());
-            try (Response response = executor.post(null, request, "test")) {
-                Assert.assertEquals(400, response.getStatus());
-                String body = new String((byte[]) response.getEntity(), StandardCharsets.UTF_8);
-                Assert.assertTrue(body.contains("Could not rebind"));
+            for (String request : requests) {
+                try (Response response = executor.post(null, request, "test")) {
+                    Assert.assertEquals(400, response.getStatus());
+                    String body = new String((byte[]) response.getEntity(), StandardCharsets.UTF_8);
+                    Assert.assertTrue(body.contains("Could not rebind"));
+                }
             }
 
             String path = this.writeGraphConf("bind_missing", "bind_missing");
             this.manager.loadGraphsFromLocal(ImmutableMap.of("bind_missing", path));
 
-            try (Response response = executor.post(null, request, "test")) {
-                Assert.assertEquals(200, response.getStatus());
-                String body = new String((byte[]) response.getEntity(), StandardCharsets.UTF_8);
-                Map<?, ?> result = (Map<?, ?>) JsonUtil.fromJson(body, Map.class).get("result");
-                Assert.assertEquals(List.of(0), result.get("data"));
+            for (String request : requests) {
+                try (Response response = executor.post(null, request, "test")) {
+                    Assert.assertEquals(200, response.getStatus());
+                    String body = new String((byte[]) response.getEntity(), StandardCharsets.UTF_8);
+                    Map<?, ?> result = (Map<?, ?>) JsonUtil.fromJson(body, Map.class).get("result");
+                    Assert.assertEquals(List.of(0), result.get("data"));
+                }
             }
         }
 
