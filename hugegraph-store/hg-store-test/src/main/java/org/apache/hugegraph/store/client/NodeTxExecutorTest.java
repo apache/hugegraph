@@ -31,10 +31,13 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -44,6 +47,7 @@ import java.util.function.Function;
 
 import org.apache.hugegraph.store.HgOwnerKey;
 import org.apache.hugegraph.store.HgStoreSession;
+import org.apache.hugegraph.store.client.type.HgNodeStatus;
 import org.apache.hugegraph.store.client.type.HgStoreClientException;
 import org.apache.hugegraph.store.term.HgTriple;
 import org.junit.Test;
@@ -184,6 +188,109 @@ public class NodeTxExecutorTest {
         } finally {
             workers.shutdownNow();
         }
+    }
+
+    @Test
+    public void testParallelFirstLookupsShareOneNode() throws Exception {
+        long nodeId = 3L;
+        HgStoreNodeManager manager = newNodeManager();
+        // Both callers find no node and build their own before either of them adds it
+        CyclicBarrier bothBuilt = new CyclicBarrier(2);
+        manager.setNodeProvider((graph, id) -> {
+            HgStoreNode node = mockNode(id, "127.0.0.1:8500");
+            try {
+                bothBuilt.await(3, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            return node;
+        });
+
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            Future<HgStoreNode> first = workers.submit(() -> manager.applyNode("graph", nodeId));
+            Future<HgStoreNode> second = workers.submit(() -> manager.applyNode("graph", nodeId));
+            HgStoreNode registered = first.get(5, TimeUnit.SECONDS);
+            assertSame(registered, second.get(5, TimeUnit.SECONDS));
+            assertSame(registered, manager.getStoreNode(nodeId));
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testLateLookupKeepsNodeWithNewAddress() throws Exception {
+        HgStoreNodeManager manager = newNodeManager();
+        HgStoreNode moved = mockNode(4L, "127.0.0.1:8501");
+        manager.setNodeProvider((graph, id) -> {
+            // The Store is registered with its new address while this lookup is running
+            manager.addNode(graph, moved);
+            return mockNode(id, "127.0.0.1:8500");
+        });
+
+        assertSame(moved, manager.applyNode("graph", 4L));
+        assertSame(moved, manager.getStoreNode(4L));
+    }
+
+    @Test
+    public void testCommitKeepsAllWritesWhenNodeIsEvictedWhileStaging() throws Exception {
+        long nodeId = 5L;
+        HgStoreNode evicted = mockNode(nodeId, "127.0.0.1:8500");
+        HgStoreNode current = mockNode(nodeId, "127.0.0.1:8500");
+        List<Integer> evictedPuts = new ArrayList<>();
+        List<Integer> currentPuts = new ArrayList<>();
+        HgStoreNodeSession evictedSession = mockTxSession(evicted, evictedPuts);
+        HgStoreNodeSession currentSession = mockTxSession(current, currentPuts);
+
+        HgStoreNodeManager manager = newNodeManager();
+        manager.addNode("graph", evicted);
+        manager.setNodeProvider((graph, id) -> current);
+        AtomicInteger lookups = new AtomicInteger();
+        manager.setNodePartitioner((builder, graph, start, end) -> {
+            if (lookups.incrementAndGet() == 2) {
+                // Another request reports the Store as down after the first write is staged
+                manager.notifying(graph, HgStoreNotice.of(nodeId, HgNodeStatus.NOT_WORK), evicted);
+            }
+            builder.setPartitions(Set.of(HgNodePartition.of(nodeId, 0)));
+            return 0;
+        });
+
+        NodeTxSessionProxy proxy = new NodeTxSessionProxy("graph", manager);
+        proxy.beginTx();
+        proxy.put("ap", HgOwnerKey.of(new byte[]{1}, new byte[]{1}), new byte[]{9});
+        proxy.put("ap", HgOwnerKey.of(new byte[]{1}, new byte[]{2}), new byte[]{9});
+        proxy.commit();
+
+        assertEquals(List.of(1), evictedPuts);
+        verify(evictedSession, never()).commit();
+        assertEquals(List.of(1, 2), currentPuts);
+        verify(currentSession).commit();
+    }
+
+    private static HgStoreNodeManager newNodeManager() throws Exception {
+        var constructor = HgStoreNodeManager.class.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        return constructor.newInstance();
+    }
+
+    private static HgStoreNode mockNode(long nodeId, String address) {
+        HgStoreNode node = mock(HgStoreNode.class);
+        when(node.getNodeId()).thenReturn(nodeId);
+        when(node.getAddress()).thenReturn(address);
+        return node;
+    }
+
+    private static HgStoreNodeSession mockTxSession(HgStoreNode node, List<Integer> puts) {
+        HgStoreNodeSession session = mock(HgStoreNodeSession.class);
+        when(node.openSession("graph")).thenReturn(session);
+        when(session.getStoreNode()).thenReturn(node);
+        when(session.isTx()).thenReturn(true);
+        when(session.put(anyString(), any(HgOwnerKey.class), any(byte[].class)))
+                .thenAnswer(invocation -> {
+                    HgOwnerKey key = invocation.getArgument(1);
+                    return puts.add((int) key.getKey()[0]);
+                });
+        return session;
     }
 
     @Test
