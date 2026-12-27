@@ -783,7 +783,12 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
     public void testOverlappingWhiteIpUpdatesAreKept() throws InterruptedException {
         AuthManager origin = Mockito.mock(AuthManager.class);
         AuthManager auth = authProxy(origin).authManager();
-        GraphManager manager = Mockito.mock(GraphManager.class, Mockito.RETURNS_DEEP_STUBS);
+        // Run the real method if the manager is the one that changes the list
+        GraphManager manager = Mockito.mock(GraphManager.class, call -> {
+            return "updateWhiteIPs".equals(call.getMethod().getName()) ?
+                   call.callRealMethod() : Mockito.RETURNS_DEEP_STUBS.answer(call);
+        });
+        Whitebox.setInternalState(manager, "conf", new HugeConfig(Map.of()));
         Mockito.when(manager.authManager()).thenReturn(auth);
         WhiteIpListAPI api = new WhiteIpListAPI();
         Thread other = new Thread(() -> {
