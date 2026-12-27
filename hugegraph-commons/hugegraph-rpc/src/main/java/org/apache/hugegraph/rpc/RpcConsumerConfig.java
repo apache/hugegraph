@@ -77,8 +77,10 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
         String serviceId = graph == null ? interfaceId : interfaceId + ":" + graph;
         AtomicReference<T> proxy = new AtomicReference<>();
         this.configs.compute(serviceId, (key, existing) -> {
+            // A config holds the listener for address updates, so live proxies can't share one
             @SuppressWarnings("unchecked")
-            ConsumerConfig<T> config = existing == null ? this.consumerConfig(graph, interfaceId) :
+            ConsumerConfig<T> config = existing == null || this.referred(existing) ?
+                                       this.consumerConfig(graph, interfaceId) :
                                        (ConsumerConfig<T>) existing;
             ConsumerBootstrap<T> bootstrap = Bootstraps.from(config);
             try {
@@ -89,7 +91,7 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
                 this.bootstraps.add(bootstrap);
                 throwFailure(this.cleanup(bootstrap, failure));
             }
-            return config;
+            return existing == null ? config : existing;
         });
         return proxy.get();
     }
@@ -100,7 +102,7 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
         boolean[] removed = {false};
         this.configs.computeIfPresent(serviceId, (key, config) -> {
             for (ConsumerBootstrap<?> bootstrap : this.bootstraps) {
-                if (bootstrap.getConsumerConfig() == config && bootstrap.getProxyIns() == proxy) {
+                if (sameService(bootstrap, config) && bootstrap.getProxyIns() == proxy) {
                     Throwable failure = this.cleanup(bootstrap, null);
                     if (failure != null) {
                         throwFailure(failure);
@@ -110,13 +112,22 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
                 }
             }
             for (ConsumerBootstrap<?> bootstrap : this.bootstraps) {
-                if (bootstrap.getConsumerConfig() == config) {
+                if (sameService(bootstrap, config)) {
                     return config;
                 }
             }
             return null;
         });
         return removed[0];
+    }
+
+    private boolean referred(ConsumerConfig<?> config) {
+        return this.bootstraps.stream().anyMatch(bootstrap ->
+                bootstrap.getConsumerConfig() == config && bootstrap.getProxyIns() != null);
+    }
+
+    private static boolean sameService(ConsumerBootstrap<?> bootstrap, ConsumerConfig<?> config) {
+        return bootstrap.getConsumerConfig().buildKey().equals(config.buildKey());
     }
 
     @Override
