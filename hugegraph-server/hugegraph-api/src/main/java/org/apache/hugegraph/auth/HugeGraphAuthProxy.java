@@ -66,6 +66,7 @@ import org.apache.hugegraph.kvstore.KvStore;
 import org.apache.hugegraph.masterelection.GlobalMasterInfo;
 import org.apache.hugegraph.rpc.RpcServiceConfig4Client;
 import org.apache.hugegraph.rpc.RpcServiceConfig4Server;
+import org.apache.hugegraph.security.script.ScriptPolicyRuntime;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.PropertyKey;
@@ -76,7 +77,6 @@ import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.HugeEdge;
 import org.apache.hugegraph.structure.HugeElement;
 import org.apache.hugegraph.structure.HugeFeatures;
-import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.task.HugeTask;
 import org.apache.hugegraph.task.ServerInfoManager;
 import org.apache.hugegraph.task.TaskManager;
@@ -267,6 +267,14 @@ public final class HugeGraphAuthProxy implements HugeGraph {
     @Override
     public HugeGraph hugegraph() {
         this.verifyAdminPermission();
+        return this.hugegraph;
+    }
+
+    /**
+     * Identity unwrap for server graph lifecycle. Event workers do not carry
+     * a request user, so drop/create matching must not require admin context.
+     */
+    HugeGraph originGraph() {
         return this.hugegraph;
     }
 
@@ -551,9 +559,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
     @Override
     public Vertex addVertex(Object... keyValues) {
-        return verifyElemPermission(HugePermission.WRITE, () -> {
-            return (HugeVertex) this.hugegraph.addVertex(keyValues);
-        });
+        return this.hugegraph.addVertexWithCheck(
+                vertex -> verifyElemPermission(HugePermission.WRITE, vertex), keyValues);
     }
 
     @Override
@@ -581,9 +588,8 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
     @Override
     public Edge addEdge(Edge edge) {
-        return verifyElemPermission(HugePermission.WRITE, () -> {
-            return (HugeEdge) this.hugegraph.addEdge(edge);
-        });
+        this.canAddEdge(edge);
+        return this.hugegraph.addEdge(edge);
     }
 
     @Override
@@ -1262,8 +1268,14 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         }
 
         V result = ro.operated();
-        // Verify role permission
-        if (!RolePerm.match(role, actionPerm, ro)) {
+        // A script can also reach a registered graph through a global binding.
+        // Recheck its actual target without the legacy EXECUTE fallback.
+        boolean checkGremlin = actionPerm == HugePermission.EXECUTE &&
+                               ro.type() == ResourceType.GREMLIN && ScriptPolicyRuntime.enabled() &&
+                               !RolePermission.isAdmin(context.user().role());
+        boolean allowed = checkGremlin ? RolePerm.canExecute(context.user(), ro) :
+                          RolePerm.match(role, actionPerm, ro);
+        if (!allowed) {
             result = null;
         }
         // Verify permission for one access another, like: granted <= user role

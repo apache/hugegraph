@@ -128,6 +128,9 @@ authentication: {
 
 # start server
 SERVER_STARTED=true
+# The authenticated compatibility suite uses administrative Groovy for
+# backend setup and teardown. Keep the anonymous run on the deployment default.
+SERVER_JAVA_OPTIONS="-Dhugegraph.script.security.mode=legacy${SERVER_JAVA_OPTIONS:+ $SERVER_JAVA_OPTIONS}" \
 $TRAVIS_DIR/start-server.sh $SERVER_DIR $BACKEND $JACOCO_PORT || (cat $SERVER_DIR/logs/hugegraph-server.log && exit 1)
 
 # run api-test

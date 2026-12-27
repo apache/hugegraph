@@ -69,6 +69,9 @@ tests:
       - matchRegex:
           path: spec.containers[0].command[2]
           pattern: '"graph":"team_a-demo"'
+      - matchRegex:
+          path: spec.containers[0].command[2]
+          pattern: '"g":"__g_team_a-demo"'
       - notMatchRegex:
           path: spec.containers[0].command[2]
           pattern: "DEFAULT-hugegraph"
@@ -95,7 +98,7 @@ tests:
     template: tests/test-connection.yaml
     set:
       server.testGraphAlias: null
-      server.testGremlin: "assert graph.traversal().V().count().next() == 40"
+      server.testGremlin: "assert g.V().count().next() == 40"
     asserts:
       - matchRegex:
           path: spec.containers[0].command[2]
@@ -120,16 +123,10 @@ tests:
     asserts:
       - matchRegex:
           path: spec.containers[0].command[2]
-          pattern: "getVertexLabels.*getEdgeLabels"
+          pattern: 'graph\.schema\(\)\.checkAttachedIndexesReady\(\)'
       - matchRegex:
           path: spec.containers[0].command[2]
-          pattern: "graph.indexLabel"
-      - matchRegex:
-          path: spec.containers[0].command[2]
-          pattern: "index.status.*ok"
-      - matchRegex:
-          path: spec.containers[0].command[2]
-          pattern: "CREATED expected"
+          pattern: 'g\.V\(\)\.limit\(1\)\.count\(\)'
       - notMatchRegex:
           path: spec.containers[0].command[2]
           pattern: "getIndexLabels"
@@ -140,11 +137,11 @@ tests:
   - it: sends optional business assertions on each Pod
     template: tests/test-connection.yaml
     set:
-      server.testGremlin: "assert graph.traversal().V().count().next() == 40"
+      server.testGremlin: "assert g.V().count().next() == 40"
     asserts:
       - matchRegex:
           path: spec.containers[0].command[2]
-          pattern: "assert graph.traversal"
+          pattern: 'assert g\.V'
       - matchRegex:
           path: spec.containers[0].command[2]
           pattern: "business assertion"

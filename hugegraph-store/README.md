@@ -266,6 +266,9 @@ bin/start-hugegraph-store.sh [-g GC_TYPE] [-j "JVM_OPTIONS"] [-d DAEMON]
   of direct memory (see the deployment guide's Store Configuration).
 - `-d`: Daemon mode (`true` = daemon, `false` = foreground; default: `true`). Set to `false` when running under Docker or a process supervisor so the container exits if Java dies.
 
+Store applies script policies to scan filters by default. See the
+[migration and rollback guide](../docs/security/groovy-script-policies.md#upgrade-checklist).
+
 The launcher always loads `bin/jvm-module.options`, including with custom `JAVA_OPTIONS` or `-j`.
 Keep this file in the distribution: it grants the Java 17 access required by Hessian Raft serialization;
 startup fails if the file is missing or unreadable. Direct Java launches must include `@bin/jvm-module.options`.

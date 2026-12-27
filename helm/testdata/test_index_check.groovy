@@ -13,48 +13,39 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Execute the rendered script, with stale cached ID 11 but healthy metadata.
+// The Java tests exercise the real ID lookups. Here check that the rendered
+// script calls the graph helper and only traverses if the helper succeeds.
 class FixtureTraversal {
-    def V() { this }
+    boolean called
+    def V() { called = true; this }
     def limit(count) { assert count == 1; this }
     def count() { 0 }
 }
 
 class FixtureGraph {
-    Map statuses
-    List lookups = []
-    def schema() {
-        return [getVertexLabels: { -> statuses.containsKey(11) ? [[indexLabels: { -> [11] }]] : [] },
-                getEdgeLabels: { -> statuses.containsKey(22) ? [[indexLabels: { -> [22] }]] : [] },
-                getIndexLabels: { -> throw new AssertionError('metadata enumeration refreshes cache') }]
-    }
-    def indexLabel(id) {
-        assert id instanceof Integer : 'name lookup can refresh the cache'
-        lookups.add(id)
-        return [name: { -> "index_${id}" },
-                status: { -> [name: { -> statuses[id] }, ok: { -> statuses[id] == 'CREATED' }] }]
-    }
-    def traversal() {
-        return new FixtureTraversal()
+    boolean ready
+    int checks
+    def schema() { this }
+    void checkAttachedIndexesReady() {
+        checks++
+        if (!ready) {
+            throw new IllegalStateException('Index by_age is INVALID (CREATED expected)')
+        }
     }
 }
 
 def source = new File(args[0]).text
-[[11: 'CREATED', 22: 'CREATED'], [:]].each { statuses ->
-    def graph = new FixtureGraph(statuses: statuses)
-    assert new GroovyShell(new Binding(graph: graph)).evaluate(source) == 0
-    assert graph.lookups as Set == statuses.keySet()
-}
-['CREATING', 'REBUILDING', 'DELETING', 'UNDELETED', 'INVALID', 'CLEARING'].each { status ->
-    [11, 22].each { indexId ->
-        def graph = new FixtureGraph(statuses: [11: 'CREATED', 22: 'CREATED'])
-        graph.statuses[indexId] = status
-        try {
-            new GroovyShell(new Binding(graph: graph)).evaluate(source)
-            throw new AssertionError('non-CREATED cached index must fail')
-        } catch (IllegalStateException expected) {
-            assert expected.message == "Index index_${indexId} is ${status} (CREATED expected)"
-        }
+[true, false].each { ready ->
+    def graph = new FixtureGraph(ready: ready)
+    def g = new FixtureTraversal()
+    try {
+        assert new GroovyShell(new Binding(graph: graph, g: g)).evaluate(source) == 0
+        assert ready
+    } catch (IllegalStateException expected) {
+        assert !ready
+        assert expected.message == 'Index by_age is INVALID (CREATED expected)'
     }
+    assert graph.checks == 1
+    assert g.called == ready
 }
-println 'cached index checks passed'
+println 'index readiness and count passed'

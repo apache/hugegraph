@@ -72,6 +72,26 @@ public class EdgeLabelCoreTest extends SchemaCoreTest {
     }
 
     @Test
+    public void testIfNotExistRequiresMatchingEdgeLabelType() {
+        SchemaManager schema = graph().schema();
+        schema.vertexLabel("person").create();
+        EdgeLabel normal = schema.edgeLabel("normal").link("person", "person").create();
+        EdgeLabel general = schema.edgeLabel("general").asGeneral().link("person", "person").create();
+        schema.vertexLabel("software").create();
+
+        Assert.assertThrows(ExistedException.class, () -> schema.edgeLabel("general").asGeneral()
+                .link("person", "person").link("person", "software").ifNotExist().create());
+        Assert.assertEquals(normal.id(),
+                            schema.edgeLabel("normal").link("person", "person").ifNotExist().create().id());
+        Assert.assertEquals(general.id(),
+                            schema.edgeLabel("general").asGeneral().link("person", "person").ifNotExist().create().id());
+        Assert.assertThrows(ExistedException.class,
+                            () -> schema.edgeLabel("normal").asGeneral().link("person", "person").ifNotExist().create());
+        Assert.assertThrows(ExistedException.class,
+                            () -> schema.edgeLabel("general").link("person", "person").ifNotExist().create());
+    }
+
+    @Test
     public void testAddEdgeLabelWithIllegalName() {
         super.initPropertyKeys();
         SchemaManager schema = graph().schema();
