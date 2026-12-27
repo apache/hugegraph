@@ -17,15 +17,21 @@ It runs only during a maintenance window and adds no branching to normal reads.
 | No legacy graph records | Use the ordinary upgrade procedure after the usual checks. The converter has no work to do. |
 | One proven owner, all replicas present, current matching snapshots, supported layout | Follow the steps below. |
 | Replica or snapshot mismatch, pending data in the log, interrupted shutdown | Reconcile on 1.7 first. Quiesce writes and obtain fresh completed snapshots. |
-| Mixed old and new prefixes, a previously assigned ID for an affected graph, unknown history, shared rows, key collisions | Stop. Preserve every copy, including backups from before any upgrade. Reconcile ownership and write/delete history separately. |
+| Legacy rows alongside mapped rows or an allocation in the same partition, unknown history, shared rows or key collisions | Stop. Preserve every copy, including backups from before any upgrade. Reconcile ownership and write/delete history separately. |
+
+GraphID allocation is local to a partition. For example, one partition can
+use GraphID 7 for every row of the verified graph while another still uses
+only `0xFFFE`. The tool copies the first partition with its mapping, slot and
+snapshot intact. It converts the second only if it has no mapping, slot or
+allocator cursor. All voters of each partition must agree.
 
 A physical key has two GraphID bytes, a logical key and a two-byte code. In 1.7
 some batch writes used the missing-ID sentinel. In 1.8 a real ID can be allocated
 during replay **before the first client write**. Reads then follow the new prefix
 and stop seeing old rows. A binary downgrade cannot undo persisted mappings.
 
-**Use a 1.7 lineage that has never been opened by 1.8.** If an earlier
-attempt reached Store startup, preserve that state and return to a trusted
+**Run the check before the first 1.8 Store startup on these 1.7 files.**
+If an earlier attempt reached Store startup, preserve that state and return to a trusted
 pre-upgrade backup. Check for deleted graphs and system graphs before
 requesting new snapshots. Snapshotting may remove older log evidence.
 The command checks the current files. A clean result cannot prove historical
@@ -115,6 +121,12 @@ retry. Never use an individual verified DB or a subset of the staged roots.
 
 ## Switch and verify
 
+Keep all writers and automatic restarts disabled. The tool releases its
+locks when it exits. A write to the old Store after staging will be absent
+from the new copy. The post-switch check cannot detect it. If the source
+may have changed, stop the switch, preserve both sets and repeat the
+procedure from a verified 1.7 state.
+
 1. Keep every service stopped. After successful staging, check **all**
    destination paths before moving any root. In the same Bash session,
    with the original `roots` and `owner` still set, run
@@ -173,9 +185,10 @@ acceptance and the agreed backup retention period have both ended.
 - The input snapshot must have the same logical contents as its own active
   DB. A leadership callback can create the local shard record or advance
   its configuration counter. The voters must still match. The checkpoint
-  keeps the original value or absence of that record. Across voters the tool compares graph records, partition
-  metadata, GraphID mapping, allocator cursor, Raft membership, index and
-  term. One voter can have an extra empty table created by a read.
+  keeps the original value or absence of that record. Across voters the
+  tool compares graph records, partition metadata, GraphID mapping,
+  allocator cursor, Raft membership, index and term. A read can create an
+  extra empty table on one voter.
 - An untouched group can lack a graph partition record on all voters.
   Its DB and Raft directories must exist with a matching snapshot and no
   records except optional local shard metadata. The group keeps its empty

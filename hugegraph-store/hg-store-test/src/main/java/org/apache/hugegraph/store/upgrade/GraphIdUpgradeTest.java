@@ -93,6 +93,10 @@ public class GraphIdUpgradeTest {
     }
 
     private Path createGroup(int id, long end, boolean localRecord) throws Exception {
+        return this.createGroup(id, 0, end, localRecord, GraphIdMigrationPlan.LEGACY_ID);
+    }
+
+    private Path createGroup(int id, long start, long end, boolean localRecord, int prefix) throws Exception {
         String name = String.format(Locale.ROOT, "%05d", id);
         Path active = Files.createDirectories(this.source.resolve("db").resolve(name));
         Path raft = Files.createDirectories(this.source.resolve("raft").resolve(name));
@@ -120,11 +124,20 @@ public class GraphIdUpgradeTest {
                 db.put(MetadataKeyHelper.getShardGroupKey(id), group(id, 1, 2));
             }
             if (end > 0) {
-                var partition = Metapb.Partition.newBuilder().setId(id).setGraphName(GRAPH).setEndKey(end)
+                var partition = Metapb.Partition.newBuilder().setId(id).setGraphName(GRAPH)
+                                                .setStartKey(start).setEndKey(end)
                                                 .setState(Metapb.PartitionState.PState_Normal).build();
                 db.put(MetadataKeyHelper.getPartitionKey(GRAPH, id), partition.toByteArray());
                 db.put(LEGACY, VALUE); // Same bytes in the default CF are opaque metadata.
-                db.put(table, LEGACY, VALUE);
+                byte[] row = LEGACY.clone();
+                if (prefix != GraphIdMigrationPlan.LEGACY_ID) {
+                    ByteBuffer.wrap(row).putShort((short) prefix);
+                    byte[] mapping = Int64Value.of(prefix).toByteArray();
+                    db.put(MetadataKeyHelper.getGraphIDKey(GRAPH), mapping);
+                    db.put(GraphIdRewriter.slotKey(prefix), mapping);
+                    db.put(MetadataKeyHelper.getCidKey("@GRAPH_ID@"), Int64Value.of(prefix + 1).toByteArray());
+                }
+                db.put(table, row, VALUE);
             }
             db.flush(flush, table);
             db.flush(flush);
@@ -217,6 +230,27 @@ public class GraphIdUpgradeTest {
             assertNull(db.db.get(MetadataKeyHelper.getGraphIDKey(GRAPH)));
             assertNull(db.db.get(MetadataKeyHelper.getPartitionKey(GRAPH, 1)));
             assertArrayEquals(group(1, 1, 2), db.db.get(MetadataKeyHelper.getShardGroupKey(1)));
+        }
+    }
+
+    @Test
+    public void keepMappedPartitionAlongsideLegacyPartition() throws Exception {
+        this.source = this.tmp.newFolder("separate").toPath();
+        this.createGroup(0, 32768);
+        this.createGroup(1, 32768, 65536, true, 7);
+        this.run("--check");
+        Assume.assumeTrue(System.getProperty("os.name").equals("Linux"));
+        this.run("--stage");
+        Path staged = this.source.resolveSibling("separate.graphid-1.8");
+        this.verify(staged.resolve("db/00000"), true);
+        this.verify(staged.resolve("raft/00000/snapshot/snapshot_12/data"), true);
+        for (String path : List.of("db/00001", "raft/00001/snapshot/snapshot_12/data")) {
+            try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+                 var before = new GraphIdRewriter.Database(this.source.resolve(path), options, true);
+                 var after = new GraphIdRewriter.Database(staged.resolve(path), options, true)) {
+                assertEquals(GraphIdRewriter.digest(before), GraphIdRewriter.digest(after));
+                assertArrayEquals(Int64Value.of(7).toByteArray(), after.db.get(MetadataKeyHelper.getGraphIDKey(GRAPH)));
+            }
         }
     }
 
