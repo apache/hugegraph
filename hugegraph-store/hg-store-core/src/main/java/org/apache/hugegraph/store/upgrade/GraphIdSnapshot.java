@@ -37,6 +37,7 @@ import org.rocksdb.RocksIterator;
 import com.alipay.sofa.jraft.entity.EnumOutter.EntryType;
 import com.alipay.sofa.jraft.entity.LocalFileMetaOutter.LocalFileMeta;
 import com.alipay.sofa.jraft.entity.LocalStorageOutter.StablePBMeta;
+import com.alipay.sofa.jraft.entity.LogEntry;
 import com.alipay.sofa.jraft.entity.PeerId;
 import com.alipay.sofa.jraft.entity.RaftOutter.SnapshotMeta;
 import com.alipay.sofa.jraft.entity.codec.v2.V2Decoder;
@@ -108,7 +109,7 @@ record GraphIdSnapshot(SnapshotMeta meta, Metapb.ShardGroup live, Metapb.ShardGr
             // operation (in particular a MERGE) is safe to apply twice.
             long index = meta.getLastIncludedIndex();
             long term = meta.getLastIncludedTerm();
-            checkConfiguration(db, log, index);
+            checkConfiguration(db, log, meta);
             it.seekToLast();
             if (it.isValid()) {
                 require(it.key().length == Long.BYTES && Bits.getLong(it.key(), 0) >= index,
@@ -135,9 +136,7 @@ record GraphIdSnapshot(SnapshotMeta meta, Metapb.ShardGroup live, Metapb.ShardGr
                         entry.getId().getTerm() >= term && entry.getId().getTerm() <= stable.getTerm() &&
                         entry.getType() == EntryType.ENTRY_TYPE_CONFIGURATION &&
                         Arrays.equals(raw, db.db.get(db.families.get(CONFIGURATION), it.key())) &&
-                        entry.getOldPeers() == null && entry.getLearners() == null &&
-                        entry.getOldLearners() == null && entry.getPeers() != null &&
-                        entry.getPeers().stream().map(Object::toString).toList().equals(meta.getPeersList()),
+                        matchesVoters(entry, meta),
                         "Log tail needs replay and a fresh snapshot on 1.7", log);
                 term = entry.getId().getTerm();
             }
@@ -184,9 +183,17 @@ record GraphIdSnapshot(SnapshotMeta meta, Metapb.ShardGroup live, Metapb.ShardGr
         return record;
     }
 
+    private static boolean matchesVoters(LogEntry entry, SnapshotMeta meta) {
+        return entry.getOldPeers() == null && entry.getLearners() == null &&
+               entry.getOldLearners() == null && entry.getPeers() != null &&
+               entry.getPeers().stream().map(Object::toString).toList().equals(meta.getPeersList());
+    }
+
     // JRaft initializes its configuration manager from a separate column
     // family. A valid default log alone does not establish the startup voters.
-    private static void checkConfiguration(Database db, Path log, long snapshot) throws Exception {
+    private static void checkConfiguration(Database db, Path log, SnapshotMeta meta) throws Exception {
+        long snapshot = meta.getLastIncludedIndex();
+        LogEntry latest = null;
         var family = db.families.get(CONFIGURATION);
         require(family != null, "Missing Raft configuration", log);
         try (RocksIterator it = db.db.newIterator(family)) {
@@ -203,8 +210,16 @@ record GraphIdSnapshot(SnapshotMeta meta, Metapb.ShardGroup live, Metapb.ShardGr
                         entry.getType() == EntryType.ENTRY_TYPE_CONFIGURATION &&
                         entry.getId().getIndex() == Bits.getLong(key, 0) &&
                         Arrays.equals(value, db.db.get(key)), "Conflicting Raft configuration", log);
+                if (entry.getId().getIndex() <= snapshot) {
+                    latest = entry;
+                }
             }
             it.status();
+        }
+        // JRaft can prefer a retained configuration over the installed snapshot.
+        if (latest != null) {
+            require(latest.getId().getTerm() <= meta.getLastIncludedTerm() && matchesVoters(latest, meta),
+                    "Retained Raft configuration disagrees with snapshot", log);
         }
     }
 

@@ -103,6 +103,13 @@ public final class GraphIdUpgrade implements AutoCloseable {
                 System.out.println("No legacy graph keys found. Nothing staged.");
                 return;
             }
+            for (var group : tool.groups.entrySet()) {
+                int id = group.getValue().get(0).allocation().prefix();
+                if (id != GraphIdMigrationPlan.LEGACY_ID) {
+                    System.out.printf("Partition %d already uses GraphID %d. Stop if its 1.7 origin is unproven.%n",
+                                      group.getKey(), id);
+                }
+            }
             for (Path source : tool.stores.keySet()) {
                 require(!Files.exists(output(source), LinkOption.NOFOLLOW_LINKS),
                         "Output exists. Inspect or move it before retrying " + output(source));
@@ -149,6 +156,9 @@ public final class GraphIdUpgrade implements AutoCloseable {
             this.stores.put(root, store);
             System.out.printf("Store %d (%s), %s, usable bytes on staging volume %d%n", store.getId(),
                               store.getRaftAddress(), root, Files.getFileStore(root.getParent()).getUsableSpace());
+            // Store startup replays these deletions against the original paths after cutover.
+            require(count(database, MetadataKeyHelper.getDeletedFilePrefix()) == 0,
+                    "Pending file deletion in " + root + ". Inspect on 1.7 before upgrading.");
             require(count(database, MetadataKeyHelper.getPartitionStorePrefix()) == databases.size() &&
                     count(database, MetadataKeyHelper.getPartitionRaftPrefix()) == databases.size(),
                     "Incomplete partition inventory in " + root);
@@ -342,10 +352,18 @@ public final class GraphIdUpgrade implements AutoCloseable {
     }
 
     private void stage() throws Exception {
+        List<String> sync = new ArrayList<>(List.of("sync", "-f", "--"));
         for (Path source : this.stores.keySet()) {
             GraphIdRewriter.checkInterrupted();
             Path out = GraphIdRewriter.createPrivateDirectory(output(source));
             Files.createFile(out.resolve(INCOMPLETE));
+            sync.add(out.toString());
+        }
+        // Persist the markers before creating any usable Store files.
+        String[] flushVolumes = sync.toArray(String[]::new);
+        run(flushVolumes);
+        for (Path source : this.stores.keySet()) {
+            Path out = output(source);
             Files.createDirectory(out.resolve("db"));
             Files.createDirectory(out.resolve("raft"));
             Path from = source.resolve(STORE_META);
@@ -363,10 +381,14 @@ public final class GraphIdUpgrade implements AutoCloseable {
                 this.stageReplica(replica);
             }
         }
+        // DB flushes do not cover copied Raft files, snapshot metadata or directory entries.
+        // Make every volume durable before clearing the first marker.
+        run(flushVolumes);
         for (Path source : this.stores.keySet()) {
             GraphIdRewriter.checkInterrupted();
             Files.delete(output(source).resolve(INCOMPLETE));
         }
+        run(flushVolumes);
         GraphIdRewriter.checkInterrupted();
         System.out.println("All roots staged. Sources unchanged. Keep traffic fenced during cutover.");
     }
@@ -415,12 +437,16 @@ public final class GraphIdUpgrade implements AutoCloseable {
 
     private static void copy(Path source, Path target) throws Exception {
         // File copies that materialize sparse JRaft segments can consume GiB per partition.
-        Process cp = new ProcessBuilder("cp", "-a", "--sparse=always", "--reflink=auto",
-                                        "--", source.toString(), target.toString()).inheritIO().start();
+        run("cp", "-a", "--sparse=always", "--reflink=auto", "--", source.toString(), target.toString());
+    }
+
+    private static void run(String... command) throws IOException, InterruptedException {
+        GraphIdRewriter.checkInterrupted();
+        Process process = new ProcessBuilder(command).inheritIO().start();
         try {
-            require(cp.waitFor() == 0, "Cannot copy " + source);
+            require(process.waitFor() == 0, "Command failed: " + String.join(" ", command));
         } catch (InterruptedException interrupted) {
-            cp.destroyForcibly().waitFor();
+            process.destroyForcibly().waitFor();
             throw interrupted;
         }
     }

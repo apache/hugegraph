@@ -237,6 +237,7 @@ public class GraphIdUpgradeTest {
     public void keepMappedPartitionAlongsideLegacyPartition() throws Exception {
         this.source = this.tmp.newFolder("separate").toPath();
         this.createGroup(0, 32768);
+        // Simulate a pre-existing, independently verified mapping in this partition only.
         this.createGroup(1, 32768, 65536, true, 7);
         this.run("--check");
         Assume.assumeTrue(System.getProperty("os.name").equals("Linux"));
@@ -399,6 +400,19 @@ public class GraphIdUpgradeTest {
     }
 
     @Test
+    public void rejectPendingFileDeletionBeforeStaging() throws Exception {
+        String active = this.source.resolve("db/00000").toString();
+        try (Options options = new Options();
+             RocksDB db = RocksDB.open(options, this.source.resolve("hgstore-metadata").toString())) {
+            db.put(MetadataKeyHelper.getDeletedFileKey(active), active.getBytes(StandardCharsets.UTF_8));
+        }
+        IOException failure = assertThrows(IOException.class, () -> this.run("--check"));
+        assertTrue(failure.getMessage().contains("Pending file deletion"));
+        assertThrows(IOException.class, () -> this.run("--stage"));
+        assertFalse(Files.exists(this.output));
+    }
+
+    @Test
     public void rejectWrongStoreLocation() throws Exception {
         try (Options options = new Options();
              RocksDB db = RocksDB.open(options, this.source.resolve("hgstore-metadata").toString())) {
@@ -434,6 +448,7 @@ public class GraphIdUpgradeTest {
         segment.position(SegmentFile.HEADER_SIZE + magic.length);
         Files.write(path, segment.putInt(bytes.length).put(bytes).array());
         this.run("--check");
+        Assume.assumeTrue(System.getProperty("os.name").equals("Linux"));
         this.run("--stage");
         assertArrayEquals(segment.array(), Files.readAllBytes(path));
         assertArrayEquals(segment.array(), Files.readAllBytes(this.output.resolve(this.source.relativize(path))));
@@ -483,6 +498,38 @@ public class GraphIdUpgradeTest {
         IOException missing = assertThrows(IOException.class, () -> this.run("--stage"));
         assertTrue(missing.getMessage().contains("Log tail"));
         assertFalse(Files.exists(this.output));
+    }
+
+    @Test
+    public void verifyLatestConfigurationAtSnapshot() throws Exception {
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var log = this.log(options)) {
+            var family = log.families.get("Configuration");
+            log.db.delete(key(13));
+            log.db.delete(family, key(13));
+            LogEntry entry = new LogEntry(EntryType.ENTRY_TYPE_CONFIGURATION);
+            entry.setId(new LogId(11, 1));
+            entry.setPeers(List.of(PeerId.parsePeer("127.0.0.2:8510")));
+            log.db.put(family, key(11), V2Encoder.INSTANCE.encode(entry));
+            log.db.put(key(11), V2Encoder.INSTANCE.encode(entry));
+            LogEntry data = new LogEntry(EntryType.ENTRY_TYPE_DATA);
+            data.setId(new LogId(12, 1));
+            log.db.put(key(12), V2Encoder.INSTANCE.encode(data));
+        }
+        IOException conflict = assertThrows(IOException.class, () -> this.run("--stage"));
+        assertTrue(conflict.getMessage().contains("Retained Raft configuration"));
+        assertFalse(Files.exists(this.output));
+
+        // An older membership is harmless once superseded at the boundary.
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var log = this.log(options)) {
+            LogEntry entry = new LogEntry(EntryType.ENTRY_TYPE_CONFIGURATION);
+            entry.setId(new LogId(12, 1));
+            entry.setPeers(List.of(PeerId.parsePeer(VOTER)));
+            log.db.put(log.families.get("Configuration"), key(12), V2Encoder.INSTANCE.encode(entry));
+            log.db.put(key(12), V2Encoder.INSTANCE.encode(entry));
+        }
+        this.run("--check");
     }
 
     @Test

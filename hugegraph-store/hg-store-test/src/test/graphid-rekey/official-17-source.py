@@ -16,6 +16,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import time
@@ -122,23 +123,36 @@ def stop(role):
 
 def collect(evidence, stopped):
     errors = []
-    try:
-        for role, data in (("server", []), ("store", ["storage"]), ("pd", ["pd_data"])):
-            if role not in stopped:
-                try:
-                    stop(role)
-                except subprocess.SubprocessError as error:
-                    errors.append(str(error))
+    for role, data in (("server", []), ("store", ["storage"]), ("pd", ["pd_data"])):
+        if role not in stopped:
             try:
-                # Ordinary copies can expand sparse JRaft segments to GiB.
-                with (evidence / f"{role}-data.tar.gz").open("wb") as archive:
-                    compose("exec", "-T", role, "tar", "--sparse", "-czf", "-", "conf", "logs", *data,
-                            output=archive)
+                stop(role)
             except (OSError, subprocess.SubprocessError) as error:
-                errors.append(str(error))
+                errors.append(f"{role} shutdown: {error}")
+        try:
+            # Ordinary copies can expand sparse JRaft segments to GiB.
+            target = evidence / f"{role}-data.tar.gz"
+            partial = target.with_suffix(".gz.part")
+            with partial.open("wb") as archive:
+                compose("exec", "-T", role, "tar", "--sparse", "-czf", "-", "conf", "logs", *data,
+                        output=archive)
+            partial.rename(target)
+        except (OSError, subprocess.SubprocessError) as error:
+            errors.append(f"{role} archive: {error}")
+    try:
         with (evidence / "compose.log").open("wb") as log:
             compose("logs", "--no-color", output=log)
-    finally:
+    except (OSError, subprocess.SubprocessError) as error:
+        errors.append(f"compose logs: {error}")
+    if errors:
+        for error in errors:
+            print(f"Fixture collection failed: {error}", file=sys.stderr)
+        project = shlex.join(COMPOSE)
+        print(f"Retaining failed fixture. Inspect with {project} ps -a. "
+              "Use docker cp on stopped containers and allow for sparse files to expand. "
+              f"After recovery, remove with {project} down --volumes.", file=sys.stderr)
+        compose("stop", "--timeout", "3")
+    else:
         compose("down", "--volumes", "--timeout", "3")
     return errors
 
@@ -174,8 +188,6 @@ def main():
             raise RuntimeError("Published snapshots changed during shutdown")
     finally:
         errors = collect(evidence, stopped)
-        for error in errors:
-            print(f"Fixture cleanup failed: {error}", file=sys.stderr)
     if errors:
         raise RuntimeError("Unclean shutdown or incomplete evidence")
 

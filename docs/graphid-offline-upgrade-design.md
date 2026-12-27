@@ -1,7 +1,7 @@
 # Offline GraphID upgrade for HStore 1.7.0
 
-This is a stopped, same-machine upgrade path for a **single verified historical
-owner** of the reserved `0xFFFE` prefix. It prepares a new Store directory beside
+This offline upgrade reuses the original Store volumes for a **single verified
+historical owner** of the reserved `0xFFFE` prefix. It prepares a new Store directory beside
 each original. You keep the original paths, topology, Raft groups, schema,
 vertex IDs and edge IDs. No logical export or import is required on this path.
 
@@ -16,14 +16,18 @@ It runs only during a maintenance window and adds no branching to normal reads.
 | --- | --- |
 | No legacy graph records | Use the ordinary upgrade procedure after the usual checks. The converter has no work to do. |
 | One proven owner, all replicas present, current matching snapshots, supported layout | Follow the steps below. |
+| Pending file deletion in Store metadata | Stop. Check the original paths offline against a trusted 1.7 backup before any restart. Startup can delete the listed directories. If a path is absent, its record can persist across restarts. |
 | Replica or snapshot mismatch, pending data in the log, interrupted shutdown | Reconcile on 1.7 first. Quiesce writes and obtain fresh completed snapshots. |
 | Legacy rows alongside mapped rows or an allocation in the same partition, unknown history, shared rows or key collisions | Stop. Preserve every copy, including backups from before any upgrade. Reconcile ownership and write/delete history separately. |
 
-GraphID allocation is local to a partition. For example, one partition can
-use GraphID 7 for every row of the verified graph while another still uses
-only `0xFFFE`. The tool copies the first partition with its mapping, slot and
-snapshot intact. It converts the second only if it has no mapping, slot or
-allocator cursor. All voters of each partition must agree.
+GraphID allocation is local to a partition. Ordinary 1.7 batch writes do
+not allocate IDs. If a mapping already exists, verify when and why it was
+created **before** proceeding. Stop if its origin is unknown or 1.8 ever
+opened the Store. For example, a documented 1.7 mapping set before the first
+write can put every row in one partition under ID 7 while a second partition
+uses only `0xFFFE`. The tool copies the first partition with its mapping, slot
+and snapshot intact. It converts the second only if it has no mapping, slot
+or allocator cursor. All voters of each partition must agree.
 
 A physical key has two GraphID bytes, a logical key and a two-byte code. In 1.7
 some batch writes used the missing-ID sentinel. In 1.8 a real ID can be allocated
@@ -48,12 +52,14 @@ a fallback. It cannot restore rows already invisible to that source.
 
 ## Before stopping
 
-1. Record the graph's exact internal name, the PD state, the Store IDs, Raft
-   addresses, partition ranges, voters and data paths. Save schema IDs, typed
-   vertex and edge records, direction, endpoints, indexes and query answers for
-   comparison. Include application-specific expiry and task checks.
-2. Arrange maintenance downtime. Fence client traffic, stop background writers,
-   stop Server and disable automatic restarts. While 1.7 PD and all voters are
+1. Confirm that one maintenance host can exclusively mount all Store parent
+   volumes together. Record each volume ID, original host, path and owner.
+   Record the graph's exact internal name, PD state, Store IDs, Raft addresses,
+   partition ranges and voters. Rehearse on an isolated, matched copy.
+2. Fence clients, stop background writers and disable automatic restarts.
+   With writes frozen, record schema IDs, typed vertices and edges, direction,
+   endpoints, indexes, query answers and application-specific expiry and task
+   checks for comparison. Stop Server. While 1.7 PD and all voters are
    healthy, obtain a completed 1.7 snapshot on every voter for every partition.
    Use the 1.7 Store snapshot operation on each Store. On a host with the
    local 1.7 management endpoint enabled on its default port, run
@@ -86,8 +92,9 @@ of a multi-voter group.
 ## Inspect and stage
 
 From the 1.8 Store distribution, use one invocation per step. For a single
-Store, pass only that root. For a three-Store deployment the paths below
-represent the original stopped volumes visible from the maintenance host.
+Store, use its local path, for example `roots=(/srv/hg/storage)`.
+If three hosts each use `/srv/hg/storage`, mount their stopped parent volumes
+as `/mnt/store1`, `/mnt/store2` and `/mnt/store3` on the maintenance host.
 
 ```bash
 owner='DEFAULT/hugegraph/g'
@@ -114,10 +121,32 @@ bin/upgrade-graph-id.sh --stage "$owner" "${roots[@]}"
 The tool rechecks the inputs. It creates `storage.graphid-1.8` **beside** each
 `storage` root. The tool never switches live paths or starts services. Require
 a zero exit, the final `All roots staged` message and a complete set of sibling
-roots with no `INCOMPLETE` marker. On any error, leave everything stopped and
+roots with no `INCOMPLETE` marker. The tool runs GNU `sync -f` on the staging
+volumes to persist the markers, then all outputs before clearing any marker,
+and finally the removals. A missing marker alone cannot establish success.
+After any interruption or error, leave everything stopped and
 quarantine the entire output set away from the Store discovery paths. Resolve
 the cause and rerun from the unchanged originals. Existing outputs block a
 retry. Never use an individual verified DB or a subset of the staged roots.
+
+### If a populated partition is missing its owner
+
+A follower can hold all the rows without a local graph partition record.
+A successful leader read does not establish that every voter has this record.
+For `Missing owner for a nonempty partition`, keep the original backup and
+compare PD, graph history, data and membership before restarting anything.
+
+On an isolated copy of a healthy, single-owner 1.7 cluster, try one normal
+1.7 restart with the original PD and all Stores, keeping writers fenced.
+In a three-Store rehearsal each Store already knew the graph on at least one
+partition. Restart and fresh snapshots brought matching registrations from
+five to nine out of nine replicas. This recovery is not guaranteed. Never
+create a mapping or copy a registration by hand.
+
+Repeat the read comparison, snapshot and shutdown steps. Verify that graph
+data, mappings, ranges and voters are unchanged. Take a new matched cold
+backup and run `--check` on all roots again. If any record is still missing
+or the comparison fails, stop and investigate on 1.7.
 
 ## Switch and verify
 
@@ -154,22 +183,30 @@ procedure from a verified 1.7 state.
 
    Require exit zero and `No legacy graph keys found. Nothing staged.`
    Compare the resulting inventory with the recorded one. Renames are local
-   to each volume. On any failure keep restarts and traffic fenced. Complete
-   or reverse the full set of renames and repeat verification before startup.
+   to each volume. On failure keep everything stopped and follow the rollback
+   steps below. After success, unmount any maintenance mounts, return each
+   volume to its recorded host and verify the configured path and ownership.
 2. Start the matched 1.8 PD, all Stores and Server in that order. Keep the
    original Store identities, addresses and graph configuration. Confirm
    that every partition has the expected voters, a leader and healthy replicas.
    Compare the full read baseline. Check cross-graph isolation independently.
-3. Before accepting business writes, prove the first batch write, cold restart,
-   log replay, remote snapshot installation and follower recovery on a rehearsal
-   copy. After sign-off reopen writes and monitor these checks in service.
+3. Confirm the rehearsal covered first batch write, cold restart and log replay.
+   For groups with followers, also verify remote snapshot installation and
+   follower recovery. Open writes only after all checks pass.
 
-**Rollback boundary.** Before accepting writes, stop the entire candidate set
-and restore the matched 1.7 PD, every original Store root, the old configuration
-and the old binaries. Verify the original baseline before opening traffic.
-Restoring a backup after writes loses later changes unless reconciled separately.
-There is no automatic post-write downgrade. Retain the old roots until
-acceptance and the agreed backup retention period have both ended.
+## Roll back before opening writes
+
+Stop all services. Inspect every root before undoing a partial switch. Leave
+untouched originals in place. Where `storage.1.7` exists, move any activated
+`storage` to a fresh quarantine path, then rename `storage.1.7` to `storage`.
+Keep unused staged copies separate. If uncertain, restore the independent
+cold backup. Sync the volumes and return them to their original hosts.
+
+Restore the matched 1.7 PD state, configuration and binaries with all original
+Stores. Start PD, Stores and Server in order. Verify the baseline before
+opening traffic. Retain the old roots through acceptance and backup retention.
+After writes resume, restoring the backup loses later changes unless reconciled
+separately. There is no automatic post-write downgrade.
 
 ## What the converter preserves
 
@@ -193,10 +230,14 @@ acceptance and the agreed backup retention period have both ended.
   Its DB and Raft directories must exist with a matching snapshot and no
   records except optional local shard metadata. The group keeps its empty
   state and receives no mapping. This exception requires the original 1.7
-  partition layout. Compare the entire inventory with PD before switching.
+  layout with one graph partition per shard group. Different counts or
+  custom ranges require separate review. Compare the entire inventory with
+  PD before switching.
 - A log suffix is allowed only for consecutive
   configuration entries with unchanged voters. The JRaft configuration
-  column family must agree with the log. Any data tail requires returning
+  column family must agree with the log. The last retained configuration
+  through the snapshot, if present, must match the snapshot voters.
+  Any data tail requires returning
   to a verified 1.7 state and taking another snapshot. A retained boundary
   entry is checked inline or read directly from its segment. The segment
   reader limits one record to 64 MiB. Investigate read or metadata errors
