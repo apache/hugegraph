@@ -950,6 +950,60 @@ A Server on an older version publishes nothing on update, so finish upgrading ev
 Server before relying on this. Index entries skipped by an older version stay missing:
 rebuild indexes that were created on a cluster with several Servers.
 
+## Logout across Servers
+
+A logout ends one token. Other tokens of the same user stay valid. The logout is recorded
+at least until the token expires, and every Server that reads the same records refuses the
+token, even after a restart. With HStore the records are in PD, with other backends in the
+auth graph (`auth.graph_store`). A Server that uses `auth.remote_url` asks its auth servers,
+the Servers without `auth.remote_url` that it points to.
+
+A Server checks the records on each HTTP request with a token. If it cannot read them, the
+request fails. If the logout request itself fails, send it again. A 401 then means that the
+token is already refused.
+
+Set the same `auth.token_secret`, at least 32 bytes, on every Server that stores or reads the
+records, in the properties file of the auth graph (`conf/graphs/hugegraph.properties` by
+default). With the container image, set `HG_SERVER_AUTH_TOKEN_SECRET` instead, because the
+image writes that file at each start. Without a configured secret, each start creates a new
+random one, and all users have to log in again.
+
+Upgrade order:
+
+- A Server on an older version neither writes nor reads the records. During a rolling
+  upgrade, a logout can take effect on only some Servers. Finish the upgrade on every
+  Server before relying on it. Repeat a logout that an older Server handled, or set a new
+  secret.
+- With `auth.remote_url`, upgrade all auth servers first. Requests with a token can fail on
+  an upgraded Server while its auth server is on an older version. Even in this order, a
+  Server that uses the auth servers and is not upgraded yet can accept a token for up to
+  `auth.cache_expire` (10 minutes by default) after its logout.
+- With backends other than HStore, do not clear the auth graph on a Server with an older
+  version, because it drops the records.
+
+Limits:
+
+- A logout shortly before or during a PD leader change can become visible later on some
+  Servers.
+- With `raft.mode=true`, requests with a token fail on a Server that has no leader or is
+  more than 2 seconds behind.
+- An open WebSocket connection is checked only when it connects. A logout does not close it.
+
+With HStore, clearing a graph does not change the records. With other backends, take care
+when clearing the auth graph:
+
+- Send the clear to an auth server. A Server that uses `auth.remote_url` does not keep the
+  records.
+- The Server that runs the clear reads the records first and writes them back afterwards.
+  Its own requests with a token wait. Other Servers do not see the records in that time, and
+  a logout on them can be lost. Pause the traffic to all other Servers first, including those
+  that use `auth.remote_url`, and let running requests finish. Resume it when the clear has
+  succeeded.
+- If the clear fails, or its Server stops before the clear has finished, records can be
+  missing. Resuming an older snapshot of the auth graph also brings back only the records of
+  that time. In both cases, set a new secret on every Server and restart them before resuming
+  traffic. All users then have to log in again.
+
 ## Deleting a graph with local tasks
 
 Stop application writes before deletion and keep them stopped during retries. The local
