@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.store;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -206,41 +207,58 @@ public class PartitionLogStorageTest {
     @Test
     public void testTruncatedBlankTailPreservesEarlierLog() throws Exception {
         Path path = this.folder.newFolder().toPath();
-        byte[] data = new byte[8192];
-        Arrays.fill(data, (byte) 73);
+        byte[] first = new byte[9 * MIB];
+        byte[] second = new byte[9 * MIB];
+        Arrays.fill(first, (byte) 73);
+        Arrays.fill(second, (byte) 41);
         LogStorage storage = this.legacyStorage(path, 16 * MIB);
         this.init(storage);
         try {
-            this.append(storage, 1, data);
+            this.append(storage, 1, first);
+            this.append(storage, 2, second);
             this.awaitBlankSegments(path);
         } finally {
             storage.shutdown();
         }
 
-        Path used = this.usedSegments(path).get(0);
+        List<Path> used = this.usedSegments(path);
+        assertEquals(2, used.size());
+        Collections.sort(used);
+        assertEquals(1L, this.firstLogIndex(used.get(0)));
+        assertEquals(2L, this.firstLogIndex(used.get(1)));
         Path tail = Collections.max(this.segmentFiles(path));
         assertEquals(-99L, this.firstLogIndex(tail));
         Path backup = this.folder.newFolder().toPath();
-        Path savedLog = Files.copy(used, backup.resolve(used.getFileName()));
+        for (Path segment : used) {
+            Files.copy(segment, backup.resolve(segment.getFileName()));
+        }
         Path savedTail = Files.copy(tail, backup.resolve(tail.getFileName()));
         try (FileChannel channel = FileChannel.open(tail, StandardOpenOption.WRITE)) {
             channel.truncate(3);
         }
+        byte[] truncatedTail = Files.readAllBytes(tail);
+        assertEquals(3, truncatedTail.length);
 
-        storage = this.create(path, 16 * MIB);
-        try {
-            assertFalse(storage.init(this.storageOptions()));
-        } finally {
-            storage.shutdown();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            storage = this.create(path, 16 * MIB);
+            try {
+                assertFalse(storage.init(this.storageOptions()));
+            } finally {
+                storage.shutdown();
+            }
+            for (Path segment : used) {
+                Path saved = backup.resolve(segment.getFileName());
+                assertEquals(segment.toString(), -1L, Files.mismatch(saved, segment));
+            }
+            assertArrayEquals(truncatedTail, Files.readAllBytes(tail));
         }
-        assertEquals(-1L, Files.mismatch(savedLog, used));
-        assertEquals(3L, Files.size(tail));
 
         Files.copy(savedTail, tail, StandardCopyOption.REPLACE_EXISTING);
         storage = this.create(path, 16 * MIB);
         this.init(storage);
         try {
-            assertEquals(ByteBuffer.wrap(data), storage.getEntry(1).getData());
+            assertEquals(ByteBuffer.wrap(first), storage.getEntry(1).getData());
+            assertEquals(ByteBuffer.wrap(second), storage.getEntry(2).getData());
         } finally {
             storage.shutdown();
         }
