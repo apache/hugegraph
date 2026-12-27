@@ -66,25 +66,30 @@ def records(directory, kind):
     return rows
 
 
+def canonical_data(row, sets):
+    for name, value in row["properties"].items():
+        if name in sets:
+            value.sort(key=canonical)
+    return canonical(row)
+
+
 def snapshot(directory):
     result = {}
     sets = set()
     for kind in (*SCHEMA, "vertices", "edges"):
         rows = records(directory, kind)
+        if kind not in SCHEMA:
+            result[kind] = {key: canonical_data(row, sets) for key, row in rows.items()}
+            continue
         for row in rows.values():
-            if kind in SCHEMA:
-                row.pop("check_exist", None)
-                if kind == "indexlabels":
-                    row.pop("rebuild", None)
-                if kind == "propertykeys" and row["cardinality"] == "SET":
-                    sets.add(row["name"])
-                for field in ("properties", "nullable_keys", "index_labels", "links"):
-                    if field in row:
-                        row[field].sort(key=canonical)
-            else:
-                for name, value in row["properties"].items():
-                    if name in sets:
-                        value.sort(key=canonical)
+            row.pop("check_exist", None)
+            if kind == "indexlabels":
+                row.pop("rebuild", None)
+            if kind == "propertykeys" and row["cardinality"] == "SET":
+                sets.add(row["name"])
+            for field in ("properties", "nullable_keys", "index_labels", "links"):
+                if field in row:
+                    row[field].sort(key=canonical)
         result[kind] = {key: canonical(row) for key, row in rows.items()}
     return result
 
