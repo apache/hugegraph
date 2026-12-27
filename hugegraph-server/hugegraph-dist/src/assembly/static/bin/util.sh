@@ -436,7 +436,7 @@ function wait_for_startup() {
         local connect_s=$((remain_s < 5 ? remain_s : 5))
         status=$(curl -I -sS -k --connect-timeout "$connect_s" --max-time "$remain_s" \
                       -w "%{http_code}" -o /dev/null "$server_url" 2> "$error_file_name")
-        if [[ "$status" -eq 200 || "$status" -eq 401 ]]; then
+        if [[ "$status" -eq 200 || "$status" -eq 401 || "$status" -eq 403 ]]; then
             echo "OK"
             echo "Started [pid $pid]"
             if [ -e "$error_file_name" ]; then
