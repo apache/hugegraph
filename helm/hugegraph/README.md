@@ -12,6 +12,10 @@ for Hubble. The chart creates PVCs; it does not create a storage provisioner.
 SeaTunnel and Vermeer are **disabled by default**, including in the single-node
 and cluster presets. Optional components add resources only when enabled.
 
+For **new installations and upgrades**, the [per-Pod Helm test](docs/operations.md#business-query-assertions)
+requires a Server image with `graph.schema().checkAttachedIndexesReady()`.
+Pin a compatible build with `server.image.digest`.
+
 ## Install a published Chart
 
 For a quick trial, install the latest available Chart from GHCR:
@@ -338,9 +342,7 @@ with `-f`; see [values.yaml](values.yaml) for all fields and their comments.
 
 ## Upgrade and verify
 
-The [per-Pod test](docs/operations.md#business-query-assertions) calls
-`graph.schema().checkAttachedIndexesReady()` on every Server. For this example,
-set `SERVER_DIGEST` to the `sha256:…` digest of a Server image with that method.
+Set `SERVER_DIGEST` to the `sha256:…` digest of a compatible Server image.
 `--reuse-values` can retain an older image pin. Upgrade the chart and Server
 image together and wait for the rollout to finish before running `helm test`.
 
