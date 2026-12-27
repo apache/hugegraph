@@ -224,6 +224,10 @@ Start:
 docker compose -f docker-compose-3pd-3store-3server.yml up -d --wait
 ```
 
+If Server needs more than the default 120 seconds to become ready on a busy host, prefix the command above with `HG_SERVER_STARTUP_TIMEOUT_S=300`.
+This example gives each Server up to 300 seconds for REST readiness. Allow extra time for backend initialization.
+Keep `--wait` and check the health of each service.
+
 Status:
 
 ```bash
