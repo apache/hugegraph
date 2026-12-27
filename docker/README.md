@@ -280,17 +280,22 @@ docker compose -f docker-compose-3pd-3store-3server.yml restart store0 store1 st
 Run `curl` inside the containers. These commands need `.env` loaded into the shell, as shown above:
 
 ```bash
-ha() { docker compose -f docker-compose-3pd-3store-3server.yml "$@"; }
-for node in pd0 pd1 pd2; do
-  ha exec -T "$node" curl -fsS http://localhost:8620/v1/ready; echo
-done
-for node in store0 store1 store2; do
-  ha exec -T "$node" curl -fsS http://localhost:8520/v1/health
-done
-# PD REST with its credential: members, stores, partitions
-ha exec -T pd0 curl -fsS -u "hg:${HG_PD_AUTH_SECRET_KEY}" http://localhost:8620/v1/members
-ha exec -T pd0 curl -fsS -u "hg:${HG_PD_AUTH_SECRET_KEY}" http://localhost:8620/v1/stores
-ha exec -T pd0 curl -fsS -u "hg:${HG_PD_AUTH_SECRET_KEY}" http://localhost:8620/v1/partitions
+(
+  ha() { docker compose -f docker-compose-3pd-3store-3server.yml "$@"; }
+  for node in pd0 pd1 pd2; do
+    ha exec -T "$node" curl -fsS http://localhost:8620/v1/ready ||
+      { printf 'PD readiness check failed: %s\n' "$node" >&2; exit 1; }
+    echo
+  done
+  for node in store0 store1 store2; do
+    ha exec -T "$node" curl -fsS http://localhost:8520/v1/health ||
+      { printf 'Store health check failed: %s\n' "$node" >&2; exit 1; }
+  done
+  # PD REST with its credential: members, stores, partitions
+  ha exec -T pd0 curl -fsS -u "hg:${HG_PD_AUTH_SECRET_KEY}" http://localhost:8620/v1/members || exit 1
+  ha exec -T pd0 curl -fsS -u "hg:${HG_PD_AUTH_SECRET_KEY}" http://localhost:8620/v1/stores || exit 1
+  ha exec -T pd0 curl -fsS -u "hg:${HG_PD_AUTH_SECRET_KEY}" http://localhost:8620/v1/partitions
+)
 ```
 
 To use a tool that the images do not contain, start it in a temporary container on the backend network, for example to check that a gRPC port answers. Compose prefixes the network name with the project name:
@@ -320,7 +325,7 @@ To get three replicas, export the data and check the export. Keep a copy of the 
 
 #### Update an existing HA deployment
 
-Earlier versions of this file used a single `hg-net` network and published the PD and Store ports. Run `down` without `-v` with the old file, then start with the new one; the named volumes and their data stay in place. Pull the images as well: an older cached Server image can ignore `HG_SERVER_URLS_TO_PD` and register an unusable address in PD, or not register at all.
+Earlier versions of this file used a single `hg-net` network and published the PD and Store ports. Run `down` without `-v` with the old file, then start with the new one; the named volumes and their data stay in place. For registry images, pull the updated images before starting: an older cached Server image can ignore `HG_SERVER_URLS_TO_PD` and register an unusable address in PD, or not register at all.
 
 ```bash
 docker compose -f docker-compose-3pd-3store-3server.yml down
@@ -329,6 +334,10 @@ docker compose -f docker-compose-3pd-3store-3server.yml pull
 # if an image that ran as root wrote the volumes, change their owner now (see "Container user")
 docker compose -f docker-compose-3pd-3store-3server.yml up -d --wait
 ```
+
+For locally built images, rebuild PD, Store and Server from the updated source with the tag you use for `HUGEGRAPH_VERSION`.
+Return to `docker/` and use `docker compose -f docker-compose-3pd-3store-3server.yml pull hubble` if Hubble comes from a registry.
+Keep the local tag in `.env` or set it on `up` (for example, `HUGEGRAPH_VERSION=local`). This prevents Compose from selecting the default registry tag.
 
 The ownership change is described in [Container user](#container-user).
 
