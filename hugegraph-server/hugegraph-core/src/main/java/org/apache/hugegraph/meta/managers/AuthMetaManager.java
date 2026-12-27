@@ -82,6 +82,8 @@ public class AuthMetaManager extends AbstractMetaManager {
         ori.avatar(user.avatar());
         ori.description(user.description());
         this.metaDriver.put(userKey(user.name()), serialize(ori));
+        // The caller returns its own object, keep its time in line with the stored one
+        user.update(ori.update());
         return ori;
     }
 

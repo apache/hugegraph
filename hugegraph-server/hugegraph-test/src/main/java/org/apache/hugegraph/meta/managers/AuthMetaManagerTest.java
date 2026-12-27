@@ -19,6 +19,7 @@ package org.apache.hugegraph.meta.managers;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -26,11 +27,13 @@ import java.util.Set;
 
 import org.apache.hugegraph.auth.HugeProject;
 import org.apache.hugegraph.auth.HugeTarget;
+import org.apache.hugegraph.auth.HugeUser;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.meta.MetaDriver;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.util.JsonUtil;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 public class AuthMetaManagerTest {
@@ -74,6 +77,29 @@ public class AuthMetaManagerTest {
             manager.deleteTarget("SPACE_A", IdGenerator.of("target"));
         });
         Mockito.verify(driver, Mockito.never()).delete(Mockito.anyString());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testUpdateUserSetsStoredUpdateTime() throws Exception {
+        Date created = new Date(1000L);
+        HugeUser user = new HugeUser("user");
+        user.password("password");
+        user.creator("admin");
+        user.create(created);
+        user.update(created);
+        MetaDriver driver = Mockito.mock(MetaDriver.class);
+        Mockito.when(driver.get(Mockito.anyString()))
+               .thenReturn(JsonUtil.toJson(user.asMap()));
+        AuthMetaManager manager = new AuthMetaManager(driver, "cluster");
+
+        manager.updateUser(user);
+
+        ArgumentCaptor<String> stored = ArgumentCaptor.forClass(String.class);
+        Mockito.verify(driver).put(Mockito.anyString(), stored.capture());
+        Map<String, Object> map = JsonUtil.fromJson(stored.getValue(), Map.class);
+        Assert.assertTrue(user.update().after(created));
+        Assert.assertEquals(HugeUser.fromMap(map).update(), user.update());
     }
 
     @Test
