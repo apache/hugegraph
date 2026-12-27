@@ -475,14 +475,19 @@ can use property indexes on the remaining visible labels that declare `city`.
 The excluded label needs no index. The same rule applies to `g.E()`,
 `P.without(...)` and repeated exclusions. The order of adjacent filters does
 not matter. Gremlin keeps the filters in place and applies the requested
-range or limit after filtering.
+range or limit after filtering. For paged queries, the backend first limits
+the raw page. Filtering can leave a short or empty page. Follow the returned
+page token until it is absent or empty.
 
 The planner checks the current schema on each execution. If any eligible
 label lacks a compatible index, a non-paged query can use the existing scan
 up to its query capacity. This bound counts candidates before filtering,
 including rows that do not match. A paged query or a query with capacity disabled
-raises `NoIndexException` for incomplete coverage. Add the missing indexes
-before requesting a page. A backend failure does not trigger a scan retry.
+raises `NoIndexException` for incomplete coverage. Paging requires one
+compatible index per candidate label. Intersecting multiple indexes for a
+single label raises `NotSupportException` during paging. For example, a
+query on both `city` and `name` can use a composite secondary index on
+those two properties. A backend failure does not trigger a scan retry.
 
 This optimization covers adjacent equality and numeric range comparisons
 on distinct single-valued properties. Label-only queries, explicit IDs,
@@ -493,8 +498,8 @@ outside the query's visibility do not block paging on other labels.
 
 The capacity bound applies across all index cursors. Each vertex or edge
 returned by the backend counts before the Server filters expired records.
-Pending writes and
-indexes being rebuilt require a bounded, non-paged scan. This also applies
+The planner skips rebuilding indexes when selecting a matching index.
+Pending writes or a lack of usable coverage require a bounded, non-paged scan. This also applies
 to Gremlin jobs with capacity disabled, which must have a complete index
 plan and no pending writes to run these queries.
 

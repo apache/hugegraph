@@ -415,7 +415,7 @@ public class GraphIndexTransaction extends AbstractTransaction {
                 return emptyCandidates(query);
             }
         }
-        Set<MatchedIndex> indexes = this.collectMatchedIndexes(query, visibleLabels);
+        Set<MatchedIndex> indexes = this.collectMatchedIndexes(query, visibleLabels, scan != null);
         if (indexes.isEmpty()) {
             if (scan != null) {
                 return null;
@@ -827,16 +827,17 @@ public class GraphIndexTransaction extends AbstractTransaction {
 
     private Set<MatchedIndex> collectMatchedIndexes(ConditionQuery query) {
         // Cleanup callers must still inspect invisible labels' indexes.
-        return this.collectMatchedIndexes(query, this.querySchemaLabels(query));
+        return this.collectMatchedIndexes(query, this.querySchemaLabels(query), false);
     }
 
     @Watched(prefix = "index")
     private Set<MatchedIndex> collectMatchedIndexes(ConditionQuery query,
-                                                   List<? extends SchemaLabel> schemaLabels) {
+                                                   List<? extends SchemaLabel> schemaLabels,
+                                                   boolean usableOnly) {
         // Collect MatchedIndex for each SchemaLabel
         Set<MatchedIndex> matchedIndexes = InsertionOrderUtil.newSet();
         for (SchemaLabel schemaLabel : schemaLabels) {
-            MatchedIndex index = this.collectMatchedIndex(schemaLabel, query);
+            MatchedIndex index = this.collectMatchedIndex(schemaLabel, query, usableOnly);
             if (index != null) {
                 matchedIndexes.add(index);
                 // Prefer a compatible direct index for an explicit sub-label.
@@ -902,11 +903,13 @@ public class GraphIndexTransaction extends AbstractTransaction {
      *
      * @param schemaLabel find indexLabels of this schemaLabel
      * @param query       conditions container
+     * @param usableOnly  exclude unavailable indexes before selecting a plan
      * @return MatchedLabel object contains schemaLabel and matched indexLabels
      */
     @Watched(prefix = "index")
     private MatchedIndex collectMatchedIndex(SchemaLabel schemaLabel,
-                                             ConditionQuery query) {
+                                             ConditionQuery query,
+                                             boolean usableOnly) {
         ISchemaTransaction schema = this.params().schemaTransaction();
         Set<IndexLabel> ils = InsertionOrderUtil.newSet();
         for (Id il : schemaLabel.indexLabels()) {
@@ -927,6 +930,11 @@ public class GraphIndexTransaction extends AbstractTransaction {
                     ils.add(il);
                 }
             }
+        }
+        if (usableOnly) {
+            // Several composite indexes can share a prefix. A rebuilding
+            // index must not hide a usable one later in the iteration order.
+            ils.removeIf(index -> !index.status().ok());
         }
         if (ils.isEmpty()) {
             return null;

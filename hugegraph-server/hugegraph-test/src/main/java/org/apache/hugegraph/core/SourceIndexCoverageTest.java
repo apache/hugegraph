@@ -31,6 +31,7 @@ import org.apache.hugegraph.backend.tx.GraphIndexTransaction;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.exception.LimitExceedException;
 import org.apache.hugegraph.exception.NoIndexException;
+import org.apache.hugegraph.exception.NotSupportException;
 import org.apache.hugegraph.job.system.DeleteExpiredJob;
 import org.apache.hugegraph.query.Condition;
 import org.apache.hugegraph.query.ConditionQuery;
@@ -852,7 +853,6 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
                 Assert.assertThrows(NoIndexException.class, () -> this.negativePage("").toList());
             }
             tracker.assertCounts(0, 0);
-            tracker.assertCounts(0, 0);
             Assert.assertEquals(List.of("coverageA"), graph().traversal().V()
                     .has(T.label, P.neq(graph().vertexLabel("coverageB").id().asLong()))
                     .has("coverageName", "same").label().toList());
@@ -860,6 +860,43 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
         } finally {
             this.params().schemaTransaction().updateSchemaStatus(index, SchemaStatus.CREATED);
         }
+    }
+
+    @Test
+    public void testNegativeLabelUsesAnotherIndexWithTheSamePrefix() {
+        SchemaManager schema = graph().schema();
+        schema.indexLabel("nameScore").onV("coverageA")
+              .by("coverageName", "coverageScore").secondary().create();
+        schema.indexLabel("nameBody").onV("coverageA")
+              .by("coverageName", "coverageBody").secondary().create();
+        this.nameIndex("coverageB");
+        Set<Vertex> expected = this.addVertices();
+        for (String name : List.of("nameScore", "nameBody")) {
+            IndexLabel rebuilding = schema.getIndexLabel(name);
+            this.params().schemaTransaction().updateSchemaStatus(rebuilding, SchemaStatus.REBUILDING);
+            long old = Query.defaultCapacity(Query.NO_CAPACITY);
+            try {
+                Assert.assertEquals(expected, graph().traversal().V()
+                        .hasLabel(P.neq("unrelated")).has("coverageName", "same").toSet());
+                if (storeFeatures().supportsQueryByPage()) {
+                    Assert.assertEquals(1, this.negativePage("").toList().size());
+                }
+            } finally {
+                Query.defaultCapacity(old);
+                this.params().schemaTransaction().updateSchemaStatus(rebuilding, SchemaStatus.CREATED);
+            }
+        }
+    }
+
+    @Test
+    public void testNegativeLabelPagingRequiresSingleIndexPerLabel() {
+        Assume.assumeTrue(storeFeatures().supportsQueryByPage());
+        this.nameIndex("coverageA");
+        graph().schema().indexLabel("score").onV("coverageA").by("coverageScore").secondary().create();
+        this.addVertices();
+        Assert.assertThrows(NotSupportException.class, () -> graph().traversal().V()
+                .hasLabel(P.neq("coverageB")).has("coverageName", "same").has("coverageScore", 10)
+                .has("~page", "").limit(1L).toList());
     }
 
     @Test
