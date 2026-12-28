@@ -332,6 +332,7 @@ server:
 # Raft Configuration
 raft:
   address: 192.168.1.20:8510            # Raft RPC address
+  rpc-connect-timeout: 500              # 1000 when a round trip between Stores takes over 250 ms
   snapshotInterval: 1800                # Snapshot interval (seconds)
   disruptorBufferSize: 1024             # Raft log buffer
   maxSegmentFileSize: 1073741824        # 1 GiB per new segment log file

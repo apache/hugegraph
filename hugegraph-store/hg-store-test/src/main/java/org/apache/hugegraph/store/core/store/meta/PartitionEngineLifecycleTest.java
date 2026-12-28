@@ -76,6 +76,18 @@ public class PartitionEngineLifecycleTest {
     }
 
     @Test(timeout = 20000)
+    public void connectsToLostPeerMuchFasterThanElectionsAreSpread() throws Exception {
+        var options = create("engine-leader", 0).getRaftNode().getOptions();
+
+        // While a candidate waits for a lost peer, the other living peer must not start its own
+        // election, otherwise both vote for themselves and neither becomes the leader
+        int connect = options.getRpcConnectTimeoutMs();
+        int spread = options.getRaftOptions().getMaxElectionDelayMs();
+        assertTrue(connect + " ms to connect, elections spread over " + spread + " ms",
+                   connect * 5 <= spread);
+    }
+
+    @Test(timeout = 20000)
     public void reportsElectedLeaderAndItsLiveStore() throws Exception {
         int group = 0;
         String graph = "engine-leader";

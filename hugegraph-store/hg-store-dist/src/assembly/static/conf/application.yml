@@ -39,6 +39,8 @@ raft:
   # raft cache queue size
   disruptorBufferSize: 1024
   address: 127.0.0.1:8510
+  # Default: 500 ms. Set to 1000 ms when Store-to-Store RTT exceeds 250 ms.
+  rpc-connect-timeout: 500
   # Maximum bytes per newly allocated segment log file (1 GiB).
   # Keep this above the largest encoded Raft entry, including replica catch-up.
   maxSegmentFileSize: ${jraft.log_storage.segment.max.size.bytes:1073741824}
