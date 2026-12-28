@@ -41,6 +41,7 @@ public class WhiteIpChecker {
     private final AuthManager authManager;
     // The permitted addresses, or null if the list is disabled
     private volatile Set<String> permitted;
+    // Runs since the list was read for the first time
     private volatile ScheduledExecutorService refresher;
 
     public WhiteIpChecker(AuthManager authManager) {
@@ -58,6 +59,12 @@ public class WhiteIpChecker {
     public synchronized void refresh() {
         this.permitted = this.authManager.getWhiteIpStatus() ?
                          new HashSet<>(this.authManager.listWhiteIPs()) : null;
+        if (this.refresher == null) {
+            ScheduledExecutorService executor = ExecutorUtil.newScheduledThreadPool("white-ip-%d");
+            executor.scheduleWithFixedDelay(this::tryRefresh, REFRESH_SECONDS, REFRESH_SECONDS,
+                                            TimeUnit.SECONDS);
+            this.refresher = executor;
+        }
     }
 
     public void close() {
@@ -68,15 +75,10 @@ public class WhiteIpChecker {
     }
 
     private synchronized void start() {
-        if (this.refresher != null) {
-            return;
+        if (this.refresher == null) {
+            // No list is known yet, so the request fails if this does
+            this.refresh();
         }
-        // No list is known yet, so the request fails if this does
-        this.refresh();
-        ScheduledExecutorService executor = ExecutorUtil.newScheduledThreadPool("white-ip-%d");
-        executor.scheduleWithFixedDelay(this::tryRefresh, REFRESH_SECONDS, REFRESH_SECONDS,
-                                        TimeUnit.SECONDS);
-        this.refresher = executor;
     }
 
     private void tryRefresh() {

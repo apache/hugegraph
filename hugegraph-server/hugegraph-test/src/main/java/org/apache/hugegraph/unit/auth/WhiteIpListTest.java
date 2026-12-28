@@ -162,6 +162,23 @@ public class WhiteIpListTest {
     }
 
     @Test
+    public void testListLoadedByApiIsUsedIfStorageFails() throws Exception {
+        change(server("", this.auth), "load", IP1);
+        // Reading the list fails from now on, before the first request comes
+        this.listedIp = null;
+        Assert.assertEquals(401, this.request(IP1, GRAPHS));
+        Assert.assertEquals(403, this.request(IP2, GRAPHS));
+
+        // The list is read again in the background
+        this.listedIp = IP2;
+        for (int i = 0; i < 300 && this.request(IP2, GRAPHS) == 403; i++) {
+            Thread.sleep(100L);
+        }
+        Assert.assertEquals(401, this.request(IP2, GRAPHS));
+        Assert.assertEquals(403, this.request(IP1, GRAPHS));
+    }
+
+    @Test
     public void testStartWithWhiteIpList() throws Exception {
         OptionSpace.register("server", ServerOptions.instance());
         AuthManager auth = this.start("10.0.0.1, 10.0.0.2");
@@ -283,14 +300,14 @@ public class WhiteIpListTest {
         return new StandardAuthManagerV2(params);
     }
 
-    private static GraphManager server(String authRemoteUrl, AuthManager auth) {
+    private GraphManager server(String authRemoteUrl, AuthManager auth) {
         GraphManager server = Mockito.mock(GraphManager.class, Mockito.CALLS_REAL_METHODS);
         PropertiesConfiguration conf = new PropertiesConfiguration();
         conf.setProperty(ServerOptions.AUTH_REMOTE_URL.name(), authRemoteUrl);
         Whitebox.setInternalState(server, "conf", new HugeConfig(conf));
         Whitebox.setInternalState(server, "metaManager", MetaManager.instance());
         Mockito.doReturn(auth).when(server).authManager();
-        Mockito.doReturn(new WhiteIpChecker(auth)).when(server).whiteIpChecker();
+        Mockito.doReturn(this.checker).when(server).whiteIpChecker();
         return server;
     }
 
