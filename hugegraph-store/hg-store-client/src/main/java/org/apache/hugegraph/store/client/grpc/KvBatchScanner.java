@@ -36,7 +36,6 @@ import org.apache.hugegraph.store.HgKvOrderedIterator;
 import org.apache.hugegraph.store.HgOwnerKey;
 import org.apache.hugegraph.store.HgScanQuery;
 import org.apache.hugegraph.store.buffer.KVByteBuffer;
-import org.apache.hugegraph.store.client.type.HgStoreClientException;
 import org.apache.hugegraph.store.client.util.PropertyUtil;
 import org.apache.hugegraph.store.grpc.common.Header;
 import org.apache.hugegraph.store.grpc.common.ScanOrderType;
@@ -197,16 +196,8 @@ public class KvBatchScanner implements Closeable {
             return;
         }
         errorHandler.accept(t);
-        try {
-            dataArrived(() -> {
-                // Runs in the thread of the reader, which needs no other stream any more
-                notifier.close();
-                throw HgStoreClientException.of(t);
-            });
-            failed = true;
-        } catch (InterruptedException e) {
-            log.error("exception ", e);
-        }
+        failed = true;
+        notifier.fail(t);
     }
 
     /**
