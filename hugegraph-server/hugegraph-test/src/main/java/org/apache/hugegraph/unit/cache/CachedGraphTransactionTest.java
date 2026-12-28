@@ -26,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -719,6 +720,57 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
         } finally {
             tx.close();
         }
+    }
+
+    @Test
+    public void testSharedStorageNotifiesOtherServersWithCachesOff() throws Exception {
+        CachedGraphTransaction tx = this.newTransaction(
+                true, new PropertiesConfiguration());
+        // The cache RPC listens like this to send the changes to other Servers
+        LinkedBlockingQueue<Object[]> events = new LinkedBlockingQueue<>();
+        EventListener listener = event -> events.add(event.args());
+        this.params.graphEventHub().listen(Events.CACHE, listener);
+        try {
+            Assert.assertEquals(0L, Whitebox.invoke(tx, "verticesCache", "capacity"));
+            Assert.assertEquals(0L, Whitebox.invoke(tx, "edgesCache", "capacity"));
+            HugeVertex vertex1 = this.newVertex(IdGenerator.of(1L), "old");
+            tx.addVertex(vertex1);
+            tx.commit();
+            assertNotified(events, vertex1.id());
+
+            tx.removeVertex(vertex1);
+            tx.commit();
+            assertNotified(events, vertex1.id());
+
+            // A failed commit may still have reached the storage
+            HugeVertex vertex2 = this.newVertex(IdGenerator.of(2L), "new");
+            BackendStore store = Whitebox.getInternalState(tx, "store");
+            Mockito.doThrow(new IllegalStateException("timeout")).when(store).commitTx();
+            Mockito.doNothing().when(store).rollbackTx();
+            tx.addVertex(vertex2);
+            tx.removeVertex(vertex1);
+            Assert.assertThrows(IllegalStateException.class, tx::commit);
+            tx.rollback();
+            assertNotified(events, vertex2.id(), vertex1.id());
+        } finally {
+            this.params.graphEventHub().unlisten(Events.CACHE, listener);
+            tx.close();
+        }
+    }
+
+    private static void assertNotified(LinkedBlockingQueue<Object[]> events,
+                                       Id... ids) throws Exception {
+        Object[] first = events.poll(5L, TimeUnit.SECONDS);
+        Object[] second = events.poll(5L, TimeUnit.SECONDS);
+        Assert.assertTrue("No event for other Servers", first != null && second != null);
+        // The two events can come in any order
+        Object[] vertices = first[1] == HugeType.VERTEX ? first : second;
+        Object[] edges = vertices == first ? second : first;
+        Assert.assertEquals(Cache.ACTION_INVALID, vertices[0]);
+        Assert.assertEquals(HugeType.VERTEX, vertices[1]);
+        Assert.assertArrayEquals(ids, (Id[]) vertices[2]);
+        Assert.assertEquals(Cache.ACTION_CLEAR, edges[0]);
+        Assert.assertEquals(HugeType.EDGE, edges[1]);
     }
 
     private CachedGraphTransaction newTransaction(boolean sharedStorage,

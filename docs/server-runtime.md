@@ -826,6 +826,12 @@ the same graph, rebuild its indexes after all Servers are upgraded. This is also
 only one of them wrote to it, because the others remove entries when they query by an
 index. A lost update cannot be restored.
 
+During a rolling upgrade the old Servers can still keep old copies. Cache RPC does not help
+with 1.7.0, because a 1.7.0 Server cannot read the ids in the messages of this version. Set
+both capacities to 0 on the old Servers and restart them before the upgrade, or stop all
+Servers first. The place is the properties file of each graph, and `rest-server.properties`
+for graphs created through the API.
+
 Set the capacities and restart the Server to turn the caches on again when only one Server
 uses the storage. With several Servers keep them off. The following settings only shorten
 the time in which an old value can be read, and an index entry or an update can still be
@@ -836,9 +842,10 @@ lost in that time:
   every 30 seconds. 0 means that it never expires.
 - `rpc.server_host`, `rpc.server_port` and `rpc.remote_url`: with cache RPC between all
   Servers a commit also clears the entries on the others. These messages are asynchronous
-  and are not acknowledged, so an old value can still be read for a short time, or until
-  the entry expires if a message is lost. A Server sends them only for a cache that is on,
-  so use the same capacities on every Server.
+  and are not acknowledged, so an old value can still be read for a short time. It stays
+  until the entry expires if a message is lost, or if it arrives while the other Server
+  puts an older read into its cache. A Server sends the messages also when its own caches
+  are off, because another Server can have them on.
 
 ## Cache RPC graph lifecycle
 

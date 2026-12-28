@@ -499,15 +499,26 @@ public final class CachedGraphTransaction extends GraphTransaction {
         Collection<HugeVertex> deletions = this.verticesInTxRemoved();
         Id[] vertexIds = new Id[updates.size() + deletions.size()];
         int vertexOffset = 0;
+        for (HugeVertex vertex : updates) {
+            vertexIds[vertexOffset++] = vertex.id();
+        }
+        for (HugeVertex vertex : deletions) {
+            vertexIds[vertexOffset++] = vertex.id();
+        }
 
         int edgesInTxSize = this.edgesInTxSize();
+
+        /*
+         * Another Server of a shared storage can have its caches on when they
+         * are off here. It must hear about each change.
+         */
+        boolean shared = this.storeFeatures().supportsSharedStorage();
 
         try {
             super.commitMutation2Backend(mutations);
             // Update vertex cache
             if (this.enableCacheVertex()) {
                 for (HugeVertex vertex : updates) {
-                    vertexIds[vertexOffset++] = vertex.id();
                     if (needCacheVertex(vertex)) {
                         // Update cache
                         this.verticesCache.updateIfPresent(vertex.id(), vertex);
@@ -519,9 +530,8 @@ public final class CachedGraphTransaction extends GraphTransaction {
             }
         } finally {
             // Update removed vertex in cache whatever success or fail
-            if (this.enableCacheVertex()) {
+            if (this.enableCacheVertex() || shared) {
                 for (HugeVertex vertex : deletions) {
-                    vertexIds[vertexOffset++] = vertex.id();
                     this.verticesCache.invalidate(vertex.id());
                 }
                 if (vertexOffset > 0) {
@@ -536,7 +546,7 @@ public final class CachedGraphTransaction extends GraphTransaction {
              * Before we find a more precise strategy, just clear all the edge cache now
              */
             boolean invalidEdgesCache = (edgesInTxSize + updates.size() + deletions.size()) > 0;
-            if (invalidEdgesCache && this.enableCacheEdge()) {
+            if (invalidEdgesCache && (this.enableCacheEdge() || shared)) {
                 // TODO: Use a more precise strategy to update the edge cache
                 this.edgesCache.clear();
                 this.notifyChanges(Cache.ACTION_CLEAR, HugeType.EDGE);
