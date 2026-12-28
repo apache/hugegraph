@@ -535,6 +535,13 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
      * Delete graph data, delete local data, and delete partition information on PD.
      */
     public void deletePartition(Integer groupId, String graphName) {
+        PartitionEngine ptEngine = partitionEngines.get(groupId);
+        // PD is not told about an old drop that is applied again: the graph may have been created
+        // again since then, and PD would lose the new partition.
+        deletePartition(groupId, graphName, ptEngine != null && ptEngine.isStartedLeader());
+    }
+
+    public void deletePartition(Integer groupId, String graphName, boolean notifyPd) {
         log.info("Partition {}-{} deletePartition", graphName, groupId);
         if (!partitionEngines.containsKey(groupId)) {
             return;
@@ -544,7 +551,7 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
         // Delete data
         businessHandler.deletePartition(graphName, groupId);
         // Notify PD to delete partition data
-        if (ptEngine.isLeader()) {
+        if (notifyPd) {
             synchronized (this) {
                 partitionManager.deletePartition(graphName, groupId);
             }
@@ -782,12 +789,17 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
         PartitionEngine engine = getPartitionEngine(partition.getId());
 
         if (engine != null && engine.isLeader()) {
+            Metapb.Partition saved = partition.getProtoObj();
+            engine.keepUntilStart(saved);
             try {
                 engine.addRaftTask(
-                        RaftOperation.create(RaftOperation.SYNC_PARTITION, partition.getProtoObj()),
+                        RaftOperation.create(RaftOperation.SYNC_PARTITION, saved),
                         new RaftClosure() {
                             @Override
                             public void run(Status status) {
+                                if (!status.isOk()) {
+                                    engine.forgetUntilStart(saved);
+                                }
                                 log.info("Partition {}-{}-{} sync partition status is {}",
                                          partition.getGraphName(), partition.getId(),
                                          partition.getWorkState(), status);

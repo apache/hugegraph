@@ -117,6 +117,9 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
     private final AtomicBoolean changingPeer;
     private final AtomicBoolean snapshotFlag;
     private final Object leaderChangedEvent = "leaderChangedEvent";
+    // The last partition of each graph that this leader saved before it was started
+    private final Map<String, Metapb.Partition> savedBeforeStart =
+            Collections.synchronizedMap(new HashMap<>());
 
     private PartitionEngineOptions options;
     private PartitionStateMachine stateMachine;
@@ -179,7 +182,22 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
         log.info("PartitionEngine starting: {}", this);
         this.taskManager = new TaskManager(storeEngine.getBusinessHandler(), opts.getGroupId());
         this.snapshotHandler = new SnapshotHandler(this);
-        this.stateMachine = new PartitionStateMachine(opts.getGroupId(), snapshotHandler);
+        this.savedBeforeStart.clear();
+        this.stateMachine = new PartitionStateMachine(opts.getGroupId(), snapshotHandler) {
+            @Override
+            public void onLeaderStart(long term) {
+                // Older entries may have changed what this leader saved in the meantime
+                partitionManager.applyPartitions(() -> super.onLeaderStart(term),
+                                                 savedBeforeStart.values());
+                savedBeforeStart.clear();
+            }
+
+            @Override
+            public void onLeaderStop(Status status) {
+                savedBeforeStart.clear();
+                super.onLeaderStop(status);
+            }
+        };
         // probably null in test case
         if (opts.getTaskHandler() != null) {
             this.stateMachine.addTaskHandler(opts.getTaskHandler());
@@ -886,6 +904,28 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
         return stateMachine.getLeaderTerm();
     }
 
+    /**
+     * A new leader first applies the log entries of earlier terms, after a restart also those that
+     * were applied before. Only after them it is a started leader. Until then its partitions follow
+     * the log like those of a follower.
+     */
+    public boolean isStartedLeader() {
+        return isLeader() && this.stateMachine.isLeader();
+    }
+
+    /**
+     * Older entries can still change or remove this partition of a leader that is not started yet.
+     */
+    void keepUntilStart(Metapb.Partition partition) {
+        if (!isStartedLeader()) {
+            this.savedBeforeStart.put(partition.getGraphName(), partition);
+        }
+    }
+
+    void forgetUntilStart(Metapb.Partition partition) {
+        this.savedBeforeStart.remove(partition.getGraphName(), partition);
+    }
+
     public TaskManager getTaskManager() {
         return this.taskManager;
     }
@@ -1113,7 +1153,7 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
             partition.getStartKey() == keyStart) {
             log.info("remove partition id :{}, graph:{}", partition.getId(),
                      partition.getGraphName());
-            storeEngine.deletePartition(partitionId, graphName);
+            storeEngine.deletePartition(partitionId, graphName, isLeader);
         }
 
         // No partition engine present
@@ -1121,7 +1161,8 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
             partitionManager.deletePartition(graphName, partitionId);
         }
 
-        if (isLeader && partition != null) {
+        // Before all old log entries are applied, a graph of this group may still be missing
+        if (isLeader && partition != null && this.stateMachine.isLeader()) {
             if (partitionManager.getPartitions(partitionId).size() == 0) {
                 log.info("destroyPartitionIfGraphsNull, destroy raft group id:{}",
                          partition.getId());
@@ -1408,8 +1449,10 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
                 break;
                 case RaftOperation.SYNC_PARTITION:
                     log.info("receive sync partition {}", req);
-                    if (!isLeader()) {
-                        partitionManager.updatePartition((Metapb.Partition) req, true);
+                    Metapb.Partition partition = (Metapb.Partition) req;
+                    // A started leader has saved it already
+                    if (!isStartedLeader()) {
+                        partitionManager.applyPartition(partition);
                     }
                     break;
                 case RaftOperation.BLANK_TASK:
@@ -1426,7 +1469,8 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
                 case RaftOperation.RAFT_UPDATE_PARTITION:
                     log.info("Raft {}, receive raft updatePartitionRangeOrState {}",
                              getGroupId(), req);
-                    partitionManager.updatePartitionRangeOrState((UpdatePartitionRequest) (req));
+                    partitionManager.updatePartitionRangeOrState((UpdatePartitionRequest) (req),
+                                                                 isStartedLeader());
                     break;
                 case RaftOperation.DB_COMPACTION:
                     DbCompactionRequest dbCompactionRequest = (DbCompactionRequest) (req);

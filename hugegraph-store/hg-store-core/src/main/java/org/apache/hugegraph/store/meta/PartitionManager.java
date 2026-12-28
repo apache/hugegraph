@@ -21,6 +21,7 @@ import java.io.File;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -395,10 +396,11 @@ public class PartitionManager extends GlobalMetaStore {
             List<Partition> partListFrPD =
                     pdProvider.getPartitionsByStore(storeMetadata.getStore().getId());
 
-            Map<String, Map<Integer, Partition>> graphPtFrpd = new HashMap<>();
+            // After a restart all Raft groups change these maps at the same time
+            Map<String, Map<Integer, Partition>> graphPtFrpd = new ConcurrentHashMap<>();
             partListFrPD.forEach(partition -> {
                 if (!graphPtFrpd.containsKey(partition.getGraphName())) {
-                    graphPtFrpd.put(partition.getGraphName(), new HashMap<>());
+                    graphPtFrpd.put(partition.getGraphName(), new ConcurrentHashMap<>());
                 }
                 if (isLocalPartition(partition)) {
                     graphPtFrpd.get(partition.getGraphName()).put(partition.getId(), partition);
@@ -484,18 +486,51 @@ public class PartitionManager extends GlobalMetaStore {
         return partition;
     }
 
+    /**
+     * Save a partition from a log entry. Every peer gets the same entry, so the listeners, which
+     * would write the partition into the log again, are not notified.
+     */
+    public void applyPartition(Metapb.Partition partition) {
+        applyPartitions(() -> { }, List.of(partition));
+    }
+
+    /**
+     * As applyPartition(), after the given action. Nobody else saves a partition in between.
+     */
+    public void applyPartitions(Runnable action, Collection<Metapb.Partition> partitions) {
+        Lock writeLock = readWriteLock.writeLock();
+        writeLock.lock();
+        try {
+            action.run();
+            partitions.forEach(p -> savePartition(new Partition(p), true, true, false));
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
     public void updatePartitionRangeOrState(UpdatePartitionRequest req) {
+        updatePartitionRangeOrState(req, true);
+    }
+
+    public void updatePartitionRangeOrState(UpdatePartitionRequest req, boolean notify) {
         Lock writeLock = readWriteLock.writeLock();
         writeLock.lock();
         try {
             Partition partition = findPartition(req.getGraphName(), req.getPartitionId());
+            if (partition == null) {
+                // The graph was dropped after this entry
+                return;
+            }
             if (req.getStartKey() >= 0 && req.getEndKey() > 0
                 && partition.getStartKey() != req.getStartKey() &&
                 partition.getEndKey() != req.getEndKey()) {
-                changeKeyRange(partition, req.getStartKey(), req.getEndKey());
+                partition.setStartKey(req.getStartKey());
+                partition.setEndKey(req.getEndKey());
+                savePartition(partition, false, true, notify);
             }
             if (req.getWorkState() != null) {
-                changeState(partition, req.getWorkState());
+                partition.setWorkState(req.getWorkState());
+                savePartition(partition, false, false, notify);
             }
         } finally {
             writeLock.unlock();
@@ -641,6 +676,11 @@ public class PartitionManager extends GlobalMetaStore {
      */
 
     private void savePartition(Partition partition, Boolean changeLeader, Boolean changeRange) {
+        savePartition(partition, changeLeader, changeRange, true);
+    }
+
+    private void savePartition(Partition partition, Boolean changeLeader, Boolean changeRange,
+                               boolean notify) {
         String graphName = partition.getGraphName();
         Integer partId = partition.getId();
         byte[] key = MetadataKeyHelper.getPartitionKey(graphName, partId);
@@ -668,6 +708,9 @@ public class PartitionManager extends GlobalMetaStore {
         // Update PD cache, subsequent optimization, store does not depend on pdclient cache
         pdProvider.updatePartitionCache(partition, changeLeader);
 
+        if (!notify) {
+            return;
+        }
         partitionChangedListeners.forEach(listener -> {
             listener.onChanged(
                     partition); // Notify raft, synchronize partition information synchronization
