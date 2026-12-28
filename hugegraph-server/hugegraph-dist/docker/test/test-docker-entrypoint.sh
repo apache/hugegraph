@@ -23,10 +23,16 @@ entrypoint="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/docker-entrypoint.s
 test_dir="$(mktemp -d)"
 trap 'rm -rf "${test_dir}"' EXIT
 
-eval "$(awk '
-    /^encode_prop_value\(\) \{/ { capture = 1 }
+# The entrypoint reads and writes properties through bin/auth-config.sh
+# (AuthConfigTool). That helper is not built in this shell harness, so point
+# AUTH_CONFIG at the python-based fixture and take set_prop from the
+# entrypoint itself.
+AUTH_CONFIG="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/auth-config-fixture.sh"
+export AUTH_CONFIG
+eval "$(awk -v fn="set_prop" '
+    index($0, fn "() {") == 1 { capture = 1 }
     capture { print }
-    capture && /^\}$/ && ++function_ends == 3 { exit }
+    capture && /^}$/ { exit }
 ' "${entrypoint}")"
 
 assert_replaced() {
