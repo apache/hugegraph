@@ -28,6 +28,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
@@ -36,6 +37,8 @@ import org.apache.hugegraph.backend.cache.Cache;
 import org.apache.hugegraph.backend.cache.CachedBackendStore.QueryId;
 import org.apache.hugegraph.backend.cache.CachedGraphTransaction;
 import org.apache.hugegraph.backend.cache.OffheapCache;
+import org.apache.hugegraph.backend.serializer.TextBackendEntry;
+import org.apache.hugegraph.exception.BackendException;
 import org.apache.hugegraph.id.EdgeId;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
@@ -46,6 +49,7 @@ import org.apache.hugegraph.query.IdQuery;
 import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.backend.query.QueryResultContext;
 import org.apache.hugegraph.backend.query.QueryResults;
+import org.apache.hugegraph.backend.store.BackendEntry;
 import org.apache.hugegraph.backend.store.BackendStore;
 import org.apache.hugegraph.backend.store.BackendStoreProvider;
 import org.apache.hugegraph.backend.store.ram.RamTable;
@@ -908,6 +912,211 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
         List<Id> ids = new ArrayList<>();
         results.iterator().forEachRemaining(edge -> ids.add(edge.id()));
         return ids;
+    }
+
+    @Test
+    public void testReadDoesNotCacheVertexUpdatedMeanwhile() {
+        Id id = IdGenerator.of(1L);
+        this.writeName(this.cache, id, "old");
+        this.readDuring(() -> this.writeName(this.cache, id, "new"), reader -> {
+            Assert.assertTrue(reader.queryVertices(id).hasNext());
+        });
+        Assert.assertEquals("new", this.cache.queryVertices(id).next().value("name"));
+    }
+
+    @Test
+    public void testReadDoesNotCacheVertexDeletedMeanwhile() {
+        Id id = IdGenerator.of(1L);
+        this.writeName(this.cache, id, "old");
+        this.readDuring(() -> {
+            this.cache.removeVertex(this.newVertex(id));
+            this.cache.commit();
+        }, reader -> {
+            Assert.assertTrue(reader.queryVertices(id).hasNext());
+        });
+        Assert.assertFalse(this.cache.queryVertices(id).hasNext());
+    }
+
+    @Test
+    public void testReadDoesNotCacheVertexInvalidatedMeanwhile() {
+        Id id = IdGenerator.of(1L);
+        this.writeName(this.cache, id, "old");
+        EventHub hub = this.params.graphEventHub();
+        List<Object[]> events = Arrays.asList(
+                new Object[]{Cache.ACTION_INVALID, HugeType.VERTEX, id},
+                new Object[]{Cache.ACTION_INVALID, HugeType.VERTEX, new Id[]{id}},
+                new Object[]{Cache.ACTION_CLEAR, HugeType.VERTEX});
+        for (Object[] event : events) {
+            this.readDuring(() -> {
+                try {
+                    hub.notify(Events.CACHE, event).get();
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            }, reader -> {
+                Assert.assertTrue(reader.queryVertices(id).hasNext());
+            });
+            Assert.assertEquals(0L, Whitebox.invoke(this.cache, "verticesCache", "size"));
+        }
+        // Without a change the same read fills the cache
+        this.readDuring(() -> { }, reader -> {
+            Assert.assertTrue(reader.queryVertices(id).hasNext());
+        });
+        Assert.assertEquals(1L, Whitebox.invoke(this.cache, "verticesCache", "size"));
+    }
+
+    @Test
+    public void testReadDoesNotCacheEdgesChangedMeanwhile() {
+        ConditionQuery root = this.edgeCacheRequest();
+        List<Id> ids = new ArrayList<>(this.persistEdges(0));
+        HugeVertex source = this.newVertex(IdGenerator.of(1L));
+        for (long i = 2L; i < 4L; i++) {
+            HugeVertex target = this.newVertex(IdGenerator.of(i));
+            HugeEdge edge = this.newEdge(source, target);
+            this.readDuring(() -> {
+                this.cache.addVertex(target);
+                this.cache.addEdge(edge);
+                this.cache.commit();
+            }, reader -> this.assertEdgeIds(ids, this.fetchEdgeIds(reader, root)));
+            ids.add(edge.id());
+            this.assertEdgeIds(ids, this.fetchEdgeIds(this.cache, root));
+        }
+
+        this.readDuring(() -> {
+            this.cache.removeEdge((HugeEdge) this.cache.queryEdges(ids.get(0)).next());
+            this.cache.commit();
+        }, reader -> this.assertEdgeIds(ids, this.fetchEdgeIds(reader, root)));
+        this.assertEdgeIds(ids.subList(1, 2), this.fetchEdgeIds(this.cache, root));
+    }
+
+    @Test
+    public void testCommitDoesNotCacheVertexUpdatedMeanwhile() {
+        Id id = IdGenerator.of(1L);
+        this.writeName(this.cache, id, "old");
+        Assert.assertTrue(this.cache.queryVertices(id).hasNext());
+
+        BackendStore store = Mockito.spy(this.params.loadGraphStore());
+        Mockito.doAnswer(invocation -> {
+            invocation.callRealMethod();
+            // Another commit is faster with the same vertex
+            this.writeName(this.cache, id, "last");
+            return null;
+        }).when(store).commitTx();
+        CachedGraphTransaction writer = new CachedGraphTransaction(this.params, store);
+        try {
+            this.writeName(writer, id, "first");
+        } finally {
+            writer.close();
+        }
+        Assert.assertEquals("last", this.cache.queryVertices(id).next().value("name"));
+    }
+
+    @Test
+    public void testCommitWithErrorRemovesVertexFromCache() {
+        Id id = IdGenerator.of(1L);
+        this.writeName(this.cache, id, "old");
+        Assert.assertTrue(this.cache.queryVertices(id).hasNext());
+
+        BackendStore store = Mockito.spy(this.params.loadGraphStore());
+        Mockito.doAnswer(invocation -> {
+            invocation.callRealMethod();
+            throw new BackendException("Stored, but the answer got lost");
+        }).when(store).commitTx();
+        CachedGraphTransaction writer = new CachedGraphTransaction(this.params, store);
+        try {
+            Assert.assertThrows(BackendException.class, () -> {
+                this.writeName(writer, id, "new");
+            });
+        } finally {
+            writer.close();
+        }
+        Assert.assertEquals("new", this.cache.queryVertices(id).next().value("name"));
+    }
+
+    @Test
+    public void testReadDoesNotKeepOldEdgesWhileCacheIsCleared() throws Exception {
+        List<Id> ids = this.persistEdges(2);
+        // Two batches of one request share an entry in the cache
+        ConditionQuery root = this.edgeCacheRequest();
+        IdQuery first = new IdQuery(root, ids.get(0));
+        IdQuery second = new IdQuery(root, ids.get(1));
+        this.cache.clearCache(null, false);
+        this.assertEdgeIds(ids.subList(0, 1), this.fetchEdgeIds(this.cache, first));
+
+        // The reader adds the second batch, but waits before it stores the entry
+        Cache<Id, Object> edges = Whitebox.getInternalState(this.cache, "edgesCache");
+        CountDownLatch filling = new CountDownLatch(1);
+        CountDownLatch committed = new CountDownLatch(1);
+        Cache<Id, Object> readerCache = Mockito.spy(edges);
+        Mockito.doAnswer(invocation -> {
+            filling.countDown();
+            committed.await();
+            return invocation.callRealMethod();
+        }).when(readerCache).update(Mockito.any(), Mockito.any());
+        Thread reader = new Thread(() -> {
+            CachedGraphTransaction transaction = new CachedGraphTransaction(
+                    this.params, this.params.loadGraphStore());
+            Whitebox.setInternalState(transaction, "edgesCache", readerCache);
+            this.fetchEdgeIds(transaction, second);
+            transaction.close();
+        });
+
+        // It starts when the commit is about to clear the cache
+        Cache<Id, Object> writerCache = Mockito.spy(edges);
+        Mockito.doAnswer(invocation -> {
+            reader.start();
+            while (filling.getCount() > 0L && reader.getState() != Thread.State.BLOCKED) {
+                Thread.sleep(1L);
+            }
+            return invocation.callRealMethod();
+        }).when(writerCache).clear();
+        Object guard = Whitebox.getInternalState(this.cache, "edgesGuard");
+        Whitebox.setInternalState(guard, "cache", writerCache);
+        try {
+            this.cache.removeEdge((HugeEdge) this.cache.queryEdges(ids.get(0)).next());
+            this.cache.commit();
+        } finally {
+            Whitebox.setInternalState(guard, "cache", edges);
+            committed.countDown();
+            reader.join();
+        }
+        Assert.assertTrue(this.fetchEdgeIds(this.cache, first).isEmpty());
+    }
+
+    private void writeName(CachedGraphTransaction transaction, Id id, String name) {
+        // Create the schema if needed
+        this.newVertex(id);
+        transaction.addVertex(T.label, "person", T.id, id.asLong(), "name", name);
+        transaction.commit();
+    }
+
+    /**
+     * Read with an empty cache, and make a change after the backend returned the
+     * rows and before the read fills the cache.
+     */
+    @SuppressWarnings("unchecked")
+    private void readDuring(Runnable change, Consumer<CachedGraphTransaction> read) {
+        this.cache.clearCache(null, false);
+        AtomicReference<Runnable> pending = new AtomicReference<>(change);
+        BackendStore store = Mockito.spy(this.params.loadGraphStore());
+        Mockito.doAnswer(invocation -> {
+            List<BackendEntry> rows = new ArrayList<>();
+            // The memory store changes its entries in place
+            ((Iterator<BackendEntry>) invocation.callRealMethod()).forEachRemaining(
+                    row -> rows.add(((TextBackendEntry) row).copy()));
+            Runnable next = pending.getAndSet(null);
+            if (next != null) {
+                next.run();
+            }
+            return rows.iterator();
+        }).when(store).query(Mockito.any(Query.class));
+        CachedGraphTransaction reader = new CachedGraphTransaction(this.params, store);
+        try {
+            read.accept(reader);
+        } finally {
+            reader.close();
+        }
+        Assert.assertNull(pending.get());
     }
 
     @Test

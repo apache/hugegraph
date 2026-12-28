@@ -19,6 +19,7 @@ package org.apache.hugegraph.backend.cache;
 
 import java.lang.reflect.Array;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.backend.cache.CachedBackendStore.QueryId;
@@ -64,6 +66,9 @@ public final class CachedGraphTransaction extends GraphTransaction {
     private static final float DEFAULT_LEVEL_RATIO = 0.001f;
     private static final long AVG_VERTEX_ENTRY_SIZE = 40L;
     private static final long AVG_EDGE_ENTRY_SIZE = 100L;
+    private static final int VERTEX_CACHE_SLOTS = 1024;
+    // The edge cache is always cleared as a whole
+    private static final int EDGE_CACHE_SLOTS = 1;
 
     /*
      * Retain graph caches and invalidation listeners between request leases.
@@ -84,6 +89,8 @@ public final class CachedGraphTransaction extends GraphTransaction {
 
     private final Cache<Id, Object> verticesCache;
     private final Cache<Id, Object> edgesCache;
+    private final CacheGuard verticesGuard;
+    private final CacheGuard edgesGuard;
 
     private EventListener cacheEventListener;
     private CacheListenerHolder holder;
@@ -105,6 +112,9 @@ public final class CachedGraphTransaction extends GraphTransaction {
         expire = conf.get(CoreOptions.EDGE_CACHE_EXPIRE);
         this.edgesCache = this.cache("edge", type, capacity,
                                      AVG_EDGE_ENTRY_SIZE, expire);
+
+        this.verticesGuard = CacheGuard.of(this.verticesCache, VERTEX_CACHE_SLOTS);
+        this.edgesGuard = CacheGuard.of(this.edgesCache, EDGE_CACHE_SLOTS);
 
         this.listenChanges();
     }
@@ -190,7 +200,7 @@ public final class CachedGraphTransaction extends GraphTransaction {
                     // Invalidate vertex cache
                     Object arg2 = args[2];
                     if (arg2 instanceof Id id) {
-                        this.verticesCache.invalidate(id);
+                        this.verticesGuard.invalidate(id);
                     } else if (arg2 != null && arg2.getClass().isArray()) {
                         int size = Array.getLength(arg2);
                         for (int i = 0; i < size; i++) {
@@ -198,7 +208,7 @@ public final class CachedGraphTransaction extends GraphTransaction {
                             E.checkArgument(id instanceof Id,
                                             "Expect instance of Id in array, " +
                                             "but got '%s'", id.getClass());
-                            this.verticesCache.invalidate((Id) id);
+                            this.verticesGuard.invalidate((Id) id);
                         }
                     } else {
                         E.checkArgument(false,
@@ -211,7 +221,7 @@ public final class CachedGraphTransaction extends GraphTransaction {
                      * because of the cacheKey is QueryId not EdgeId
                      */
                     // this.edgesCache.invalidate(id);
-                    this.edgesCache.clear();
+                    this.edgesGuard.clear();
                 }
                 return true;
             } else if (Cache.ACTION_CLEAR.equals(args[0])) {
@@ -305,10 +315,10 @@ public final class CachedGraphTransaction extends GraphTransaction {
 
     public void clearCache(HugeType type, boolean notify) {
         if (type == null || type == HugeType.VERTEX) {
-            this.verticesCache.clear();
+            this.verticesGuard.clear();
         }
         if (type == null || type == HugeType.EDGE) {
-            this.edgesCache.clear();
+            this.edgesGuard.clear();
         }
 
         if (notify) {
@@ -352,6 +362,7 @@ public final class CachedGraphTransaction extends GraphTransaction {
             }
         }
         if (!missing.empty()) {
+            long begin = this.verticesGuard.now();
             QueryResults<HugeVertex> fetched = super.fetchVertexBatch(vertices.isEmpty() ? query : missing);
             if (vertices.isEmpty() && !fetched.batches().hasNext()) {
                 return fetched;
@@ -359,7 +370,9 @@ public final class CachedGraphTransaction extends GraphTransaction {
             ListIterator<HugeVertex> candidates = QueryResults.toList(fetched.iterator());
             for (HugeVertex vertex : candidates.list()) {
                 if (this.needCacheVertex(vertex)) {
-                    this.verticesCache.update(vertex.id(), vertex);
+                    this.verticesGuard.fill(vertex.id(), begin, () -> {
+                        this.verticesCache.update(vertex.id(), vertex);
+                    });
                 }
                 vertices.add(vertex);
             }
@@ -404,9 +417,10 @@ public final class CachedGraphTransaction extends GraphTransaction {
         if (cached != null) {
             return this.filterExpiredBatches(new QueryResults<>(cached.iterator(), context));
         }
+        long begin = this.edgesGuard.now();
         QueryResults<HugeEdge> fetched = super.fetchEdgeBatch(query);
         if (!fetched.batches().hasNext()) {
-            this.cacheEdgeBatch(cacheKey, batchLabel, Collections.emptyList());
+            this.cacheEdgeBatch(cacheKey, batchLabel, Collections.emptyList(), begin);
             return fetched;
         }
         return fetched.mapBatches(batch -> {
@@ -417,19 +431,84 @@ public final class CachedGraphTransaction extends GraphTransaction {
                 candidates.add(source.next());
             }
             if (candidates.size() <= MAX_CACHE_EDGES_PER_QUERY) {
-                this.cacheEdgeBatch(cacheKey, batchLabel, candidates);
+                this.cacheEdgeBatch(cacheKey, batchLabel, candidates, begin);
             }
             return new QueryBatch<>(
                     new ExtendableIterator<>(candidates.iterator(), source), batch.context());
         });
     }
 
-    private void cacheEdgeBatch(Id cacheKey, String batchLabel, List<HugeEdge> candidates) {
-        synchronized (this.edgesCache) {
+    private void cacheEdgeBatch(Id cacheKey, String batchLabel, List<HugeEdge> candidates,
+                                long begin) {
+        this.edgesGuard.fill(cacheKey, begin, () -> {
             CachedEdgeQuery existing = new CachedEdgeQuery(this.edgesCache.get(cacheKey)).copy();
             if (existing.put(batchLabel, candidates)) {
                 this.edgesCache.update(cacheKey, existing.values);
             }
+        });
+    }
+
+    /**
+     * Keeps old values out of a cache that all transactions of a graph share. A
+     * read can load a value, then a commit changes it, then the read fills the
+     * cache. So each change is noted after its commit, and a read only fills the
+     * cache if no change was noted since it began. Cache hits take no lock.
+     */
+    private static final class CacheGuard {
+
+        private final Cache<Id, Object> cache;
+        private final AtomicLong clock;
+        // Time of the last change of any id in the slot, also its lock
+        private final AtomicLong[] slots;
+
+        private CacheGuard(Cache<Id, Object> cache, int slots) {
+            this.cache = cache;
+            this.clock = new AtomicLong();
+            this.slots = new AtomicLong[slots];
+            Arrays.setAll(this.slots, i -> new AtomicLong());
+        }
+
+        public static CacheGuard of(Cache<Id, Object> cache, int slots) {
+            CacheGuard guard = cache.attachment();
+            return guard != null ? guard : cache.attachment(new CacheGuard(cache, slots));
+        }
+
+        public long now() {
+            return this.clock.get();
+        }
+
+        public void fill(Id id, long begin, Runnable update) {
+            AtomicLong slot = this.slot(id);
+            synchronized (slot) {
+                if (slot.get() <= begin) {
+                    update.run();
+                }
+            }
+        }
+
+        public void invalidate(Id id) {
+            AtomicLong slot = this.slot(id);
+            synchronized (slot) {
+                slot.set(this.clock.incrementAndGet());
+                this.cache.invalidate(id);
+            }
+        }
+
+        public void clear() {
+            AtomicLong last = this.slots[this.slots.length - 1];
+            for (AtomicLong slot : this.slots) {
+                synchronized (slot) {
+                    slot.set(this.clock.incrementAndGet());
+                    if (slot == last) {
+                        // With one slot no fill can add to an old value meanwhile
+                        this.cache.clear();
+                    }
+                }
+            }
+        }
+
+        private AtomicLong slot(Id id) {
+            return this.slots[Math.floorMod(id.hashCode(), this.slots.length)];
         }
     }
 
@@ -490,25 +569,19 @@ public final class CachedGraphTransaction extends GraphTransaction {
 
         try {
             super.commitMutation2Backend(mutations);
-            // Update vertex cache
+        } finally {
+            /*
+             * Remove changed vertices from cache whatever success or fail. Don't
+             * put the new ones, a later commit may have replaced them already.
+             */
             if (this.enableCacheVertex()) {
                 for (HugeVertex vertex : updates) {
                     vertexIds[vertexOffset++] = vertex.id();
-                    if (needCacheVertex(vertex)) {
-                        // Update cache
-                        this.verticesCache.updateIfPresent(vertex.id(), vertex);
-                    } else {
-                        // Skip large vertex
-                        this.verticesCache.invalidate(vertex.id());
-                    }
+                    this.verticesGuard.invalidate(vertex.id());
                 }
-            }
-        } finally {
-            // Update removed vertex in cache whatever success or fail
-            if (this.enableCacheVertex()) {
                 for (HugeVertex vertex : deletions) {
                     vertexIds[vertexOffset++] = vertex.id();
-                    this.verticesCache.invalidate(vertex.id());
+                    this.verticesGuard.invalidate(vertex.id());
                 }
                 if (vertexOffset > 0) {
                     this.notifyChanges(Cache.ACTION_INVALID,
@@ -524,7 +597,7 @@ public final class CachedGraphTransaction extends GraphTransaction {
             boolean invalidEdgesCache = (edgesInTxSize + updates.size() + deletions.size()) > 0;
             if (invalidEdgesCache && this.enableCacheEdge()) {
                 // TODO: Use a more precise strategy to update the edge cache
-                this.edgesCache.clear();
+                this.edgesGuard.clear();
                 this.notifyChanges(Cache.ACTION_CLEAR, HugeType.EDGE);
             }
         }
@@ -538,7 +611,7 @@ public final class CachedGraphTransaction extends GraphTransaction {
             // Update edge cache if needed (any edge-index is deleted)
             if (indexLabel.baseType() == HugeType.EDGE_LABEL) {
                 // TODO: Use a more precise strategy to update the edge cache
-                this.edgesCache.clear();
+                this.edgesGuard.clear();
                 this.notifyChanges(Cache.ACTION_CLEAR, HugeType.EDGE);
             }
         }
