@@ -25,6 +25,7 @@ import static org.junit.Assert.fail;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.function.Supplier;
 
 import org.apache.hugegraph.config.ConfigException;
 import org.apache.hugegraph.config.HugeConfig;
@@ -33,6 +34,7 @@ import org.apache.hugegraph.rocksdb.access.RocksDBOptions;
 import org.apache.hugegraph.store.options.JobOptions;
 import org.apache.hugegraph.store.util.ExecutorUtil;
 import org.junit.Test;
+import org.springframework.beans.factory.BeanCreationException;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.support.PropertySourcesPlaceholderConfigurer;
 import org.springframework.core.env.MapPropertySource;
@@ -74,6 +76,25 @@ public class AppConfigTuningTest {
             fail("accepted a write buffer under 1 MiB");
         } catch (ConfigException e) {
             assertTrue(e.getMessage().contains("write_buffer_size"));
+        }
+    }
+
+    @Test
+    public void testRaftConnectTimeoutCanBeRestored() {
+        String address = "127.0.0.1:8510";
+        assertEquals(500, raftConnectTimeout(Map.of("raft.address", address)));
+        assertEquals(1000, raftConnectTimeout(Map.of("raft.address", address,
+                                                     "raft.rpc-connect-timeout", "1000")));
+    }
+
+    @Test
+    public void testNonPositiveRaftConnectTimeoutStopsStartup() {
+        for (String value : new String[]{"0", "-1"}) {
+            BeanCreationException error = assertThrows(
+                    BeanCreationException.class,
+                    () -> raftConnectTimeout(Map.of("raft.address", "127.0.0.1:8510",
+                                                    "raft.rpc-connect-timeout", value)));
+            assertTrue(error.getMessage().contains("raft.rpc-connect-timeout=" + value));
         }
     }
 
@@ -184,17 +205,28 @@ public class AppConfigTuningTest {
 
     private static AppConfig appConfigWithJobProperties(Map<String, Object> properties) {
         AppConfig config = new AppConfig();
+        config.setJobConfig(bean(AppConfig.JobConfig.class, () -> config.new JobConfig(),
+                                 properties));
+        return config;
+    }
 
+    private static int raftConnectTimeout(Map<String, Object> properties) {
+        AppConfig config = new AppConfig();
+        return bean(AppConfig.Raft.class, () -> config.new Raft(), properties)
+                .getRpcConnectTimeout();
+    }
+
+    private static <T> T bean(Class<T> type, Supplier<T> supplier,
+                              Map<String, Object> properties) {
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             MutablePropertySources sources = context.getEnvironment().getPropertySources();
             sources.remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
             sources.remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
-            sources.addFirst(new MapPropertySource("jobPoolProperties", properties));
+            sources.addFirst(new MapPropertySource("testProperties", properties));
             context.registerBean(PropertySourcesPlaceholderConfigurer.class);
-            context.registerBean(AppConfig.JobConfig.class, () -> config.new JobConfig());
+            context.registerBean(type, supplier);
             context.refresh();
-            config.setJobConfig(context.getBean(AppConfig.JobConfig.class));
-            return config;
+            return context.getBean(type);
         }
     }
 

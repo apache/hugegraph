@@ -10357,17 +10357,10 @@ public class VertexCoreTest extends BaseCoreTest {
                              .hasLabel(P.neq("scanExcluded")).id().toList());
         long old = Query.defaultCapacity(1L);
         try {
-            if ("rocksdb".equals(graph.backend())) {
-                // RocksDB's iterator counts candidates, not just final matches.
-                Assert.assertThrows(LimitExceedException.class,
-                                    () -> g.V().has("unindexedProp", "x")
-                                           .hasLabel(P.neq("scanExcluded")).toList());
-            } else if ("memory".equals(graph.backend())) {
-                // The test-only memory backend does not enforce scan capacity.
-                Assert.assertEquals(ImmutableList.of(match.id()),
-                                    g.V().has("unindexedProp", "x")
-                                     .hasLabel(P.neq("scanExcluded")).id().toList());
-            }
+            // Count candidates, including nonmatches, on every backend.
+            Assert.assertThrows(LimitExceedException.class,
+                                () -> g.V().has("unindexedProp", "x")
+                                       .hasLabel(P.neq("scanExcluded")).toList());
         } finally {
             Query.defaultCapacity(old);
         }

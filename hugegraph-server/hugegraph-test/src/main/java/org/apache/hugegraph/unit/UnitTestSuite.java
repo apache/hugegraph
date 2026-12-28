@@ -65,6 +65,7 @@ import org.apache.hugegraph.unit.api.filter.LoadDetectFilterTest;
 import org.apache.hugegraph.unit.api.filter.PathFilterTest;
 import org.apache.hugegraph.unit.api.filter.VertexAuthorizationTest;
 import org.apache.hugegraph.unit.api.gremlin.GremlinQueryAPITest;
+import org.apache.hugegraph.unit.api.job.AlgorithmAPITest;
 import org.apache.hugegraph.unit.api.job.RebuildAPITest;
 import org.apache.hugegraph.unit.api.profile.ProfileAPITest;
 import org.apache.hugegraph.unit.api.space.GraphSpaceAPITest;
@@ -182,6 +183,7 @@ import org.junit.runners.Suite;
 
 @RunWith(Suite.class)
 @Suite.SuiteClasses({
+        AlgorithmAPITest.class,
         RebuildAPITest.class,
         ProfileAPITest.class,
         /* api filter */
