@@ -23,7 +23,6 @@ import static org.apache.hugegraph.meta.MetaManager.META_PATH_DELIMITER;
 
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import org.apache.commons.lang3.StringUtils;
@@ -98,22 +97,29 @@ public class AbstractMetaManager {
     }
 
     public LockResult tryLock(String key) {
-        return this.metaDriver.tryLock(key, LOCK_DEFAULT_LEASE,
-                                       LOCK_DEFAULT_TIMEOUT);
+        long nanos = System.nanoTime();
+        long millis = System.currentTimeMillis();
+        LockResult lock = this.metaDriver.tryLock(key, LOCK_DEFAULT_LEASE,
+                                                  LOCK_DEFAULT_TIMEOUT);
+        lock.renewedAt(nanos, millis);
+        return lock;
     }
 
     /**
-     * Renew a lock. Fails if it has ended, another server may have it then.
+     * Renew a lock if it was taken or renewed too long ago. Fails if the lock is
+     * lost, another server may have it then. It asks again after a late answer,
+     * for example because this server was paused: the lock can have ended since
+     * then.
      *
-     * @param maxMillis ask again if the answer took longer, for example because
-     *                  this server was paused: the lock can have ended since then
+     * @param maxMillis how old the last renewal can be
      */
     public void keepAlive(String key, LockResult lockResult, long maxMillis) {
-        long start;
-        do {
-            start = System.nanoTime();
+        while (lockResult.olderThan(maxMillis)) {
+            long nanos = System.nanoTime();
+            long millis = System.currentTimeMillis();
             this.metaDriver.keepAlive(key, lockResult.getLeaseId());
-        } while (System.nanoTime() - start > TimeUnit.MILLISECONDS.toNanos(maxMillis));
+            lockResult.renewedAt(nanos, millis);
+        }
     }
 
     public void unlock(LockResult lockResult, String... keys) {

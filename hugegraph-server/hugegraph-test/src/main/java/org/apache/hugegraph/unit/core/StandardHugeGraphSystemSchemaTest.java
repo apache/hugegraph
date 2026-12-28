@@ -24,6 +24,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -66,6 +67,8 @@ public class StandardHugeGraphSystemSchemaTest extends BaseUnitTest {
     private final AtomicInteger lockCalls = new AtomicInteger();
     private final AtomicInteger creations = new AtomicInteger();
     private final CyclicBarrier bothCreate = new CyclicBarrier(2);
+    // Renews the lock as long as the server lives, also if it hangs
+    private final ScheduledFuture<?> background = Mockito.mock(ScheduledFuture.class);
 
     private Object oldLockManager;
     private Object oldCluster;
@@ -77,6 +80,7 @@ public class StandardHugeGraphSystemSchemaTest extends BaseUnitTest {
             this.lockCalls.incrementAndGet();
             LockResult result = new LockResult();
             result.lockSuccess(this.locks.add(call.getArgument(0)));
+            result.setFuture(this.background);
             return result;
         }).when(driver).tryLock(Mockito.anyString(), Mockito.anyLong(),
                                 Mockito.anyLong());
@@ -117,6 +121,8 @@ public class StandardHugeGraphSystemSchemaTest extends BaseUnitTest {
 
         Assert.assertEquals(1, this.creations.get());
         Assert.assertTrue(this.locks.isEmpty());
+        // Only the writes renew the lock
+        Mockito.verify(this.background).cancel(false);
     }
 
     @Test
@@ -175,12 +181,25 @@ public class StandardHugeGraphSystemSchemaTest extends BaseUnitTest {
         }).when(driver).keepAlive(Mockito.anyString(), Mockito.anyLong());
 
         LockMetaManager locks = new LockMetaManager(driver, "hg");
-        locks.keepAlive(LOCK, new LockResult(), 30000L);
-        Assert.assertEquals(1, renewals.get());
+        LockResult lock = new LockResult();
+        lock.renewedAt(System.nanoTime(), System.currentTimeMillis());
+        locks.keepAlive(LOCK, lock, 30_000L);
+        Assert.assertEquals(0, renewals.get());
+
+        // One clock is enough to see that the lock is old, or the time was set back
+        long minute = TimeUnit.MINUTES.toNanos(1L);
+        for (long[] old : new long[][]{{minute, 0L}, {0L, 60_000L}, {0L, -60_000L}}) {
+            renewals.set(0);
+            lock.renewedAt(System.nanoTime() - old[0], System.currentTimeMillis() - old[1]);
+            locks.keepAlive(LOCK, lock, 30_000L);
+            Assert.assertEquals(1, renewals.get());
+            Assert.assertFalse(lock.olderThan(30_000L));
+        }
 
         renewals.set(0);
+        lock.renewedAt(System.nanoTime() - minute, System.currentTimeMillis());
         Assert.assertThrows(IllegalStateException.class, () -> {
-            locks.keepAlive(LOCK, new LockResult(), 10L);
+            locks.keepAlive(LOCK, lock, 10L);
         });
         Assert.assertEquals(2, renewals.get());
     }

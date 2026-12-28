@@ -168,11 +168,11 @@ public class StandardHugeGraph implements HugeGraph {
 
     private static final Logger LOG = Log.logger(StandardHugeGraph.class);
 
-    // Longer than the lease, after which the lock of a dead server is free
-    private static final long SYSTEM_SCHEMA_TIMEOUT = 2000L * MetaManager.LOCK_DEFAULT_LEASE;
     private static final long SYSTEM_SCHEMA_INTERVAL = 200L;
-    // Half of the lease, the other half is left for the write that follows
-    private static final long SYSTEM_SCHEMA_RENEW_TIMEOUT = 500L * MetaManager.LOCK_DEFAULT_LEASE;
+    private static final long SYSTEM_SCHEMA_LOG_INTERVAL = 60_000L;
+    // A third of the lease, the rest is left for the write that follows
+    private static final long SYSTEM_SCHEMA_RENEW_INTERVAL =
+            1000L * MetaManager.LOCK_DEFAULT_LEASE / 3L;
 
     private final String name;
     private final StandardHugeGraphParams params;
@@ -198,7 +198,7 @@ public class StandardHugeGraph implements HugeGraph {
     private volatile GraphReadMode readMode;
     private volatile HugeVariables variables;
     // Not null while this server creates the system schema that servers share
-    private volatile Runnable systemSchemaLockCheck;
+    private volatile LockResult systemSchemaLock;
     private String graphSpace;
     private AuthManager authManager;
     private String nickname;
@@ -643,8 +643,12 @@ public class StandardHugeGraph implements HugeGraph {
      * takes schema ids from its own block. If two servers create the system
      * schema at the same time, they overwrite each other's names, and a label
      * can keep property ids that no name leads to. So one server creates it
-     * while the others wait, and they load it afterwards. It renews the lock
-     * before each write, and stops if another server may have the lock.
+     * while the others wait, and they load it afterwards. If the last renewal
+     * is too old, it renews the lock before it writes, and it stops if the lock
+     * is lost.
+     *
+     * Nothing else renews the lock. So it ends if the server dies or hangs, and
+     * then the next server goes on. That's why the wait has no limit of its own.
      *
      * @param lastLabel the vertex label that 'init' creates last
      * @param init      creates the part of the schema that is missing
@@ -656,35 +660,35 @@ public class StandardHugeGraph implements HugeGraph {
         }
 
         MetaManager meta = MetaManager.instance();
-        String key = String.join(MetaManager.META_PATH_DELIMITER, meta.cluster(),
-                                 this.spaceGraphName(), "SYSTEM_SCHEMA");
+        String key = this.systemSchemaLockKey();
         long start = System.currentTimeMillis();
-        boolean waiting = false;
+        long nextLog = start;
         while (!this.existsVertexLabel(lastLabel)) {
-            LockResult lock = meta.tryLock(key);
-            if (lock.lockSuccess()) {
-                this.systemSchemaLockCheck = () -> {
-                    meta.keepAlive(key, lock, SYSTEM_SCHEMA_RENEW_TIMEOUT);
-                };
+            // PD can't tell two threads of one server apart when the lock has ended
+            LockResult lock = this.systemSchemaLock == null ? meta.tryLock(key) : null;
+            if (lock != null && lock.lockSuccess()) {
+                if (lock.getFuture() != null) {
+                    lock.getFuture().cancel(false);
+                }
+                this.systemSchemaLock = lock;
                 try {
                     init.run();
                 } finally {
-                    this.systemSchemaLockCheck = null;
+                    // In this order, else it can unlock a new lock of another thread
                     this.unlockSystemSchema(key, lock);
+                    if (this.systemSchemaLock == lock) {
+                        this.systemSchemaLock = null;
+                    }
                 }
                 return;
             }
 
-            if (!waiting) {
-                LOG.info("Wait for another server to create the system schema " +
-                         "of graph '{}'", this.spaceGraphName());
-                waiting = true;
-            }
-            if (System.currentTimeMillis() - start > SYSTEM_SCHEMA_TIMEOUT) {
-                throw new BackendException("No system schema '%s' of graph '%s' after " +
-                                           "%sms, another server still holds the lock '%s'",
-                                           lastLabel, this.spaceGraphName(),
-                                           SYSTEM_SCHEMA_TIMEOUT, key);
+            long now = System.currentTimeMillis();
+            if (now >= nextLog) {
+                LOG.info("Wait until the system schema of graph '{}' is created, " +
+                         "usually by another server, {}s so far", this.spaceGraphName(),
+                         (now - start) / 1000L);
+                nextLog = now + SYSTEM_SCHEMA_LOG_INTERVAL;
             }
             try {
                 Thread.sleep(SYSTEM_SCHEMA_INTERVAL);
@@ -694,6 +698,11 @@ public class StandardHugeGraph implements HugeGraph {
                                            "schema of graph '%s'", e, this.spaceGraphName());
             }
         }
+    }
+
+    private String systemSchemaLockKey() {
+        return String.join(MetaManager.META_PATH_DELIMITER, MetaManager.instance().cluster(),
+                           this.spaceGraphName(), "SYSTEM_SCHEMA");
     }
 
     private void unlockSystemSchema(String key, LockResult lock) {
@@ -1783,9 +1792,10 @@ public class StandardHugeGraph implements HugeGraph {
 
         @Override
         public void checkSystemSchemaLock() {
-            Runnable check = StandardHugeGraph.this.systemSchemaLockCheck;
-            if (check != null) {
-                check.run();
+            LockResult lock = StandardHugeGraph.this.systemSchemaLock;
+            if (lock != null) {
+                MetaManager.instance().keepAlive(StandardHugeGraph.this.systemSchemaLockKey(),
+                                                 lock, SYSTEM_SCHEMA_RENEW_INTERVAL);
             }
         }
 

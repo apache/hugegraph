@@ -45,6 +45,7 @@ import org.apache.hugegraph.backend.tx.SchemaTransactionV2;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.meta.MetaManager;
 import org.apache.hugegraph.meta.PdMetaDriver;
+import org.apache.hugegraph.meta.lock.LockResult;
 import org.apache.hugegraph.meta.lock.PdDistributedLock;
 import org.apache.hugegraph.meta.managers.GraphMetaManager;
 import org.apache.hugegraph.meta.managers.LockMetaManager;
@@ -69,6 +70,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.mockito.AdditionalAnswers;
 import org.mockito.Mockito;
+import org.mockito.invocation.InvocationOnMock;
 
 /**
  * Two servers create the system schema of one graph, and the first one is
@@ -153,6 +155,85 @@ public class SystemSchemaLockTest extends BaseUnitTest {
     }
 
     @Test
+    public void testRequestsOfFirstStart() throws Exception {
+        // A server that takes no lock sends 69 and 95 requests to PD
+        this.checkRequests(StandardHugeGraph::initSystemInfo, 69);
+        this.checkRequests(StandardHugeGraph::variables, 95);
+    }
+
+    /**
+     * Each request takes long if the network is slow, so the lock can only add a few.
+     */
+    private void checkRequests(Consumer<StandardHugeGraph> create,
+                               int withoutLock) throws Exception {
+        this.pd.clear();
+        Map<String, Integer> requests = new TreeMap<>();
+        try (Server server = new Server(this.pd)) {
+            server.start(graph -> {
+                create.accept(graph);
+                requests.putAll(this.pd.requests);
+            }).get(WAIT_SECONDS, TimeUnit.SECONDS);
+        }
+        int sum = requests.values().stream().mapToInt(Integer::intValue).sum();
+        Assert.assertTrue(requests.toString(), sum <= withoutLock * 1.1);
+        Assert.assertEquals(1, requests.get("lockWithoutReentrant"));
+        Assert.assertEquals(1, requests.get("unlock"));
+        Assert.assertNull(requests.get("keepAlive"));
+    }
+
+    @Test
+    public void testRenewOldLock() throws Exception {
+        // At least 20 of 30 seconds are left for a write
+        Assert.assertEquals(0, this.renewalsOfOldLock(5L));
+        Assert.assertEquals(1, this.renewalsOfOldLock(11L));
+    }
+
+    private int renewalsOfOldLock(long seconds) throws Exception {
+        this.pd.clear();
+        try (Server server = new Server(this.pd)) {
+            Gate write = this.pd.stopAt(10, false);
+            Future<?> start = server.start(StandardHugeGraph::variables);
+            write.await();
+            server.setLockAge(seconds);
+            write.open();
+            start.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        }
+        return this.pd.requests.getOrDefault("keepAlive", 0);
+    }
+
+    @Test
+    public void testSecondThreadOfServerWaitsForFirst() throws Exception {
+        try (Server server = new Server(this.pd)) {
+            Gate write = this.pd.stopAt(10, false);
+            Future<?> first = server.start(StandardHugeGraph::variables);
+            write.await();
+            // The first thread hangs until the lock has ended
+            this.pd.locks.clear();
+            server.setLockAge(11L);
+
+            ExecutorService executor = server.newExecutor();
+            try {
+                // Not variables(), its calls wait for each other anyway
+                Future<?> second = executor.submit(server.graph::initSystemInfo);
+                Assert.assertThrows(TimeoutException.class, () -> {
+                    second.get(1L, TimeUnit.SECONDS);
+                });
+                Assert.assertEquals(1, this.pd.locked.get());
+
+                write.open();
+                Assert.assertThrows(ExecutionException.class, () -> {
+                    first.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                });
+                second.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            } finally {
+                executor.shutdownNow();
+            }
+            Assert.assertEquals(2, this.pd.locked.get());
+            this.checkTaskSchema(server);
+        }
+    }
+
+    @Test
     public void testUserSchemaWriteDuringVariablesSchemaCreation() throws Exception {
         // The property key of the user has two writes, one of its id and one of its name
         this.unlockBeforeRenewalOfUser(1);
@@ -169,6 +250,8 @@ public class SystemSchemaLockTest extends BaseUnitTest {
             Gate write = this.pd.stopAt(10, false);
             Future<?> start = server.start(StandardHugeGraph::variables);
             write.await();
+            // The next write of the system schema has to renew the lock
+            server.setLockAge(11L);
 
             Thread user = Thread.currentThread();
             AtomicInteger renewals = new AtomicInteger();
@@ -220,6 +303,7 @@ public class SystemSchemaLockTest extends BaseUnitTest {
                 }
 
                 this.pd.locks.clear();
+                server0.setLockAge(11L);
                 Map<String, Id> loaded = server1.start(create)
                                                 .get(WAIT_SECONDS, TimeUnit.SECONDS);
                 int writes = write.writes.get();
@@ -353,6 +437,15 @@ public class SystemSchemaLockTest extends BaseUnitTest {
         }
 
         /**
+         * Let this server see that it locked or renewed its lock 'seconds' ago.
+         */
+        void setLockAge(long seconds) {
+            LockResult lock = Whitebox.getInternalState(this.graph, "systemSchemaLock");
+            lock.renewedAt(System.nanoTime() - TimeUnit.SECONDS.toNanos(seconds),
+                           System.currentTimeMillis() - TimeUnit.SECONDS.toMillis(seconds));
+        }
+
+        /**
          * @return the ids of the schema names, as this server reads them then
          */
         Future<Map<String, Id>> start(Consumer<StandardHugeGraph> create) {
@@ -397,23 +490,29 @@ public class SystemSchemaLockTest extends BaseUnitTest {
         private final AtomicLong ids = new AtomicLong(1L);
         private volatile Gate gate;
         private volatile Callable<?> beforeRenewal = () -> null;
+        // How often each request was made
+        private final Map<String, Integer> requests = new ConcurrentSkipListMap<>();
 
         FakePd() throws Exception {
             KvClient<?> client = Mockito.mock(KvClient.class);
             Mockito.doAnswer(call -> {
+                this.count(call);
                 this.put(call.getArgument(0), call.getArgument(1));
                 return null;
             }).when(client).put(Mockito.anyString(), Mockito.anyString());
             Mockito.doAnswer(call -> {
+                this.count(call);
                 String value = this.data.getOrDefault(call.<String>getArgument(0), "");
                 return KResponse.newBuilder().setValue(value).build();
             }).when(client).get(Mockito.anyString());
             Mockito.doAnswer(call -> {
+                this.count(call);
                 Map<String, String> found = this.scan(call.getArgument(0));
                 return ScanPrefixResponse.newBuilder().putAllKvs(found).build();
             }).when(client).scanPrefix(Mockito.anyString());
 
             Mockito.doAnswer(call -> {
+                this.count(call);
                 Long owner = this.locks.putIfAbsent(call.getArgument(0),
                                                     Server.CURRENT.get());
                 if (owner == null) {
@@ -422,23 +521,27 @@ public class SystemSchemaLockTest extends BaseUnitTest {
                 return response(owner == null);
             }).when(client).lockWithoutReentrant(Mockito.anyString(), Mockito.anyLong());
             Mockito.doAnswer(call -> {
+                this.count(call);
                 // Here the server that has the lock gets it again
                 Long server = Server.CURRENT.get();
                 Long owner = this.locks.putIfAbsent(call.getArgument(0), server);
                 return response(owner == null || owner.equals(server));
             }).when(client).lock(Mockito.anyString(), Mockito.anyLong());
             Mockito.doAnswer(call -> {
+                this.count(call);
                 this.beforeRenewal.call();
                 Long owner = this.locks.get(call.<String>getArgument(0));
                 return response(Server.CURRENT.get().equals(owner));
             }).when(client).keepAlive(Mockito.anyString());
             Mockito.doAnswer(call -> {
+                this.count(call);
                 return response(this.locks.remove(call.<String>getArgument(0),
                                                   Server.CURRENT.get()));
             }).when(client).unlock(Mockito.anyString());
 
             PDClient pdClient = Mockito.mock(PDClient.class);
             Mockito.doAnswer(call -> {
+                this.count(call);
                 int delta = call.getArgument(1);
                 return GetIdResponse.newBuilder().setId(this.ids.getAndAdd(delta))
                                     .setDelta(delta).build();
@@ -449,6 +552,10 @@ public class SystemSchemaLockTest extends BaseUnitTest {
             Whitebox.setInternalState(this.driver, "pdClient", pdClient);
             Whitebox.setInternalState(this.driver, "lock",
                                       new PdDistributedLock(client));
+        }
+
+        private void count(InvocationOnMock call) {
+            this.requests.merge(call.getMethod().getName(), 1, Integer::sum);
         }
 
         private static LockResponse response(boolean succeed) {
@@ -485,6 +592,7 @@ public class SystemSchemaLockTest extends BaseUnitTest {
             this.data.clear();
             this.locks.clear();
             this.locked.set(0);
+            this.requests.clear();
         }
     }
 
