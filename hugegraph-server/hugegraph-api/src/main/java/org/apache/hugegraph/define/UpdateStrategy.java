@@ -18,9 +18,11 @@
 package org.apache.hugegraph.define;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -116,8 +118,9 @@ public enum UpdateStrategy {
         @Override
         @SuppressWarnings({"rawtypes", "unchecked"})
         Object updatePropertyValue(Object oldProperty, Object newProperty) {
-            ((Collection) oldProperty).addAll((Collection) newProperty);
-            return oldProperty;
+            Collection values = copyCollection(oldProperty);
+            values.addAll((Collection) newProperty);
+            return values;
         }
 
         @Override
@@ -130,8 +133,9 @@ public enum UpdateStrategy {
         @Override
         @SuppressWarnings({"rawtypes", "unchecked"})
         Object updatePropertyValue(Object oldProperty, Object newProperty) {
-            ((Collection) oldProperty).removeAll((Collection) newProperty);
-            return oldProperty;
+            Collection values = copyCollection(oldProperty);
+            values.removeAll((Collection) newProperty);
+            return values;
         }
 
         @Override
@@ -178,6 +182,12 @@ public enum UpdateStrategy {
                          newProperty instanceof List),
                         this.formatError(oldProperty, newProperty,
                                          "Set or List"));
+    }
+
+    /** The old value may belong to a cached element, so don't change it. */
+    private static Collection<?> copyCollection(Object oldProperty) {
+        Collection<?> values = (Collection<?>) oldProperty;
+        return values instanceof Set ? new LinkedHashSet<>(values) : new ArrayList<>(values);
     }
 
     protected static Object compareNumber(Object oldProperty,

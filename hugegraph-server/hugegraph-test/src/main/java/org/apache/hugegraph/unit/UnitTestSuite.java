@@ -59,6 +59,7 @@ import org.apache.hugegraph.unit.api.auth.LoginAPITest;
 import org.apache.hugegraph.unit.api.auth.UserAPITest;
 import org.apache.hugegraph.unit.api.cypher.CypherErrorTest;
 import org.apache.hugegraph.unit.api.cypher.CypherTemporalFunctionTest;
+import org.apache.hugegraph.unit.api.define.UpdateStrategyTest;
 import org.apache.hugegraph.unit.api.filter.AccessLogFilterTest;
 import org.apache.hugegraph.unit.api.filter.CompressInterceptorTest;
 import org.apache.hugegraph.unit.api.filter.LoadDetectFilterTest;
@@ -184,6 +185,9 @@ import org.junit.runners.Suite;
 @Suite.SuiteClasses({
         RebuildAPITest.class,
         ProfileAPITest.class,
+        /* api define */
+        UpdateStrategyTest.class,
+
         /* api filter */
         AccessLogFilterTest.class,
         CompressInterceptorTest.class,

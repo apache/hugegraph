@@ -21,9 +21,11 @@ package org.apache.hugegraph.serializer;
 
 import static org.apache.hugegraph.struct.schema.SchemaElement.UNDEF;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
+import java.util.List;
 import java.util.function.BiConsumer;
 
 import org.apache.commons.lang.ArrayUtils;
@@ -698,16 +700,22 @@ public class BinaryElementSerializer {
 
     public void formatProperties(Collection<BaseProperty<?>> props,
                                  BytesBuffer buffer) {
-        this.formatProperties(props, props.size(), buffer, true);
+        this.formatProperties(new ArrayList<>(props), buffer, true);
     }
 
     public void formatSchemaProperties(BaseElement owner, BytesBuffer buffer) {
-        this.formatProperties(owner.properties().values(), owner.sizeOfProperties(), buffer, false);
+        // Another transaction may update the same cached element meanwhile, and
+        // a row with a wrong number of properties can't be read any more
+        List<BaseProperty<?>> props = new ArrayList<>();
+        synchronized (owner.propertiesLock()) {
+            owner.properties().values().forEach(props::add);
+        }
+        this.formatProperties(props, buffer, false);
     }
 
-    private void formatProperties(Iterable<? extends BaseProperty<?>> props, int size,
-                                   BytesBuffer buffer, boolean tagged) {
-        buffer.writeVInt(size);
+    private void formatProperties(List<BaseProperty<?>> props,
+                                  BytesBuffer buffer, boolean tagged) {
+        buffer.writeVInt(props.size());
         for (BaseProperty<?> property : props) {
             this.formatProperty(property, buffer, tagged);
         }

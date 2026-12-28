@@ -241,7 +241,7 @@ public final class HugeFactoryAuthProxy {
         Reflection.registerFieldsToFilter(GraphTransaction.class, "indexTx", "addedVertices",
                                           "removedVertices", "addedEdges", "removedEdges",
                                           "addedProps", "removedProps", "updatedVertices",
-                                          "updatedEdges", "updatedOldestProps", "locksTable",
+                                          "updatedEdges", "propertyUndos", "locksTable",
                                           "checkCustomVertexExist", "checkAdjacentVertexExist",
                                           "lazyLoadAdjacentVertex", "ignoreInvalidEntry",
                                           "commitPartOfAdjacentEdges", "batchSize", "pageSize",
@@ -273,6 +273,8 @@ public final class HugeFactoryAuthProxy {
                                            "verifyVerticesConditionQuery",
                                            "verifyEdgesConditionQuery", "indexQuery",
                                            "joinTxRecords", "propertyUpdated", "parseEntry",
+                                           "undoPropertyUpdates", "undoPropertyUpdate",
+                                           "commit2Backend",
                                            "traverseByLabel", "reset", "queryVerticesByIds",
                                            "filterInvalidRecord", "filterUnmatchedRecord",
                                            "invalidRecord", "warnLeftRecord",
@@ -336,7 +338,7 @@ public final class HugeFactoryAuthProxy {
                                            "onUpdateProperty", "ensureFilledProperties",
                                            "$SWITCH_TABLE$org$apache$tinkerpop$gremlin$structure$Direction",
                                            "clone", "clone");
-        Reflection.registerFieldsToFilter(HugeProperty.class, "owner", "pkey", "value");
+        Reflection.registerFieldsToFilter(HugeProperty.class, "owner", "pkey", "value", "undo");
         Reflection.registerFieldsToFilter(HugeVariables.class, "LOG", "VARIABLES", "VARIABLE_KEY",
                                           "VARIABLE_TYPE", "BYTE_VALUE", "BOOLEAN_VALUE",
                                           "INTEGER_VALUE", "LONG_VALUE", "FLOAT_VALUE",

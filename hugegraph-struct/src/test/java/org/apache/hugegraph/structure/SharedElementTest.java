@@ -47,7 +47,7 @@ public class SharedElementTest {
             Assert.assertEquals("before", vertex.getPropertyValue(key.id()));
             Assert.assertEquals("after", property.value());
             notified.set(true);
-        }, property -> Assert.fail("Single update notified after replacement"));
+        }, (property, undo) -> Assert.fail("Single update notified after replacement"));
         Assert.assertTrue(notified.get());
         Assert.assertEquals("after", vertex.getPropertyValue(key.id()));
     }
@@ -58,7 +58,8 @@ public class SharedElementTest {
         PropertyKey key = key(Cardinality.SET);
         BaseProperty<?> property = vertex.addProperty(key, "first");
         vertex.addProperty(key, Arrays.asList("first", "second"), BaseProperty::new,
-                           value -> Assert.fail("Collection invoked single callback"), value -> {
+                           value -> Assert.fail("Collection invoked single callback"),
+                           (value, undo) -> {
                                Assert.assertSame(property, value);
                                Assert.assertEquals(2, ((Collection<?>) value.value()).size());
                            });

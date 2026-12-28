@@ -33,6 +33,8 @@ public abstract class HugeProperty<V> implements Property<V>, GraphType {
     protected final HugeElement owner;
     protected final PropertyKey pkey;
     protected BaseProperty<V> property;
+    // Takes the values out again that an update has added to a collection
+    private Runnable undo;
 
     public HugeProperty(HugeElement owner, PropertyKey pkey, V value) {
         E.checkArgument(owner != null, "Property owner can't be null");
@@ -54,6 +56,14 @@ public abstract class HugeProperty<V> implements Property<V>, GraphType {
 
     public BaseProperty<V> baseProperty() {
         return this.property;
+    }
+
+    public Runnable undo() {
+        return this.undo;
+    }
+
+    void undo(Runnable undo) {
+        this.undo = undo;
     }
 
     public PropertyKey propertyKey() {

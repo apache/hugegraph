@@ -24,6 +24,8 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -51,8 +53,11 @@ import org.apache.hugegraph.backend.store.BackendStoreProvider;
 import org.apache.hugegraph.backend.store.ram.RamTable;
 import org.apache.hugegraph.event.EventHub;
 import org.apache.hugegraph.event.EventListener;
+import org.apache.hugegraph.schema.SchemaManager;
+import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.HugeEdge;
+import org.apache.hugegraph.structure.HugeEdgeProperty;
 import org.apache.hugegraph.structure.HugeElement;
 import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.structure.HugeVertexProperty;
@@ -75,11 +80,15 @@ import org.apache.logging.log4j.core.config.Configuration;
 import org.apache.logging.log4j.core.config.LoggerConfig;
 import org.apache.logging.log4j.core.config.Property;
 import org.apache.tinkerpop.gremlin.structure.Edge;
+import org.apache.tinkerpop.gremlin.structure.Element;
 import org.apache.tinkerpop.gremlin.structure.T;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import org.mockito.Mockito;
 
 public class CachedGraphTransactionTest extends BaseUnitTest {
@@ -1091,5 +1100,224 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
         String name = cache.queryEdgesByVertex(IdGenerator.of(1)).next().outVertex()
                            .value("name");
         Assert.assertEquals("test-name", name);
+    }
+
+    @Test
+    public void testRefusedChangeIsNotVisible() {
+        this.initRefusedSchema();
+        for (boolean isVertex : new boolean[]{true, false}) {
+            // A property that the element has, a new one, and collections
+            Object[][] changes = {{"text", "new"}, {"note", "new"},
+                                  {"tags", "b"}, {"numbers", 2}};
+            for (Object[] change : changes) {
+                Object id = this.addCachedElement(isVertex);
+                String old = this.stored(isVertex, id);
+
+                Element element = this.element(isVertex, id);
+                property(element, (String) change[0], change[1]);
+                Assert.assertThrows(IllegalArgumentException.class, () -> {
+                    property(element, "number", "not a number");
+                });
+                this.graph.tx().rollback();
+                Assert.assertEquals(old, this.stored(isVertex, id));
+            }
+        }
+    }
+
+    @Test
+    public void testRefusedFirstValueLeavesNoEmptyCollection() {
+        this.initRefusedSchema();
+        for (boolean isVertex : new boolean[]{true, false}) {
+            Object id = this.addCachedElement(isVertex);
+            String old = this.stored(isVertex, id);
+
+            Element element = this.element(isVertex, id);
+            Assert.assertThrows(IllegalArgumentException.class, () -> {
+                property(element, "numbers", "not a number");
+            });
+            this.graph.tx().rollback();
+            Assert.assertEquals(old, this.stored(isVertex, id));
+        }
+    }
+
+    @Test
+    public void testChangeOfFailedCommitIsNotVisible() {
+        this.initRefusedSchema();
+        for (boolean isVertex : new boolean[]{true, false}) {
+            Object id = this.addCachedElement(isVertex);
+            String old = this.stored(isVertex, id);
+
+            property(this.element(isVertex, id), "note", "new");
+            // Refused by the commit because it has no text
+            this.graph.addVertex(T.label, "refused", T.id, 100L);
+            Assert.assertThrows(IllegalArgumentException.class, () -> {
+                this.graph.tx().commit();
+            });
+            this.graph.tx().rollback();
+            Assert.assertEquals(old, this.stored(isVertex, id));
+        }
+    }
+
+    @Test
+    public void testRefusedCollectionUpdateIsUndone() {
+        this.initRefusedSchema();
+        for (boolean isVertex : new boolean[]{true, false}) {
+            Object id = this.addCachedElement(isVertex);
+            String old = this.stored(isVertex, id);
+
+            // The transaction refuses it after the collection was changed
+            Element element = this.element(isVertex, id);
+            element.remove();
+            for (Object[] change : new Object[][]{{"tags", "b"}, {"numbers", 2}}) {
+                Assert.assertThrows(IllegalArgumentException.class, () -> {
+                    property(element, (String) change[0], change[1]);
+                });
+            }
+            this.graph.tx().rollback();
+            Assert.assertEquals(old, this.stored(isVertex, id));
+        }
+    }
+
+    @Test
+    public void testRollbackKeepsUpdatesOfOthers() {
+        this.initRefusedSchema();
+        for (boolean isVertex : new boolean[]{true, false}) {
+            Object id = this.addCachedElement(isVertex);
+
+            // Both transactions get the same element from the cache
+            Element element = this.element(isVertex, id);
+            property(element, "text", "refused");
+            property(element, "note", "refused");
+            property(element, "tags", "refused");
+            property(element, "numbers", 1);
+            runWithThreads(1, () -> {
+                Element other = this.element(isVertex, id);
+                property(other, "text", "good");
+                property(other, "note", "good");
+                property(other, "tags", "good");
+                property(other, "numbers", 2);
+                this.graph.tx().commit();
+            });
+            this.graph.tx().rollback();
+
+            Assert.assertEquals("good", element.value("text"));
+            Assert.assertEquals("good", element.value("note"));
+            Assert.assertEquals(ImmutableSet.of("a", "good"), element.value("tags"));
+            Assert.assertEquals(ImmutableList.of(2), element.value("numbers"));
+        }
+    }
+
+    @Test
+    public void testRollbackKeepsCollectionOfOthers() {
+        this.initRefusedSchema();
+        for (boolean isVertex : new boolean[]{true, false}) {
+            Object id = this.addCachedElement(isVertex);
+
+            Element element = this.element(isVertex, id);
+            property(element, "numbers", 1);
+            runWithThreads(1, () -> {
+                // Now it is another collection than the one that has the 1
+                Element other = this.element(isVertex, id);
+                other.property("numbers").remove();
+                this.graph.tx().commit();
+                property(other, "numbers", 2);
+                this.graph.tx().commit();
+            });
+            this.graph.tx().rollback();
+            Assert.assertEquals(ImmutableList.of(2), element.value("numbers"));
+        }
+    }
+
+    @Test
+    public void testRemovePropertyRemovedByOthersKeepsIndex() {
+        this.initRefusedSchema();
+        SchemaManager schema = this.graph.schema();
+        schema.indexLabel("refusedByText").onV("refused").by("text")
+              .secondary().rebuild(false).create();
+        schema.indexLabel("refusedEdgeByText").onE("refused_edge").by("text")
+              .secondary().rebuild(false).create();
+        PropertyKey note = this.graph.propertyKey("note");
+        for (boolean isVertex : new boolean[]{true, false}) {
+            Object id = this.addCachedElement(isVertex);
+            property(this.element(isVertex, id), "note", "n");
+            this.graph.tx().commit();
+            this.stored(isVertex, id);
+
+            // Another transaction removes the property right after the check for it
+            HugeElement element = Mockito.spy((HugeElement) this.element(isVertex, id));
+            Mockito.doAnswer(call -> {
+                Object found = call.callRealMethod();
+                runWithThreads(1, () -> {
+                    this.element(isVertex, id).property("note").remove();
+                    this.graph.tx().commit();
+                });
+                return found;
+            }).doCallRealMethod().when(element).hasProperty(note.id());
+            if (isVertex) {
+                this.graph.removeVertexProperty(
+                        new HugeVertexProperty<>(element, note, "n"));
+            } else {
+                this.graph.removeEdgeProperty(new HugeEdgeProperty<>(element, note, "n"));
+            }
+            this.graph.tx().commit();
+
+            Assert.assertFalse(this.stored(isVertex, id).contains("note"));
+            long count = isVertex ?
+                         this.graph.traversal().V().has("refused", "text", "old")
+                                   .count().next() :
+                         this.graph.traversal().E().has("refused_edge", "text", "old")
+                                   .count().next();
+            Assert.assertEquals(1L, count);
+        }
+    }
+
+    private void initRefusedSchema() {
+        SchemaManager schema = this.graph.schema();
+        schema.propertyKey("text").asText().create();
+        schema.propertyKey("note").asText().create();
+        schema.propertyKey("number").asInt().create();
+        schema.propertyKey("tags").asText().valueSet().create();
+        schema.propertyKey("numbers").asInt().valueList().create();
+        String[] all = {"text", "note", "number", "tags", "numbers"};
+        String[] nullable = {"note", "number", "tags", "numbers"};
+        schema.vertexLabel("refused").useCustomizeNumberId()
+              .properties(all).nullableKeys(nullable).create();
+        schema.edgeLabel("refused_edge")
+              .sourceLabel("refused").targetLabel("refused")
+              .properties(all).nullableKeys(nullable).create();
+    }
+
+    private Object addCachedElement(boolean isVertex) {
+        Object[] values = {T.label, "refused", T.id, 1L, "text", "old", "tags", "a"};
+        Vertex vertex = this.graph.addVertex(values);
+        Object id = vertex.id();
+        if (!isVertex) {
+            id = vertex.addEdge("refused_edge", vertex, "text", "old", "tags", "a").id();
+        }
+        this.graph.tx().commit();
+        // The first read fills the cache
+        this.stored(isVertex, id);
+        return id;
+    }
+
+    private Element element(boolean isVertex, Object id) {
+        return isVertex ? this.graph.vertices(id).next() : this.graph.edges(id).next();
+    }
+
+    private String stored(boolean isVertex, Object id) {
+        Map<String, Object> values = new TreeMap<>();
+        this.element(isVertex, id).properties().forEachRemaining(property -> {
+            values.put(property.key(), property.value());
+        });
+        this.graph.tx().commit();
+        return values.toString();
+    }
+
+    private static void property(Element element, String key, Object value) {
+        if (element instanceof Vertex vertex) {
+            vertex.property(key, value);
+        } else {
+            element.property(key, value);
+        }
     }
 }
