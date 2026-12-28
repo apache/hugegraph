@@ -37,6 +37,7 @@ import org.apache.hugegraph.backend.tx.AbstractTransaction;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.backend.tx.IndexableTransaction;
 import org.apache.hugegraph.concurrent.LockManager;
+import org.apache.hugegraph.job.JobBuilder;
 import org.apache.hugegraph.metrics.ServerReporter;
 import org.apache.hugegraph.struct.schema.SchemaElement;
 import org.apache.hugegraph.schema.SchemaManager;
@@ -404,6 +405,8 @@ public final class HugeFactoryAuthProxy {
                                            "checkRepeatShardIndex", "checkRepeatUniqueIndex",
                                            "removeSubIndex", "hasSubIndex", "allStringIndex",
                                            "oneNumericField", "hasSameProperties");
+        Reflection.registerFieldsToFilter(JobBuilder.class, "context");
+        Reflection.registerMethodsToFilter(JobBuilder.class, "context");
         Reflection.registerFieldsToFilter(TaskManager.class, "LOG", "SCHEDULE_PERIOD", "THREADS",
                                           "MANAGER", "schedulers", "taskExecutor", "taskDbExecutor",
                                           "contexts", "$assertionsDisabled");
