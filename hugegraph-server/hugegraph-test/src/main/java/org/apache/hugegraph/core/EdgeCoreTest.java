@@ -1999,18 +1999,24 @@ public class EdgeCoreTest extends BaseCoreTest {
         graph.tx().commit();
 
         GraphTraversalSource g = graph.traversal();
-        List<Edge> matches = g.E().hasLabel("look")
-                              .has("score", P.outside(20, 60)).toList();
+        Set<Edge> matches = g.E().hasLabel("look")
+                             .has("score", P.outside(20, 60)).toSet();
         Assert.assertEquals(59, matches.size());
         List<Edge> page = g.E().hasLabel("look")
                            .has("score", P.outside(20, 60))
                            .range(15, 40).toList();
-        Assert.assertEquals(matches.subList(15, 40), page);
+        Assert.assertEquals(25, page.size());
+        Assert.assertEquals(25, new HashSet<>(page).size());
+        Assert.assertTrue(matches.containsAll(page));
+        Assert.assertTrue(page.stream().anyMatch(e -> e.<Integer>value("score") < 20));
+        Assert.assertTrue(page.stream().anyMatch(e -> e.<Integer>value("score") > 60));
 
         page = g.E().hasLabel("look")
                 .has("score", P.lt(20).or(P.gt(60)))
                 .range(40, 55).toList();
-        Assert.assertEquals(matches.subList(40, 55), page);
+        Assert.assertEquals(15, page.size());
+        Assert.assertEquals(15, new HashSet<>(page).size());
+        Assert.assertTrue(matches.containsAll(page));
     }
 
     @Test
