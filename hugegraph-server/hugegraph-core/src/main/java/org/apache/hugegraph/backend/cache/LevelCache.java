@@ -18,6 +18,7 @@
 package org.apache.hugegraph.backend.cache;
 
 import java.util.Iterator;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 import org.apache.hugegraph.id.Id;
@@ -28,6 +29,10 @@ public final class LevelCache extends AbstractCache<Id, Object> {
 
     // For multi-layer caches
     private final AbstractCache<Id, Object>[] caches;
+    // Removals that failed, a level can still have an old value after that
+    private final AtomicLong failedRemovals;
+    // How many of them were followed by a good clear()
+    private volatile long clearedRemovals;
 
     @SuppressWarnings("unchecked")
     public LevelCache(AbstractCache<Id, Object> lavel1,
@@ -35,6 +40,8 @@ public final class LevelCache extends AbstractCache<Id, Object> {
         super(lavel2.capacity());
         super.expire(lavel2.expire());
         this.caches = new AbstractCache[]{lavel1, lavel2};
+        this.failedRemovals = new AtomicLong();
+        this.clearedRemovals = 0L;
     }
 
     @Override
@@ -49,8 +56,43 @@ public final class LevelCache extends AbstractCache<Id, Object> {
 
     @Override
     public void clear() {
-        for (AbstractCache<Id, Object> cache : this.caches) {
-            cache.clear();
+        // Read it first: this clear() doesn't make up for a removal that fails meanwhile
+        long failed = this.failedRemovals.get();
+        try {
+            for (AbstractCache<Id, Object> cache : this.caches) {
+                cache.clear();
+            }
+        } catch (Throwable e) {
+            this.failedRemovals.incrementAndGet();
+            throw e;
+        }
+        this.clearedRemovals = failed;
+    }
+
+    @Override
+    public void invalidate(Id id) {
+        try {
+            super.invalidate(id);
+        } catch (Throwable e) {
+            this.failedRemovals.incrementAndGet();
+            throw e;
+        }
+    }
+
+    /**
+     * After a failed removal nobody may read an old value, so the next read
+     * clears the cache first. As long as that fails, the cache isn't used.
+     */
+    private boolean readable() {
+        if (this.failedRemovals.get() == this.clearedRemovals) {
+            return true;
+        }
+        try {
+            this.clear();
+            return true;
+        } catch (Throwable e) {
+            LOG.warn("Can't clear the cache after a failed removal, skip it: {}", e.toString());
+            return false;
         }
     }
 
@@ -74,6 +116,9 @@ public final class LevelCache extends AbstractCache<Id, Object> {
 
     @Override
     protected Object access(Id id) {
+        if (!this.readable()) {
+            return null;
+        }
         for (AbstractCache<Id, Object> cache : this.caches) {
             // Priority access to the previous level
             Object value = cache.access(id);
@@ -88,7 +133,12 @@ public final class LevelCache extends AbstractCache<Id, Object> {
     protected boolean write(Id id, Object value, long timeOffset) {
         boolean success = false;
         for (AbstractCache<Id, Object> cache : this.caches) {
-            success |= cache.write(id, value, timeOffset);
+            if (cache.write(id, value, timeOffset)) {
+                success = true;
+            } else {
+                // This level refused the new value, so it must not keep an old one
+                cache.remove(id);
+            }
         }
         return success;
     }

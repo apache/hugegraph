@@ -1192,6 +1192,38 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
     }
 
     @Test
+    public void testRefusedChangeOfEdgeReadByOthersIsNotInOffheap() throws Exception {
+        this.initRefusedSchema();
+        this.addCachedElement(false);
+        this.runWithOffheap("edgesCache", new ArrayList<>(), () -> {
+            for (boolean isCommit : new boolean[]{true, false}) {
+                // Only the first direction is cached when its edge changes
+                this.cache.clearCache(HugeType.EDGE, false);
+                this.graph.traversal().V(1L).bothE().next().property("note", "refused");
+                // Another transaction adds the other direction to the cached edges
+                runWithThreads(1, () -> {
+                    this.graph.traversal().V(1L).bothE().toList();
+                    this.graph.tx().commit();
+                });
+                if (isCommit) {
+                    this.graph.addVertex(T.label, "refused", T.id, 100L);
+                    Assert.assertThrows(IllegalArgumentException.class, () -> {
+                        this.graph.tx().commit();
+                    });
+                }
+                this.graph.tx().rollback();
+                this.cacheLevels("edgesCache")[0].clear();
+                List<Edge> edges = this.graph.traversal().V(1L).bothE().toList();
+                Assert.assertEquals(2, edges.size());
+                for (Edge edge : edges) {
+                    Assert.assertFalse(edge.property("note").isPresent());
+                }
+                this.graph.tx().commit();
+            }
+        });
+    }
+
+    @Test
     public void testCollectionAddedToItself() {
         this.initRefusedSchema();
         for (boolean isVertex : new boolean[]{true, false}) {
@@ -1365,6 +1397,160 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
     }
 
     @Test
+    public void testOldVertexIsNotReadAfterFailedRemoval() throws Exception {
+        this.initRefusedSchema();
+        Object id = this.addCachedElement(true);
+        List<Error> errors = new ArrayList<>();
+        for (int errorCount : new int[]{2, 3}) {
+            for (boolean removed : new boolean[]{false, true}) {
+                this.graph.addVertex(T.label, "refused", T.id, id, "text", "old");
+                this.runWithOffheap("verticesCache", errors, () -> {
+                    Assert.assertEquals("old", this.element(true, id).value("text"));
+                    if (removed) {
+                        this.element(true, id).remove();
+                    } else {
+                        // An insert, so the transaction has the id only once
+                        this.graph.addVertex(T.label, "refused", T.id, id, "text", "new");
+                    }
+                    addErrors(errors, errorCount);
+                    this.assertCommitFailsTwice();
+                    Assert.assertEquals(errorCount - 2, errors.size());
+
+                    // With three errors the first read can't clear the cache
+                    for (int i = 0; i < 2; i++) {
+                        List<Vertex> vertices = this.graph.traversal().V(id).toList();
+                        Assert.assertEquals(removed ? 0 : 1, vertices.size());
+                        for (Vertex vertex : vertices) {
+                            Assert.assertEquals("new", vertex.value("text"));
+                        }
+                        this.graph.tx().commit();
+                        Assert.assertEquals(0, errors.size());
+                    }
+                    // And the cache is used again
+                    if (!removed) {
+                        Assert.assertSame(this.element(true, id), this.element(true, id));
+                    }
+                    Assert.assertEquals(removed ? 0L : 1L,
+                                        this.cacheLevels("verticesCache")[1].size());
+                });
+            }
+        }
+    }
+
+    @Test
+    public void testOldEdgesAreNotReadAfterFailedClear() throws Exception {
+        this.initRefusedSchema();
+        Object id = this.addCachedElement(false);
+        List<Error> errors = new ArrayList<>();
+        this.runWithOffheap("edgesCache", errors, () -> {
+            Assert.assertEquals(2, this.graph.traversal().V(1L).bothE().toList().size());
+            this.element(false, id).property("note", "new");
+            addErrors(errors, 2);
+            this.assertCommitFailsTwice();
+            this.assertNotesOfEdges("new");
+
+            for (boolean isCommit : new boolean[]{true, false}) {
+                // This caches the edges again after the first one has changed
+                this.graph.traversal().V(1L).bothE().property("note", "refused").iterate();
+                addErrors(errors, 1);
+                if (isCommit) {
+                    this.graph.addVertex(T.label, "refused", T.id, 100L);
+                    Assert.assertThrows(IllegalArgumentException.class, () -> {
+                        this.graph.tx().commit();
+                    });
+                    this.graph.tx().rollback();
+                } else {
+                    Assert.assertThrows(OutOfMemoryError.class, () -> {
+                        this.graph.tx().rollback();
+                    });
+                }
+                Assert.assertEquals(0, errors.size());
+                this.assertNotesOfEdges("new");
+            }
+        });
+    }
+
+    @Test
+    public void testOldVertexIsNotReadAfterTooBigUpdate() throws Exception {
+        this.initRefusedSchema();
+        Object id = this.addCachedElement(true);
+        this.runWithOffheap("verticesCache", new ArrayList<>(), () -> {
+            Assert.assertEquals("old", this.element(true, id).value("text"));
+            // The off-heap level doesn't take it
+            String big = "x".repeat(150 * 1024);
+            this.graph.addVertex(T.label, "refused", T.id, id, "text", big);
+            this.graph.tx().commit();
+            // The heap level drops its copy at any time
+            this.cacheLevels("verticesCache")[0].clear();
+            Assert.assertEquals(big, this.element(true, id).value("text"));
+        });
+    }
+
+    @Test
+    public void testOldEdgesAreNotReadAfterFailedNotify() throws Exception {
+        this.initRefusedSchema();
+        Object id = this.addCachedElement(false);
+        this.runWithOffheap("edgesCache", new ArrayList<>(), () -> {
+            Assert.assertEquals(2, this.graph.traversal().V(1L).bothE().toList().size());
+            this.element(false, id).property("note", "new");
+            this.graph.addVertex(T.label, "refused", T.id, 7L, "text", "new");
+
+            // Every notify fails without it
+            Object executor = Whitebox.getInternalState(EventHub.class, "executor");
+            Whitebox.setInternalState(EventHub.class, "executor", null);
+            try {
+                Assert.assertThrows(IllegalStateException.class, () -> {
+                    this.graph.tx().commit();
+                });
+            } finally {
+                Whitebox.setInternalState(EventHub.class, "executor", executor);
+            }
+            this.assertNotesOfEdges("new");
+        });
+    }
+
+    @Test
+    public void testRefusedChangeIsNotReadAfterFailedUndo() {
+        this.initRefusedSchema();
+        Object id = this.addCachedElement(true);
+        this.element(true, id).property("text", "refused");
+        List<Runnable> undos = Whitebox.getInternalState(this.params.graphTransaction(),
+                                                         "propertyUndos");
+        undos.add(() -> {
+            throw new OutOfMemoryError("No memory for the undo");
+        });
+        Assert.assertThrows(OutOfMemoryError.class, () -> {
+            this.graph.tx().rollback();
+        });
+        Assert.assertEquals("old", this.element(true, id).value("text"));
+    }
+
+    private void assertCommitFailsTwice() {
+        Throwable error = Assert.assertThrows(OutOfMemoryError.class, () -> {
+            this.graph.tx().commit();
+        });
+        Assert.assertEquals("No native memory 0", error.getMessage());
+        Assert.assertEquals("No native memory 1", error.getSuppressed()[0].getMessage());
+    }
+
+    private void assertNotesOfEdges(String note) {
+        for (int i = 0; i < 2; i++) {
+            List<Edge> edges = this.graph.traversal().V(1L).bothE().toList();
+            Assert.assertEquals(2, edges.size());
+            for (Edge edge : edges) {
+                Assert.assertEquals(note, edge.value("note"));
+            }
+            this.graph.tx().commit();
+        }
+    }
+
+    private static void addErrors(List<Error> errors, int count) {
+        for (int i = 0; i < count; i++) {
+            errors.add(new OutOfMemoryError("No native memory " + i));
+        }
+    }
+
+    @Test
     public void testRefusedCollectionUpdateIsUndone() {
         this.initRefusedSchema();
         for (boolean isVertex : new boolean[]{true, false}) {
@@ -1495,6 +1681,12 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
             protected void remove(Id id) {
                 this.fail();
                 super.remove(id);
+            }
+
+            @Override
+            public void clear() {
+                this.fail();
+                super.clear();
             }
 
             private void fail() {

@@ -90,8 +90,6 @@ public final class CachedGraphTransaction extends GraphTransaction {
     private StoreListenerHolder storeHolder;
     // Whether the current commit has begun to write to the store
     private boolean writing;
-    // Whether edges were read, and so cached again, after this transaction changed some
-    private boolean changedEdgesCached;
 
     public CachedGraphTransaction(HugeGraphParams graph, BackendStore store) {
         super(graph, store);
@@ -390,10 +388,6 @@ public final class CachedGraphTransaction extends GraphTransaction {
         if (!this.enableCacheEdge() || request.empty() || request.paging() || request.bigCapacity()) {
             return super.fetchEdgeBatch(query);
         }
-        if (this.edgesInTxSize() > 0) {
-            // This writes a cached list again, with the edges that have changed
-            this.changedEdgesCached = true;
-        }
         Id cacheKey = new QueryId(request);
         Id batchKey = new QueryId(query);
         // An empty label denotes the outer request itself without duplicating its text.
@@ -486,16 +480,16 @@ public final class CachedGraphTransaction extends GraphTransaction {
     }
 
     @Override
-    protected void reset() {
-        super.reset();
-        this.changedEdgesCached = false;
-    }
-
-    @Override
     protected void undoPropertyUpdates() {
-        super.undoPropertyUpdates();
-        if (this.changedEdgesCached) {
-            // The off-heap level has copies with the changes
+        try {
+            super.undoPropertyUpdates();
+        } catch (Throwable e) {
+            // Some elements still have the changes
+            this.invalidateChanged(e);
+            throw e;
+        }
+        if (this.edgesInTxSize() > 0) {
+            // A read of anybody may have copied the changes to the off-heap level
             this.edgesCache.clear();
         }
     }
@@ -529,8 +523,12 @@ public final class CachedGraphTransaction extends GraphTransaction {
                     suppress(e, error);
                 }
             }
-            if (ids.length > 0) {
-                this.notifyChanges(Cache.ACTION_INVALID, HugeType.VERTEX, ids);
+            try {
+                if (ids.length > 0) {
+                    this.notifyChanges(Cache.ACTION_INVALID, HugeType.VERTEX, ids);
+                }
+            } catch (Throwable e) {
+                suppress(e, error);
             }
         }
         if (this.enableCacheEdge()) {
@@ -539,7 +537,11 @@ public final class CachedGraphTransaction extends GraphTransaction {
             } catch (Throwable e) {
                 suppress(e, error);
             }
-            this.notifyChanges(Cache.ACTION_CLEAR, HugeType.EDGE);
+            try {
+                this.notifyChanges(Cache.ACTION_CLEAR, HugeType.EDGE);
+            } catch (Throwable e) {
+                suppress(e, error);
+            }
         }
     }
 
