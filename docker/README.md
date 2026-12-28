@@ -285,17 +285,29 @@ Each topology creates its own normal Compose network and named volumes. No netwo
 
 **PD and Store data of 1.7.0, or of a `latest` build without [#3153](https://github.com/apache/hugegraph/pull/3153) (26 August 2026): do not start newer images on it, even when it is in named volumes.** Old graphs can share one internal ID. The first reads after an upgrade can look right, but the start itself or a later write can hide old rows, and dropping or clearing one graph can delete the rows of the others, see [#3224](https://github.com/apache/hugegraph/issues/3224). Changing the owner of the files, as described in [Container user](#container-user), does not solve this. Before you move to a newer version:
 
-1. Stop all writes.
-2. Stop the topology with `docker compose ... stop`, not with `down`, and back up the data of PD and of every Store, including the Raft data.
-3. Follow the offline migration for old graph IDs in `docs/graphid-upgrade.md` of [#3473](https://github.com/apache/hugegraph/pull/3473). In short: start the old version again without any client that writes, export each graph, check the export, and restore it into a new, empty deployment.
+1. Stop all writes, then stop the topology with `docker compose ... stop`, not with `down`. Do not stop a container that was started with `--rm`, see below.
+2. Back up the data of PD and of every Store, including the Raft data. Keep this backup as it is and never start anything on it.
+3. Start the old version again, without any client that writes. The source depends on what has opened the data:
+   - **Only the old version:** start the existing containers with `docker compose ... start`, with the same Compose files and the same `-p` and `-f` flags as before. They keep their image. Do not use a plain `up`, it can take `latest` and open the old volumes. If you need `up` for 1.7.0, keep the same Compose files and pin the image first: set `HUGEGRAPH_VERSION=1.7.0`, or write the tag `:1.7.0` into the Compose files of 1.7.0, which do not read this variable. For an old `latest` build, use only `start`.
+   - **Also a newer image:** do not export from these volumes, the old image does not repair them. Use a backup that was made before the newer image started, not the one from step 2. Copy it, compare the checksums of both, and start the old version on the copy, with its image pinned and its original configuration. Do this on another machine: the Compose files of 1.7.0 use the host network and fixed container names. Without such a backup, load the data again from its source.
+   - If the 1.7.0 Server stops with `Already existed master`, set `server.role=worker` in its `conf/rest-server.properties`.
+4. Export each graph, check the export, and restore it into a new, empty deployment. The commands and checks are in `docs/graphid-upgrade.md` of [#3473](https://github.com/apache/hugegraph/pull/3473).
    - Give the new deployment another project name, and use it in every later command too (`-p <name>`). With the old name, Compose attaches the old volumes.
    - The export of one graph can contain rows of the others. Compare it with your own records before you restore it.
-   - If the 1.7.0 Server stops with `Already existed master`, set `server.role=worker` in its `conf/rest-server.properties`.
-4. Check the schema, the rows and an index query of each graph before you allow writes again.
+5. Check the schema, the rows and an index query of each graph before you allow writes again.
 
 The change in #3473 itself is a startup guard and migrates nothing: a Store with it refuses to start on such data, images without it do start. If you can't migrate, stay on the old version for this data, or load it again from its source into a new deployment with its own volumes.
 
-**Containers of 1.7.0 without a data volume:** the Compose files of 1.7.0, and a plain `docker run`, mount no data volume. The data is in the anonymous volumes of the old containers. If you run `down` and then `up` with the current files, the new deployment starts empty. The old data is not deleted, but nothing uses it any more. If an old container was started with `--rm`, Docker also deletes its data when it stops: first run `docker create --name hugegraph-old --volumes-from <old-container> <new-image>`, then stop the old container yourself, and only then use `hugegraph-old` in its place below. The copy commands below can't see whether the real container still runs. Before you remove the old containers, stop them with `docker compose ... stop` or `docker stop`, and write down their volumes:
+**Containers of 1.7.0 without a data volume:** the Compose files of 1.7.0, and a plain `docker run`, mount no data volume. The data is in the anonymous volumes of the old containers. If you run `down` and then `up` with the current files, the new deployment starts empty. The old data is not deleted, but nothing uses it any more.
+
+**Do not stop a container that was started with `--rm`** (`docker inspect -f '{{.HostConfig.AutoRemove}}' <old-container>` prints `true`): Docker deletes its data when it stops. These commands make a helper container that keeps its volumes, then stop the old container. Never start the helper. Use `hugegraph-old` in place of the old container:
+
+```bash
+docker create --name hugegraph-old --entrypoint true --volumes-from <old-container> <new-image> &&
+docker stop <old-container>
+```
+
+Stop all other old containers with `docker compose ... stop` or `docker stop`. Before you remove any, write down their volumes:
 
 ```bash
 docker inspect -f '{{range .Mounts}}{{.Type}} {{.Name}} {{.Destination}}{{println}}{{end}}' <old-container>
@@ -308,18 +320,23 @@ Keep these volumes until you have checked the new deployment. Do not run `docker
 
 This is for `docker-compose.yml` and the default paths, where all RocksDB files are in `/hugegraph-server/rocksdb-data`. If you changed `rocksdb.data_path`, `rocksdb.wal_path` or `rocksdb.data_disks`, it does not copy everything. It copies no configuration files, also not the ones of more graphs in `conf/graphs`.
 
-Stop all writes. Run this in the `docker/` directory **before the first start of the new deployment**. If you start it with `-p` or with more `-f` files, add them to the `docker compose` line too:
+Stop all writes. **If the old container was started with `--rm`, do not stop it yourself:** Docker would delete the data. Run the helper commands above, leave the helper stopped, and set `OLD=hugegraph-old`.
+
+Run this in the `docker/` directory **before the first start of the new deployment**. If you start it with `-p` or with more `-f` files, add them to the `docker compose` line too:
 
 ```bash
 OLD=<old-container>
 IMAGE=<new-image>
 NEW=$(docker compose -f docker-compose.yml config | sed -n '/^  server-data:$/{n;s/^ *name: //p;}')
 
-docker stop "${OLD}"
-if [ "$(docker inspect -f '{{.State.Running}}' "${OLD}")" != "false" ]; then
-  echo "Nothing copied: '${OLD}' does not exist or still runs"
+echo "Copy from the container '${OLD}' to the volume '${NEW}'"
+if [ "$(docker inspect -f '{{.HostConfig.AutoRemove}}' "${OLD}")" != "false" ]; then
+  echo "Nothing stopped or copied: '${OLD}' does not exist, or it was started with --rm and needs the helper container"
+elif ! docker stop "${OLD}" || [ -n "$(docker ps -q $(docker inspect -f \
+    '{{range .Mounts}}{{if .Name}}--filter volume={{.Name}} {{end}}{{end}}' "${OLD}"))" ]; then
+  echo "Nothing copied: '${OLD}' or another container with the same data still runs"
 elif [ -z "${NEW}" ] || [ -n "$(docker ps -aq --filter "volume=${NEW}")" ]; then
-  echo "Nothing copied: the volume '${NEW}' has no name or a container uses it"
+  echo "Nothing copied: the new volume has no name or a container uses it"
 else
   docker run --rm -u 0 --entrypoint sh \
     --volumes-from "${OLD}:ro" -v "${NEW}:/new" "${IMAGE}" -c '
@@ -331,7 +348,12 @@ else
 fi
 ```
 
-The old data is mounted read-only. The new volume must be empty and no container may use it, so that the files of two databases are never mixed. If the new deployment has already run, or a copy failed, the volume is not empty. Only if it holds nothing that you need, run `docker compose -f docker-compose.yml down`, remove the volume with `docker volume rm`, and run the block again.
+The old data is mounted read-only. Only the last line `Copied` means that the new volume is complete. After a failed copy, or when the new deployment has already run, the volume is not empty, and the block copies nothing. Only if it holds nothing that you need, remove it and run the block again. Use the same `-p` and `-f` flags as in the block. `<new-volume>` is the full name that the block printed, by default `hugegraph-standalone_server-data`:
+
+```bash
+docker compose -f docker-compose.yml down &&
+docker volume rm <new-volume>
+```
 
 After `Copied`, start the new deployment. Compose may warn that the volume was not created by Docker Compose, it still uses it. Check the schema, the number of vertices and edges and an index query of each graph, then allow writes again. Keep the old container and its volumes until all of this is right.
 
