@@ -1068,6 +1068,39 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
     }
 
     @Test
+    public void testUpdateTooLargeForOffheapDoesNotKeepOldVertex() throws Exception {
+        Id id = IdGenerator.of(1L);
+        this.writeName(this.cache, id, "old");
+        Cache<Id, Object> vertices = Whitebox.getInternalState(this.cache, "verticesCache");
+        Cache<Id, Object>[] levels = Whitebox.getInternalState(vertices, "caches");
+        Cache<Id, Object> shared = levels[1];
+        // The shared off-heap level can belong to the graph of another test
+        OffheapCache offheap = new OffheapCache(this.graph, 100, 1024, 1);
+        levels[1] = offheap;
+        try {
+            // Both levels hold the vertex
+            Vertex vertex = this.graph.vertices(1L).next();
+            Assert.assertEquals("old", ((HugeVertex) offheap.get(id)).value("name"));
+
+            // Then it grows over the size limit of the off-heap level
+            String large = "x".repeat(200 * 1024);
+            vertex.property("name", large);
+            this.graph.tx().commit();
+            Assert.assertSame(vertex, levels[0].get(id));
+            Assert.assertFalse(offheap.containsKey(id));
+
+            // The memory level drops it, the next read must not find the old one
+            levels[0].invalidate(id);
+            String name = this.graph.vertices(1L).next().value("name");
+            Assert.assertEquals(large.length(), name.length());
+        } finally {
+            levels[1] = shared;
+            AutoCloseable nativeCache = Whitebox.getInternalState(offheap, "cache");
+            nativeCache.close();
+        }
+    }
+
+    @Test
     public void testCommitWithErrorRemovesVertexFromCache() {
         Id id = IdGenerator.of(1L);
         this.writeName(this.cache, id, "old");
