@@ -45,13 +45,12 @@ chmod +x bin/hugegraph-server.sh
 yaml="$root/conf/gremlin-server-preload.yaml"
 groovy="$root/scripts/example-preload.groovy"
 failures=0
-run_case() {
-    local scenario=$1 daemon=$2 status=0
+prepare_case() {
+    local scenario=$1
     echo 'files: [scripts/empty-sample.groovy]' > conf/gremlin-server.yaml
     printf '%s\n' 'registerBackends()' 'load()' 'serverStarted()' > scripts/example.groovy
     echo stale > "$yaml"
     echo stale > "$groovy"
-    rm -f launched bin/pid
     export FAIL_SED=""
     case "$scenario" in
         copy-yaml) rm conf/gremlin-server.yaml ;;
@@ -59,9 +58,13 @@ run_case() {
         edit-yaml) FAIL_SED="$yaml" ;;
         edit-groovy) FAIL_SED="$groovy" ;;
     esac
+}
 
+run_case() {
+    local scenario=$1 daemon=$2 status=0
+    rm -f launched bin/pid
     bash bin/start-hugegraph.sh -d "$daemon" -p true || status=$?
-    if [[ "$scenario" == success ]]; then
+    if [[ "$scenario" == success || "$scenario" == restart ]]; then
         if [[ $status == 0 && -s bin/pid && $(cat launched) == "$yaml" &&
               $(cat "$yaml") == 'files: [scripts/example-preload.groovy]' && $(cat "$groovy") == 'load()' ]]; then
             echo "PASS: $scenario (daemon=$daemon)"
@@ -76,8 +79,14 @@ run_case() {
 }
 
 for scenario in copy-yaml copy-groovy edit-yaml edit-groovy; do
-    run_case "$scenario" false
-    run_case "$scenario" true
+    for daemon in false true; do
+        prepare_case "$scenario"
+        run_case "$scenario" "$daemon"
+    done
 done
+prepare_case success
+rm -f "$yaml" "$groovy"
+chmod 0444 conf/gremlin-server.yaml scripts/example.groovy
 run_case success false
+run_case restart true
 exit "$failures"

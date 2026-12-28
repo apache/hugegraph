@@ -24,7 +24,9 @@ Each new JVM run leaves its own directory for inspection. For repeated runs, set
 ### Preloading example data
 
 `bin/start-hugegraph.sh -p true` regenerates `conf/gremlin-server-preload.yaml` and
-`scripts/example-preload.groovy` on each start. Both directories must be writable.
+`scripts/example-preload.groovy` on each start. The source templates can be
+read-only, but both directories must be writable so the launcher can replace
+generated files on subsequent starts.
 If copying or editing either file fails, the launcher exits with a nonzero status
 before starting the server, even if files from an earlier run exist.
 
