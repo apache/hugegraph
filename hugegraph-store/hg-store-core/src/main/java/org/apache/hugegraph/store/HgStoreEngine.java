@@ -264,6 +264,7 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
             try {
                 partitionManager.loadPartition();
             } catch (PartitionManager.InvalidShardException e) {
+                log.error("Store {} exits, it can't restore its partitions", store.getId(), e);
                 // Never wait for shutdown hooks while owning the state callback lock.
                 heartbeatService.requestExit(0);
                 return;
