@@ -273,8 +273,8 @@ public final class HugeFactoryAuthProxy {
                                            "verifyVerticesConditionQuery",
                                            "verifyEdgesConditionQuery", "indexQuery",
                                            "joinTxRecords", "propertyUpdated", "parseEntry",
-                                           "undoPropertyUpdates", "undoPropertyUpdate",
-                                           "commit2Backend",
+                                           "undoPropertyUpdates", "undoPropertyUpdate", "suppress",
+                                           "commit2Backend", "commitMutation2Backend",
                                            "traverseByLabel", "reset", "queryVerticesByIds",
                                            "filterInvalidRecord", "filterUnmatchedRecord",
                                            "invalidRecord", "warnLeftRecord",
@@ -288,7 +288,9 @@ public final class HugeFactoryAuthProxy {
                                            "queryEdgesFromMemory", "fetchEdgeBatch");
         Reflection.registerMethodsToFilter(CachedGraphTransaction.class,
                                            "fetchVertexBatch", "fetchEdgeBatch",
-                                           "queryEdgesFromMemory", "cacheEdgeBatch");
+                                           "queryEdgesFromMemory", "cacheEdgeBatch",
+                                           "reset", "undoPropertyUpdates",
+                                           "commit2Backend", "invalidateChanged");
         Reflection.registerFieldsToFilter(IndexableTransaction.class, "$assertionsDisabled");
         Reflection.registerMethodsToFilter(IndexableTransaction.class, "indexTransaction",
                                            "commit2Backend", "reset");

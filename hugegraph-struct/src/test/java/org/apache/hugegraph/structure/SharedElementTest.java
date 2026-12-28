@@ -17,8 +17,12 @@
 
 package org.apache.hugegraph.structure;
 
+import java.util.AbstractCollection;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.hugegraph.id.Id;
@@ -47,7 +51,7 @@ public class SharedElementTest {
             Assert.assertEquals("before", vertex.getPropertyValue(key.id()));
             Assert.assertEquals("after", property.value());
             notified.set(true);
-        }, (property, undo) -> Assert.fail("Single update notified after replacement"));
+        }, property -> Assert.fail("Single update notified after replacement"));
         Assert.assertTrue(notified.get());
         Assert.assertEquals("after", vertex.getPropertyValue(key.id()));
     }
@@ -58,12 +62,57 @@ public class SharedElementTest {
         PropertyKey key = key(Cardinality.SET);
         BaseProperty<?> property = vertex.addProperty(key, "first");
         vertex.addProperty(key, Arrays.asList("first", "second"), BaseProperty::new,
-                           value -> Assert.fail("Collection invoked single callback"),
-                           (value, undo) -> {
+                           value -> Assert.fail("Collection invoked single callback"), value -> {
                                Assert.assertSame(property, value);
                                Assert.assertEquals(2, ((Collection<?>) value.value()).size());
                            });
         Assert.assertSame(property, vertex.getProperty(key.id()));
+    }
+
+    @Test
+    public void testFailedCollectionUpdateLeavesNoPartOfIt() {
+        for (Cardinality cardinality : new Cardinality[]{Cardinality.SET, Cardinality.LIST}) {
+            PropertyKey key = key(cardinality);
+            for (boolean isNew : new boolean[]{false, true}) {
+                BaseVertex vertex = vertex(1);
+                Collection<Object> values = refuse("bad", cardinality == Cardinality.SET ?
+                                                          new HashSet<>() : new ArrayList<>());
+                if (!isNew) {
+                    values.add("old");
+                    vertex.addProperty(new BaseProperty<>(key, values));
+                }
+                Assert.assertThrows(IllegalStateException.class, () -> {
+                    vertex.addProperty(key, Arrays.asList("good", "bad"),
+                                       (k, v) -> new BaseProperty<>(k, values),
+                                       property -> { }, property -> { });
+                });
+                Assert.assertEquals(isNew ? 0 : 1, values.size());
+                Assert.assertEquals(!isNew, vertex.hasProperty(key.id()));
+            }
+        }
+    }
+
+    /** A collection that fails when the value is added */
+    private static Collection<Object> refuse(Object refused, Collection<Object> values) {
+        return new AbstractCollection<>() {
+            @Override
+            public boolean add(Object value) {
+                if (value.equals(refused)) {
+                    throw new IllegalStateException("Refused");
+                }
+                return values.add(value);
+            }
+
+            @Override
+            public Iterator<Object> iterator() {
+                return values.iterator();
+            }
+
+            @Override
+            public int size() {
+                return values.size();
+            }
+        };
     }
 
     @Test

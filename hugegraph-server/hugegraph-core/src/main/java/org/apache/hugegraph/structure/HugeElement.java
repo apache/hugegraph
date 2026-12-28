@@ -265,7 +265,7 @@ public abstract class HugeElement implements Element, GraphType, Idfiable, Compa
                 this.onUpdateProperty(pkey.cardinality(), updated);
             }
         };
-        BaseProperty<V> property = this.element().addProperty(
+        BaseProperty<V> property = this.element().addPropertyWithUndo(
                 pkey, value, (key, val) -> this.newProperty(key, val).baseProperty(),
                 prop -> callback.accept(prop, null), callback);
         return this.wrapProperty(property);

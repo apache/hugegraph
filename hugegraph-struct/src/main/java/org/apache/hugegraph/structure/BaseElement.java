@@ -27,7 +27,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -269,20 +268,11 @@ public abstract class BaseElement implements GraphType, Idfiable, Serializable, 
             BiFunction<PropertyKey, Object, BaseProperty<?>> factory,
             BiConsumer<BaseProperty<?>, Runnable> afterMultiple) {
         assert pkey.cardinality().multiple();
+        // The input can be the collection of a cached element, which changes below
         Collection<V> values;
-        if (pkey.cardinality() == Cardinality.SET) {
-            if (value instanceof Set) {
-                values = (Set<V>) value;
-            } else {
-                values = CollectionUtil.toSet(value);
-            }
-        } else {
-            assert pkey.cardinality() == Cardinality.LIST;
-            if (value instanceof List) {
-                values = (List<V>) value;
-            } else {
-                values = CollectionUtil.toList(value);
-            }
+        synchronized (value instanceof Collection ? value : this.propertiesLock) {
+            values = pkey.cardinality() == Cardinality.SET ?
+                     CollectionUtil.toSet(value) : CollectionUtil.toList(value);
         }
         // Check the values first, an invalid one must not leave an empty property
         values = pkey.validValueOrThrow(values);
@@ -290,35 +280,30 @@ public abstract class BaseElement implements GraphType, Idfiable, Serializable, 
         // Others may update a cached element too, so only take out the own values
         BaseProperty<Collection<V>> property;
         List<V> added = new ArrayList<>(values.size());
-        boolean created;
+        Runnable undo;
         synchronized (this.propertiesLock) {
             property = this.getProperty(pkey.id());
-            created = property == null;
+            boolean created = property == null;
             if (created) {
                 property = (BaseProperty<Collection<V>>) factory.apply(pkey, supplier.get());
-                this.addProperty(property);
             }
-            synchronized (property.value()) {
-                for (V v : values) {
-                    if (property.value().add(v)) {
-                        added.add(v);
+            undo = this.undoAdded(property, added, created);
+            try {
+                if (created) {
+                    this.addProperty(property);
+                }
+                synchronized (property.value()) {
+                    for (V v : values) {
+                        if (property.value().add(v)) {
+                            added.add(v);
+                        }
                     }
                 }
+            } catch (Throwable e) {
+                undo.run();
+                throw e;
             }
         }
-        BaseProperty<?> updated = property;
-        Collection<V> all = property.value();
-        Runnable undo = () -> {
-            synchronized (this.propertiesLock) {
-                synchronized (all) {
-                    added.forEach(v -> removeLast(all, v));
-                }
-                added.clear();
-                if (created && all.isEmpty() && this.getProperty(pkey.id()) == updated) {
-                    this.removeProperty(pkey.id());
-                }
-            }
-        };
         try {
             afterMultiple.accept(property, undo);
         } catch (Throwable e) {
@@ -328,6 +313,24 @@ public abstract class BaseElement implements GraphType, Idfiable, Serializable, 
 
         // Any better ways?
         return (BaseProperty) property;
+    }
+
+    private <V> Runnable undoAdded(BaseProperty<Collection<V>> property, List<V> added,
+                                   boolean created) {
+        BaseProperty<?> updated = property;
+        Id key = property.propertyKey().id();
+        Collection<V> all = property.value();
+        return () -> {
+            synchronized (this.propertiesLock) {
+                synchronized (all) {
+                    added.forEach(v -> removeLast(all, v));
+                }
+                added.clear();
+                if (created && all.isEmpty() && this.getProperty(key) == updated) {
+                    this.removeProperty(key);
+                }
+            }
+        };
     }
 
     private static <V> void removeLast(Collection<V> values, V value) {
@@ -342,16 +345,28 @@ public abstract class BaseElement implements GraphType, Idfiable, Serializable, 
     }
 
     public <V> BaseProperty<V> addProperty(PropertyKey pkey, V value) {
-        return this.addProperty(pkey, value, (key, val) -> this.newProperty(key, val),
-                                prop -> {}, (prop, undo) -> {});
+        return this.addPropertyWithUndo(pkey, value, (key, val) -> this.newProperty(key, val),
+                                        prop -> {}, (prop, undo) -> {});
     }
 
     /**
-     * Single updates notify before replacement; collection updates notify afterwards,
-     * with an action that takes the added values out again.
+     * Single updates notify before replacement; collection updates notify afterwards.
+     */
+    public <V> BaseProperty<V> addProperty(
+            PropertyKey pkey, V value,
+            BiFunction<PropertyKey, Object, BaseProperty<?>> factory,
+            Consumer<BaseProperty<?>> beforeSingle,
+            Consumer<BaseProperty<?>> afterMultiple) {
+        return this.addPropertyWithUndo(pkey, value, factory, beforeSingle,
+                                        (prop, undo) -> afterMultiple.accept(prop));
+    }
+
+    /**
+     * Like addProperty(), but collection updates notify with an action that takes
+     * the added values out again.
      */
     @SuppressWarnings("unchecked")
-    public <V> BaseProperty<V> addProperty(
+    public <V> BaseProperty<V> addPropertyWithUndo(
             PropertyKey pkey, V value,
             BiFunction<PropertyKey, Object, BaseProperty<?>> factory,
             Consumer<BaseProperty<?>> beforeSingle,

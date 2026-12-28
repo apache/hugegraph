@@ -500,11 +500,15 @@ public class GraphTransaction extends IndexableTransaction {
         BackendMutation mutation = this.mutation();
         BackendMutation idxMutation = this.indexTransaction().mutation();
 
+        // The property updates are not in this part, they can still be undone
+        List<Runnable> undos = this.propertyUndos;
+        this.propertyUndos = new ArrayList<>();
         try {
             this.commitMutation2Backend(mutation, idxMutation);
         } catch (Throwable e) {
             this.rollbackBackend();
         } finally {
+            this.propertyUndos = undos;
             mutation.clear();
             idxMutation.clear();
         }
@@ -530,17 +534,31 @@ public class GraphTransaction extends IndexableTransaction {
             try {
                 this.undoPropertyUpdates();
             } catch (Throwable undoError) {
-                e.addSuppressed(undoError);
+                suppress(undoError, e);
             }
             throw e;
         }
+    }
+
+    /** The JVM can throw the same OutOfMemoryError again, it can't suppress itself */
+    protected static void suppress(Throwable suppressed, Throwable error) {
+        if (suppressed != error) {
+            error.addSuppressed(suppressed);
+        }
+    }
+
+    @Override
+    protected void commitMutation2Backend(BackendMutation... mutations) {
+        super.commitMutation2Backend(mutations);
+        // Stored now, so an error after this must not take the updates back
+        this.propertyUndos.clear();
     }
 
     /**
      * An updated element may be the one in the cache, which others read and
      * update too. So only take back what this transaction has changed.
      */
-    private void undoPropertyUpdates() {
+    protected void undoPropertyUpdates() {
         for (int i = this.propertyUndos.size() - 1; i >= 0; i--) {
             this.propertyUndos.get(i).run();
         }

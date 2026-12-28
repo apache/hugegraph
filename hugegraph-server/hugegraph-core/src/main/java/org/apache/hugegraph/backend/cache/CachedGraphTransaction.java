@@ -88,6 +88,10 @@ public final class CachedGraphTransaction extends GraphTransaction {
     private EventListener cacheEventListener;
     private CacheListenerHolder holder;
     private StoreListenerHolder storeHolder;
+    // Whether the current commit has begun to write to the store
+    private boolean writing;
+    // Whether edges were read, and so cached again, after this transaction changed some
+    private boolean changedEdgesCached;
 
     public CachedGraphTransaction(HugeGraphParams graph, BackendStore store) {
         super(graph, store);
@@ -386,6 +390,10 @@ public final class CachedGraphTransaction extends GraphTransaction {
         if (!this.enableCacheEdge() || request.empty() || request.paging() || request.bigCapacity()) {
             return super.fetchEdgeBatch(query);
         }
+        if (this.edgesInTxSize() > 0) {
+            // This writes a cached list again, with the edges that have changed
+            this.changedEdgesCached = true;
+        }
         Id cacheKey = new QueryId(request);
         Id batchKey = new QueryId(query);
         // An empty label denotes the outer request itself without duplicating its text.
@@ -478,8 +486,67 @@ public final class CachedGraphTransaction extends GraphTransaction {
     }
 
     @Override
+    protected void reset() {
+        super.reset();
+        this.changedEdgesCached = false;
+    }
+
+    @Override
+    protected void undoPropertyUpdates() {
+        super.undoPropertyUpdates();
+        if (this.changedEdgesCached) {
+            // The off-heap level has copies with the changes
+            this.edgesCache.clear();
+        }
+    }
+
+    @Override
+    protected void commit2Backend() {
+        this.writing = false;
+        try {
+            super.commit2Backend();
+        } catch (Throwable e) {
+            if (this.writing) {
+                this.invalidateChanged(e);
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * After an error of the store or of a cache level it's unknown whether the
+     * cache has the stored values, so let the next read load them.
+     */
+    private void invalidateChanged(Throwable error) {
+        if (this.enableCacheVertex()) {
+            List<HugeVertex> vertices = new ArrayList<>(this.verticesInTxUpdated());
+            vertices.addAll(this.verticesInTxRemoved());
+            Id[] ids = vertices.stream().map(HugeVertex::id).toArray(Id[]::new);
+            for (Id id : ids) {
+                try {
+                    this.verticesCache.invalidate(id);
+                } catch (Throwable e) {
+                    suppress(e, error);
+                }
+            }
+            if (ids.length > 0) {
+                this.notifyChanges(Cache.ACTION_INVALID, HugeType.VERTEX, ids);
+            }
+        }
+        if (this.enableCacheEdge()) {
+            try {
+                this.edgesCache.clear();
+            } catch (Throwable e) {
+                suppress(e, error);
+            }
+            this.notifyChanges(Cache.ACTION_CLEAR, HugeType.EDGE);
+        }
+    }
+
+    @Override
     @Watched(prefix = "graphcache")
     protected void commitMutation2Backend(BackendMutation... mutations) {
+        this.writing = true;
         // Collect changes before commit
         Collection<HugeVertex> updates = this.verticesInTxUpdated();
         Collection<HugeVertex> deletions = this.verticesInTxRemoved();
