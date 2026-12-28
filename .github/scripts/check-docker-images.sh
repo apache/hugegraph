@@ -85,6 +85,28 @@ for pair in \
                 echo "ERROR: no usable socket-table tool (ss/netstat) in $dockerfile"
                 exit 1
             }
+
+            # A terminal must not make config replacement wait for confirmation.
+            docker run --rm --pull never --tty --user 0 --entrypoint bash "$IMAGE_ID" -ec '
+                [[ -t 0 ]]
+                files=(conf/rest-server.properties conf/graphs/hugegraph.properties)
+                chown 0:0 "${files[@]}"
+                chmod 0644 "${files[@]}"
+
+                # Stop at init-store, after config writes and before starting the JVM.
+                mkdir -p docker
+                touch docker/init_complete
+                printf "#!/bin/bash\nexit 42\n" > bin/init-store.sh
+                export HG_SERVER_AUTH_TOKEN_SECRET=12345678901234567890123456789012
+                status=0
+                timeout -k 5s 15s setpriv --reuid=10001 --regid=10001 --clear-groups \
+                    ./docker-entrypoint.sh || status=$?
+                [[ "$status" == 42 ]] || { echo "Unexpected entrypoint status: $status"; exit 1; }
+                for file in "${files[@]}"; do
+                    [[ "$(stat -c %u:%a "$file")" == 10001:600 ]]
+                    grep -Fxq "auth.token_secret=$HG_SERVER_AUTH_TOKEN_SECRET" "$file"
+                done
+            '
         fi
 
         if [[ "$dockerfile" == hugegraph-server/* ]]; then

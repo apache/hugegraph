@@ -74,7 +74,9 @@ the credential it writes.
 
 Mount writable configuration directories for files the entrypoint edits.
 The Server user must be able to read and replace files owned by another
-user. A single-file bind mount can prevent replacement even if the file
+user. The entrypoint replaces these files without prompting, even with a
+TTY attached. The replacement files belong to the Server user and have
+mode `0600`. A single-file bind mount can prevent replacement even if the file
 is writable. If the entrypoint cannot create an owner-only copy, it stops
 before writing credentials. Mount the parent directory with write access
 for UID `10001` and restart. Protect backups and access to the container runtime.
