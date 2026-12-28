@@ -33,6 +33,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.apache.commons.collections.CollectionUtils;
+import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.HugeGraphParams;
@@ -116,13 +117,14 @@ public class GraphTransaction extends IndexableTransaction {
     private Map<Id, HugeEdge> addedEdges;
     private Map<Id, HugeEdge> removedEdges;
 
-    private Set<HugeProperty<?>> addedProps;
-    private Set<HugeProperty<?>> removedProps;
+    // By id of the element and of the property key, properties of two edges can be equal
+    private Map<Pair<Id, Id>, HugeProperty<?>> addedProps;
+    private Map<Pair<Id, Id>, HugeProperty<?>> removedProps;
 
     // These are used to rollback state
     private Map<Id, HugeVertex> updatedVertices;
     private Map<Id, HugeEdge> updatedEdges;
-    private Set<HugeProperty<?>> updatedOldestProps; // Oldest props
+    private Map<Pair<Id, Id>, HugeProperty<?>> updatedOldestProps; // Oldest props
 
     private final LockUtil.LocksTable locksTable;
 
@@ -245,14 +247,14 @@ public class GraphTransaction extends IndexableTransaction {
         }
 
         if (this.addedProps == null || !this.addedProps.isEmpty()) {
-            this.addedProps = InsertionOrderUtil.newSet();
+            this.addedProps = InsertionOrderUtil.newMap();
         }
         if (this.removedProps == null || !this.removedProps.isEmpty()) {
-            this.removedProps = InsertionOrderUtil.newSet();
+            this.removedProps = InsertionOrderUtil.newMap();
         }
         if (this.updatedOldestProps == null ||
             !this.updatedOldestProps.isEmpty()) {
-            this.updatedOldestProps = InsertionOrderUtil.newSet();
+            this.updatedOldestProps = InsertionOrderUtil.newMap();
         }
     }
 
@@ -311,7 +313,7 @@ public class GraphTransaction extends IndexableTransaction {
         }
 
         if (!this.addedProps.isEmpty() || !this.removedProps.isEmpty()) {
-            this.prepareUpdates(this.addedProps, this.removedProps);
+            this.prepareUpdates(this.addedProps.values(), this.removedProps.values());
         }
 
         // Serialize and add updates into super.additions
@@ -431,8 +433,8 @@ public class GraphTransaction extends IndexableTransaction {
         }
     }
 
-    protected void prepareUpdates(Set<HugeProperty<?>> addedProps,
-                                  Set<HugeProperty<?>> removedProps) {
+    protected void prepareUpdates(Collection<HugeProperty<?>> addedProps,
+                                  Collection<HugeProperty<?>> removedProps) {
         for (HugeProperty<?> p : removedProps) {
             this.checkAggregateProperty(p);
             if (p.element().type().isVertex()) {
@@ -525,7 +527,7 @@ public class GraphTransaction extends IndexableTransaction {
     @Override
     public void rollback() throws BackendException {
         // Rollback properties changes
-        for (HugeProperty<?> prop : this.updatedOldestProps) {
+        for (HugeProperty<?> prop : this.updatedOldestProps.values()) {
             prop.element().setProperty(prop);
         }
         try {
@@ -2216,14 +2218,17 @@ public class GraphTransaction extends IndexableTransaction {
             this.updatedEdges.put(element.id(), (HugeEdge) element);
         }
 
+        HugeProperty<?> updated = property != null ? property : oldProperty;
+        Pair<Id, Id> key = Pair.of(element.id(), updated.propertyKey().id());
         if (oldProperty != null) {
-            this.updatedOldestProps.add(oldProperty);
+            this.updatedOldestProps.putIfAbsent(key, oldProperty);
         }
         if (property == null) {
-            this.removedProps.add(oldProperty);
+            this.removedProps.putIfAbsent(key, oldProperty);
         } else {
-            this.addedProps.remove(property);
-            this.addedProps.add(property);
+            // The last update must also be the last one in the order
+            this.addedProps.remove(key);
+            this.addedProps.put(key, property);
         }
     }
 
