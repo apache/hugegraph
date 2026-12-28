@@ -540,41 +540,47 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
             task = this.taskWithoutResult(id);
         }
 
-        if (!force && !task.completed()) {
-            // Can't safely mark a remotely running task without owning its
-            // lock; the owner may otherwise overwrite DELETING on final save.
-            LockResult lockResult = tryLockTask(id.asString());
-            checkDeleteLock(id, lockResult);
-            try {
+        if (task.completed() && task.status() != TaskStatus.FAILED) {
+            // Write DELETING status before attempting physical delete so that a
+            // failed result deletion is recoverable via cronSchedule().
+            this.markTaskDeleting(task);
+            return this.deleteFromDB(id);
+        }
+
+        // Can't safely mark a remotely running task without owning its lock; the
+        // owner may otherwise overwrite DELETING on final save. Another server may
+        // also retry a failed task at any time.
+        LockResult lockResult = this.lockTaskToDelete(task);
+        checkDeleteLock(id, lockResult);
+        try {
+            // It may have been retried or completed before it was locked
+            task = this.taskWithoutResult(id);
+            boolean remove = force || task.completed();
+            if (task.status() != TaskStatus.DELETING) {
                 this.markTaskDeleting(task);
-            } finally {
-                unlockTask(id.asString(), lockResult);
+            }
+            if (remove) {
+                return this.deleteFromDB(id);
             }
             @SuppressWarnings("unchecked")
             HugeTask<V> result = (HugeTask<V>) task;
             return result;
+        } finally {
+            unlockTask(id.asString(), lockResult);
         }
+    }
 
-        if (!task.completed()) {
-            LockResult lockResult = tryLockTask(id.asString());
-            checkDeleteLock(id, lockResult);
-            try {
-                if (task.status() != TaskStatus.DELETING) {
-                    this.markTaskDeleting(task);
-                }
-                return this.deleteFromDB(id);
-            } finally {
-                unlockTask(id.asString(), lockResult);
-            }
+    private LockResult lockTaskToDelete(HugeTask<?> task) {
+        String id = task.id().asString();
+        LockResult lockResult = tryLockTask(id);
+        // The server that saved the failed status may still have to unlock the task
+        long end = System.currentTimeMillis() + 1000L;
+        while (!lockResult.lockSuccess() && task.completed() &&
+               System.currentTimeMillis() < end) {
+            sleep(QUERY_INTERVAL);
+            lockResult = tryLockTask(id);
         }
-
-        // Write DELETING status before attempting physical delete so that a
-        // failed result deletion is recoverable via cronSchedule().
-        if (task.status() != TaskStatus.DELETING) {
-            this.markTaskDeleting(task);
-        }
-
-        return this.deleteFromDB(id);
+        return lockResult;
     }
 
     private static void checkDeleteLock(Id id, LockResult lockResult) {
@@ -797,10 +803,19 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
         if (prestatus == null || task.status() == prestatus) {
             task.overwriteStatus(status);
             // If the status is updated to FAILED -> NEW, then increase the retry count.
-            if (prestatus == TaskStatus.FAILED && status == TaskStatus.NEW) {
+            boolean retry = prestatus == TaskStatus.FAILED && status == TaskStatus.NEW;
+            if (retry) {
                 task.retry();
             }
+            if (task.completed()) {
+                // The worker stopped after it saved the result, before the status
+                this.deleteTaskResult(id);
+            }
             this.save(task);
+            if (retry) {
+                // It is the result of the last attempt
+                this.deleteTaskResult(id);
+            }
             LOG.info("Update task({}) success: pre({}), status({})",
                      id, prestatus, status);
 
@@ -811,6 +826,10 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
                      prestatus, status);
             return false;
         }
+    }
+
+    private void deleteTaskResult(Id id) {
+        this.call(() -> this.deleteTaskResultFromTx(id));
     }
 
     protected boolean updateStatusWithLock(Id id, TaskStatus prestatus,

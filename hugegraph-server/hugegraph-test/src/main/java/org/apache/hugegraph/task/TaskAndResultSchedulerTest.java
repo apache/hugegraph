@@ -20,6 +20,8 @@ package org.apache.hugegraph.task;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -38,6 +40,9 @@ import org.apache.hugegraph.backend.query.QueryResults;
 import org.apache.hugegraph.config.CoreOptions;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.core.BaseCoreTest;
+import org.apache.hugegraph.meta.MetaManager;
+import org.apache.hugegraph.meta.lock.LockResult;
+import org.apache.hugegraph.meta.managers.TaskMetaManager;
 import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
@@ -45,6 +50,7 @@ import org.apache.hugegraph.util.LockUtil;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.Mockito;
 
 import com.google.common.collect.ImmutableList;
 
@@ -202,7 +208,9 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
             Assert.assertFalse(scheduler.taskResultVertexExists(id));
 
             // The server stops after the first of the two commits
-            scheduler.stopAfterNextCommit();
+            scheduler.afterNextCommit(() -> {
+                throw new HugeException("Mock server stop after commit");
+            });
             Assert.assertThrows(HugeException.class, () -> {
                 scheduler.save(task);
             });
@@ -348,15 +356,25 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
 
         try {
             scheduler.init();
-            for (int retry : new int[]{0, 1}) {
+            for (int i = 0; i < 4; i++) {
+                int retry = i % 2;
+                boolean stopped = i >= 2;
                 config.setProperty(CoreOptions.TASK_RETRY.name(), retry);
                 scheduler.save(newTask(id, "recovered-task",
                                        TaskStatus.RUNNING, null));
-                scheduler.failNextTaskResultSave();
+                if (stopped) {
+                    // The server stops between the result and the status
+                    scheduler.afterNextCommit(() -> {
+                        throw new HugeException("Mock server stop after commit");
+                    });
+                } else {
+                    scheduler.failNextTaskResultSave();
+                }
                 Assert.assertThrows(HugeException.class, () -> {
                     scheduler.save(newTask(id, "recovered-task",
                                            TaskStatus.SUCCESS, "\"result\""));
                 });
+                Assert.assertEquals(stopped, scheduler.taskResultVertexExists(id));
 
                 scheduler.cronSchedule();
                 HugeTask<Object> task = scheduler.task(id);
@@ -384,6 +402,168 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
             scheduler.deleteFromDBForTest(id);
             scheduler.closeAndShutdown();
         }
+    }
+
+    @Test
+    public void testNoResultIsLeftFromLastAttempt() {
+        Id id = IdGenerator.of(88910);
+        TestDistributedTaskScheduler scheduler = this.newScheduler();
+        HugeConfig config = this.params().configuration();
+        int oldRetry = config.get(CoreOptions.TASK_RETRY);
+
+        try {
+            scheduler.init();
+            scheduler.save(newTask(id, "retried-task", TaskStatus.FAILED,
+                                   "\"error\""));
+            config.setProperty(CoreOptions.TASK_RETRY.name(), 0);
+            scheduler.cronSchedule();
+            Assert.assertEquals(TaskStatus.FAILED, scheduler.taskStatus(id));
+            Assert.assertEquals("\"error\"", scheduler.task(id).result());
+
+            config.setProperty(CoreOptions.TASK_RETRY.name(), 1);
+            scheduler.cronSchedule();
+            Assert.assertEquals(TaskStatus.NEW, scheduler.taskStatus(id));
+            Assert.assertNull(scheduler.task(id).result());
+
+            // The server stopped after it saved the result, then a cancel came
+            scheduler.save(newTask(id, "retried-task", TaskStatus.CANCELLING,
+                                   "\"result\""));
+            scheduler.cronSchedule();
+            Assert.assertEquals(TaskStatus.CANCELLED, scheduler.taskStatus(id));
+            Assert.assertNull(scheduler.task(id).result());
+        } finally {
+            config.setProperty(CoreOptions.TASK_RETRY.name(), oldRetry);
+            scheduler.deleteFromDBForTest(id);
+            scheduler.closeAndShutdown();
+        }
+    }
+
+    @Test
+    public void testDeleteDuringRetryKeepsResult() throws Exception {
+        Id id = IdGenerator.of(88911);
+        TestDistributedTaskScheduler scheduler = this.newScheduler();
+        TestDistributedTaskScheduler other = this.newScheduler();
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        CountDownLatch paused = new CountDownLatch(1);
+        CountDownLatch resumed = new CountDownLatch(1);
+        List<Future<?>> retry = new ArrayList<>();
+        TaskMetaManager oldLocks = useLocalTaskLocks(() -> { });
+
+        try {
+            scheduler.init();
+            scheduler.save(newTask(id, "retried-task", TaskStatus.FAILED,
+                                   "\"error\""));
+
+            // The delete reads FAILED, then another server retries the task
+            scheduler.afterNextTaskRead(() -> {
+                lockTask(id);
+                other.save(newTask(id, "retried-task", TaskStatus.RUNNING, null));
+                other.afterNextCommit(() -> {
+                    paused.countDown();
+                    await(resumed);
+                });
+                retry.add(worker.submit(() -> {
+                    other.save(newTask(id, "retried-task", TaskStatus.SUCCESS,
+                                       "\"again\""));
+                }));
+                await(paused);
+            });
+            Throwable refused = null;
+            try {
+                scheduler.delete(id, true);
+            } catch (IllegalStateException e) {
+                refused = e;
+            }
+            resumed.countDown();
+            retry.get(0).get(30L, TimeUnit.SECONDS);
+            unlockTask(id);
+
+            HugeTask<Object> task = scheduler.task(id);
+            Assert.assertEquals(TaskStatus.SUCCESS, task.status());
+            Assert.assertEquals("\"again\"", task.result());
+            Assert.assertNotNull(refused);
+            Assert.assertContains("locked by another server", refused.getMessage());
+
+            scheduler.delete(id, true);
+            Assert.assertFalse(scheduler.taskVertexExists(id));
+            Assert.assertFalse(scheduler.taskResultVertexExists(id));
+        } finally {
+            resumed.countDown();
+            worker.shutdownNow();
+            useTaskLocks(oldLocks);
+            scheduler.deleteFromDBForTest(id);
+            other.closeAndShutdown();
+            scheduler.closeAndShutdown();
+        }
+    }
+
+    @Test
+    public void testDeleteFailedTaskChecksItAgain() {
+        Id id = IdGenerator.of(88912);
+        TestDistributedTaskScheduler scheduler = this.newScheduler();
+        TaskMetaManager oldLocks = useLocalTaskLocks(() -> unlockTask(id));
+
+        try {
+            scheduler.init();
+            for (boolean force : new boolean[]{true, false}) {
+                scheduler.save(newTask(id, "retried-task", TaskStatus.FAILED,
+                                       "\"error\""));
+                // Another server sets it to NEW, and unlocks it a moment later
+                scheduler.afterNextTaskRead(() -> {
+                    lockTask(id);
+                    scheduler.updateStatusWithLock(id, TaskStatus.FAILED,
+                                                   TaskStatus.NEW);
+                });
+                scheduler.delete(id, force);
+                if (!force) {
+                    // Like every task that is not completed
+                    Assert.assertEquals(TaskStatus.DELETING,
+                                        scheduler.taskStatus(id));
+                    scheduler.cronSchedule();
+                }
+                Assert.assertFalse(scheduler.taskVertexExists(id));
+                Assert.assertFalse(scheduler.taskResultVertexExists(id));
+            }
+        } finally {
+            useTaskLocks(oldLocks);
+            scheduler.deleteFromDBForTest(id);
+            scheduler.closeAndShutdown();
+        }
+    }
+
+    private static TaskMetaManager useLocalTaskLocks(Runnable onFailure) {
+        // Task locks need PD, there is none with the other backends
+        Set<String> held = ConcurrentHashMap.newKeySet();
+        TaskMetaManager locks = Mockito.mock(TaskMetaManager.class);
+        Mockito.when(locks.tryLockTask(Mockito.any(), Mockito.any(),
+                                       Mockito.anyString())).thenAnswer(call -> {
+            LockResult result = new LockResult();
+            result.lockSuccess(held.add(call.getArgument(2)));
+            if (!result.lockSuccess()) {
+                onFailure.run();
+            }
+            return result;
+        });
+        Mockito.doAnswer(call -> held.remove(call.<String>getArgument(2)))
+               .when(locks).unlockTask(Mockito.any(), Mockito.any(),
+                                       Mockito.anyString(), Mockito.any());
+        TaskMetaManager oldLocks = Whitebox.getInternalState(MetaManager.instance(),
+                                                             "taskMetaManager");
+        useTaskLocks(locks);
+        return oldLocks;
+    }
+
+    private static void useTaskLocks(TaskMetaManager locks) {
+        Whitebox.setInternalState(MetaManager.instance(), "taskMetaManager", locks);
+    }
+
+    private static void lockTask(Id id) {
+        Assert.assertTrue(MetaManager.instance().tryLockTask("", "", id.asString())
+                                     .lockSuccess());
+    }
+
+    private static void unlockTask(Id id) {
+        MetaManager.instance().unlockTask("", "", id.asString(), new LockResult());
     }
 
     private static void await(CountDownLatch latch) {
@@ -478,6 +658,7 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
         private volatile Consumer<HugeVertex> afterAddVertex;
         private volatile Runnable beforeTaskVertex;
         private volatile Runnable afterTaskVertex;
+        private volatile Runnable afterTaskRead;
 
         TestDistributedTaskScheduler(HugeGraphParams graph) {
             this(graph, new ScheduledThreadPoolExecutor(1),
@@ -511,6 +692,7 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
             this.afterAddVertex = null;
             this.beforeTaskVertex = null;
             this.afterTaskVertex = null;
+            this.afterTaskRead = null;
         }
 
         @Override
@@ -612,11 +794,26 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
             this.failNextTaskResultSave = true;
         }
 
-        public void stopAfterNextCommit() {
+        public void afterNextCommit(Runnable action) {
             this.afterAddVertex = vertex -> {
                 this.afterAddVertex = null;
-                throw new HugeException("Mock server stop after commit");
+                action.run();
             };
+        }
+
+        public void afterNextTaskRead(Runnable action) {
+            this.afterTaskRead = action;
+        }
+
+        @Override
+        protected <V> HugeTask<V> taskWithoutResult(Id id) {
+            HugeTask<V> task = super.taskWithoutResult(id);
+            Runnable action = this.afterTaskRead;
+            if (action != null) {
+                this.afterTaskRead = null;
+                action.run();
+            }
+            return task;
         }
 
         @Override
