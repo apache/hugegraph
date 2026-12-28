@@ -22,6 +22,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -44,11 +45,18 @@ import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import com.alipay.sofa.rpc.client.ProviderHelper;
+import com.alipay.sofa.rpc.client.ProviderInfo;
 import com.alipay.sofa.rpc.common.RpcOptions;
+import com.alipay.sofa.rpc.common.struct.ScheduledService;
 import com.alipay.sofa.rpc.config.ProviderConfig;
+import com.alipay.sofa.rpc.config.RegistryConfig;
 import com.alipay.sofa.rpc.config.ServerConfig;
 import com.alipay.sofa.rpc.core.exception.SofaRpcException;
 import com.alipay.sofa.rpc.core.exception.SofaRpcRuntimeException;
+import com.alipay.sofa.rpc.registry.Registry;
+import com.alipay.sofa.rpc.registry.RegistryFactory;
+import com.alipay.sofa.rpc.registry.local.DomainRegistry;
 import com.google.common.collect.ImmutableMap;
 import io.netty.channel.ChannelFuture;
 
@@ -907,6 +915,63 @@ public class ServerClientTest extends BaseUnitTest {
         } finally {
             client.destroy();
             stopServer(server);
+        }
+    }
+
+    @Test
+    public void testAddressUpdateAfterRemovingFirstProxy() {
+        this.assertAddressUpdateAfterRemoval(true);
+    }
+
+    @Test
+    public void testAddressUpdateAfterRemovingSecondProxy() {
+        this.assertAddressUpdateAfterRemoval(false);
+    }
+
+    private void assertAddressUpdateAfterRemoval(boolean removeFirst) {
+        RpcServer oldServer = new RpcServer(config("server3"));
+        RpcServer newServer = new RpcServer(config("server4"));
+        RpcClientProvider client = null;
+        Registry registry = RegistryFactory.getRegistry(new RegistryConfig().setProtocol("domain"));
+        registry.init();
+        // Only this test looks up the host name, not the timer
+        ScheduledService timer = Whitebox.getInternalState(registry, "scheduledExecutorService");
+        timer.stop();
+        try {
+            oldServer.config().addService("graph", HelloService.class, new GraphHelloServiceImpl("old"));
+            newServer.config().addService("graph", HelloService.class, new GraphHelloServiceImpl("new"));
+            startServer(oldServer);
+            startServer(newServer);
+
+            // The host name leads to the old server until the next lookup
+            String url = "localhost:" + newServer.port();
+            Map<String, List<ProviderInfo>> addresses = Whitebox.getInternalState(registry, "domainCache");
+            addresses.put(url, List.of(ProviderHelper.toProviderInfo("127.0.0.1:" + oldServer.port())));
+
+            HugeConfig config = config(false);
+            config.setProperty(org.apache.hugegraph.config.RpcOptions.RPC_REMOTE_URL.name(), url);
+            client = new RpcClientProvider(config);
+            RpcConsumerConfig consumers = client.config();
+            HelloService first = consumers.serviceProxy("graph", HelloService.class);
+            HelloService second = consumers.serviceProxy("graph", HelloService.class);
+            Assert.assertEquals("old: hello tom!", first.hello("tom"));
+            Assert.assertEquals("old: hello tom!", second.hello("tom"));
+
+            Assert.assertTrue(consumers.removeServiceProxy("graph", HelloService.class.getName(),
+                                                           removeFirst ? first : second));
+            Whitebox.invoke(DomainRegistry.class, "refreshDomain", registry);
+            Whitebox.invoke(DomainRegistry.class, "notifyListener", registry);
+            stopServer(oldServer);
+
+            HelloService remaining = removeFirst ? second : first;
+            Assert.assertEquals("new: hello tom!", remaining.hello("tom"));
+        } finally {
+            timer.start();
+            if (client != null) {
+                client.destroy();
+            }
+            stopServer(oldServer);
+            stopServer(newServer);
         }
     }
 

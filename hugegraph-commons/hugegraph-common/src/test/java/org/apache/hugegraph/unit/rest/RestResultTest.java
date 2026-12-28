@@ -30,6 +30,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 
 import lombok.SneakyThrows;
+import okhttp3.Headers;
 import okhttp3.Response;
 
 public class RestResultTest {
@@ -72,6 +73,17 @@ public class RestResultTest {
         RestResult result = newRestResult(200, headers);
         Assert.assertEquals(200, result.status());
         Assert.assertEquals(headers, result.headers());
+    }
+
+    @Test
+    public void testConvertInterleavedHeaders() {
+        Headers headers = new Headers.Builder()
+                .add("X-Example", "one")
+                .add("X-Other", "middle")
+                .add("X-Example", "two")
+                .build();
+        RestHeaders converted = RestHeaders.convertToRestHeaders(headers);
+        Assert.assertEquals(headers, converted.toOkHttpHeader());
     }
 
     @Test
