@@ -18,6 +18,7 @@
 package org.apache.hugegraph.store.client.grpc;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -27,7 +28,11 @@ import static org.mockito.Mockito.when;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import org.apache.hugegraph.store.HgKvEntry;
 import org.apache.hugegraph.store.HgKvIterator;
@@ -119,6 +124,46 @@ public class KvBatchScannerTest {
         KvBatchScannerMerger scan = this.scan(ScanOrderType.ORDER_STRICT, 2);
         assertFails(scan);
         this.assertClosed(scan);
+    }
+
+    @Test(timeout = 20000)
+    public void testStreamsThatFailTogetherGiveOneError() {
+        for (int i = 0; i < 1000; i++) {
+            KvBatchScannerMerger scan = this.scan(ScanOrderType.ORDER_STRICT, 2);
+            assertTrue(scan.hasNext());
+            HgKvIterator<HgKvEntry> rows = scan.next();
+            AtomicInteger ready = new AtomicInteger();
+            CompletableFuture<Void> other = CompletableFuture.runAsync(
+                    () -> failTogether(scan, ready, Status.UNAVAILABLE));
+            failTogether(scan, ready, Status.FAILED_PRECONDITION);
+            other.join();
+
+            // The reader may wait for any of these queues
+            Queue<Supplier<?>> errors = Whitebox.getInternalState(scan, "queue");
+            List<Supplier<?>> queued = new ArrayList<>(errors);
+            Map<?, ?> queues = Whitebox.getInternalState(scan, "scannerQueues");
+            for (Object queue : queues.values()) {
+                errors = Whitebox.getInternalState(queue, "queue");
+                queued.addAll(errors);
+            }
+            assertEquals(6, queued.size());
+
+            Throwable cause = assertThrows(HgStoreClientException.class, rows::hasNext).getCause();
+            for (Supplier<?> error : queued) {
+                assertSame(cause, assertThrows(HgStoreClientException.class,
+                                               error::get).getCause());
+            }
+        }
+    }
+
+    private static void failTogether(KvBatchScannerMerger scan, AtomicInteger ready,
+                                     Status status) {
+        Throwable error = status.asRuntimeException();
+        ready.incrementAndGet();
+        while (ready.get() < 2) {
+            Thread.onSpinWait();
+        }
+        scan.fail(error);
     }
 
     /**
