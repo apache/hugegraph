@@ -17,12 +17,15 @@
 
 package org.apache.hugegraph.task;
 
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 
 import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraphParams;
@@ -33,12 +36,25 @@ import org.apache.hugegraph.core.BaseCoreTest;
 import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
-import org.apache.tinkerpop.gremlin.structure.Vertex;
+import org.apache.hugegraph.util.LockUtil;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 
 import com.google.common.collect.ImmutableList;
 
 public class TaskAndResultSchedulerTest extends BaseCoreTest {
+
+    @Before
+    public void pauseTaskSchedule() {
+        // On HStore the scheduler of the graph handles the tasks in this store too
+        LockUtil.lock(this.graph().spaceGraphName(), LockUtil.GRAPH_LOCK);
+    }
+
+    @After
+    public void resumeTaskSchedule() {
+        LockUtil.unlock(this.graph().spaceGraphName(), LockUtil.GRAPH_LOCK);
+    }
 
     @Test
     public void testMetadataOnlyReadsSkipLargeCompressedTaskResult() {
@@ -132,6 +148,133 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
         }
     }
 
+    @Test
+    public void testCompletedTaskAlwaysHasResult() {
+        Id id = IdGenerator.of(88903);
+        TestDistributedTaskScheduler scheduler = this.newScheduler();
+
+        try {
+            scheduler.init();
+            for (TaskStatus status : new TaskStatus[]{TaskStatus.SUCCESS,
+                                                      TaskStatus.FAILED}) {
+                scheduler.save(newTask(id, "result-order-task",
+                                       TaskStatus.RUNNING, null));
+                List<String> steps = scheduler.recordStoredSteps(id);
+                scheduler.save(newTask(id, "result-order-task", status,
+                                       "\"result\""));
+
+                // What a reader finds after each commit
+                Assert.assertEquals(ImmutableList.of("RUNNING, result",
+                                                     status + ", result"),
+                                    steps);
+                Assert.assertEquals("\"result\"", scheduler.task(id).result());
+                scheduler.deleteFromDBForTest(id);
+            }
+        } finally {
+            scheduler.deleteFromDBForTest(id);
+            scheduler.closeAndShutdown();
+        }
+    }
+
+    @Test
+    public void testTaskIsNotCompletedWithoutResult() {
+        Id id = IdGenerator.of(88904);
+        TestDistributedTaskScheduler scheduler = this.newScheduler();
+        HugeTask<Object> task = newTask(id, "lost-result-task",
+                                        TaskStatus.SUCCESS, "\"result\"");
+
+        try {
+            scheduler.init();
+            scheduler.save(newTask(id, "lost-result-task",
+                                   TaskStatus.RUNNING, null));
+
+            // The result can't be stored
+            scheduler.failNextTaskResultSave();
+            Assert.assertThrows(HugeException.class, () -> {
+                scheduler.save(task);
+            });
+            Assert.assertEquals(TaskStatus.RUNNING, scheduler.taskStatus(id));
+            Assert.assertFalse(scheduler.taskResultVertexExists(id));
+
+            // The server stops after the first of the two commits
+            scheduler.stopAfterNextCommit();
+            Assert.assertThrows(HugeException.class, () -> {
+                scheduler.save(task);
+            });
+            Assert.assertEquals(TaskStatus.RUNNING, scheduler.taskStatus(id));
+
+            scheduler.save(task);
+            Assert.assertEquals(TaskStatus.SUCCESS, scheduler.taskStatus(id));
+            Assert.assertEquals("\"result\"", scheduler.task(id).result());
+        } finally {
+            scheduler.deleteFromDBForTest(id);
+            scheduler.closeAndShutdown();
+        }
+    }
+
+    @Test
+    public void testTaskCompletedDuringSaveHasResult() {
+        Id id = IdGenerator.of(88906);
+        TestDistributedTaskScheduler scheduler = this.newScheduler();
+        HugeTask<Object> task = newTask(id, "completed-during-save-task",
+                                        TaskStatus.RUNNING, null);
+
+        try {
+            scheduler.init();
+            // The worker completes the task just before save() takes its status
+            scheduler.beforeNextTaskVertex(() -> {
+                task.overwriteStatus(TaskStatus.SUCCESS);
+                Whitebox.setInternalState(task, "result", "\"result\"");
+            });
+            scheduler.save(task);
+
+            Assert.assertEquals(TaskStatus.SUCCESS, scheduler.taskStatus(id));
+            Assert.assertEquals("\"result\"", scheduler.task(id).result());
+        } finally {
+            scheduler.deleteFromDBForTest(id);
+            scheduler.closeAndShutdown();
+        }
+    }
+
+    @Test
+    public void testNoResultIsLeftForDeletedTask() {
+        Id id = IdGenerator.of(88905);
+        TestDistributedTaskScheduler scheduler = this.newScheduler();
+
+        try {
+            scheduler.init();
+            scheduler.save(newTask(id, "deleted-task",
+                                   TaskStatus.DELETING, null));
+
+            // The worker of a task that is being deleted ends later
+            scheduler.save(newTask(id, "deleted-task", TaskStatus.SUCCESS,
+                                   "\"result\""));
+            Assert.assertEquals(TaskStatus.DELETING, scheduler.taskStatus(id));
+            Assert.assertFalse(scheduler.taskResultVertexExists(id));
+
+            scheduler.save(newTask(id, "deleted-task", TaskStatus.DELETING,
+                                   "\"result\""));
+            Assert.assertFalse(scheduler.taskResultVertexExists(id));
+
+            scheduler.cronSchedule();
+            Assert.assertFalse(scheduler.taskVertexExists(id));
+            Assert.assertFalse(scheduler.taskResultVertexExists(id));
+
+            // The server stopped after it stored the result, before the status
+            scheduler.save(newTask(id, "deleted-task", TaskStatus.RUNNING,
+                                   "\"result\""));
+            Assert.assertTrue(scheduler.taskResultVertexExists(id));
+            scheduler.save(newTask(id, "deleted-task", TaskStatus.DELETING,
+                                   null));
+            scheduler.cronSchedule();
+            Assert.assertFalse(scheduler.taskVertexExists(id));
+            Assert.assertFalse(scheduler.taskResultVertexExists(id));
+        } finally {
+            scheduler.deleteFromDBForTest(id);
+            scheduler.closeAndShutdown();
+        }
+    }
+
     private TestDistributedTaskScheduler newScheduler() {
         return new TestDistributedTaskScheduler(this.params());
     }
@@ -212,6 +355,9 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
         private final AtomicInteger resultReadCount;
         private volatile boolean forbidResultRead;
         private volatile boolean failNextTaskResultDelete;
+        private volatile boolean failNextTaskResultSave;
+        private volatile Consumer<HugeVertex> afterAddVertex;
+        private volatile Runnable beforeTaskVertex;
 
         TestDistributedTaskScheduler(HugeGraphParams graph) {
             this(graph, new ScheduledThreadPoolExecutor(1),
@@ -241,6 +387,9 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
             this.resultReadCount = new AtomicInteger();
             this.forbidResultRead = false;
             this.failNextTaskResultDelete = false;
+            this.failNextTaskResultSave = false;
+            this.afterAddVertex = null;
+            this.beforeTaskVertex = null;
         }
 
         @Override
@@ -304,6 +453,76 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
             this.forbidResultRead = forbid;
         }
 
+        /**
+         * Record what a reader finds in the store after each following commit
+         */
+        public List<String> recordStoredSteps(Id id) {
+            List<String> steps = new ArrayList<>();
+            this.afterAddVertex = vertex -> {
+                HugeTask<?> task = HugeTask.fromVertex(this.stored(id), false);
+                boolean result = this.stored(HugeTaskResult.genId(id)) != null;
+                steps.add(task.status() + (result ? ", result" : ", no result"));
+            };
+            return steps;
+        }
+
+        public void beforeNextTaskVertex(Runnable action) {
+            this.beforeTaskVertex = action;
+        }
+
+        public void failNextTaskResultSave() {
+            this.failNextTaskResultSave = true;
+        }
+
+        public void stopAfterNextCommit() {
+            this.afterAddVertex = vertex -> {
+                this.afterAddVertex = null;
+                throw new HugeException("Mock server stop after commit");
+            };
+        }
+
+        @Override
+        protected TaskAndResultTransaction tx() {
+            if (this.taskTx == null) {
+                this.taskTx = new TaskAndResultTransaction(
+                              this.graph, this.graph.loadSystemStore()) {
+                    @Override
+                    public HugeVertex constructTaskVertex(HugeTask<?> task) {
+                        Runnable action = beforeTaskVertex;
+                        if (action != null) {
+                            beforeTaskVertex = null;
+                            action.run();
+                        }
+                        return super.constructTaskVertex(task);
+                    }
+
+                    @Override
+                    public HugeVertex addVertex(HugeVertex vertex) {
+                        return addTaskVertex(vertex, super::addVertex);
+                    }
+                };
+            }
+            return this.taskTx;
+        }
+
+        private HugeVertex addTaskVertex(HugeVertex vertex,
+                                         UnaryOperator<HugeVertex> add) {
+            if (this.failNextTaskResultSave &&
+                TaskAndResultTransaction.TASKRESULT.equals(vertex.label())) {
+                this.failNextTaskResultSave = false;
+                throw new HugeException("Mock task result save failure");
+            }
+            HugeVertex added = add.apply(vertex);
+            if (this.afterAddVertex != null) {
+                this.afterAddVertex.accept(added);
+            }
+            return added;
+        }
+
+        private HugeVertex stored(Object id) {
+            return (HugeVertex) QueryResults.one(this.tx().queryTaskInfos(id));
+        }
+
         public void failNextTaskResultDelete() {
             this.failNextTaskResultDelete = true;
         }
@@ -326,11 +545,7 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
         }
 
         private boolean vertexExists(Object id) {
-            return this.call(() -> {
-                Iterator<Vertex> vertices = this.tx().queryTaskInfos(id);
-                HugeVertex vertex = (HugeVertex) QueryResults.one(vertices);
-                return vertex != null;
-            });
+            return this.call(() -> this.stored(id) != null);
         }
 
         private void checkResultReadAllowed() {

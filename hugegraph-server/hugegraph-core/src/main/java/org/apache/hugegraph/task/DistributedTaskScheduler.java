@@ -472,38 +472,19 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
             return;
         }
 
-        String rawResult = task.result();
-        Boolean saved = this.call(() -> {
-            if (task.status() != TaskStatus.DELETING &&
-                this.storedTaskDeleting(task.id())) {
-                LOG.info("Skip saving task({})@({}/{}) because stored status " +
-                         "is DELETING", task.id(), this.graphSpace,
-                         this.graphName);
-                return false;
-            }
-            HugeVertex vertex = this.tx().constructTaskVertex(task);
-            this.tx().deleteIndex(vertex);
-            this.tx().addVertex(vertex);
-            return true;
-        });
-
-        if (!saved || rawResult == null) {
-            return;
-        }
-
         this.call(() -> {
+            boolean deleting = task.status() == TaskStatus.DELETING;
             if (this.deletingTasks.contains(task.id()) ||
-                !this.storedTaskAllowsResultSave(task.id())) {
-                LOG.info("Skip saving task({}) result@({}/{}) because it is " +
-                         "deleting or missing", task.id(), this.graphSpace,
-                         this.graphName);
+                !deleting && this.storedTaskDeleting(task.id())) {
+                LOG.info("Skip saving task({})@({}/{}) because it is deleting",
+                         task.id(), this.graphSpace, this.graphName);
                 return null;
             }
-            HugeTaskResult result =
-                    new HugeTaskResult(HugeTaskResult.genId(task.id()));
-            result.result(rawResult);
-
-            HugeVertex vertex = this.tx().constructTaskResultVertex(result);
+            HugeVertex vertex = this.tx().constructTaskVertex(task);
+            if (!deleting) {
+                this.saveTaskResultToTx(task);
+            }
+            this.tx().deleteIndex(vertex);
             return this.tx().addVertex(vertex);
         });
     }
@@ -527,16 +508,6 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
         }
         HugeTask<?> task = HugeTask.fromVertex(vertex, false);
         return task.status() == TaskStatus.DELETING;
-    }
-
-    private boolean storedTaskAllowsResultSave(Id id) {
-        Iterator<Vertex> vertices = this.tx().queryTaskInfos(id);
-        Vertex vertex = QueryResults.one(vertices);
-        if (vertex == null) {
-            return false;
-        }
-        HugeTask<?> task = HugeTask.fromVertex(vertex, false);
-        return task.status() != TaskStatus.DELETING;
     }
 
     private void saveTaskWithoutResult(HugeTask<?> task) {
@@ -753,7 +724,7 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
                 throw e;
             }
             if (task.completed()) {
-                // Wait for task result being set after status is completed
+                // Wait for the result: an older server saves it after the status
                 sleep(intervalMs);
                 // Query task information with results
                 task = this.task(id);
