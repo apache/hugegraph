@@ -31,6 +31,7 @@ github:
       max_open_pull_requests: 5
       bypass_users:
         - bitflicker64
+        - contrueCT
   #labels:
   enabled_merge_buttons:
     merge:  false
