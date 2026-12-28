@@ -64,24 +64,52 @@ compatible with the existing authentication protocol and the chart's documented
 password constraints. When the signing-key environment variable is omitted,
 the image reuses the configured key instead of rotating it.
 
-The Server entrypoint keeps bootstrap credentials out of the Server JVM's
-environment. Only the storage readiness check receives `PD_AUTH_PASSWORD`.
-On first initialization the entrypoint sends the administrator password to
-`init-store.sh` on standard input. It restricts the REST and graph properties
-files to their owner before the first configuration edit. If the image
-ships `bin/auth-config.sh`, each `set-from-env` invocation receives only
-the credential it writes.
+#### Server bootstrap credentials and mounts
 
-Mount writable configuration directories for files the entrypoint edits.
-The Server user must be able to read and replace files owned by another
-user. The entrypoint replaces these files without prompting, even with a
-TTY attached. The replacement files belong to the Server user and have
-mode `0600`. A single-file bind mount can prevent replacement even if the file
-is writable. If the entrypoint cannot create an owner-only copy, it stops
-before writing credentials. Mount the parent directory with write access
-for UID `10001` and restart. Protect backups and access to the container runtime.
-Container specifications can still contain the supplied environment values,
-and the Server reads the configured keys.
+The Server launcher and JVM no longer inherit `PASSWORD`,
+`HG_SERVER_AUTH_TOKEN_SECRET` or `PD_AUTH_PASSWORD`. The entrypoint sends the
+administrator password to `init-store.sh` on standard input during initialization.
+Only the storage readiness check inherits `PD_AUTH_PASSWORD`. When the image
+provides `bin/auth-config.sh`, each `set-from-env` call receives only the value
+it writes. If a custom startup hook needs a credential, mount a separate
+secret file for that hook.
+
+The container specification and PID 1 (`dumb-init`) still retain the original
+environment. Processes running as the Server user (UID `10001`), including
+the JVM, can read the supplied values from `/proc/1/environ` when procfs
+permissions allow it. Restrict access to the runtime, configuration files
+and backups. Run only trusted code under the Server UID.
+
+The bundled Compose deployments need no changes. For custom deployments,
+check how you supply `conf/rest-server.properties` and
+`conf/graphs/hugegraph.properties` before upgrading.
+
+- **Writable directories (recommended).** Give UID `10001` read access to
+  both files and write access to their directories. When writing credentials,
+  the entrypoint prepares both files privately and replaces them without a
+  prompt, even with a TTY. The replacements belong to the Server user with
+  mode `0600`. Ordinary settings alone, such as `HG_SERVER_USE_PD`, do not
+  trigger this permission change.
+- **Shared group.** If another trusted process needs to read the credentials,
+  set `HG_SERVER_PRESERVE_CONFIG_GROUP=true` on the Server container. This
+  preserves the existing group and mode only for files already set to `0640`
+  or `0660`. Use a dedicated group that the Server user belongs to. Members
+  can read credentials in shared files and can change files with mode `0660`.
+- **Single-file mounts or non-writable directories.** For signing-key updates
+  or restarts after authentication has been enabled, the entrypoint can
+  update writable regular files in place. Each file must have one hard link.
+  Files owned by another user require mode `0660` and the shared-group option.
+  Provide writable temporary storage. First-time enablement
+  with `PASSWORD` needs writable directories because `enable-auth.sh` replaces
+  files. For read-only sources such as a Kubernetes ConfigMap, copy the
+  configuration to a writable volume before starting Server.
+
+If an update to either properties file fails while writing credentials, the
+entrypoint stops before store initialization and attempts to restore both
+originals. Check the logs for recovery paths if restoration fails. In-place
+writes can be interrupted. Keep a backup and avoid concurrent writers.
+
+#### Upgrading authentication settings
 
 Older images could change signing keys containing spaces or Unicode, and a
 trailing space could hide the following configuration property. On upgrade,
@@ -311,7 +339,7 @@ Standalone stores RocksDB data at `/hugegraph-server/rocksdb-data`. The HStore t
 
 ### Container user
 
-The PD, Store and Server images run as the non-root user `hugegraph`, UID/GID `10001:10001`. A new named volume mounted at a directory the image already has (the application directory, `pd_data`, `storage`, `rocksdb-data` or `logs`) starts out owned by that user; one mounted anywhere else, such as a custom `HG_PD_DATA_PATH` or `HG_STORE_DATA_PATH`, starts out owned by root and needs the `chown` below. A host directory used as a bind mount must be writable by UID `10001` (`sudo chown 10001:10001 <dir>`). Mounted files normally need only read access. For Server configuration edited by the entrypoint, mount a writable directory so UID `10001` can read and replace its properties files. Use `docker exec -u 0` for root access while debugging.
+The PD, Store and Server images run as the non-root user `hugegraph`, UID/GID `10001:10001`. A new named volume mounted at a directory the image already has (the application directory, `pd_data`, `storage`, `rocksdb-data` or `logs`) starts out owned by that user; one mounted anywhere else, such as a custom `HG_PD_DATA_PATH` or `HG_STORE_DATA_PATH`, starts out owned by root and needs the `chown` below. A host directory used as a bind mount must be writable by UID `10001` (`sudo chown 10001:10001 <dir>`). Mounted files normally need only read access. For Server configuration edited by the entrypoint, see [Server bootstrap credentials and mounts](#server-bootstrap-credentials-and-mounts). Use `docker exec -u 0` for root access while debugging.
 
 <details>
 <summary>Upgrading data written by an image that ran as root</summary>

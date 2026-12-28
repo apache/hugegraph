@@ -601,6 +601,90 @@ for invalid_k8s_flag in 1 0 enabled "t rue" "tr ue"; do
         "${TEST_HOME}/conf/graphs/hugegraph.properties"
 done
 
+# Ordinary mappings preserve file modes, including a read-only template.
+(
+    cd "${TEST_HOME}"
+    rest=conf/rest-server.properties
+    graph=conf/graphs/hugegraph.properties
+    # A mounted file may end without a newline.
+    printf 'usePD=false' > "$rest"
+    chmod 0444 "$rest"
+    HG_SERVER_USE_PD=true HG_SERVER_CLUSTER=demo bash ./docker-entrypoint.sh
+    grep -Fxq 'usePD=true' "$rest"
+    grep -Fxq 'cluster=demo' "$rest"
+    [[ -n "$(find "$rest" -perm 0444 -print)" ]]
+    chmod 0640 "$rest"
+    chmod 0660 "$graph"
+    cp "$rest" docker/rest.before
+    cp "$graph" docker/graph.before
+    assert_unchanged() {
+        cmp "$rest" docker/rest.before
+        cmp "$graph" docker/graph.before
+        [[ -n "$(find "$rest" -perm 0640 -print)" ]]
+        [[ -n "$(find "$graph" -perm 0660 -print)" ]]
+        [[ -z "$(find conf docker -name '.hg-config.*' -print)" ]]
+    }
+
+    export HG_SERVER_AUTH_TOKEN_SECRET=12345678901234567890123456789012
+    if HG_SERVER_INIT_STORE_ENABLED=invalid bash ./docker-entrypoint.sh; then
+        echo 'invalid init-store flag accepted' >&2
+        exit 1
+    fi
+    assert_unchanged
+
+    # A writer that fails on the second file must not publish the first.
+    cat > bin/auth-config.sh <<'EOF'
+#!/usr/bin/env bash
+printf 'partial write\n' >> "$2"
+[[ "${2##*/}" != hugegraph.properties ]] || exit 47
+EOF
+    chmod +x bin/auth-config.sh
+    status=0
+    HG_SERVER_USE_PD=false bash ./docker-entrypoint.sh || status=$?
+    [[ $status == 47 ]]
+    assert_unchanged
+    rm bin/auth-config.sh
+
+    # Failure to install the second file must restore the original pair.
+    cat > bin/mv <<'EOF'
+#!/usr/bin/env bash
+if [[ "${!#}" == ./conf/graphs/hugegraph.properties && "$*" != */original* ]]; then
+    exit 48
+fi
+exec /bin/mv "$@"
+EOF
+    cat > bin/mountpoint <<'EOF'
+#!/usr/bin/env bash
+[[ "$LAYOUT" == file && "${!#}" == ./conf/rest-server.properties ]]
+EOF
+    chmod +x bin/mv bin/mountpoint
+    for layout in directory file; do
+        status=0
+        TMPDIR="$PWD/docker" LAYOUT="$layout" PATH="$PWD/bin:$PATH" bash ./docker-entrypoint.sh || status=$?
+        [[ $status == 48 ]]
+        assert_unchanged
+    done
+    rm bin/mv bin/mountpoint
+
+    HG_SERVER_PRESERVE_CONFIG_GROUP=true bash ./docker-entrypoint.sh
+    [[ -n "$(find "$rest" -perm 0640 -print)" ]]
+    [[ -n "$(find "$graph" -perm 0660 -print)" ]]
+    for file in "$rest" "$graph"; do
+        grep -Fxq "auth.token_secret=$HG_SERVER_AUTH_TOKEN_SECRET" "$file"
+    done
+
+    # An earlier link must retain its permissions and contents.
+    ln "$rest" docker/earlier-rest
+    cp "$rest" docker/expected
+    HG_SERVER_AUTH_TOKEN_SECRET=abcdefghijklmnopqrstuvwxyz123456 bash ./docker-entrypoint.sh
+    cmp docker/earlier-rest docker/expected
+    [[ -n "$(find docker/earlier-rest -perm 0640 -print)" ]]
+    [[ -n "$(find "$rest" -perm 0600 -print)" ]]
+    [[ -n "$(find "$graph" -perm 0600 -print)" ]]
+    [[ -z "$(find conf docker -name '.hg-config.*' -print)" ]]
+)
+echo "PASS: configuration permissions, group access and failed writes"
+
 # Both mappings append missing keys before authentication is configured.
 # A writable directory can contain configuration files we cannot append to.
 (
@@ -631,7 +715,8 @@ case "$3:$4" in
         [[ "$PASSWORD" == 'fixture password' && -z "${HG_SERVER_AUTH_TOKEN_SECRET+x}" ]] ;;
     *) exit 93 ;;
 esac
-printf '%s %s\n' "$2" "$3" >> ./docker/helper-calls
+[[ -f "$2" && -n "$(find "$2" -perm 0600 -print)" ]]
+printf '%s %s\n' "${2##*/}" "$3" >> ./docker/helper-calls
 EOF
 chmod +x "${TEST_HOME}/bin/auth-config.sh"
 (
@@ -640,9 +725,9 @@ chmod +x "${TEST_HOME}/bin/auth-config.sh"
     PD_AUTH_PASSWORD=probe-test-only PASSWORD='fixture password' \
         HG_SERVER_AUTH_TOKEN_SECRET=12345678901234567890123456789012 bash ./docker-entrypoint.sh
     [[ $(wc -l < docker/helper-calls) -eq 3 ]]
-    grep -Fxq './conf/rest-server.properties auth.token_secret' docker/helper-calls
-    grep -Fxq './conf/graphs/hugegraph.properties auth.token_secret' docker/helper-calls
-    grep -Fxq './conf/rest-server.properties auth.admin_pa' docker/helper-calls
+    grep -Fxq 'rest-server.properties auth.token_secret' docker/helper-calls
+    grep -Fxq 'hugegraph.properties auth.token_secret' docker/helper-calls
+    grep -Fxq 'rest-server.properties auth.admin_pa' docker/helper-calls
 )
 
 echo "PASS: Docker entrypoint configures HStore discovery and authentication"
