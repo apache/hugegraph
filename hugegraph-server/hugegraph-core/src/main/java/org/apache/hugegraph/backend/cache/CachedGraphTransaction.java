@@ -507,8 +507,9 @@ public final class CachedGraphTransaction extends GraphTransaction {
                 try {
                     kept = this.cache.get(id) == value &&
                            this.cache.updateIfPresent(id, value);
-                } catch (RuntimeException e) {
-                    LOG.debug("Can't keep '{}' in cache", id, e);
+                } catch (Throwable e) {
+                    // The value is stored, go on with the other changes of the commit
+                    LOG.warn("Can't keep '{}' in cache", id, e);
                 } finally {
                     if (!kept) {
                         this.cache.invalidate(id);

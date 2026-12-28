@@ -32,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -1071,13 +1072,8 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
     public void testUpdateTooLargeForOffheapDoesNotKeepOldVertex() throws Exception {
         Id id = IdGenerator.of(1L);
         this.writeName(this.cache, id, "old");
-        Cache<Id, Object> vertices = Whitebox.getInternalState(this.cache, "verticesCache");
-        Cache<Id, Object>[] levels = Whitebox.getInternalState(vertices, "caches");
-        Cache<Id, Object> shared = levels[1];
-        // The shared off-heap level can belong to the graph of another test
         OffheapCache offheap = new OffheapCache(this.graph, 100, 1024, 1);
-        levels[1] = offheap;
-        try {
+        this.withOffheapLevel(offheap, memory -> {
             // Both levels hold the vertex
             Vertex vertex = this.graph.vertices(1L).next();
             Assert.assertEquals("old", ((HugeVertex) offheap.get(id)).value("name"));
@@ -1086,18 +1082,52 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
             String large = "x".repeat(200 * 1024);
             vertex.property("name", large);
             this.graph.tx().commit();
-            Assert.assertSame(vertex, levels[0].get(id));
+            Assert.assertSame(vertex, memory.get(id));
             Assert.assertFalse(offheap.containsKey(id));
 
             // The memory level drops it, the next read must not find the old one
-            levels[0].invalidate(id);
+            memory.invalidate(id);
             String name = this.graph.vertices(1L).next().value("name");
             Assert.assertEquals(large.length(), name.length());
-        } finally {
-            levels[1] = shared;
-            AutoCloseable nativeCache = Whitebox.getInternalState(offheap, "cache");
-            nativeCache.close();
-        }
+        });
+    }
+
+    @Test
+    public void testErrorInOffheapLevelDoesNotKeepOldCache() throws Exception {
+        List<Id> edges = this.persistEdges(3);
+        AtomicBoolean broken = new AtomicBoolean();
+        OffheapCache offheap = new OffheapCache(this.graph, 100, 1024, 1) {
+            @Override
+            protected boolean write(Id id, Object value, long timeOffset) {
+                if (broken.get()) {
+                    throw new OutOfMemoryError("No native memory");
+                }
+                return super.write(id, value, timeOffset);
+            }
+        };
+        this.withOffheapLevel(offheap, memory -> {
+            // One commit updates two cached vertices and deletes a third one
+            Vertex first = this.graph.vertices(1L).next();
+            Vertex second = this.graph.vertices(2L).next();
+            Vertex deleted = this.graph.vertices(4L).next();
+            this.assertEdgeIds(edges, this.fetchEdgeIds(this.cache, this.edgeCacheRequest()));
+            Assert.assertEquals(3L, offheap.size());
+            Assert.assertEquals(1L, Whitebox.invoke(this.cache, "edgesCache", "size"));
+
+            first.property("name", "new");
+            second.property("name", "new");
+            deleted.remove();
+            broken.set(true);
+            this.graph.tx().commit();
+            broken.set(false);
+
+            Assert.assertEquals(0L, memory.size());
+            Assert.assertEquals(0L, offheap.size());
+            Assert.assertEquals(0L, Whitebox.invoke(this.cache, "edgesCache", "size"));
+            Assert.assertEquals("new", this.graph.vertices(1L).next().value("name"));
+            Assert.assertEquals("new", this.graph.vertices(2L).next().value("name"));
+            Assert.assertFalse(this.cache.queryVertices(IdGenerator.of(4L)).hasNext());
+        });
     }
 
     @Test
@@ -1190,6 +1220,26 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
         return info != null && info.getThreadState() == Thread.State.BLOCKED &&
                info.getLockInfo() != null &&
                info.getLockInfo().getIdentityHashCode() == System.identityHashCode(lock);
+    }
+
+    /**
+     * Run a test with its own off-heap level for the vertices, as the shared one
+     * can belong to the graph of another test. The test gets the memory level.
+     */
+    private void withOffheapLevel(OffheapCache offheap, Consumer<Cache<Id, Object>> test)
+            throws Exception {
+        Cache<Id, Object> vertices = Whitebox.getInternalState(this.cache, "verticesCache");
+        Cache<Id, Object>[] levels = Whitebox.getInternalState(vertices, "caches");
+        Cache<Id, Object> shared = levels[1];
+        vertices.clear();
+        levels[1] = offheap;
+        try {
+            test.accept(levels[0]);
+        } finally {
+            levels[1] = shared;
+            AutoCloseable nativeCache = Whitebox.getInternalState(offheap, "cache");
+            nativeCache.close();
+        }
     }
 
     private void runAs(List<ExecutorService> clients, int client, IntConsumer step)
