@@ -266,6 +266,8 @@ HUGEGRAPH_VERSION=1.7.0 \
 docker compose -f docker-compose-hstore.yml up -d
 ```
 
+Do not start a newer version later on the same PD and Store volumes, read [Data persistence](#data-persistence) first. The default version is `latest`, so set `HUGEGRAPH_VERSION=1.7.0` for every later `up` too.
+
 Select Hubble independently:
 
 ```bash
@@ -281,12 +283,19 @@ The Hubble `latest` image is expected to work with HugeGraph Server 1.7 and Serv
 
 Each topology creates its own normal Compose network and named volumes. No network or volume needs to be created in advance.
 
-**Upgrading from 1.7.0:** the Compose files of 1.7.0, and a plain `docker run`, mount no data volume. The data is in the anonymous volumes of the old containers. If you run `down` and then `up` with the current files, the new deployment starts empty. The old data is not deleted, but nothing uses it any more. Read the next section before you remove the old containers.
+**PD and Store data of 1.7.0, or of a `latest` build without [#3153](https://github.com/apache/hugegraph/pull/3153) (26 August 2026): do not start newer images on it, even when it is in named volumes.** Old graphs can share one internal ID. The first reads after an upgrade can look right, but the start itself or a later write can hide old rows, and dropping or clearing one graph can delete the rows of the others, see [#3224](https://github.com/apache/hugegraph/issues/3224). Changing the owner of the files, as described in [Container user](#container-user), does not solve this. Before you move to a newer version:
 
-<details>
-<summary>Data of a 1.7.0 container without a data volume</summary>
+1. Stop all writes.
+2. Stop the topology with `docker compose ... stop`, not with `down`, and back up the data of PD and of every Store, including the Raft data.
+3. Follow the offline migration for old graph IDs in `docs/graphid-upgrade.md` of [#3473](https://github.com/apache/hugegraph/pull/3473). In short: start the old version again without any client that writes, export each graph, check the export, and restore it into a new, empty deployment.
+   - Give the new deployment another project name, and use it in every later command too (`-p <name>`). With the old name, Compose attaches the old volumes.
+   - The export of one graph can contain rows of the others. Compare it with your own records before you restore it.
+   - If the 1.7.0 Server stops with `Already existed master`, set `server.role=worker` in its `conf/rest-server.properties`.
+4. Check the schema, the rows and an index query of each graph before you allow writes again.
 
-Stop the old containers with `docker compose ... stop` or `docker stop`, and write down their volumes:
+The change in #3473 itself is a startup guard and migrates nothing: a Store with it refuses to start on such data, images without it do start. If you can't migrate, stay on the old version for this data, or load it again from its source into a new deployment with its own volumes.
+
+**Containers of 1.7.0 without a data volume:** the Compose files of 1.7.0, and a plain `docker run`, mount no data volume. The data is in the anonymous volumes of the old containers. If you run `down` and then `up` with the current files, the new deployment starts empty. The old data is not deleted, but nothing uses it any more. If an old container was started with `--rm`, Docker also deletes its data when it stops: first run `docker create --name hugegraph-old --volumes-from <old-container> <new-image>`, then stop the old container yourself, and only then use `hugegraph-old` in its place below. The copy commands below can't see whether the real container still runs. Before you remove the old containers, stop them with `docker compose ... stop` or `docker stop`, and write down their volumes:
 
 ```bash
 docker inspect -f '{{range .Mounts}}{{.Type}} {{.Name}} {{.Destination}}{{println}}{{end}}' <old-container>
@@ -294,17 +303,37 @@ docker inspect -f '{{range .Mounts}}{{.Type}} {{.Name}} {{.Destination}}{{printl
 
 Keep these volumes until you have checked the new deployment. Do not run `docker compose down -v` or `docker volume prune` before that.
 
-**Standalone with RocksDB:** copy the data into the named volume of the new deployment. For `docker-compose.yml` this is `hugegraph-standalone_server-data`.
+<details>
+<summary>Standalone with RocksDB: copy the data of a 1.7.0 container into the new volume</summary>
+
+This is for `docker-compose.yml` and the default paths, where all RocksDB files are in `/hugegraph-server/rocksdb-data`. If you changed `rocksdb.data_path`, `rocksdb.wal_path` or `rocksdb.data_disks`, it does not copy everything. It copies no configuration files, also not the ones of more graphs in `conf/graphs`.
+
+Stop all writes. Run this in the `docker/` directory **before the first start of the new deployment**. If you start it with `-p` or with more `-f` files, add them to the `docker compose` line too:
 
 ```bash
-docker run --rm -u 0 --entrypoint sh --volumes-from <old-container> \
-  -v hugegraph-standalone_server-data:/new <new-image> \
-  -c 'cp -a /hugegraph-server/rocksdb-data/. /new/ && chown -R 10001:10001 /new'
+OLD=<old-container>
+IMAGE=<new-image>
+NEW=$(docker compose -f docker-compose.yml config | sed -n '/^  server-data:$/{n;s/^ *name: //p;}')
+
+docker stop "${OLD}"
+if [ "$(docker inspect -f '{{.State.Running}}' "${OLD}")" != "false" ]; then
+  echo "Nothing copied: '${OLD}' does not exist or still runs"
+elif [ -z "${NEW}" ] || [ -n "$(docker ps -aq --filter "volume=${NEW}")" ]; then
+  echo "Nothing copied: the volume '${NEW}' has no name or a container uses it"
+else
+  docker run --rm -u 0 --entrypoint sh \
+    --volumes-from "${OLD}:ro" -v "${NEW}:/new" "${IMAGE}" -c '
+      old=/hugegraph-server/rocksdb-data
+      [ -n "$(ls -A "$old")" ] || { echo "Nothing copied: no data in $old"; exit 1; }
+      [ -z "$(ls -A /new)" ] || { echo "Nothing copied: the new volume is not empty"; exit 1; }
+      cp -a "$old/." /new/ && chown -R 10001:10001 /new && echo "Copied" ||
+        { echo "The copy failed, do not use the new volume"; exit 1; }'
+fi
 ```
 
-Then start the new deployment. Compose may warn that the volume was not created by Docker Compose, it still uses it.
+The old data is mounted read-only. The new volume must be empty and no container may use it, so that the files of two databases are never mixed. If the new deployment has already run, or a copy failed, the volume is not empty. Only if it holds nothing that you need, run `docker compose -f docker-compose.yml down`, remove the volume with `docker volume rm`, and run the block again.
 
-**PD and Store (HStore):** do not start newer images on data of 1.7.0, and keep the old volumes. Such a Store can start and show all rows at first, but later writes can hide old rows, and dropping one graph can delete the rows of the other old graphs. See [#3224](https://github.com/apache/hugegraph/issues/3224). Stay on 1.7.0 for this data, or load it again from its source into a new deployment.
+After `Copied`, start the new deployment. Compose may warn that the volume was not created by Docker Compose, it still uses it. Check the schema, the number of vertices and edges and an index query of each graph, then allow writes again. Keep the old container and its volumes until all of this is right.
 
 </details>
 
@@ -324,7 +353,9 @@ The PD, Store and Server images run as the non-root user `hugegraph`, UID/GID `1
 <details>
 <summary>Upgrading data written by an image that ran as root</summary>
 
-For data of 1.7.0, read [Data persistence](#data-persistence) first. Images built before this change, including 1.7.0 and earlier and older `latest` builds, run as root, so their volumes are owned by root and the new image fails with `Permission denied` on its first write. Stop the topology with `docker compose ... down` (not `down -v`), then change the owner of each data volume once with the new image:
+**Not for PD and Store data of 1.7.0, or of a `latest` build without #3153.** With the right owner a newer Store can start on it, and rows can be lost later. Read [Data persistence](#data-persistence) instead. Read it first also for a 1.7.0 container without a data volume, and do not run `down` before that.
+
+For all other data: images built before this change, including 1.7.0 and earlier and older `latest` builds, run as root, so their volumes are owned by root and the new image fails with `Permission denied` on its first write. Stop the topology with `docker compose ... down` (not `down -v`), then change the owner of each data volume once with the new image:
 
 ```bash
 docker run --rm -u 0 --entrypoint chown -v <volume>:/data <new-image> -R 10001:10001 /data
