@@ -126,6 +126,8 @@ public class HgStoreNodeService implements RaftTaskHandler {
         RaftRocksdbOptions.initRocksdbGlobalConfig(options.getRocksdbConfig());
 
         options.getLabels().put("rest.port", Integer.toString(appConfig.getRestPort()));
+        log.info("Raft RPC connect timeout: {} ms",
+                 options.getRaftOptions().getRpcConnectTimeoutMs());
         log.info("HgStoreEngine init {}", options);
         options.setTaskHandler(this);
         options.setDataTransfer(new DataManagerImpl());
