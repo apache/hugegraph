@@ -137,6 +137,29 @@ public class RowLockTest extends BaseUnitTest {
     }
 
     @Test
+    public void testInterruptEndsTheWait() throws Exception {
+        RowLock<Integer> lock = new RowLock<>();
+        FutureTask<Void> waiter = new FutureTask<>(() -> {
+            Assert.assertThrows(InterruptedException.class, () -> lock.lockInterruptibly(1));
+            // Nothing is held, so this must not free the lock of the other thread
+            lock.unlock(1);
+            return null;
+        });
+        Thread thread = daemonThread(waiter, "interrupted-row-lock");
+        lock.lockInterruptibly(1);
+        try {
+            thread.start();
+            awaitParked(thread);
+            thread.interrupt();
+            waiter.get(10, TimeUnit.SECONDS);
+            Assert.assertEquals(Set.of(1), lockEntries(lock).keySet());
+        } finally {
+            lock.unlock(1);
+        }
+        Assert.assertTrue(lockEntries(lock).isEmpty());
+    }
+
+    @Test
     public void testIdleKeysAreRemoved() throws ReflectiveOperationException {
         RowLock<Integer> lock = new RowLock<>();
         lock.lock(0);

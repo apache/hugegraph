@@ -256,19 +256,21 @@ public class EdgeAPI extends BatchAPI {
         boolean append = checkAndParseAction(action);
 
         HugeGraph g = graph(manager, graphSpace, graph);
-        HugeEdge edge = (HugeEdge) g.edge(id);
-        EdgeLabel edgeLabel = edge.schemaLabel();
+        return lockRow(g, HugeEdge.getIdValue(id, false), () -> {
+            HugeEdge edge = (HugeEdge) g.edge(id);
+            EdgeLabel edgeLabel = edge.schemaLabel();
 
-        for (String key : jsonEdge.properties.keySet()) {
-            PropertyKey pkey = g.propertyKey(key);
-            E.checkArgument(edgeLabel.properties().contains(pkey.id()),
-                            "Can't update property for edge '%s' because " +
-                            "there is no property key '%s' in its edge label",
-                            id, key);
-        }
+            for (String key : jsonEdge.properties.keySet()) {
+                PropertyKey pkey = g.propertyKey(key);
+                E.checkArgument(edgeLabel.properties().contains(pkey.id()),
+                                "Can't update property for edge '%s' because " +
+                                "there is no property key '%s' in its edge label",
+                                id, key);
+            }
 
-        commit(g, () -> updateProperties(edge, jsonEdge, append));
-        return manager.serializer().writeEdge(edge);
+            commit(g, () -> updateProperties(edge, jsonEdge, append));
+            return manager.serializer().writeEdge(edge);
+        });
     }
 
     @GET

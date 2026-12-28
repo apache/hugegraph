@@ -220,20 +220,22 @@ public class VertexAPI extends BatchAPI {
         boolean append = checkAndParseAction(action);
 
         HugeGraph g = graph(manager, graphSpace, graph);
-        HugeVertex vertex = (HugeVertex) g.vertex(id);
-        VertexLabel vertexLabel = vertex.schemaLabel();
+        return lockRow(g, id, () -> {
+            HugeVertex vertex = (HugeVertex) g.vertex(id);
+            VertexLabel vertexLabel = vertex.schemaLabel();
 
-        for (String key : jsonVertex.properties.keySet()) {
-            PropertyKey pkey = g.propertyKey(key);
-            E.checkArgument(vertexLabel.properties().contains(pkey.id()),
-                            "Can't update property for vertex '%s' because " +
-                            "there is no property key '%s' in its vertex label",
-                            id, key);
-        }
+            for (String key : jsonVertex.properties.keySet()) {
+                PropertyKey pkey = g.propertyKey(key);
+                E.checkArgument(vertexLabel.properties().contains(pkey.id()),
+                                "Can't update property for vertex '%s' because " +
+                                "there is no property key '%s' in its vertex label",
+                                id, key);
+            }
 
-        commit(g, () -> updateProperties(vertex, jsonVertex, append));
+            commit(g, () -> updateProperties(vertex, jsonVertex, append));
 
-        return manager.serializer().writeVertex(vertex);
+            return manager.serializer().writeVertex(vertex);
+        });
     }
 
     @GET

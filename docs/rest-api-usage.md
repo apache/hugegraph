@@ -75,6 +75,21 @@ For traversal requests that accept `sources.properties`, such as
 to select people whose age is below 18 or above 21. Both bounds are excluded.
 This example assumes a range index on the `age` property of `person` vertices.
 
+## Update one vertex or edge in parallel
+
+An update reads the whole vertex or edge, changes it and writes it back.
+`PUT .../graph/vertices/{id}` and `PUT .../graph/edges/{id}` requests for the
+same element run one after the other within one Server, from the read to the
+commit. Updates of other elements do not wait for them.
+
+- A waiting request keeps its worker thread (`restserver.max_worker_threads`).
+  When all of them are busy, the Server answers other requests with HTTP 503.
+- When `restserver.request_timeout` ends the wait, the request returns HTTP 503
+  and changes nothing. With `-1` the wait has no limit.
+- All other writes (creates, batch updates, deletes, Gremlin, Cypher and jobs)
+  and requests to other Servers do not take part. Do not change an element
+  through them at the same time.
+
 ## Create another graph
 
 In PD mode, list graph spaces with `GET /graphspaces`. This listing is not

@@ -64,6 +64,7 @@ import org.apache.hugegraph.unit.api.filter.CompressInterceptorTest;
 import org.apache.hugegraph.unit.api.filter.LoadDetectFilterTest;
 import org.apache.hugegraph.unit.api.filter.PathFilterTest;
 import org.apache.hugegraph.unit.api.filter.VertexAuthorizationTest;
+import org.apache.hugegraph.unit.api.graph.SingleUpdateLockTest;
 import org.apache.hugegraph.unit.api.gremlin.GremlinQueryAPITest;
 import org.apache.hugegraph.unit.api.job.RebuildAPITest;
 import org.apache.hugegraph.unit.api.profile.ProfileAPITest;
@@ -193,6 +194,9 @@ import org.junit.runners.Suite;
         PathFilterTest.class,
         ArthasConfigTest.class,
         VertexAuthorizationTest.class,
+
+        /* api graph */
+        SingleUpdateLockTest.class,
 
         /* api cypher */
         CypherErrorTest.class,

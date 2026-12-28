@@ -31,16 +31,23 @@ public class RowLock<K extends Comparable<K>> {
     private final ConcurrentHashMap<K, LockEntry> locks = new ConcurrentHashMap<>();
 
     public void lock(K key) {
-        E.checkArgument(key != null, "Lock key can't be null");
-        // Reserve the entry before waiting, so an unlock cannot remove a waiter's lock.
-        LockEntry entry = this.locks.compute(key, (ignored, current) -> {
-            LockEntry shared = current == null ? new LockEntry() : current;
-            shared.references++;
-            return shared;
-        });
+        LockEntry entry = this.reserveEntry(key);
         try {
             entry.lock.lock();
         } catch (Error e) {
+            this.releaseReference(key);
+            throw e;
+        }
+    }
+
+    /**
+     * Like {@link #lock}, but an interrupt ends the wait. The key isn't locked then.
+     */
+    public void lockInterruptibly(K key) throws InterruptedException {
+        LockEntry entry = this.reserveEntry(key);
+        try {
+            entry.lock.lockInterruptibly();
+        } catch (InterruptedException | Error e) {
             this.releaseReference(key);
             throw e;
         }
@@ -72,6 +79,16 @@ public class RowLock<K extends Comparable<K>> {
         for (K key : keys) {
             this.unlock(key);
         }
+    }
+
+    private LockEntry reserveEntry(K key) {
+        E.checkArgument(key != null, "Lock key can't be null");
+        // Reserve the entry before waiting, so an unlock cannot remove a waiter's lock.
+        return this.locks.compute(key, (ignored, current) -> {
+            LockEntry shared = current == null ? new LockEntry() : current;
+            shared.references++;
+            return shared;
+        });
     }
 
     private void releaseReference(K key) {
