@@ -907,6 +907,17 @@ What a deployment can rely on once every Server runs this version:
 - A Server whose PD watch was down drops all its cached schema when the watch is back,
   for example after a PD restart or a PD leader change. Events published in between
   are not replayed, and this is how they are made up for.
+- Servers change a schema element one at a time. An update, a status change by a job, a
+  change to the index list of a label and a removal take a lock for this element in PD
+  and start from the version that PD stores, not from the cached one. A change that
+  another Server has already confirmed is kept, even if its event has not arrived yet.
+  Creating an element through the schema API or Gremlin locks its type and name in the
+  same way. A Server waits up to 30 seconds for the lock, or 10 seconds for the label of
+  a new index and the parent of a new edge label. A change whose write has not started 10
+  seconds after its Server got the lock is not saved. In all these cases the caller gets
+  an error and can send the change again, except for an index that was saved in part, see
+  "One write for two elements" below. Reading the schema and reading or writing vertices
+  and edges take no lock.
 - A value read from PD before a clear is never cached after that clear.
 - A clear event that could not be published does not fail the schema change, because
   the change is already committed. The Server publishes it again after 1 second, then
@@ -933,12 +944,29 @@ What it does not provide:
   task to succeed, then verify on every write-serving Server that the index and its
   association with the base label are visible before resuming writes. Do not replace
   that verification with a fixed wait.
-- Two Servers changing the same schema element at the same time. An update writes the
-  whole element, so one of the two changes can be lost. Send schema changes for one
-  element to the same Server, and wait for each to return before sending the next.
-  Pin these requests to that Server: one client behind a load balancer can still reach
-  different Servers before a previous change has propagated. Before moving schema
-  writes to another Server, verify that it reads the previously committed schema.
+- Checks across several schema elements. The lock covers one element. If one Server
+  removes a property key while another adds it to a label, or two Servers create
+  indexes with the same fields under different names, each can miss the change of the
+  other. Send schema changes that depend on each other to the same Server, and wait for
+  each to return before sending the next. Before moving them to another Server, verify
+  that it reads the previously committed schema. Clearing a graph takes no lock either,
+  so stop schema changes of that graph on every Server first.
+- One write for two elements. A new index also changes its label, and a new sub edge
+  label changes its parent. PD stores them one after the other. If the second write
+  fails or comes too late, the first one stays. For an index this leaves an index label
+  that its label does not list, and creating it again fails because the name exists.
+  Remove the index label, then create it again. For a sub edge label only the parent has
+  changed, and creating the sub edge label again works.
+- A write that reaches PD after the lock ended. A Server checks the time before it
+  writes, but the PD client sends a failed write again by itself. When the PD leader is
+  killed or cannot be reached, the second try can come about 30 seconds later, and the
+  lock ends after 15. A long garbage collection between the check and the write does the
+  same. Such a write can replace a change that another Server made meanwhile, so after a
+  PD failure check the elements that were being changed. Right after a PD leader change,
+  the new leader can also give out a lock that another Server still holds, until it has
+  applied all earlier entries.
+- A Server that stops for good while it holds the lock of an element. Other Servers
+  cannot change this element until the lock ends, at most 15 seconds later.
 - A Server that stops for good between a schema write and its event, including while
   the event waits for its scheduled clear. The other Servers keep what they cached
   until the next schema change of that graph or their next watch restart.
@@ -954,8 +982,10 @@ What it does not provide:
   not drop its caches after a watch restart, and a failed publish is sent again by the
   timed retry only.
 
-A Server on an older version publishes nothing on update, so finish upgrading every
-Server before relying on this. Index entries skipped by an older version stay missing:
+A Server on an older version publishes nothing on update and does not take the lock, so
+finish upgrading every Server before relying on this. Until then, send schema changes
+to one Server only, and wait for the job of a change before sending the next one: an
+older Server can run that job. Index entries skipped by an older version stay missing:
 rebuild indexes that were created on a cluster with several Servers.
 
 ## Deleting a graph with local tasks

@@ -20,6 +20,7 @@ package org.apache.hugegraph.backend.tx;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.HugeGraphParams;
@@ -27,6 +28,7 @@ import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.config.CoreOptions;
 import org.apache.hugegraph.exception.NotAllowException;
+import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.job.JobBuilder;
 import org.apache.hugegraph.job.schema.EdgeLabelRemoveJob;
 import org.apache.hugegraph.job.schema.IndexLabelRebuildJob;
@@ -71,6 +73,7 @@ public class SchemaTransactionV2 implements ISchemaTransaction {
     private final HugeGraphParams graphParams;
     private final IdCounter idCounter;
     private final SchemaMetaManager schemaMetaManager;
+    private final SchemaLock schemaLock;
 
     public SchemaTransactionV2(MetaDriver metaDriver,
                                String cluster,
@@ -83,6 +86,8 @@ public class SchemaTransactionV2 implements ISchemaTransaction {
                 new SchemaMetaManager(metaDriver, cluster, this.graph());
         this.idCounter = new IdCounter(((PdMetaDriver) metaDriver).pdClient(),
                                        idKeyName(this.graphSpace, this.graph));
+        this.schemaLock = new SchemaLock((PdMetaDriver) metaDriver, cluster,
+                                         this.graphSpace, this.graph);
     }
 
     private static void setCreateTimeIfNeeded(SchemaElement schema) {
@@ -160,7 +165,7 @@ public class SchemaTransactionV2 implements ISchemaTransaction {
 
     @Watched(prefix = "schema")
     public void updatePropertyKey(PropertyKey propertyKey) {
-        this.updateSchema(propertyKey, null);
+        this.updateSchema(propertyKey);
     }
 
     public void updatePropertyKey(PropertyKey old, PropertyKey update) {
@@ -224,7 +229,7 @@ public class SchemaTransactionV2 implements ISchemaTransaction {
 
     @Watched(prefix = "schema")
     public void updateVertexLabel(VertexLabel vertexLabel) {
-        this.updateSchema(vertexLabel, null);
+        this.updateSchema(vertexLabel);
     }
 
     @Watched(prefix = "schema")
@@ -261,7 +266,7 @@ public class SchemaTransactionV2 implements ISchemaTransaction {
 
     @Watched(prefix = "schema")
     public void updateEdgeLabel(EdgeLabel edgeLabel) {
-        this.updateSchema(edgeLabel, null);
+        this.updateSchema(edgeLabel);
     }
 
     @Watched(prefix = "schema")
@@ -308,21 +313,31 @@ public class SchemaTransactionV2 implements ISchemaTransaction {
          * Create index and update index name in base-label(VL/EL)
          * TODO: should wrap update base-label and create index in one tx.
          */
-        this.addSchema(indexLabel);
-
         if (baseLabel.equals(VertexLabel.OLAP_VL)) {
+            this.addSchema(indexLabel);
             return;
         }
 
-        this.updateSchema(baseLabel, schema -> {
-            // NOTE: Do schema update in the lock block
-            baseLabel.addIndexLabel(indexLabel.id());
-        });
+        // Nothing is saved if the base label can't be locked or is removed
+        if (!this.updateStored(baseLabel, label -> {
+            if (label.status().deleting()) {
+                throw new NotAllowException(
+                        "Can't add index label '%s' since its base label '%s' " +
+                        "is being removed", indexLabel.name(), label.name());
+            }
+            this.addSchema(indexLabel);
+        }, label -> {
+            ((SchemaLabel) label).addIndexLabel(indexLabel.id());
+        })) {
+            throw new NotFoundException("Can't add index label '%s' since its " +
+                                        "base label '%s' doesn't exist",
+                                        indexLabel.name(), baseLabel.name());
+        }
     }
 
     @Watched(prefix = "schema")
     public void updateIndexLabel(IndexLabel indexLabel) {
-        this.updateSchema(indexLabel, null);
+        this.updateSchema(indexLabel);
     }
 
     @Watched(prefix = "schema")
@@ -354,15 +369,9 @@ public class SchemaTransactionV2 implements ISchemaTransaction {
     // Generality of schema processing functions
     @Watched(prefix = "schema")
     public void updateSchemaStatus(SchemaElement schema, SchemaStatus status) {
-        if (!this.existsSchemaId(schema.type(), schema.id())) {
+        if (!this.updateStored(schema, stored -> { }, stored -> stored.status(status))) {
             LOG.warn("Can't update schema '{}', it may be deleted", schema);
-            return;
         }
-
-        this.updateSchema(schema, schemaToUpdate -> {
-            // NOTE: Do schema update in the lock block
-            schema.status(status);
-        });
     }
 
     @Watched(prefix = "schema")
@@ -391,29 +400,88 @@ public class SchemaTransactionV2 implements ISchemaTransaction {
             return;
         }
 
-        this.updateSchema(baseLabel, schema -> {
-            // NOTE: Do schema update in the lock block
-            baseLabel.removeIndexLabel(indexLabel.id());
+        this.updateStored(baseLabel, label -> { }, label -> {
+            ((SchemaLabel) label).removeIndexLabel(indexLabel.id());
         });
     }
 
-    protected void updateSchema(SchemaElement schema,
-                                Consumer<SchemaElement> updateCallback) {
+    @Override
+    public <V> V updateLocked(SchemaElement schema, Supplier<V> update) {
+        return this.schemaLock.update(schema.type(), schema.id(), () -> {
+            this.refreshSchema(schema);
+            return update.get();
+        });
+    }
+
+    @Override
+    public <V> V createLocked(HugeType type, String name, Supplier<V> create) {
+        return this.schemaLock.create(type, name, () -> {
+            this.refreshSchema(type, name);
+            return create.get();
+        });
+    }
+
+    /**
+     * Drop an older copy of an element whose lock was just taken
+     */
+    protected void refreshSchema(SchemaElement schema) {
+        // Nothing is cached here
+    }
+
+    protected void refreshSchema(HugeType type, String name) {
+        // Nothing is cached here
+    }
+
+    /**
+     * Change an element as it is stored now, which can be newer than the
+     * copy of the caller: another Server or thread may have changed it.
+     *
+     * @param before runs first in the lock with the stored element, if it
+     *               still exists
+     * @return false if the element doesn't exist any more
+     */
+    private boolean updateStored(SchemaElement schema,
+                                 Consumer<SchemaElement> before,
+                                 Consumer<SchemaElement> change) {
+        LockUtil.Locks locks = new LockUtil.Locks(this.spaceGraphName());
+        try {
+            locks.lockWrites(LockUtil.hugeType2Group(schema.type()), schema.id());
+            return this.updateLocked(schema, () -> {
+                SchemaElement stored = this.getSchema(schema.type(), schema.id());
+                if (stored == null) {
+                    return false;
+                }
+                before.accept(stored);
+                change.accept(stored);
+                if (stored != schema) {
+                    // The caller goes on with its own copy
+                    change.accept(schema);
+                }
+                this.updateSchema(stored);
+                return true;
+            });
+        } finally {
+            locks.unlock();
+        }
+    }
+
+    protected void updateSchema(SchemaElement schema) {
         LOG.debug("SchemaTransaction update {} with id '{}'",
                   schema.type(), schema.id());
-        this.saveSchema(schema, true, updateCallback);
+        SchemaLock.checkUpdateInTime();
+        this.saveSchema(schema);
     }
 
     protected void addSchema(SchemaElement schema) {
         LOG.debug("SchemaTransaction add {} with id '{}'",
                   schema.type(), schema.id());
         setCreateTimeIfNeeded(schema);
-        this.saveSchema(schema, false, null);
+        SchemaLock.checkCreateInTime();
+        this.saveSchema(schema);
     }
 
     @SuppressWarnings("unchecked")
-    private void saveSchema(SchemaElement schema, boolean update,
-                            Consumer<SchemaElement> updateCallback) {
+    private void saveSchema(SchemaElement schema) {
         // Lock for schema update
         String spaceGraph = this.graphParams()
                                 .graph().spaceGraphName();
@@ -421,10 +489,6 @@ public class SchemaTransactionV2 implements ISchemaTransaction {
         try {
             locks.lockWrites(LockUtil.hugeType2Group(schema.type()), schema.id());
 
-            if (updateCallback != null) {
-                // NOTE: Do schema update in the lock block
-                updateCallback.accept(schema);
-            }
             // Call the corresponding method
             switch (schema.type()) {
                 case PROPERTY_KEY:
@@ -531,29 +595,39 @@ public class SchemaTransactionV2 implements ISchemaTransaction {
         try {
             locks.lockWrites(LockUtil.hugeType2Group(schema.type()),
                              schema.id());
-            switch (schema.type()) {
-                case PROPERTY_KEY:
-                    this.schemaMetaManager.removePropertyKey(this.graphSpace, this.graph,
-                                                             schema.id());
-                    break;
-                case VERTEX_LABEL:
-                    this.schemaMetaManager.removeVertexLabel(this.graphSpace, this.graph,
-                                                             schema.id());
-                    break;
-                case EDGE_LABEL:
-                    this.schemaMetaManager.removeEdgeLabel(this.graphSpace, this.graph,
-                                                           schema.id());
-                    break;
-                case INDEX_LABEL:
-                    this.schemaMetaManager.removeIndexLabel(this.graphSpace, this.graph,
-                                                            schema.id());
-                    break;
-                default:
-                    throw new AssertionError(String.format(
-                            "Invalid key '%s' for saveSchema", schema.type()));
-            }
+            this.updateLocked(schema, () -> {
+                if (this.existsSchemaId(schema.type(), schema.id())) {
+                    this.deleteSchema(schema);
+                }
+                return null;
+            });
         } finally {
             locks.unlock();
+        }
+    }
+
+    private void deleteSchema(SchemaElement schema) {
+        SchemaLock.checkUpdateInTime();
+        switch (schema.type()) {
+            case PROPERTY_KEY:
+                this.schemaMetaManager.removePropertyKey(this.graphSpace, this.graph,
+                                                         schema.id());
+                break;
+            case VERTEX_LABEL:
+                this.schemaMetaManager.removeVertexLabel(this.graphSpace, this.graph,
+                                                         schema.id());
+                break;
+            case EDGE_LABEL:
+                this.schemaMetaManager.removeEdgeLabel(this.graphSpace, this.graph,
+                                                       schema.id());
+                break;
+            case INDEX_LABEL:
+                this.schemaMetaManager.removeIndexLabel(this.graphSpace, this.graph,
+                                                        schema.id());
+                break;
+            default:
+                throw new AssertionError(String.format(
+                        "Invalid key '%s' for saveSchema", schema.type()));
         }
     }
 

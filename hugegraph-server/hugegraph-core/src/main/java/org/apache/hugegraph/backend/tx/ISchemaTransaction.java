@@ -19,6 +19,7 @@ package org.apache.hugegraph.backend.tx;
 
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
@@ -109,4 +110,23 @@ public interface ISchemaTransaction {
     void createIndexLabelForOlapPk(PropertyKey propertyKey);
 
     void removeSchema(SchemaElement schema);
+
+    /**
+     * Run an update or the removal of a schema element while no other Server
+     * changes the element. If Servers share the schema, 'update' then gets the
+     * element from this transaction as it is stored, not an older copy.
+     * The caller holds the LockUtil lock of the element.
+     */
+    default <V> V updateLocked(SchemaElement schema, Supplier<V> update) {
+        return update.get();
+    }
+
+    /**
+     * Run the creation of a schema element while no other Server creates one
+     * with the same type and name.
+     * The caller holds the LockUtil lock of the name.
+     */
+    default <V> V createLocked(HugeType type, String name, Supplier<V> create) {
+        return create.get();
+    }
 }
