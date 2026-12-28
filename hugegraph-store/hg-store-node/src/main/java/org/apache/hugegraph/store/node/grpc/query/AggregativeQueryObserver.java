@@ -115,7 +115,7 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
      * cancellation flag the read loops check before hasNext(), and the
      * execution deadline execute() checks after next().
      */
-    private void checkAttempt() {
+    void checkAttempt() {
         if (this.clientCanceled.get()) {
             throw new RuntimeException("query canceled");
         }

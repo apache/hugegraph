@@ -127,7 +127,8 @@ public class BusinessHandlerAttemptCheckTest {
         doReturn(null).when(handler).doGet(anyString(), anyInt(), anyString(), any());
 
         List<QueryTypeParam> ids = List.of(idParam(1), idParam(2));
-        List<List<QueryTypeParam>> single = List.of(List.of(idParam(1), idParam(2)));
+        // a single primary key per index query: several ids would be intersected
+        List<List<QueryTypeParam>> single = List.of(List.of(idParam(1)));
 
         // the older overloads pass a no-op check, the newer ones the given
         // check: reading the id lookup runs whichever one was handed down
@@ -145,7 +146,7 @@ public class BusinessHandlerAttemptCheckTest {
                                                 false, false, false, 0,
                                                 indexChecks::incrementAndGet);
         assertFalse(indexed.hasNext());
-        assertEquals(ids.size(), indexChecks.get());
+        assertEquals(single.get(0).size(), indexChecks.get());
     }
 
     @Test
