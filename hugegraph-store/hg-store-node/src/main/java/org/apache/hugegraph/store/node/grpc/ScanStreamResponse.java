@@ -206,6 +206,10 @@ public class ScanStreamResponse implements StreamObserver<ScanStreamReq> {
                     if (this.isStop.get()) {
                         return;
                     }
+                    if (t instanceof StatusRuntimeException) {
+                        this.failServer(t);
+                        return;
+                    }
                     String msg = "an exception occurred while scanning data:";
                     Status status = t instanceof InterruptedException ||
                                     Thread.currentThread().isInterrupted() ?

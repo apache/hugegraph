@@ -28,6 +28,7 @@ import org.apache.hugegraph.store.node.grpc.query.ProjectionStageTest;
 import org.apache.hugegraph.store.node.grpc.query.UnaryQueryLifecycleTest;
 import org.apache.hugegraph.store.node.grpc.BatchScanHalfCloseTest;
 import org.apache.hugegraph.store.node.grpc.BatchWriteReceiptTest;
+import org.apache.hugegraph.store.node.grpc.PartitionNotReadableTest;
 import org.junit.runner.RunWith;
 import org.junit.runners.Suite;
 
@@ -52,6 +53,7 @@ import lombok.extern.slf4j.Slf4j;
         UnaryQueryLifecycleTest.class,
         BatchScanHalfCloseTest.class,
         BatchWriteReceiptTest.class,
+        PartitionNotReadableTest.class,
         ScanLifecycleTest.class,
         ScanShutdownTest.class,
         GraphPartitionScanLifecycleTest.class,

@@ -34,6 +34,7 @@ import org.apache.hugegraph.store.grpc.common.Kv;
 import org.apache.hugegraph.store.grpc.stream.HgStoreStreamGrpc;
 import org.apache.hugegraph.store.grpc.stream.ScanStreamBatchReq;
 
+import io.grpc.StatusRuntimeException;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -74,7 +75,12 @@ class KvBatchOneShotScanner implements KvCloseableIterator<Kv>, HgPageSize, HgSe
     }
 
     private Iterator<Kv> createIterator() {
-        this.list = this.stub.scanBatchOneShot(this.createReq()).getDataList();
+        try {
+            this.list = this.stub.scanBatchOneShot(this.createReq()).getDataList();
+        } catch (StatusRuntimeException e) {
+            NotifyingExecutor.handleNotReadable(this.nodeSession, e);
+            throw e;
+        }
         return this.list.iterator();
     }
 

@@ -43,6 +43,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 import io.grpc.Context;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import lombok.extern.slf4j.Slf4j;
 
@@ -222,6 +223,8 @@ public class HgStoreStreamImpl extends HgStoreStreamGrpc.HgStoreStreamImplBase {
         try {
             context.addListener(listener, Runnable::run);
             action.accept(lifecycle);
+        } catch (StatusRuntimeException e) {
+            lifecycle.response(response).onError(e);
         } finally {
             try {
                 // An iterator may close automatically during hasNext(), after which the

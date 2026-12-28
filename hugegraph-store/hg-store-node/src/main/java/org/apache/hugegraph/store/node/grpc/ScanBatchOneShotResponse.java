@@ -32,6 +32,7 @@ import com.google.protobuf.ByteString;
 
 import io.grpc.Context;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import lombok.extern.slf4j.Slf4j;
 
@@ -114,6 +115,8 @@ public class ScanBatchOneShotResponse {
             responseObserver.onNext(resBuilder.build());
             responseObserver.onCompleted();
 
+        } catch (StatusRuntimeException e) {
+            responseObserver.onError(e);
         } catch (Throwable t) {
             String msg = "Failed to do oneshot batch scan, scanning was interrupted, cause by:";
             responseObserver.onError(

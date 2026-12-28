@@ -36,6 +36,7 @@ import org.apache.hugegraph.store.node.grpc.query.QueryStage;
 import org.apache.hugegraph.store.node.grpc.query.QueryUtil;
 import org.apache.hugegraph.store.node.grpc.query.model.PipelineResult;
 import org.apache.hugegraph.store.node.grpc.query.model.PipelineResultType;
+import org.apache.hugegraph.store.util.HgStoreException;
 import org.apache.hugegraph.structure.BaseVertex;
 
 import com.google.protobuf.ByteString;
@@ -106,6 +107,9 @@ public class OlapStage implements QueryStage {
                 var vertex =
                         QueryUtil.combineColumn(this.supplier, BackendColumn.of(column.name, column.value), list);
                 result.setColumn(RocksDBSession.BackendColumn.of(vertex.name, vertex.value));
+            } catch (HgStoreException e) {
+                // The property could not be read, the vertex must not be left out
+                throw e;
             } catch (Exception e) {
                 log.error("parse olap error, graph: {}, table : {}", graph, table, e);
                 return null;

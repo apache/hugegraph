@@ -126,9 +126,24 @@ final class NotifyingExecutor {
         return trailers != null && trailers.containsKey(RAFT_PENDING);
     }
 
+    /**
+     * The next read asks the current leader if this store could not read the partition.
+     */
+    static void handleNotReadable(HgStoreNodeSession session, Throwable t) {
+        if (Status.fromThrowable(t).getCode() == Status.Code.FAILED_PRECONDITION) {
+            new NotifyingExecutor(session.getGraphName(), HgStoreNodeManager.getInstance(),
+                                  session).handleErr(t);
+        }
+    }
+
     void handleErr(Throwable t) {
         try {
-            notifyErrConsumer(HgNodeStatus.NOT_WORK).accept(t);
+            // A store that can't read a partition now still works for the other ones, only the
+            // partition leaders have to be looked up again
+            boolean notReadable = Status.fromThrowable(t).getCode() ==
+                                  Status.Code.FAILED_PRECONDITION;
+            notifyErrConsumer(notReadable ? HgNodeStatus.UNKNOWN :
+                              HgNodeStatus.NOT_WORK).accept(t);
         } catch (Throwable tt) {
             log.error("Failed to notify error to HgStoreNodeNotifier, cause:", tt);
         }

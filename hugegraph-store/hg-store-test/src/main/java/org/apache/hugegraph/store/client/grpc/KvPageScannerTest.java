@@ -457,7 +457,8 @@ public class KvPageScannerTest {
 
     @Test
     public void testCancelledAndInvalidScansPreserveHealthyPool() {
-        for (Status status : List.of(Status.CANCELLED, Status.INVALID_ARGUMENT)) {
+        for (Status status : List.of(Status.CANCELLED, Status.INVALID_ARGUMENT,
+                                     Status.FAILED_PRECONDITION)) {
             try (FailureFixture fixture = new FailureFixture()) {
                 fixture.failScan(status);
                 Assert.assertSame(fixture.node, fixture.manager.getStoreNode(fixture.nodeId));

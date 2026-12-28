@@ -18,7 +18,11 @@
 package org.apache.hugegraph.unit.core;
 
 import org.apache.hugegraph.backend.BinaryId;
+import org.apache.hugegraph.backend.page.PageState;
 import org.apache.hugegraph.backend.serializer.BinaryBackendEntry;
+import org.apache.hugegraph.backend.serializer.BinarySerializer;
+import org.apache.hugegraph.backend.store.BackendEntry.BackendColumnIterator;
+import org.apache.hugegraph.backend.store.hstore.HstoreSessions;
 import org.apache.hugegraph.backend.store.hstore.HstoreTable;
 import org.apache.hugegraph.exception.NotSupportException;
 import org.apache.hugegraph.id.EdgeId;
@@ -26,12 +30,16 @@ import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.query.Condition;
 import org.apache.hugegraph.query.ConditionQuery;
+import org.apache.hugegraph.query.IdPrefixQuery;
+import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.store.client.util.HgStoreClientConst;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.Directions;
 import org.apache.hugegraph.type.define.HugeKeys;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
 
 /**
  * Owner routing and argument validation of {@link HstoreTable} that can be
@@ -86,6 +94,60 @@ public class HstoreTableRoutingTest {
         for (HugeType type : fanOut) {
             Assert.assertSame(type.name(), HgStoreClientConst.ALL_PARTITION_OWNER,
                               this.table.ownerOf(type, MARKO));
+        }
+    }
+
+    @Test
+    public void testEdgeQueriesOfOneVertexReadOnlyItsPartition() {
+        ConditionQuery all = edgeQuery();
+        ConditionQuery prefix = edgeQuery();
+        prefix.eq(HugeKeys.LABEL, IdGenerator.of(1));
+        ConditionQuery openRange = edgeQuery();
+        openRange.eq(HugeKeys.LABEL, IdGenerator.of(1));
+        openRange.query(Condition.gte(HugeKeys.SORT_VALUES, "a"));
+        ConditionQuery range = openRange.copy();
+        range.query(Condition.lt(HugeKeys.SORT_VALUES, "b"));
+
+        String nextPage = new PageState(new byte[]{1, 2, 3}, 0, 1).toString();
+        for (ConditionQuery query : new ConditionQuery[]{all, prefix, openRange, range}) {
+            this.assertOwnersOfScan(query, MARKO.asBytes());
+            for (String page : new String[]{"", nextPage}) {
+                ConditionQuery paged = query.copy();
+                paged.page(page);
+                paged.limit(10L);
+                this.assertOwnersOfScan(paged, MARKO.asBytes());
+            }
+        }
+
+        // Without an owner vertex every partition can have the edges
+        IdPrefixQuery query = new IdPrefixQuery(new ConditionQuery(HugeType.EDGE_OUT),
+                                                new BinaryId(new byte[]{1}, null));
+        this.assertOwnersOfScan(query, HgStoreClientConst.ALL_PARTITION_OWNER);
+    }
+
+    private static ConditionQuery edgeQuery() {
+        ConditionQuery query = new ConditionQuery(HugeType.EDGE_OUT);
+        query.eq(HugeKeys.OWNER_VERTEX, MARKO);
+        query.eq(HugeKeys.DIRECTION, Directions.OUT);
+        return query;
+    }
+
+    private void assertOwnersOfScan(Query query, byte[] owner) {
+        HstoreSessions.Session session = Mockito.mock(HstoreSessions.Session.class);
+        ArgumentCaptor<byte[]> from = ArgumentCaptor.forClass(byte[].class);
+        ArgumentCaptor<byte[]> to = ArgumentCaptor.forClass(byte[].class);
+
+        this.table.queryBy(session, new BinarySerializer().writeQuery(query));
+
+        Mockito.verify(session).scan(Mockito.anyString(), from.capture(), to.capture(),
+                                     Mockito.any(), Mockito.any(), Mockito.anyInt(),
+                                     Mockito.any(), Mockito.any());
+        if (owner == HgStoreClientConst.ALL_PARTITION_OWNER) {
+            Assert.assertSame(owner, from.getValue());
+            Assert.assertSame(owner, to.getValue());
+        } else {
+            Assert.assertArrayEquals(owner, from.getValue());
+            Assert.assertArrayEquals(owner, to.getValue());
         }
     }
 
@@ -182,6 +244,11 @@ public class HstoreTableRoutingTest {
 
         byte[] ownerOf(HugeType type, Id id) {
             return this.getOwnerId(type, id);
+        }
+
+        @Override
+        protected BackendColumnIterator queryBy(HstoreSessions.Session session, Query query) {
+            return super.queryBy(session, query);
         }
     }
 }
