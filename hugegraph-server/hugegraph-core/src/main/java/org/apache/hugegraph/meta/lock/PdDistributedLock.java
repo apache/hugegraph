@@ -25,9 +25,12 @@ import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.pd.client.KvClient;
 import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.grpc.kv.LockResponse;
+import org.apache.hugegraph.util.Log;
+import org.slf4j.Logger;
 
 public class PdDistributedLock {
 
+    private static final Logger LOG = Log.logger(PdDistributedLock.class);
     private static final int poolSize = 8;
     private final KvClient<?> client;
     private final ScheduledThreadPoolExecutor service =
@@ -57,7 +60,10 @@ public class PdDistributedLock {
                 ScheduledFuture<?> future = service.scheduleAtFixedRate(() -> {
                     // TODO: why synchronized?
                     synchronized (result) {
-                        keepAlive(key);
+                        // It can have been cancelled while it waited for unLock()
+                        if (!result.getFuture().isCancelled()) {
+                            renew(key);
+                        }
                     }
                 }, period, period, TimeUnit.MILLISECONDS);
                 result.setFuture(future);
@@ -87,12 +93,26 @@ public class PdDistributedLock {
         }
     }
 
+    private void renew(String key) {
+        boolean alive;
+        try {
+            alive = this.keepAlive(key);
+        } catch (Exception e) {
+            // Don't throw it, that would stop the renewal for good
+            LOG.warn("Failed to renew the lock '{}', try again later", key, e);
+            return;
+        }
+        if (!alive) {
+            LOG.warn("The lock '{}' has ended, another server may have it", key);
+        }
+    }
+
     public boolean keepAlive(String key) {
         try {
             LockResponse alive = this.client.keepAlive(key);
             return alive.getSucceed();
         } catch (PDException e) {
-            throw new HugeException("Failed to keepAlive '%s' to pd", key);
+            throw new HugeException("Failed to keepAlive '%s' to pd", e, key);
         }
     }
 }

@@ -162,6 +162,30 @@ public class StandardHugeGraphSystemSchemaTest extends BaseUnitTest {
     }
 
     @Test
+    public void testAskAgainAfterLateRenewal() {
+        AtomicInteger renewals = new AtomicInteger();
+        MetaDriver driver = Mockito.mock(MetaDriver.class);
+        Mockito.doAnswer(call -> {
+            if (renewals.incrementAndGet() == 1) {
+                // The server is paused, and the lock ends in this time
+                Thread.sleep(50L);
+                return 1L;
+            }
+            throw new IllegalStateException("The lock has ended");
+        }).when(driver).keepAlive(Mockito.anyString(), Mockito.anyLong());
+
+        LockMetaManager locks = new LockMetaManager(driver, "hg");
+        locks.keepAlive(LOCK, new LockResult(), 30000L);
+        Assert.assertEquals(1, renewals.get());
+
+        renewals.set(0);
+        Assert.assertThrows(IllegalStateException.class, () -> {
+            locks.keepAlive(LOCK, new LockResult(), 10L);
+        });
+        Assert.assertEquals(2, renewals.get());
+    }
+
+    @Test
     public void testVariablesSchemaIsCreatedUnderLock() {
         StandardHugeGraph server = this.newServer();
         HugeVariables variables = Mockito.mock(HugeVariables.class);

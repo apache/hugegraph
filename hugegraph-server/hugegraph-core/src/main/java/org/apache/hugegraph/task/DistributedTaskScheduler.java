@@ -52,6 +52,8 @@ import org.apache.hugegraph.util.Log;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
 import org.slf4j.Logger;
 
+import com.google.common.util.concurrent.Uninterruptibles;
+
 public class DistributedTaskScheduler extends TaskAndResultScheduler {
 
     private static final Logger LOG = Log.logger(DistributedTaskScheduler.class);
@@ -436,7 +438,18 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
 
     @Override
     public void init() {
-        this.call(() -> this.tx().initSchema());
+        Callable<?> init = Executors.callable(() -> this.tx().initSchema());
+        try {
+            /*
+             * The caller holds a lock until the schema is written, so don't
+             * leave before that, even if the caller is interrupted.
+             */
+            Uninterruptibles.getUninterruptibly(this.taskDbExecutor.submit(
+                    new TaskManager.ContextCallable<>(init)));
+        } catch (Exception e) {
+            throw new HugeException("Failed to init the task schema of graph '%s': %s",
+                                    e, this.graph.spaceGraphName(), e.toString());
+        }
     }
 
     protected <V> HugeTask<V> deleteFromDB(Id id) {

@@ -45,10 +45,17 @@ import org.apache.hugegraph.util.JsonUtil;
 
 public class SchemaMetaManager extends AbstractMetaManager {
     private final HugeGraph graph;
+    private final Runnable beforePut;
 
     public SchemaMetaManager(MetaDriver metaDriver, String cluster, HugeGraph graph) {
+        this(metaDriver, cluster, graph, () -> { });
+    }
+
+    public SchemaMetaManager(MetaDriver metaDriver, String cluster, HugeGraph graph,
+                             Runnable beforePut) {
         super(metaDriver, cluster);
         this.graph = graph;
+        this.beforePut = beforePut;
     }
 
     public static void main(String[] args) {
@@ -73,10 +80,8 @@ public class SchemaMetaManager extends AbstractMetaManager {
     public void addPropertyKey(String graphSpace, String graph,
                                PropertyKey propertyKey) {
         String content = serialize(propertyKey);
-        this.metaDriver.put(propertyKeyIdKey(graphSpace, graph,
-                                             propertyKey.id()), content);
-        this.metaDriver.put(propertyKeyNameKey(graphSpace, graph,
-                                               propertyKey.name()), content);
+        this.put(propertyKeyIdKey(graphSpace, graph, propertyKey.id()), content);
+        this.put(propertyKeyNameKey(graphSpace, graph, propertyKey.name()), content);
     }
 
     public void updatePropertyKey(String graphSpace, String graph,
@@ -134,10 +139,8 @@ public class SchemaMetaManager extends AbstractMetaManager {
     public void addVertexLabel(String graphSpace, String graph,
                                VertexLabel vertexLabel) {
         String content = serialize(vertexLabel);
-        this.metaDriver.put(vertexLabelIdKey(graphSpace, graph,
-                                             vertexLabel.id()), content);
-        this.metaDriver.put(vertexLabelNameKey(graphSpace, graph,
-                                               vertexLabel.name()), content);
+        this.put(vertexLabelIdKey(graphSpace, graph, vertexLabel.id()), content);
+        this.put(vertexLabelNameKey(graphSpace, graph, vertexLabel.name()), content);
     }
 
     public void updateVertexLabel(String graphSpace, String graph,
@@ -197,10 +200,8 @@ public class SchemaMetaManager extends AbstractMetaManager {
     public void addEdgeLabel(String graphSpace, String graph,
                              EdgeLabel edgeLabel) {
         String content = serialize(edgeLabel);
-        this.metaDriver.put(edgeLabelIdKey(graphSpace, graph,
-                                           edgeLabel.id()), content);
-        this.metaDriver.put(edgeLabelNameKey(graphSpace, graph,
-                                             edgeLabel.name()), content);
+        this.put(edgeLabelIdKey(graphSpace, graph, edgeLabel.id()), content);
+        this.put(edgeLabelNameKey(graphSpace, graph, edgeLabel.name()), content);
     }
 
     public void updateEdgeLabel(String graphSpace, String graph,
@@ -260,10 +261,8 @@ public class SchemaMetaManager extends AbstractMetaManager {
     public void addIndexLabel(String graphSpace, String graph,
                               IndexLabel indexLabel) {
         String content = serialize(indexLabel);
-        this.metaDriver.put(indexLabelIdKey(graphSpace, graph,
-                                            indexLabel.id()), content);
-        this.metaDriver.put(indexLabelNameKey(graphSpace, graph,
-                                              indexLabel.name()), content);
+        this.put(indexLabelIdKey(graphSpace, graph, indexLabel.id()), content);
+        this.put(indexLabelNameKey(graphSpace, graph, indexLabel.name()), content);
     }
 
     public void updateIndexLabel(String graphSpace, String graph,
@@ -317,6 +316,11 @@ public class SchemaMetaManager extends AbstractMetaManager {
         this.metaDriver.delete(indexLabelIdKey(graphSpace, graph,
                                                indexLabel));
         return IdGenerator.ZERO;
+    }
+
+    private void put(String key, String content) {
+        this.beforePut.run();
+        this.metaDriver.put(key, content);
     }
 
     private String propertyKeyPrefix(String graphSpace, String graph) {

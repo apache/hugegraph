@@ -171,6 +171,8 @@ public class StandardHugeGraph implements HugeGraph {
     // Longer than the lease, after which the lock of a dead server is free
     private static final long SYSTEM_SCHEMA_TIMEOUT = 2000L * MetaManager.LOCK_DEFAULT_LEASE;
     private static final long SYSTEM_SCHEMA_INTERVAL = 200L;
+    // Half of the lease, the other half is left for the write that follows
+    private static final long SYSTEM_SCHEMA_RENEW_TIMEOUT = 500L * MetaManager.LOCK_DEFAULT_LEASE;
 
     private final String name;
     private final StandardHugeGraphParams params;
@@ -195,6 +197,8 @@ public class StandardHugeGraph implements HugeGraph {
     private final LoadingMode loadingMode = new LoadingMode(this::spaceGraphName);
     private volatile GraphReadMode readMode;
     private volatile HugeVariables variables;
+    // Not null while this server creates the system schema that servers share
+    private volatile Runnable systemSchemaLockCheck;
     private String graphSpace;
     private AuthManager authManager;
     private String nickname;
@@ -639,7 +643,8 @@ public class StandardHugeGraph implements HugeGraph {
      * takes schema ids from its own block. If two servers create the system
      * schema at the same time, they overwrite each other's names, and a label
      * can keep property ids that no name leads to. So one server creates it
-     * while the others wait, and they load it afterwards.
+     * while the others wait, and they load it afterwards. It renews the lock
+     * before each write, and stops if another server may have the lock.
      *
      * @param lastLabel the vertex label that 'init' creates last
      * @param init      creates the part of the schema that is missing
@@ -658,9 +663,13 @@ public class StandardHugeGraph implements HugeGraph {
         while (!this.existsVertexLabel(lastLabel)) {
             LockResult lock = meta.tryLock(key);
             if (lock.lockSuccess()) {
+                this.systemSchemaLockCheck = () -> {
+                    meta.keepAlive(key, lock, SYSTEM_SCHEMA_RENEW_TIMEOUT);
+                };
                 try {
                     init.run();
                 } finally {
+                    this.systemSchemaLockCheck = null;
                     this.unlockSystemSchema(key, lock);
                 }
                 return;
@@ -1770,6 +1779,14 @@ public class StandardHugeGraph implements HugeGraph {
         @Override
         public ISchemaTransaction schemaTransaction() {
             return StandardHugeGraph.this.schemaTransaction();
+        }
+
+        @Override
+        public void checkSystemSchemaLock() {
+            Runnable check = StandardHugeGraph.this.systemSchemaLockCheck;
+            if (check != null) {
+                check.run();
+            }
         }
 
         @Override

@@ -23,6 +23,7 @@ import static org.apache.hugegraph.meta.MetaManager.META_PATH_DELIMITER;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import org.apache.commons.lang3.StringUtils;
@@ -99,6 +100,20 @@ public class AbstractMetaManager {
     public LockResult tryLock(String key) {
         return this.metaDriver.tryLock(key, LOCK_DEFAULT_LEASE,
                                        LOCK_DEFAULT_TIMEOUT);
+    }
+
+    /**
+     * Renew a lock. Fails if it has ended, another server may have it then.
+     *
+     * @param maxMillis ask again if the answer took longer, for example because
+     *                  this server was paused: the lock can have ended since then
+     */
+    public void keepAlive(String key, LockResult lockResult, long maxMillis) {
+        long start;
+        do {
+            start = System.nanoTime();
+            this.metaDriver.keepAlive(key, lockResult.getLeaseId());
+        } while (System.nanoTime() - start > TimeUnit.MILLISECONDS.toNanos(maxMillis));
     }
 
     public void unlock(LockResult lockResult, String... keys) {

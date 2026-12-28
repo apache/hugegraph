@@ -51,6 +51,12 @@ public interface HugeGraphParams {
 
     ISchemaTransaction schemaTransaction();
 
+    /**
+     * Called before each write of the schema in PD. Fails if this server is
+     * creating the system schema, but has lost the lock for it.
+     */
+    void checkSystemSchemaLock();
+
     GraphTransaction systemTransaction();
 
     GraphTransaction graphTransaction();

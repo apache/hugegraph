@@ -17,7 +17,11 @@
 
 package org.apache.hugegraph.unit.core;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 import javax.script.SimpleBindings;
 
@@ -29,6 +33,7 @@ import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.grpc.kv.LockResponse;
 import org.apache.hugegraph.security.HugeSecurityManager;
 import org.apache.hugegraph.testutil.Assert;
+import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.tinkerpop.gremlin.groovy.jsr223.GremlinGroovyScriptEngine;
 import org.junit.Before;
 import org.junit.Test;
@@ -66,6 +71,42 @@ public class PdDistributedLockTest {
     }
 
     @Test
+    public void testKeepAliveGoesOnAfterError() throws Exception {
+        CountDownLatch renewals = new CountDownLatch(3);
+        Mockito.doAnswer(call -> {
+            renewals.countDown();
+            throw new PDException(1, "no leader");
+        }).when(this.client).keepAlive(Mockito.anyString());
+
+        PdDistributedLock lock = new PdDistributedLock(this.client);
+        LockResult result = lock.lock("key", 1L);
+        try {
+            Assert.assertTrue(renewals.await(30L, TimeUnit.SECONDS));
+            Assert.assertFalse(result.getFuture().isDone());
+        } finally {
+            result.getFuture().cancel(true);
+        }
+    }
+
+    @Test
+    public void testNoKeepAliveAfterCancel() throws Exception {
+        PdDistributedLock lock = new PdDistributedLock(this.client);
+        Mockito.doReturn(LockResponse.newBuilder().setSucceed(true).build())
+               .when(this.client).unlock(Mockito.anyString());
+        ThreadPoolExecutor service = Whitebox.getInternalState(lock, "service");
+
+        LockResult result = lock.lock("key", 1L);
+        synchronized (result) {
+            // The first renewal waits for this lock while it is cancelled
+            waitUntil(() -> service.getActiveCount() == 1);
+            lock.unLock("key", result);
+        }
+        waitUntil(() -> service.getActiveCount() == 0);
+
+        Mockito.verify(this.client, Mockito.never()).keepAlive(Mockito.anyString());
+    }
+
+    @Test
     public void testLockFromGremlinThread() throws Exception {
         String script = "lock.lock('key', 30L).lockSuccess()";
         GremlinGroovyScriptEngine engine = new GremlinGroovyScriptEngine();
@@ -86,5 +127,13 @@ public class PdDistributedLockTest {
             Thread.currentThread().setName(name);
         }
         Assert.assertEquals(2, this.locks.get());
+    }
+
+    private static void waitUntil(BooleanSupplier condition) throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(30L);
+        while (!condition.getAsBoolean()) {
+            Assert.assertTrue(System.nanoTime() - end < 0L);
+            Thread.sleep(5L);
+        }
     }
 }

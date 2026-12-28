@@ -123,6 +123,7 @@ import org.apache.hugegraph.unit.core.SerialEnumTest;
 import org.apache.hugegraph.unit.core.ServerInfoManagerTest;
 import org.apache.hugegraph.unit.core.StandardHugeGraphClearBackendTest;
 import org.apache.hugegraph.unit.core.StandardHugeGraphSystemSchemaTest;
+import org.apache.hugegraph.unit.core.SystemSchemaLockTest;
 import org.apache.hugegraph.unit.core.SystemSchemaStoreTest;
 import org.apache.hugegraph.unit.core.TaskSchedulerServerInfoTest;
 import org.apache.hugegraph.unit.core.TraversalSourcePredicateTest;
@@ -280,6 +281,7 @@ import org.junit.runners.Suite;
         PdDistributedLockTest.class,
         StandardHugeGraphClearBackendTest.class,
         StandardHugeGraphSystemSchemaTest.class,
+        SystemSchemaLockTest.class,
         ConditionQueryFlattenTest.class,
         // Run the real graph fixture before SecurityManagerTest shuts down the shared executors.
         TraversalSourcePredicateTest.class,
