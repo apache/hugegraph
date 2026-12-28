@@ -368,10 +368,10 @@ raft/
 
 #### Leader Failure
 
-1. **Detection**: Followers detect leader failure via missed heartbeats (default: 5 seconds)
-2. **Election**: Followers start leader election (timeout: randomized 1-2 seconds)
+1. **Detection**: Every 3 to 6 seconds (random), a follower checks whether the last message of the leader is older than 3 seconds
+2. **Election**: The first follower that notices it starts the election, 3 to 9 seconds after the leader was lost
 3. **New Leader**: Follower with most up-to-date log becomes new leader
-4. **Client Impact**: Write requests fail during election (~2-10 seconds)
+4. **Client Impact**: Write requests wait or fail until there is a new leader (about 3 to 10 seconds, longer when the address of the Store is gone too)
 5. **Recovery**: Clients retry writes with new leader
 
 **PD Notification**: New leader reports leadership to PD via `updatePartitionLeader()` call

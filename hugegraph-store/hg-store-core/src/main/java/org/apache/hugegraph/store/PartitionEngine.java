@@ -242,6 +242,7 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
         raftOptions.setMaxEntriesSize(raft.getMaxEntriesSize());
         raftOptions.setMaxReplicatorInflightMsgs(raft.getMaxReplicatorInflightMsgs());
         raftOptions.setMaxByteCountPerRpc(1024 * 1024);
+        raftOptions.setMaxElectionDelayMs(raft.getMaxElectionDelayMs());
         nodeOptions.setEnableMetrics(true);
         final PeerId serverId = JRaftUtils.getPeerId(options.getRaftAddress());
 
