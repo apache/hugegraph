@@ -49,6 +49,7 @@ import org.apache.hugegraph.query.Condition;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.ConditionQuery.OptimizedType;
 import org.apache.hugegraph.backend.query.ConditionQueryFlatten;
+import org.apache.hugegraph.backend.query.NegativeLabelQuery;
 import org.apache.hugegraph.query.IdQuery;
 import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.backend.query.QueryBatch;
@@ -865,12 +866,7 @@ public class GraphTransaction extends IndexableTransaction {
 
     private QueryResults<HugeVertex> queryVertexBatchesFromBackend(Query query) {
         assert query.resultType().isVertex();
-        if (!(query instanceof ConditionQuery)) {
-            return this.processBatches(this.fetchVertexBatch(query));
-        }
-        QueryList<HugeVertex> queries = this.optimizeQueries(query, this::fetchVertexBatch);
-        return this.processBatches(queries.empty() ? QueryResults.empty() :
-                                   queries.fetch(this.pageSize));
+        return this.queryElementBatches(query, this::fetchVertexBatch, this::rawVertexBatch);
     }
 
     private QueryResults<BackendEntry> backendBatches(Query query) {
@@ -886,7 +882,11 @@ public class GraphTransaction extends IndexableTransaction {
     }
 
     protected QueryResults<HugeVertex> fetchVertexBatch(Query query) {
-        return this.filterExpiredBatches(this.backendBatches(query).map(this::parseEntry));
+        return this.filterExpiredBatches(this.rawVertexBatch(query));
+    }
+
+    private QueryResults<HugeVertex> rawVertexBatch(Query query) {
+        return this.backendBatches(query).map(this::parseEntry);
     }
 
     private Iterator<HugeVertex> queryValidVerticesFromBackend(Query query) {
@@ -1129,16 +1129,42 @@ public class GraphTransaction extends IndexableTransaction {
     }
 
     private QueryResults<HugeEdge> queryEdgeBatchesFromBackendInternal(Query query) {
-        if (!(query instanceof ConditionQuery)) {
-            return this.processBatches(this.fetchEdgeBatch(query));
+        return this.queryElementBatches(query, this::fetchEdgeBatch, this::rawEdgeBatch);
+    }
+
+    private <R extends HugeElement> QueryResults<R> queryElementBatches(
+            Query query, QueryResults.Fetcher<R> fetcher, QueryResults.Fetcher<R> rawFetcher) {
+        if (query instanceof NegativeLabelQuery scan) {
+            // Cache batches have already lost expired candidates. Count decoded
+            // elements at the source, across all cursors, before filtering TTL.
+            long[] scanned = {0L};
+            QueryResults.Fetcher<R> bounded = leaf -> this.filterExpiredBatches(
+                    rawFetcher.apply(leaf).map(element -> {
+                        scan.checkCapacity(++scanned[0]);
+                        return element;
+                    }));
+            IdHolderList holders = this.hasUpdate() ? null : this.indexQuery(scan);
+            if (holders == null) {
+                return this.processBatches(bounded.apply(scan.boundedScan()));
+            }
+            QueryList<R> plan = new QueryList<>(scan.properties(), bounded);
+            plan.add(holders, this.batchSize);
+            return this.processBatches(plan.fetch(this.pageSize));
         }
-        QueryList<HugeEdge> queries = this.optimizeQueries(query, this::fetchEdgeBatch);
+        if (!(query instanceof ConditionQuery)) {
+            return this.processBatches(fetcher.apply(query));
+        }
+        QueryList<R> queries = this.optimizeQueries(query, fetcher);
         return this.processBatches(queries.empty() ? QueryResults.empty() :
                                    queries.fetch(this.pageSize));
     }
 
     protected QueryResults<HugeEdge> fetchEdgeBatch(Query query) {
-        QueryResults<HugeEdge> edges = this.backendBatches(query).flatMap(entry -> {
+        return this.filterExpiredBatches(this.rawEdgeBatch(query));
+    }
+
+    private QueryResults<HugeEdge> rawEdgeBatch(Query query) {
+        return this.backendBatches(query).flatMap(entry -> {
             HugeVertex vertex = this.parseEntry(entry);
             if (vertex == null) {
                 return null;
@@ -1147,7 +1173,6 @@ public class GraphTransaction extends IndexableTransaction {
             // Removing an edge may change its owner's collection during iteration.
             return ImmutableList.copyOf(vertex.getEdges()).iterator();
         });
-        return this.filterExpiredBatches(edges);
     }
 
     @Watched(prefix = "graph")
@@ -1696,6 +1721,15 @@ public class GraphTransaction extends IndexableTransaction {
         }
 
         return null;
+    }
+
+    private IdHolderList indexQuery(NegativeLabelQuery scan) {
+        this.beforeRead();
+        try {
+            return this.indexTx.tryQueryByNegativeLabel(scan);
+        } finally {
+            this.afterRead();
+        }
     }
 
     private IdHolderList indexQuery(ConditionQuery query) {

@@ -18,6 +18,7 @@
 package org.apache.hugegraph.rpc;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -35,12 +36,15 @@ import com.alipay.sofa.rpc.client.AbstractCluster;
 import com.alipay.sofa.rpc.client.Cluster;
 import com.alipay.sofa.rpc.client.ProviderInfo;
 import com.alipay.sofa.rpc.config.ConsumerConfig;
+import com.alipay.sofa.rpc.config.RegistryConfig;
 import com.alipay.sofa.rpc.core.exception.RpcErrorType;
 import com.alipay.sofa.rpc.core.exception.SofaRpcException;
 import com.alipay.sofa.rpc.core.request.SofaRequest;
 import com.alipay.sofa.rpc.core.response.SofaResponse;
 import com.alipay.sofa.rpc.ext.Extension;
 import com.alipay.sofa.rpc.ext.ExtensionLoaderFactory;
+import com.alipay.sofa.rpc.registry.Registry;
+import com.alipay.sofa.rpc.registry.local.DomainRegistry;
 
 public class RpcConsumerConfig implements RpcServiceConfig4Client {
 
@@ -52,6 +56,8 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
     static {
         ExtensionLoaderFactory.getExtensionLoader(Cluster.class)
                               .loadExtension(FanoutCluster.class);
+        ExtensionLoaderFactory.getExtensionLoader(Registry.class)
+                              .loadExtension(StableDomainRegistry.class);
     }
 
     public RpcConsumerConfig(HugeConfig config, String remoteUrls) {
@@ -72,8 +78,10 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
         String serviceId = graph == null ? interfaceId : interfaceId + ":" + graph;
         AtomicReference<T> proxy = new AtomicReference<>();
         this.configs.compute(serviceId, (key, existing) -> {
+            // A config holds the listener for address updates, so live proxies can't share one
             @SuppressWarnings("unchecked")
-            ConsumerConfig<T> config = existing == null ? this.consumerConfig(graph, interfaceId) :
+            ConsumerConfig<T> config = existing == null || this.referred(existing) ?
+                                       this.consumerConfig(graph, interfaceId) :
                                        (ConsumerConfig<T>) existing;
             ConsumerBootstrap<T> bootstrap = Bootstraps.from(config);
             try {
@@ -84,7 +92,7 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
                 this.bootstraps.add(bootstrap);
                 throwFailure(this.cleanup(bootstrap, failure));
             }
-            return config;
+            return existing == null ? config : existing;
         });
         return proxy.get();
     }
@@ -95,7 +103,7 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
         boolean[] removed = {false};
         this.configs.computeIfPresent(serviceId, (key, config) -> {
             for (ConsumerBootstrap<?> bootstrap : this.bootstraps) {
-                if (bootstrap.getConsumerConfig() == config && bootstrap.getProxyIns() == proxy) {
+                if (sameService(bootstrap, config) && bootstrap.getProxyIns() == proxy) {
                     Throwable failure = this.cleanup(bootstrap, null);
                     if (failure != null) {
                         throwFailure(failure);
@@ -105,13 +113,22 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
                 }
             }
             for (ConsumerBootstrap<?> bootstrap : this.bootstraps) {
-                if (bootstrap.getConsumerConfig() == config) {
+                if (sameService(bootstrap, config)) {
                     return config;
                 }
             }
             return null;
         });
         return removed[0];
+    }
+
+    private boolean referred(ConsumerConfig<?> config) {
+        return this.bootstraps.stream().anyMatch(bootstrap ->
+                bootstrap.getConsumerConfig() == config && bootstrap.getProxyIns() != null);
+    }
+
+    private static boolean sameService(ConsumerBootstrap<?> bootstrap, ConsumerConfig<?> config) {
+        return bootstrap.getConsumerConfig().buildKey().equals(config.buildKey());
     }
 
     @Override
@@ -221,6 +238,32 @@ public class RpcConsumerConfig implements RpcServiceConfig4Client {
                       .setLoadBalancer(loadBalancer);
 
         return consumerConfig;
+    }
+
+    /**
+     * SOFARPC looks up the hosts of the remote urls every 10 seconds. When a lookup fails, it
+     * replaces the known addresses by the bare host name, which closes working connections.
+     * Keep the last known addresses instead.
+     */
+    @Extension(value = "domain", override = true)
+    private static class StableDomainRegistry extends DomainRegistry {
+
+        protected StableDomainRegistry(RegistryConfig config) {
+            super(config);
+        }
+
+        @Override
+        protected List<ProviderInfo> directUrl2IpUrl(ProviderInfo provider,
+                                                     List<ProviderInfo> known) {
+            // SOFARPC indexes the previous addresses by ProviderInfo and rejects duplicate keys.
+            List<ProviderInfo> previous = known == null ? null :
+                                          new ArrayList<>(new LinkedHashSet<>(known));
+            List<ProviderInfo> current = super.directUrl2IpUrl(provider, previous);
+            boolean unresolved = current.size() == 1 &&
+                                 provider.getHost().equals(current.get(0).getHost());
+            return unresolved && previous != null ? previous :
+                   new ArrayList<>(new LinkedHashSet<>(current));
+        }
     }
 
     @Extension("fanout")

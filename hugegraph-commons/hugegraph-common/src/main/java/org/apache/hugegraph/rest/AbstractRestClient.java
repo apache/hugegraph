@@ -140,7 +140,9 @@ public abstract class AbstractRestClient implements RestClient {
         } else {
             bodyContent = String.valueOf(body);
         }
-        RequestBody requestBody = RequestBody.create(bodyContent, contentType);
+        // OkHttp 3 only supports the media type first for string bodies.
+        @SuppressWarnings("deprecation")
+        RequestBody requestBody = RequestBody.create(contentType, bodyContent);
 
         if (headers != null &&
             "gzip".equals(headers.get(RestHeaders.CONTENT_ENCODING))) {
