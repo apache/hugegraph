@@ -718,6 +718,7 @@ public class GraphTransaction extends IndexableTransaction {
 
         // Override vertices in local `addedVertices`
         this.addedVertices.remove(vertex.id());
+        this.removeUpdatesOf(this.updatedVertices.remove(vertex.id()));
         // Force load vertex to ensure all properties are loaded (refer to #2181)
         if (!this.indexTx.indexLabelIds(vertex.schemaLabel()).isEmpty()) {
             vertex.forceLoad();
@@ -938,6 +939,7 @@ public class GraphTransaction extends IndexableTransaction {
 
         // Override edges in local `addedEdges`
         this.addedEdges.remove(edge.id());
+        this.removeUpdatesOf(this.updatedEdges.remove(edge.id()));
 
         // Collect the removed edge
         this.removedEdges.put(edge.id(), edge);
@@ -2206,6 +2208,18 @@ public class GraphTransaction extends IndexableTransaction {
             throw new LimitExceedException(
                     "Edges size has reached tx capacity %d",
                     this.edgesCapacity);
+        }
+    }
+
+    /** The commit would store the removed element again to update its properties */
+    private void removeUpdatesOf(HugeElement element) {
+        if (element == null) {
+            return;
+        }
+        for (Id property : element.schemaLabel().properties()) {
+            Pair<Id, Id> key = Pair.of(element.id(), property);
+            this.addedProps.remove(key);
+            this.removedProps.remove(key);
         }
     }
 

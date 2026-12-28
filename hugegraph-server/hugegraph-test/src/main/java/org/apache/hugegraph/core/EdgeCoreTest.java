@@ -8231,6 +8231,50 @@ public class EdgeCoreTest extends BaseCoreTest {
         this.assertAuthoredEdgesByIndex("score", 1, 3);
     }
 
+    @Test
+    public void testRemoveUpdatedEdges() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        int i = 0;
+        for (Edge edge : graph.traversal().E().toList()) {
+            edge.property("contribution", "new-" + i++);
+            edge.property("score", 2);
+            edge.property("score").remove();
+        }
+        graph.traversal().E().drop().iterate();
+        graph.tx().commit();
+
+        params().graphEventHub().call(Events.CACHE, "clear", null);
+        GraphTraversalSource g = graph.traversal();
+        Assert.assertEquals(0, g.E().toList().size());
+        Assert.assertEquals(0, g.V().bothE("authored").toList().size());
+        this.assertAuthoredEdgesByIndex("contribution", "old", 0);
+        this.assertAuthoredEdgesByIndex("contribution", "new-0", 0);
+        this.assertAuthoredEdgesByIndex("score", 1, 0);
+    }
+
+    @Test
+    public void testAddUpdatedEdgeAgainAfterRemove() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        for (Edge edge : graph.traversal().E().toList()) {
+            Vertex author = edge.outVertex();
+            Vertex book = edge.inVertex();
+            edge.property("contribution", "new");
+            edge.remove();
+            author.addEdge("authored", book, "contribution", "again",
+                           "comment", "b", "score", 3);
+        }
+        graph.tx().commit();
+
+        this.assertAuthoredEdges("again", 3, "b");
+        this.assertAuthoredEdgesByIndex("contribution", "again", 3);
+        this.assertAuthoredEdgesByIndex("contribution", "new", 0);
+        this.assertAuthoredEdgesByIndex("contribution", "old", 0);
+    }
+
     private void initAuthoredEdges() {
         HugeGraph graph = graph();
         SchemaManager schema = graph.schema();

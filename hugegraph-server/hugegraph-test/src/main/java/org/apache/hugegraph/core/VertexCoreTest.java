@@ -6872,6 +6872,56 @@ public class VertexCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testRemoveUpdatedVertices() {
+        HugeGraph graph = graph();
+        graph.schema().indexLabel("authorByLived").onV("author").secondary().by("lived").create();
+        for (int id = 1; id <= 3; id++) {
+            graph.addVertex(T.label, "author", "id", id, "name", "Tom", "lived", "Beijing");
+        }
+        this.commitTx();
+
+        for (Vertex vertex : graph.traversal().V().toList()) {
+            vertex.property("lived", "Shanghai");
+            vertex.property("age", 60);
+            vertex.property("age").remove();
+            if (!vertex.value("id").equals(1)) {
+                vertex.remove();
+            }
+        }
+        this.commitTx();
+
+        params().graphEventHub().call(Events.CACHE, "clear", null);
+        GraphTraversalSource g = graph.traversal();
+        Assert.assertEquals(ImmutableList.of(1), g.V().values("id").toList());
+        Assert.assertEquals(1L, g.V().has("author", "lived", "Shanghai").count().next()
+                                 .longValue());
+        Assert.assertEquals(0L, g.V().has("author", "lived", "Beijing").count().next()
+                                 .longValue());
+    }
+
+    @Test
+    public void testAddUpdatedVertexAgainAfterRemove() {
+        HugeGraph graph = graph();
+        Object id = graph.addVertex(T.label, "author", "id", 1, "name", "Tom",
+                                    "age", 60, "lived", "Beijing").id();
+        this.commitTx();
+
+        Vertex vertex = graph.traversal().V(id).next();
+        vertex.property("lived", "Shanghai");
+        vertex.remove();
+        graph.addVertex(T.label, "author", "id", 1, "name", "Tom", "lived", "Hangzhou");
+        this.commitTx();
+
+        // First from the cache, then from the store
+        for (int i = 0; i < 2; i++) {
+            vertex = graph.traversal().V(id).next();
+            Assert.assertEquals("Hangzhou", vertex.value("lived"));
+            Assert.assertFalse(vertex.property("age").isPresent());
+            params().graphEventHub().call(Events.CACHE, "clear", null);
+        }
+    }
+
+    @Test
     public void testUpdateVertexProperty() {
         HugeGraph graph = graph();
         Vertex vertex = graph.addVertex(T.label, "author", "id", 1,
