@@ -22,17 +22,31 @@ import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
+import org.apache.hugegraph.rocksdb.access.RocksDBSession;
+import org.apache.hugegraph.rocksdb.access.ScanIterator;
+import org.apache.hugegraph.store.HgKvEntry;
+import org.apache.hugegraph.store.HgKvIterator;
+import org.apache.hugegraph.store.HgOwnerKey;
+import org.apache.hugegraph.store.HgScanQuery;
 import org.apache.hugegraph.store.business.BusinessHandler;
+import org.apache.hugegraph.store.client.grpc.KvBatchScanner;
+import org.apache.hugegraph.store.client.grpc.KvCloseableIterator;
+import org.apache.hugegraph.store.client.type.HgStoreClientException;
 import org.apache.hugegraph.store.grpc.common.Header;
 import org.apache.hugegraph.store.grpc.common.Key;
 import org.apache.hugegraph.store.grpc.common.ScanMethod;
+import org.apache.hugegraph.store.grpc.common.ScanOrderType;
 import org.apache.hugegraph.store.grpc.common.Tk;
 import org.apache.hugegraph.store.grpc.session.BatchGetReq;
 import org.apache.hugegraph.store.grpc.session.GetReq;
@@ -70,6 +84,7 @@ public class PartitionNotReadableTest {
 
     private static final Header HEADER = Header.newBuilder().setGraph("g").build();
     private static final ByteString KEY = ByteString.copyFromUtf8("key");
+    private static final int READABLE = 2;
 
     private ThreadPoolExecutor scans;
     private Server server;
@@ -78,6 +93,10 @@ public class PartitionNotReadableTest {
     @Before
     public void startServer() throws Exception {
         BusinessHandler handler = mock(BusinessHandler.class, call -> {
+            if ("scanPrefix".equals(call.getMethod().getName()) &&
+                call.getArgument(1).equals(READABLE)) {
+                return oneRow();
+            }
             throw new HgStoreException(HgStoreException.EC_PARTITION_NOT_READABLE, "not readable");
         });
         HgStoreWrapperEx wrapper = new HgStoreWrapperEx(handler);
@@ -132,6 +151,57 @@ public class PartitionNotReadableTest {
         }
         assertNotReadable(() -> stream(stub::scanBatch, batchScan()));
         assertNotReadable(() -> stream(stub::scanBatch2, batchScan()));
+    }
+
+    @Test(timeout = 20000)
+    public void testClientFailsIfABatchScanMissesOnePartition() {
+        for (ScanOrderType order : List.of(ScanOrderType.ORDER_NONE,
+                                           ScanOrderType.ORDER_WITHIN_VERTEX,
+                                           ScanOrderType.ORDER_STRICT)) {
+            assertEquals(order.toString(), 2, this.rowsOfClient(order, READABLE, READABLE));
+            for (int[] codes : new int[][]{{READABLE, 1}, {1, READABLE}}) {
+                HgStoreClientException e = assertThrows(
+                        order + " " + Arrays.toString(codes), HgStoreClientException.class,
+                        () -> this.rowsOfClient(order, codes));
+                assertEquals(Status.Code.FAILED_PRECONDITION, Status.fromThrowable(e).getCode());
+            }
+        }
+    }
+
+    /**
+     * Read one key of each partition in one batch scan, with the client that a user has.
+     */
+    private int rowsOfClient(ScanOrderType order, int... partitions) {
+        List<HgOwnerKey> keys = Arrays.stream(partitions)
+                                      .mapToObj(code -> HgOwnerKey.of(code, KEY.toByteArray()))
+                                      .collect(Collectors.toList());
+        HgStoreStreamStub stub = HgStoreStreamGrpc.newStub(this.channel);
+        int rows = 0;
+        try (KvCloseableIterator<HgKvIterator<HgKvEntry>> scan = KvBatchScanner.ofMerger(
+                HgScanQuery.prefixOf("t", keys, order), (query, merger) -> {
+                    KvBatchScanner.scan(stub, "g", query, merger);
+                    return true;
+                })) {
+            while (scan.hasNext()) {
+                HgKvIterator<HgKvEntry> part = scan.next();
+                while (part.hasNext()) {
+                    part.next();
+                    rows++;
+                }
+            }
+        }
+        return rows;
+    }
+
+    private static ScanIterator oneRow() {
+        AtomicBoolean read = new AtomicBoolean();
+        ScanIterator row = mock(ScanIterator.class);
+        when(row.hasNext()).thenAnswer(call -> !read.get());
+        when(row.next()).thenAnswer(call -> {
+            read.set(true);
+            return RocksDBSession.BackendColumn.of(KEY.toByteArray(), KEY.toByteArray());
+        });
+        return row;
     }
 
     private static ScanStreamReq scan(ScanMethod method) {

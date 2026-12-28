@@ -528,8 +528,14 @@ public class BusinessHandlerImpl implements BusinessHandler {
     public ScanIterator scan(String graph, String table, int codeFrom, int codeTo) throws
                                                                                    HgStoreException {
 
+        return this.scanCodes(graph, table, partitionManager.getPartitionIdByCode(graph, codeFrom),
+                              codeFrom, codeTo);
+    }
+
+    private ScanIterator scanCodes(String graph, String table, int partId, int codeFrom,
+                                   int codeTo) {
         List<Integer> ids = new ArrayList<>();
-        ids.add(partitionManager.getPartitionIdByCode(graph, codeFrom));
+        ids.add(partId);
         BiFunction<Integer, byte[], ScanIterator> function = (id, position) -> {
             try (RocksDBSession dbSession = getSession(graph, table, id)) {
                 byte[] startKey;
@@ -554,9 +560,11 @@ public class BusinessHandlerImpl implements BusinessHandler {
         if ((scanType & ScanIterator.Trait.SCAN_HASHCODE) == ScanIterator.Trait.SCAN_HASHCODE) {
             int codeFrom = Bits.toInt(start);
             int codeTo = Bits.toInt(end);
-            // Not checked in scan(), a partition split reads the data of its own store with it
-            this.readablePartitions(graph, codeFrom);
-            it = scan(graph, table, codeFrom, codeTo);
+            // Read the partition that was checked, a split can change the one of the code. The
+            // public scan() has no check, a partition split reads the data of its own store with it
+            int partId = partitionManager.getPartitionIdByCode(graph, codeFrom);
+            this.readCheck.accept(partId);
+            it = this.scanCodes(graph, table, partId, codeFrom, codeTo);
         } else {
             it = scan(graph, code, table, start, end, scanType);
         }

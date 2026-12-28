@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import javax.annotation.concurrent.NotThreadSafe;
@@ -35,6 +36,7 @@ import org.apache.hugegraph.store.HgKvOrderedIterator;
 import org.apache.hugegraph.store.HgOwnerKey;
 import org.apache.hugegraph.store.HgScanQuery;
 import org.apache.hugegraph.store.buffer.KVByteBuffer;
+import org.apache.hugegraph.store.client.type.HgStoreClientException;
 import org.apache.hugegraph.store.client.util.PropertyUtil;
 import org.apache.hugegraph.store.grpc.common.Header;
 import org.apache.hugegraph.store.grpc.common.ScanOrderType;
@@ -65,15 +67,28 @@ public class KvBatchScanner implements Closeable {
     private final HgScanQuery scanQuery;
     private final ScanReceiptRequest.Builder responseBuilder = ScanReceiptRequest.newBuilder();
     private final KvBatchReceiver receiver;
+    private final Consumer<Throwable> errorHandler; // Runs before the reader gets the error
     volatile int currentSeqNo = 0;
     private volatile boolean running;
+    private volatile boolean failed;
 
     public KvBatchScanner(
             HgStoreStreamGrpc.HgStoreStreamStub stub,
             String graphName,
             HgScanQuery scanQuery,
             KvCloseableIterator iterator) {
+        this(stub, graphName, scanQuery, iterator, t -> {
+        });
+    }
 
+    KvBatchScanner(
+            HgStoreStreamGrpc.HgStoreStreamStub stub,
+            String graphName,
+            HgScanQuery scanQuery,
+            KvCloseableIterator iterator,
+            Consumer<Throwable> errorHandler) {
+
+        this.errorHandler = errorHandler;
         this.graphName = graphName;
         this.notifier = (KvBatchScannerMerger) iterator;
         this.notifier.registerScanner(this);
@@ -113,6 +128,15 @@ public class KvBatchScanner implements Closeable {
             HgScanQuery scanQuery,
             KvCloseableIterator iterator) {
         new KvBatchScanner(stub, graphName, scanQuery, iterator);
+    }
+
+    static void scan(
+            HgStoreStreamGrpc.HgStoreStreamStub stub,
+            String graphName,
+            HgScanQuery scanQuery,
+            KvCloseableIterator iterator,
+            Consumer<Throwable> errorHandler) {
+        new KvBatchScanner(stub, graphName, scanQuery, iterator, errorHandler);
     }
 
     /**
@@ -165,10 +189,35 @@ public class KvBatchScanner implements Closeable {
     }
 
     /**
+     * The rows that arrived before an error are only a part of the result, so the reader has to
+     * fail when it gets there.
+     */
+    private void fail(Throwable t) {
+        if (!running) {
+            return;
+        }
+        errorHandler.accept(t);
+        try {
+            dataArrived(() -> {
+                // Runs in the thread of the reader, which needs no other stream any more
+                notifier.close();
+                throw HgStoreClientException.of(t);
+            });
+            failed = true;
+        } catch (InterruptedException e) {
+            log.error("exception ", e);
+        }
+    }
+
+    /**
      * Data reception ended
      */
     public void dataComplete() {
-        close(false);
+        // After an error the scanner stays registered until the reader gets there. Without it the
+        // merger could look at an empty queue, find no scanner any more and end as usual.
+        if (!failed) {
+            close(false);
+        }
     }
 
     // Flow is closed
@@ -344,6 +393,7 @@ public class KvBatchScanner implements Closeable {
 
         @Override
         public void onError(Throwable t) {
+            scanner.fail(t);
             log.error("exception ", t);
             close();
         }

@@ -19,10 +19,12 @@ package org.apache.hugegraph.store.client.grpc;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -37,9 +39,11 @@ import org.apache.hugegraph.store.client.type.HgStoreClientException;
 import org.apache.hugegraph.store.constant.GrpcTrailers;
 import org.apache.hugegraph.store.grpc.stream.HgStoreStreamGrpc;
 import org.apache.hugegraph.store.grpc.stream.HgStoreStreamGrpc.HgStoreStreamBlockingStub;
+import org.apache.hugegraph.store.grpc.stream.HgStoreStreamGrpc.HgStoreStreamStub;
 import org.junit.Test;
 
 import io.grpc.Channel;
+import io.grpc.ClientCall;
 import io.grpc.Metadata;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -83,6 +87,67 @@ public class NotifyingExecutorTest {
                     KvBatchOneShotScanner.scan(session, stub, HgScanQuery.prefixOf(
                             "table", List.of(key))).hasNext()));
         }
+    }
+
+    @Test(timeout = 20000)
+    public void testNotReadableStreamingBatchScansDropRoutes() {
+        HgScanQuery query = HgScanQuery.prefixOf("table", List.of(HgOwnerKey.of(1, "key".getBytes())));
+        for (Status status : List.of(Status.FAILED_PRECONDITION, Status.INVALID_ARGUMENT)) {
+            HgStoreStreamStub stub = failingStub(status);
+            GrpcStoreStreamClient client = new GrpcStoreStreamClient() {
+                @Override
+                public HgStoreStreamStub getStub(HgStoreNodeSession session) {
+                    return stub;
+                }
+            };
+            List<HgNodeStatus> expected = status == Status.FAILED_PRECONDITION ?
+                                          List.of(HgNodeStatus.UNKNOWN) : List.of();
+            assertEquals(expected, noticesAfter(HgStoreClientException.class, session ->
+                    client.doBatchScan(session, query).hasNext()));
+            assertEquals(expected, noticesAfter(HgStoreClientException.class, session -> {
+                Iterator<?> scan = KvBatchScanner.ofMerger(query, (part, merger) -> {
+                    client.doBatchScan3(session, part, merger);
+                    return true;
+                });
+                while (scan.hasNext()) {
+                    scan.next();
+                }
+            }));
+        }
+    }
+
+    /**
+     * A stub whose streams end with this error as soon as the request is sent.
+     */
+    private static HgStoreStreamStub failingStub(Status status) {
+        Channel channel = mock(Channel.class);
+        when(channel.newCall(any(), any())).thenAnswer(call -> new ClientCall<Object, Object>() {
+
+            private Listener<Object> listener;
+
+            @Override
+            public void start(Listener<Object> listener, Metadata headers) {
+                this.listener = listener;
+            }
+
+            @Override
+            public void sendMessage(Object message) {
+                this.listener.onClose(status, new Metadata());
+            }
+
+            @Override
+            public void request(int messages) {
+            }
+
+            @Override
+            public void cancel(String message, Throwable cause) {
+            }
+
+            @Override
+            public void halfClose() {
+            }
+        });
+        return HgStoreStreamGrpc.newStub(channel);
     }
 
     private static List<HgNodeStatus> noticesAfter(StatusRuntimeException failure) {

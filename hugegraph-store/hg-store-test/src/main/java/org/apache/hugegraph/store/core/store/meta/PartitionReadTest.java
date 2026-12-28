@@ -25,6 +25,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
 
 import java.io.IOException;
@@ -53,11 +54,13 @@ import org.apache.hugegraph.rocksdb.access.ScanIterator;
 import org.apache.hugegraph.store.HgStoreEngine;
 import org.apache.hugegraph.store.PartitionEngine;
 import org.apache.hugegraph.store.business.BusinessHandlerImpl;
+import org.apache.hugegraph.store.meta.PartitionManager;
 import org.apache.hugegraph.store.meta.ShardGroup;
 import org.apache.hugegraph.store.raft.PartitionStateMachine;
 import org.apache.hugegraph.store.raft.RaftClosure;
 import org.apache.hugegraph.store.raft.RaftOperation;
 import org.apache.hugegraph.store.raft.RaftTaskHandler;
+import org.apache.hugegraph.store.term.Bits;
 import org.apache.hugegraph.store.term.HgPair;
 import org.apache.hugegraph.store.util.HgStoreException;
 import org.apache.hugegraph.testutil.Whitebox;
@@ -208,6 +211,22 @@ public class PartitionReadTest {
         // A read that starts now has to see the row that the new leader acknowledged
         for (Map.Entry<String, Future<byte[]>> read : this.startReads(row(rows)).entrySet()) {
             assertArrayEquals(read.getKey(), VALUE, read.getValue().get());
+        }
+    }
+
+    @Test(timeout = 60000)
+    public void testHashRangeScanReadsThePartitionThatWasChecked() throws Exception {
+        this.startGroup(7);
+        putRow(this.engine, NEW_ROW, VALUE);
+
+        // A split or a new route gives the code to another partition after the check
+        PartitionManager changing = spy(store.getPartitionManager());
+        doReturn(7, 5).when(changing).getPartitionIdByCode(GRAPH, this.code);
+        Whitebox.setInternalState(handler, "partitionManager", changing);
+        try {
+            assertArrayEquals(VALUE, this.scanCode(NEW_ROW));
+        } finally {
+            Whitebox.setInternalState(handler, "partitionManager", store.getPartitionManager());
         }
     }
 
@@ -404,6 +423,35 @@ public class PartitionReadTest {
                   () -> first(handler.scan(GRAPH, this.code, VERTEX_TABLE, key,
                                            new byte[]{(byte) (PREFIX[0] + 1)},
                                            ScanIterator.Trait.SCAN_LT_END)));
+        reads.put("hash range scan" + row, () -> this.scanCode(key));
+    }
+
+    /**
+     * Read all rows with the code of this test, like a scan of the whole graph in parts does.
+     */
+    private byte[] scanCode(byte[] key) {
+        ScanIterator scan = handler.scan(GRAPH, this.code, VERTEX_TABLE, codeBytes(this.code),
+                                         codeBytes(this.code + 1),
+                                         ScanIterator.Trait.SCAN_HASHCODE, null);
+        try {
+            while (scan.hasNext()) {
+                BackendColumn column = scan.next();
+                // This scan leaves the code behind the key
+                int length = column.name.length - Short.BYTES;
+                if (Arrays.equals(key, Arrays.copyOf(column.name, length))) {
+                    return column.value;
+                }
+            }
+            return null;
+        } finally {
+            scan.close();
+        }
+    }
+
+    private static byte[] codeBytes(int code) {
+        byte[] bytes = new byte[Integer.BYTES];
+        Bits.putInt(bytes, 0, code);
+        return bytes;
     }
 
     private static byte[] first(ScanIterator scan) {
