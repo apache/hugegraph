@@ -635,8 +635,17 @@ public class GraphIndexTransaction extends AbstractTransaction {
     @Watched(prefix = "index")
     private IdHolder doIndexQueryBatch(IndexLabel indexLabel,
                                        ConditionQuery query) {
+        boolean keepOrder = this.keepBackendIndexOrder(indexLabel, query);
+        // The limit is for results, an old index entry doesn't lead to one.
+        // An aggregate doesn't stop at the limit itself, so it can't read on.
+        boolean readOn = !query.noLimit() && indexLabel.indexType().isRange() &&
+                         query.rootOriginQuery().aggregate() == null;
+        if (readOn && !this.storeFeatures().supportsQueryByPage()) {
+            query.limit(Query.NO_LIMIT);
+            readOn = false;
+        }
         Iterator<BackendEntry> entries = super.query(query).iterator();
-        return new BatchIdHolder(query, entries, batch -> {
+        BatchIdHolder holder = new BatchIdHolder(query, entries, batch -> {
             String spaceGraph = this.params()
                                     .graph().spaceGraphName();
             LockUtil.Locks locks = new LockUtil.Locks(spaceGraph);
@@ -668,7 +677,9 @@ public class GraphIndexTransaction extends AbstractTransaction {
             } finally {
                 locks.unlock();
             }
-        }, this.keepBackendIndexOrder(indexLabel, query));
+        }, keepOrder);
+        return !readOn ? holder :
+               holder.continueAfterLimit(q -> this.doIndexQueryOnce(indexLabel, q));
     }
 
     private void recordIndexValue(ConditionQuery query, Index index) {
@@ -698,6 +709,10 @@ public class GraphIndexTransaction extends AbstractTransaction {
 
             Set<Id> ids = InsertionOrderUtil.newSet();
             entries = super.query(query).iterator();
+            // If there is no data, the entries is not a Metadatable object
+            if (!entries.hasNext()) {
+                return PageIds.EMPTY;
+            }
             while (entries.hasNext()) {
                 Index index = this.serializer.readIndex(graph(), query,
                                                             entries.next());
@@ -708,10 +723,6 @@ public class GraphIndexTransaction extends AbstractTransaction {
                     break;
                 }
                 Query.checkForceCapacity(ids.size());
-            }
-            // If there is no data, the entries is not a Metadatable object
-            if (ids.isEmpty()) {
-                return PageIds.EMPTY;
             }
             // NOTE: Memory backend's iterator is not Metadatable
             if (!query.paging()) {

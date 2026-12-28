@@ -914,25 +914,26 @@ public class ConditionQuery extends IdQuery {
 
         /*
          * An element with a left index entry is found again by its right one.
-         * With a nested condition accept it the first time, because a query
-         * may end before the right entry, at its limit for example. Only
-         * paging waits for the right entry: each page is a new query.
+         * With a nested condition accept it the first time, the element may
+         * be an old one of the cache that has no right entry. Only paging
+         * waits for the right entry: each page is a new query.
          */
         boolean waitForRightIndex = this.paging() &&
                                     this.userpropKeys().size() == 1;
-        // The next query with this limit may also end before the right entry
-        boolean keepLeftIndex = valid && !this.paging() && !this.noLimit();
         Map<Id, Boolean> rangeIndexMatches = new HashMap<>();
-        boolean once = false;
+        /*
+         * A query with a limit may read the index more than once, an element
+         * that is changed in between can have a right entry each time.
+         */
+        boolean once = !this.paging() && !this.noLimit();
         for (Condition cond : this.conditions) {
-            boolean nested = !cond.isRelation() && !waitForRightIndex;
-            once |= nested;
-            if (nested && keepLeftIndex) {
-                continue;
-            }
             boolean matched = this.element2IndexValueMap.checkRangeIndex(
                               element, cond, rangeIndexMatches);
-            valid &= nested || matched;
+            if (cond.isRelation() || waitForRightIndex) {
+                valid &= matched;
+            } else {
+                once = true;
+            }
         }
         return valid && (!once ||
                          this.element2IndexValueMap.firstMatch(element.id()));

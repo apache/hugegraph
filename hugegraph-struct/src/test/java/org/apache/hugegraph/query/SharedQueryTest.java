@@ -158,6 +158,23 @@ public class SharedQueryTest {
     }
 
     @Test
+    public void testElementChangedDuringQueryWithLimit() {
+        Id key = IdGenerator.of(2L);
+        Id id = IdGenerator.of(1L);
+        for (long limit : new long[]{10L, Query.NO_LIMIT}) {
+            ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+            query.query(Condition.gte(key, 0));
+            query.limit(limit);
+            query.recordIndexValue(key, id, 17);
+            Assert.assertTrue(query.test(vertexWithAge(id, key, 17)));
+            // The next page of a query with a limit reads the index again
+            query.recordIndexValue(key, id, 25);
+            Assert.assertEquals(limit == Query.NO_LIMIT,
+                                query.test(vertexWithAge(id, key, 25)));
+        }
+    }
+
+    @Test
     public void testRangeIndexValueCheckedInNestedCondition() {
         Id key = IdGenerator.of(10L);
         Id id = IdGenerator.of(123L);

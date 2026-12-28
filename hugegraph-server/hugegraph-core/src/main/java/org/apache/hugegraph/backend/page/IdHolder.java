@@ -152,6 +152,10 @@ public abstract class IdHolder {
         private final Function<Long, Set<Id>> fetcher;
         private long count;
         private PageIds currentBatch;
+        // Reads the index after the limit, null if it isn't supported
+        private Function<ConditionQuery, PageIds> pageFetcher;
+        private boolean started;
+        private String nextPage;
 
         public BatchIdHolder(ConditionQuery query,
                              Iterator<BackendEntry> entries,
@@ -170,6 +174,16 @@ public abstract class IdHolder {
             this.currentBatch = null;
         }
 
+        /**
+         * The limit is for results, but some index entries don't lead to one,
+         * like the old entries of an overwritten element. So read on after the
+         * limit as long as the query needs more results.
+         */
+        public BatchIdHolder continueAfterLimit(Function<ConditionQuery, PageIds> pageFetcher) {
+            this.pageFetcher = pageFetcher;
+            return this;
+        }
+
         @Override
         public boolean paging() {
             return false;
@@ -183,11 +197,45 @@ public abstract class IdHolder {
             if (this.exhausted) {
                 return false;
             }
-            boolean hasNext = this.entries.hasNext();
+            boolean hasNext = (this.nextPage == null && this.entries.hasNext()) ||
+                              this.hasNextPage();
             if (!hasNext) {
                 this.close();
             }
             return hasNext;
+        }
+
+        private boolean hasNextPage() {
+            if (this.pageFetcher == null || !this.started) {
+                return false;
+            }
+            for (Query q = this.query; q != null; q = q.originQuery()) {
+                if (q.remaining() <= 0L) {
+                    return false;
+                }
+            }
+            if (this.nextPage == null) {
+                this.nextPage = PageInfo.pageState(this.entries).toString();
+                this.query.limit(Query.NO_LIMIT);
+            }
+            return this.nextPage != null;
+        }
+
+        private PageIds fetchNextPage(long pageSize) {
+            // Mostly a few results are missing, so start with a small page
+            pageSize = Math.min(pageSize, 2L * this.count + 10L);
+            ConditionQuery pageQuery = (ConditionQuery) this.query.copy();
+            // The caller skips the offset
+            pageQuery.offset(0L);
+            pageQuery.page(this.nextPage);
+            pageQuery.limit(pageSize);
+            PageIds result = this.pageFetcher.apply(pageQuery);
+            this.count += result.pageState().total();
+            this.nextPage = result.page();
+            if (this.nextPage == null) {
+                this.close();
+            }
+            return result;
         }
 
         @Override
@@ -208,6 +256,9 @@ public abstract class IdHolder {
             if (this.currentBatch != null) {
                 return this.getFromCurrentBatch(batchSize);
             }
+            if (this.nextPage != null) {
+                return this.fetchNextPage(batchSize);
+            }
 
             if (!this.query.noLimit()) {
                 long remaining = this.remaining();
@@ -216,10 +267,12 @@ public abstract class IdHolder {
                 }
             }
             assert batchSize >= 0L : batchSize;
+            this.started = true;
             Set<Id> ids = this.fetcher.apply(batchSize);
             int size = ids.size();
             this.count += size;
-            if (size < batchSize || size == 0) {
+            // The size of the batch is 0 if other holders have returned enough
+            if (batchSize == 0L || (this.pageFetcher == null && size < batchSize)) {
                 this.close();
             }
 

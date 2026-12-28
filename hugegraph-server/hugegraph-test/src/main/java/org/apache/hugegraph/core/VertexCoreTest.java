@@ -34,6 +34,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.backend.Shard;
@@ -53,6 +54,7 @@ import org.apache.hugegraph.id.Id.IdType;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.id.SplicingIdGenerator;
+import org.apache.hugegraph.query.Aggregate.AggregateFunc;
 import org.apache.hugegraph.query.Condition;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.Query;
@@ -642,26 +644,80 @@ public class VertexCoreTest extends BaseCoreTest {
     }
 
     @Test
-    public void testRangeIndexAfterOverwriteWithLimitAgain() throws InterruptedException {
+    public void testRangeIndexWithLimitAfterCleanupOfOtherQuery() throws InterruptedException {
         final int rows = 20;
-        // The clean-up of a query must not take rows from the next one
         this.initOverwrittenRows("row", rows);
-        for (int i = 0; i < 3; i++) {
-            Assert.assertEquals(10, graph().traversal().V().hasLabel("row")
-                                           .has("num", P.between(0, rows + 10))
-                                           .limit(10).toList().size());
-            // The clean-up is asynchronous
-            Thread.sleep(200L);
+        // The rows have the values from 20 to 39 now, remove the entries from 0 to 9
+        Assert.assertEquals(0, this.queryNum("row", P.between(0, 10), 0, -1).size());
+        Object jobs = Whitebox.getInternalState(params(), "ephemeralJobQueue");
+        AtomicReference<?> state = Whitebox.getInternalState(jobs, "state");
+        while (!"INIT".equals(state.get().toString())) {
+            Thread.sleep(10L);
         }
 
-        // Old entries that lead to other rows are removed, so they can't hide these
+        List<Integer> nums = this.queryNum("row", P.between(0, rows + 10), 0, 10);
+        Assert.assertEquals(10, nums.size());
+        Assert.assertEquals(10, new HashSet<>(nums).size());
+    }
+
+    @Test
+    public void testRangeIndexWithLimitAfterOverwrite() {
+        // More rows than a batch, all old entries are before the new ones
+        final int rows = 1200;
         int count = 0;
-        for (int i = 0; i < 50 && count < 5; i++) {
-            count = graph().traversal().V().hasLabel("row")
-                           .has("num", P.between(5, rows + 5)).limit(5).toList().size();
-            Thread.sleep(100L);
+        for (P<Integer> range : Arrays.asList(
+             P.gte(0), P.lt(2 * rows), P.between(0, rows + 700), P.outside(-2, -1),
+             P.gt(1).and(P.lte(2 * rows)))) {
+            // A query changes the index, so each one has its own rows
+            for (long[] offsetLimit : new long[][]{{0, 1}, {0, 700}, {3, 10}}) {
+                String label = "row" + count++;
+                this.initOverwrittenRows(label, rows);
+                int offset = (int) offsetLimit[0];
+                int limit = (int) offsetLimit[1];
+                List<Integer> nums = this.queryNum(label, range, offset, limit);
+                Assert.assertEquals(limit, nums.size());
+                Assert.assertEquals(limit, new HashSet<>(nums).size());
+            }
         }
-        Assert.assertEquals(5, count);
+        // The first 600 rows have an old entry before the entries of the other rows
+        this.initOverwrittenRows("same", 0);
+        for (int[] rowsNum : new int[][]{{rows, 7}, {rows / 2, 8}}) {
+            for (int i = 0; i < rowsNum[0]; i++) {
+                graph().addVertex(T.label, "same", T.id, String.format("same-%05d", i),
+                                  "num", rowsNum[1], "rank", i);
+            }
+            this.commitTx();
+        }
+        Assert.assertEquals(500, this.queryNum("same", P.eq(7), 0, 500).size());
+
+        // The limit of an aggregate query is only applied to the index
+        this.initOverwrittenRows("count", 0);
+        for (int i = 0; i < 10; i++) {
+            graph().addVertex(T.label, "count", T.id, "count-" + i, "num", i, "rank", i);
+        }
+        this.commitTx();
+        ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+        query.eq(HugeKeys.LABEL, graph().vertexLabel("count").id());
+        query.query(Condition.gte(graph().propertyKey("num").id(), 0));
+        query.limit(5L);
+        query.aggregate(AggregateFunc.COUNT, null);
+        Assert.assertEquals(5L, graph().queryNumber(query).longValue());
+
+        // No row has the value of an old entry, and fewer rows than the limit match
+        Assert.assertEquals(0, this.queryNum("row0", P.lt(rows), 0, 5).size());
+        Assert.assertEquals(2, this.queryNum("row1", P.lt(rows + 2), 0, 5).size());
+    }
+
+    private List<Integer> queryNum(String label, P<Integer> range, int offset, int limit) {
+        List<Integer> nums = new ArrayList<>();
+        graph().traversal().V().hasLabel(label).has("num", range)
+               .range(offset, limit < 0 ? -1 : offset + limit)
+               .forEachRemaining(vertex -> {
+                   int num = vertex.value("num");
+                   Assert.assertTrue(range.test(num));
+                   nums.add(num);
+               });
+        return nums;
     }
 
     @Test
@@ -740,7 +796,7 @@ public class VertexCoreTest extends BaseCoreTest {
         // All index entries of the first write are before those of the second
         for (int offset : new int[]{0, rows}) {
             for (int i = 0; i < rows; i++) {
-                graph.addVertex(T.label, label, T.id, label + i,
+                graph.addVertex(T.label, label, T.id, label + "-" + i,
                                 "num", offset + i, "rank", i);
             }
             this.commitTx();
