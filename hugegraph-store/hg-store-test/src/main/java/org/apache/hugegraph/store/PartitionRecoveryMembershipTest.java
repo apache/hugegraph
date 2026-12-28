@@ -84,6 +84,7 @@ import com.alipay.sofa.jraft.core.NodeImpl;
 import com.alipay.sofa.jraft.entity.EnumOutter.EntryType;
 import com.alipay.sofa.jraft.entity.LogEntry;
 import com.alipay.sofa.jraft.entity.LogId;
+import com.alipay.sofa.jraft.entity.PeerId;
 import com.alipay.sofa.jraft.entity.codec.v2.LogEntryV2CodecFactory;
 import com.alipay.sofa.jraft.option.LogStorageOptions;
 import com.alipay.sofa.jraft.option.RaftOptions;
@@ -216,9 +217,7 @@ public class PartitionRecoveryMembershipTest {
     public void testPartitionsDoNotShareLeaderNotifications() throws Exception {
         PartitionEngine first = new PartitionEngine(engine, mock(ShardGroup.class));
         PartitionEngine second = new PartitionEngine(engine, mock(ShardGroup.class));
-        Field event = PartitionEngine.class.getDeclaredField("leaderChangedEvent");
-        event.setAccessible(true);
-        assertNotSame(event.get(first), event.get(second));
+        assertNotSame(leaderChangedEvent(first), leaderChangedEvent(second));
     }
 
     @Test
@@ -227,24 +226,34 @@ public class PartitionRecoveryMembershipTest {
         Node node = mock(Node.class);
         setField(partition, "raftNode", node);
         setField(partition, "options", new PartitionEngineOptions());
+        Object event = leaderChangedEvent(partition);
         var leader = JRaftUtils.getPeerId(OTHER_ADDRESS);
-        CountDownLatch checkedUnderLock = new CountDownLatch(1);
-        when(node.getLeaderId()).thenReturn(null).thenAnswer(invocation -> {
-            checkedUnderLock.countDown();
-            return null;
-        }).thenReturn(leader);
+        var currentLeader = new AtomicReference<PeerId>();
+        CountDownLatch checkedUnderLock = new CountDownLatch(2);
+        when(node.getLeaderId()).thenAnswer(invocation -> {
+            PeerId observed = currentLeader.get();
+            if (Thread.holdsLock(event)) {
+                checkedUnderLock.countDown();
+            }
+            return observed;
+        });
         when(node.listPeers()).thenThrow(new IllegalStateException("Not leader"));
 
-        var executor = Executors.newSingleThreadExecutor();
+        var executor = Executors.newFixedThreadPool(2);
         try {
-            var waiting = executor.submit(() -> partition.waitForLeader(30000));
+            var first = executor.submit(() -> partition.waitForLeader(30000));
+            var second = executor.submit(() -> partition.waitForLeader(30000));
             assertTrue(checkedUnderLock.await(5, TimeUnit.SECONDS));
+            currentLeader.set(leader);
             partition.onStartFollowing(leader, 1L);
-            assertEquals(leader.getEndpoint(), waiting.get(5, TimeUnit.SECONDS));
+            assertEquals(leader.getEndpoint(), first.get(5, TimeUnit.SECONDS));
+            assertEquals(leader.getEndpoint(), second.get(5, TimeUnit.SECONDS));
             verify(node, never()).listPeers();
             verify(node, never()).listLearners();
         } finally {
+            currentLeader.set(leader);
             executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
     }
 
@@ -492,6 +501,12 @@ public class PartitionRecoveryMembershipTest {
         field.setAccessible(true);
         originalFields.put(name, field.get(engine));
         field.set(engine, value);
+    }
+
+    private static Object leaderChangedEvent(PartitionEngine partition) throws Exception {
+        Field event = PartitionEngine.class.getDeclaredField("leaderChangedEvent");
+        event.setAccessible(true);
+        return event.get(partition);
     }
 
     private static void setField(Object target, String name, Object value) throws Exception {
