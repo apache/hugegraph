@@ -61,12 +61,14 @@ import org.opencypher.gremlin.translation.groovy.GroovyPredicate;
 import org.opencypher.gremlin.translation.ir.TranslationWriter;
 import org.opencypher.gremlin.translation.ir.model.GremlinStep;
 import org.opencypher.gremlin.translation.translator.Translator;
+import org.opencypher.gremlin.translation.translator.TranslatorFeature;
 import org.opencypher.gremlin.translation.traversal.TraversalGremlinBindings;
 import org.opencypher.gremlin.translation.traversal.TraversalGremlinSteps;
 import org.opencypher.gremlin.traversal.ParameterNormalizer;
 import org.opencypher.gremlin.traversal.ProcedureContext;
 import org.opencypher.gremlin.traversal.ReturnNormalizer;
 import org.opencypher.v9_0.expressions.Parameter;
+import org.opencypher.v9_0.util.symbols.CypherType;
 import org.slf4j.Logger;
 
 import io.netty.channel.ChannelHandlerContext;
@@ -226,6 +228,11 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
         Seq<GremlinStep> ir = ast.translate(strTranslator.flavor(),
                                             strTranslator.features(), procedureContext);
 
+        Map<String, CypherType> returnTypes = ast.getReturnTypes();
+        if (strTranslator.isEnabled(TranslatorFeature.CYPHER_EXTENSIONS)) {
+            ir = CypherPathProjection.rewrite(ir, returnTypes.values());
+        }
+
         Map<String, Object> explainParameters =
                 CypherTemporalFunctions.explainParameters(parameters);
         String gremlin = TranslationWriter.write(ir, strTranslator, explainParameters);
@@ -238,7 +245,7 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
 
         GraphTraversal<?, ?> traversal = TranslationWriter.write(ir, traversalTranslator,
                                                                  parameters);
-        ReturnNormalizer returnNormalizer = ReturnNormalizer.create(ast.getReturnTypes());
+        ReturnNormalizer returnNormalizer = ReturnNormalizer.create(returnTypes);
         Iterator normalizedTraversal = returnNormalizer.normalize(traversal);
         handleTraversal(context, normalizedTraversal, traversal);
     }
