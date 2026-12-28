@@ -6922,6 +6922,50 @@ public class VertexCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testAddUpdatedVerticesAgain() {
+        HugeGraph graph = graph();
+        graph.schema().indexLabel("authorByLived").onV("author").secondary().by("lived").create();
+        for (int id = 1; id <= 4; id++) {
+            graph.addVertex(T.label, "author", "id", id, "name", "Tom",
+                            "age", 60, "lived", "Beijing");
+        }
+        this.commitTx();
+
+        // The result of a query by ids is cached
+        GraphTraversalSource g = graph.traversal();
+        Object[] ids = g.V().id().toList().toArray();
+        for (Vertex vertex : g.V(ids).toList()) {
+            int id = vertex.value("id");
+            vertex.property("lived", id == 1 ? "Wuhan" : "Shanghai");
+            Vertex added = graph.addVertex(T.label, "author", "id", id, "name", "Tom",
+                                           "lived", "Hangzhou");
+            // An update after it still wins, also through the vertex from before
+            if (id == 3) {
+                added.property("lived", "Shenzhen");
+            } else if (id == 4) {
+                vertex.property("lived", "Shenzhen");
+            }
+        }
+        this.commitTx();
+
+        // First from the cache, then from the store
+        for (int i = 0; i < 2; i++) {
+            for (Vertex vertex : g.V(ids).toList()) {
+                int id = vertex.value("id");
+                Assert.assertEquals(id < 3 ? "Hangzhou" : "Shenzhen", vertex.value("lived"));
+                Assert.assertTrue(id == 4 || !vertex.property("age").isPresent());
+            }
+            params().graphEventHub().call(Events.CACHE, "clear", null);
+        }
+        Assert.assertEquals(2L, g.V().has("author", "lived", "Hangzhou").count().next()
+                                 .longValue());
+        Assert.assertEquals(2L, g.V().has("author", "lived", "Shenzhen").count().next()
+                                 .longValue());
+        Assert.assertEquals(0L, g.V().has("author", "lived", "Shanghai").count().next()
+                                 .longValue());
+    }
+
+    @Test
     public void testUpdateVertexProperty() {
         HugeGraph graph = graph();
         Vertex vertex = graph.addVertex(T.label, "author", "id", 1,

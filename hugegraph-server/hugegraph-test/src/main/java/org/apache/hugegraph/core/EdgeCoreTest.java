@@ -8275,6 +8275,53 @@ public class EdgeCoreTest extends BaseCoreTest {
         this.assertAuthoredEdgesByIndex("contribution", "old", 0);
     }
 
+    @Test
+    public void testAddUpdatedEdgesAgain() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        // The first round sets the same value for all edges, the second one different values
+        for (int round = 0; round < 2; round++) {
+            int i = 0;
+            for (Edge edge : graph.traversal().E().toList()) {
+                edge.property("contribution", "new" + round * i++);
+                edge.property("score").remove();
+                edge.outVertex().addEdge("authored", edge.inVertex(), "contribution",
+                                         "again" + round, "comment", "b", "score", 3);
+            }
+            graph.tx().commit();
+
+            this.assertAuthoredEdges("again" + round, 3, "b");
+            this.assertAuthoredEdgesByIndex("contribution", "again" + round, 3);
+            this.assertAuthoredEdgesByIndex("contribution", "new0", 0);
+            this.assertAuthoredEdgesByIndex("contribution", "old", 0);
+            this.assertAuthoredEdgesByIndex("score", 3, 3);
+        }
+    }
+
+    @Test
+    public void testUpdateEdgesAfterAddAgain() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        // Through the added edge, a query and the edge from before
+        List<Edge> edges = graph.traversal().E().toList();
+        for (int i = 0; i < edges.size(); i++) {
+            Edge edge = edges.get(i);
+            edge.property("contribution", "new");
+            Edge added = edge.outVertex().addEdge("authored", edge.inVertex(), "contribution",
+                                                  "again", "comment", "a", "score", 1);
+            Edge last = i == 0 ? added : i == 1 ? graph.edges(edge.id()).next() : edge;
+            last.property("contribution", "last");
+        }
+        graph.tx().commit();
+
+        this.assertAuthoredEdges("last", 1, "a");
+        this.assertAuthoredEdgesByIndex("contribution", "last", 3);
+        this.assertAuthoredEdgesByIndex("contribution", "again", 0);
+        this.assertAuthoredEdgesByIndex("contribution", "new", 0);
+    }
+
     private void initAuthoredEdges() {
         HugeGraph graph = graph();
         SchemaManager schema = graph.schema();

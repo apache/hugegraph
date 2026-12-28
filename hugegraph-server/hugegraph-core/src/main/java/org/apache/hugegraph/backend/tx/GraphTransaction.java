@@ -642,6 +642,10 @@ public class GraphTransaction extends IndexableTransaction {
 
         // Override vertices in local `removedVertices`
         this.removedVertices.remove(vertex.id());
+        if (vertex.fresh()) {
+            // Override its updates too, but keep them when the commit adds an updated vertex
+            this.removeUpdatesOf(this.updatedVertices.replace(vertex.id(), vertex));
+        }
         try {
             this.locksTable.lockReads(LockUtil.VERTEX_LABEL_DELETE,
                                       vertex.schemaLabel().id());
@@ -909,6 +913,10 @@ public class GraphTransaction extends IndexableTransaction {
 
         // Override edges in local `removedEdges`
         this.removedEdges.remove(edge.id());
+        if (edge.fresh()) {
+            // Override its updates too, but keep them when the commit adds an updated edge
+            this.removeUpdatesOf(this.updatedEdges.replace(edge.id(), edge));
+        }
         try {
             this.locksTable.lockReads(LockUtil.EDGE_LABEL_DELETE,
                                       edge.schemaLabel().id());
@@ -2211,7 +2219,7 @@ public class GraphTransaction extends IndexableTransaction {
         }
     }
 
-    /** The commit would store the removed element again to update its properties */
+    /** The commit would store the removed or replaced element again to update its properties */
     private void removeUpdatesOf(HugeElement element) {
         if (element == null) {
             return;
