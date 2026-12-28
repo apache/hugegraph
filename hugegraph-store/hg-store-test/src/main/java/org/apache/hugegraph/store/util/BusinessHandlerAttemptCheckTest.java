@@ -32,6 +32,7 @@ import static org.mockito.Mockito.mock;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.hugegraph.rocksdb.access.ScanIterator;
@@ -125,21 +126,26 @@ public class BusinessHandlerAttemptCheckTest {
         BusinessHandlerImpl handler = mock(BusinessHandlerImpl.class, CALLS_REAL_METHODS);
         doReturn(null).when(handler).doGet(anyString(), anyInt(), anyString(), any());
 
-        List<QueryTypeParam> ids = List.of(idParam(1));
-        List<List<QueryTypeParam>> single = List.of(List.of(idParam(1)));
+        List<QueryTypeParam> ids = List.of(idParam(1), idParam(2));
+        List<List<QueryTypeParam>> single = List.of(List.of(idParam(1), idParam(2)));
 
         // the older overloads pass a no-op check, the newer ones the given
         // check: reading the id lookup runs whichever one was handed down
         ScanIterator withoutCheck = handler.scan("graph", "table", ids, DeDupOption.NONE);
         assertFalse(withoutCheck.hasNext());
 
-        ScanIterator withCheck = handler.scan("graph", "table", ids, DeDupOption.NONE, () -> {
-        });
+        AtomicInteger scanChecks = new AtomicInteger();
+        ScanIterator withCheck = handler.scan("graph", "table", ids, DeDupOption.NONE,
+                                              scanChecks::incrementAndGet);
         assertFalse(withCheck.hasNext());
+        assertEquals(ids.size(), scanChecks.get());
 
+        AtomicInteger indexChecks = new AtomicInteger();
         ScanIterator indexed = handler.scanIndex("graph", "table", single, DeDupOption.NONE,
-                                                false, false, false, 0);
+                                                false, false, false, 0,
+                                                indexChecks::incrementAndGet);
         assertFalse(indexed.hasNext());
+        assertEquals(ids.size(), indexChecks.get());
     }
 
     @Test

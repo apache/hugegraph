@@ -677,7 +677,13 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            log.error("readBatchData got error: ", e);
+            if (this.clientCanceled.get()) {
+                // a client cancel during an id lookup is not a store failure
+                log.debug("query id: {}, readBatchData stopped after cancel: {}", queryId,
+                          e.toString());
+            } else {
+                log.error("readBatchData got error: ", e);
+            }
             return builder.setIsOk(false).setIsFinished(false).setMessage("Store Server Error: "
                                                                           + Arrays.toString(
                     e.getStackTrace()));
@@ -700,7 +706,9 @@ public class AggregativeQueryObserver implements StreamObserver<QueryRequest> {
 
             @Override
             public boolean hasNext() {
-                return itr.hasNext() && !limitFlag;
+                // check the limit first: once the limit stage has stopped the scan,
+                // hasNext() must not read more ids from the source iterator
+                return !limitFlag && itr.hasNext();
             }
 
             @Override
