@@ -140,13 +140,13 @@ public class RowLockTest extends BaseUnitTest {
     public void testInterruptEndsTheWait() throws Exception {
         RowLock<Integer> lock = new RowLock<>();
         FutureTask<Void> waiter = new FutureTask<>(() -> {
-            Assert.assertThrows(InterruptedException.class, () -> lock.lockInterruptibly(1));
+            Assert.assertThrows(InterruptedException.class, () -> lock.tryLock(1, 1));
             // Nothing is held, so this must not free the lock of the other thread
             lock.unlock(1);
             return null;
         });
         Thread thread = daemonThread(waiter, "interrupted-row-lock");
-        lock.lockInterruptibly(1);
+        Assert.assertTrue(lock.tryLock(1, 1));
         try {
             thread.start();
             awaitParked(thread);
@@ -156,6 +156,35 @@ public class RowLockTest extends BaseUnitTest {
         } finally {
             lock.unlock(1);
         }
+        Assert.assertTrue(lockEntries(lock).isEmpty());
+    }
+
+    @Test
+    public void testMaxWaiters() throws Exception {
+        RowLock<Integer> lock = new RowLock<>();
+        FutureTask<Boolean> waiter = new FutureTask<>(() -> {
+            boolean locked = lock.tryLock(1, 1);
+            lock.unlock(1);
+            return locked;
+        });
+        FutureTask<Boolean> refused = new FutureTask<>(() -> {
+            boolean locked = lock.tryLock(1, 1);
+            // Nothing is held, so this must not free the lock of the other thread
+            lock.unlock(1);
+            return locked;
+        });
+        Thread thread = daemonThread(waiter, "waiting-row-lock");
+        Assert.assertTrue(lock.tryLock(1, 1));
+        try {
+            thread.start();
+            awaitParked(thread);
+            daemonThread(refused, "refused-row-lock").start();
+            Assert.assertFalse(refused.get(10, TimeUnit.SECONDS));
+            Assert.assertFalse(waiter.isDone());
+        } finally {
+            lock.unlock(1);
+        }
+        Assert.assertTrue(waiter.get(10, TimeUnit.SECONDS));
         Assert.assertTrue(lockEntries(lock).isEmpty());
     }
 

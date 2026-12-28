@@ -200,7 +200,8 @@ public class VertexAPI extends BatchAPI {
     @Produces(APPLICATION_JSON_WITH_CHARSET)
     @RolesAllowed({"space_member", "$graphspace=$graphspace $owner=$graph " +
                                    "$action=vertex_write"})
-    public String update(@Context GraphManager manager,
+    public String update(@Context HugeConfig config,
+                         @Context GraphManager manager,
                          @Parameter(description = "The graph space name")
                          @PathParam("graphspace") String graphSpace,
                          @Parameter(description = "The graph name")
@@ -220,7 +221,7 @@ public class VertexAPI extends BatchAPI {
         boolean append = checkAndParseAction(action);
 
         HugeGraph g = graph(manager, graphSpace, graph);
-        return lockRow(g, id, () -> {
+        return lockRow(config, g, id, () -> {
             HugeVertex vertex = (HugeVertex) g.vertex(id);
             VertexLabel vertexLabel = vertex.schemaLabel();
 

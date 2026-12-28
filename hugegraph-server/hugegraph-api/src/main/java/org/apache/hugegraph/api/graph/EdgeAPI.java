@@ -233,7 +233,8 @@ public class EdgeAPI extends BatchAPI {
     @Produces(APPLICATION_JSON_WITH_CHARSET)
     @RolesAllowed({"space_member", "$graphspace=$graphspace $owner=$graph " +
                                    "$action=edge_write"})
-    public String update(@Context GraphManager manager,
+    public String update(@Context HugeConfig config,
+                         @Context GraphManager manager,
                          @Parameter(description = "The graph space name")
                          @PathParam("graphspace") String graphSpace,
                          @Parameter(description = "The graph name")
@@ -256,7 +257,7 @@ public class EdgeAPI extends BatchAPI {
         boolean append = checkAndParseAction(action);
 
         HugeGraph g = graph(manager, graphSpace, graph);
-        return lockRow(g, HugeEdge.getIdValue(id, false), () -> {
+        return lockRow(config, g, HugeEdge.getIdValue(id, false), () -> {
             HugeEdge edge = (HugeEdge) g.edge(id);
             EdgeLabel edgeLabel = edge.schemaLabel();
 

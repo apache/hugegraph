@@ -24,6 +24,7 @@ import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
@@ -31,6 +32,8 @@ import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.api.graph.BatchAPI;
 import org.apache.hugegraph.api.graph.EdgeAPI;
 import org.apache.hugegraph.api.graph.VertexAPI;
+import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.config.ServerOptions;
 import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.id.Id;
@@ -48,6 +51,7 @@ import org.apache.hugegraph.type.define.IdStrategy;
 import org.apache.hugegraph.unit.FakeObjects;
 import org.apache.hugegraph.util.JsonUtil;
 import org.apache.tinkerpop.gremlin.structure.Transaction;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -71,6 +75,7 @@ public class SingleUpdateLockTest {
     private final CountDownLatch commit = new CountDownLatch(1);
     private final ThreadLocal<Runnable> store = new ThreadLocal<>();
 
+    private HugeConfig config;
     private GraphManager manager;
     private Transaction tx;
 
@@ -84,10 +89,18 @@ public class SingleUpdateLockTest {
             this.store.get().run();
             return null;
         }).when(this.tx).commit();
+        this.config = Mockito.mock(HugeConfig.class);
+        Mockito.when(this.config.get(ServerOptions.MAX_WORKER_THREADS)).thenReturn(16);
         this.manager = Mockito.mock(GraphManager.class);
         Mockito.when(this.manager.serializer()).thenReturn(Mockito.mock(JsonSerializer.class));
         this.mockGraph("space1");
         this.mockGraph("space2");
+    }
+
+    @After
+    public void teardown() {
+        // Don't leave a thread behind that holds a lock
+        this.commit.countDown();
     }
 
     @Test
@@ -166,15 +179,43 @@ public class SingleUpdateLockTest {
         });
         Thread thread = new Thread(second);
         thread.start();
-        awaitWaiting(thread);
-        thread.interrupt();
         try {
+            awaitWaiting(thread);
+            thread.interrupt();
             second.get(10, TimeUnit.SECONDS);
         } finally {
             this.commit.countDown();
         }
         first.get(10, TimeUnit.SECONDS);
         Assert.assertEquals(Map.of("space1/S1", Map.of("a", "new")), this.stored);
+    }
+
+    @Test
+    public void testTooManyWaitingUpdatesAreRefused() throws Exception {
+        // Three requests are admitted: one works, one waits, one is for other elements
+        Mockito.when(this.config.get(ServerOptions.MAX_WORKER_THREADS)).thenReturn(4);
+        FutureTask<?> first = this.start(() -> this.updateVertex("space1", VERTEX, "a"));
+        Assert.assertTrue(this.committing.await(10, TimeUnit.SECONDS));
+        FutureTask<?> second = new FutureTask<>(() -> this.updateVertex("space1", VERTEX, "b"));
+        Thread thread = new Thread(second);
+        thread.start();
+        try {
+            awaitWaiting(thread);
+            FutureTask<?> third = this.start(() -> this.updateVertex("space1", VERTEX, "c"));
+            Throwable refused = Assert.assertThrows(ExecutionException.class,
+                                                    () -> third.get(10, TimeUnit.SECONDS));
+            Assert.assertEquals(ServiceUnavailableException.class, refused.getCause().getClass());
+            Assert.assertFalse(first.isDone() || second.isDone());
+        } finally {
+            this.commit.countDown();
+        }
+        first.get(10, TimeUnit.SECONDS);
+        second.get(10, TimeUnit.SECONDS);
+        Assert.assertEquals(Map.of("space1/S1", Map.of("a", "new", "b", "new")), this.stored);
+
+        this.run(() -> this.updateVertex("space1", VERTEX, "c"));
+        Assert.assertEquals(Map.of("space1/S1", Map.of("a", "new", "b", "new", "c", "new")),
+                            this.stored);
     }
 
     /**
@@ -233,11 +274,12 @@ public class SingleUpdateLockTest {
     private Object update(BatchAPI api, String space, String id, String key) throws Exception {
         for (Method method : api.getClass().getDeclaredMethods()) {
             // The batch update has the same name and five parameters
-            if (method.getName().equals("update") && method.getParameterCount() == 6) {
+            if (method.getName().equals("update") && method.getParameterCount() == 7) {
                 String body = "{\"properties\":{\"" + key + "\":\"new\"}}";
-                Object element = JsonUtil.fromJson(body, method.getParameterTypes()[5]);
+                Object element = JsonUtil.fromJson(body, method.getParameterTypes()[6]);
                 try {
-                    return method.invoke(api, this.manager, space, "graph", id, "append", element);
+                    return method.invoke(api, this.config, this.manager, space, "graph", id,
+                                         "append", element);
                 } catch (InvocationTargetException e) {
                     throw (Exception) e.getCause();
                 }

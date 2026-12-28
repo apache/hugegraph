@@ -166,14 +166,23 @@ public class BatchAPI extends API {
      * An update reads the whole element, changes it and writes it back. Let only one
      * request of this Server do that for the same element, from the read to the commit.
      */
-    protected static <R> R lockRow(HugeGraph g, Id id, Supplier<R> update) {
+    protected static <R> R lockRow(HugeConfig config, HugeGraph g, Id id,
+                                   Supplier<R> update) {
         Pair<String, Id> row = Pair.of(g.spaceGraphName(), id);
+        // A waiting request keeps its worker thread. Let at most half of the requests that
+        // LoadDetectFilter admits wait here, to leave some for other elements.
+        int maxWaiters = (config.get(ServerOptions.MAX_WORKER_THREADS) - 1) / 2;
+        boolean locked;
         try {
-            // restserver.request_timeout interrupts a request that waits too long
-            ROW_LOCKS.lockInterruptibly(row);
+            locked = ROW_LOCKS.tryLock(row, maxWaiters);
         } catch (InterruptedException e) {
+            // restserver.request_timeout interrupts a request that waits too long
+            locked = false;
+        }
+        if (!locked) {
             throw new ServiceUnavailableException(String.format(
-                    "Timed out waiting for other updates of '%s', nothing was changed", id));
+                    "Other updates of '%s' are still running, nothing was changed, " +
+                    "try again later", id));
         }
         try {
             return update.get();
