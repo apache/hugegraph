@@ -490,6 +490,12 @@ To fix incomplete coverage, specify an indexed label, for example
 query predicates to every candidate label. Explicit-ID lookups and adjacency
 filtering do not introduce a global property-index coverage requirement.
 
+For an indexed edge query with disjoint ranges, `range(low, high)` skips
+`low` matches once across the combined results. For example,
+`g.E().hasLabel("look").has("score", P.outside(20, 60)).range(15, 40)`
+returns up to 25 edges even when the window crosses from one range to the
+other. Use an explicit order when the result order matters.
+
 ### Negative label filters
 
 A root query such as `g.V().hasLabel(P.neq("author")).has("city", "Beijing")`

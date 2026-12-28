@@ -1118,7 +1118,10 @@ public class GraphTransaction extends IndexableTransaction {
             }
             // Each branch is validated when activated, so later branches may fail
             // during iteration after earlier branches have already returned results.
-            return QueryResults.flatMap(flattened.iterator(), fetcher);
+            return QueryResults.flatMap(flattened.iterator(), branch -> {
+                branch.copyOffset(query);
+                return fetcher.apply(branch);
+            });
         }
         return this.queryEdgeBatchesFromBackendInternal(query);
     }

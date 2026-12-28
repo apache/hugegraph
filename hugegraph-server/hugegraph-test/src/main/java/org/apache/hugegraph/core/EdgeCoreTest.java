@@ -1986,6 +1986,34 @@ public class EdgeCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testEdgeIndexOffsetAcrossRanges() {
+        HugeGraph graph = graph();
+        graph.schema().indexLabel("lookByScore").onE("look")
+             .by("score").range().create();
+        Vertex person = graph.addVertex(T.label, "person", "name", "marko",
+                                        "age", 29, "city", "Beijing");
+        Vertex book = graph.addVertex(T.label, "book", "name", "Java");
+        for (int i = 0; i < 100; i++) {
+            person.addEdge("look", book, "time", String.valueOf(i), "score", i);
+        }
+        graph.tx().commit();
+
+        GraphTraversalSource g = graph.traversal();
+        List<Edge> matches = g.E().hasLabel("look")
+                              .has("score", P.outside(20, 60)).toList();
+        Assert.assertEquals(59, matches.size());
+        List<Edge> page = g.E().hasLabel("look")
+                           .has("score", P.outside(20, 60))
+                           .range(15, 40).toList();
+        Assert.assertEquals(matches.subList(15, 40), page);
+
+        page = g.E().hasLabel("look")
+                .has("score", P.lt(20).or(P.gt(60)))
+                .range(40, 55).toList();
+        Assert.assertEquals(matches.subList(40, 55), page);
+    }
+
+    @Test
     public void testQueryAllWithOffsetAndLimit() {
         HugeGraph graph = graph();
         init18Edges();
