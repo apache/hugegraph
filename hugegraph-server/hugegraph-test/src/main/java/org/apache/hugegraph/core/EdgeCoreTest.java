@@ -892,6 +892,30 @@ public class EdgeCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testShardEdgeInclusiveUpperBound() {
+        HugeGraph graph = graph();
+        graph.schema().indexLabel("transferByMessageAndTime").onE("transfer")
+             .by("message", "timestamp").shard().create();
+        Vertex from = graph.addVertex(T.label, "person", "name", "marko",
+                                      "age", 29, "city", "Beijing");
+        Vertex to = graph.addVertex(T.label, "person", "name", "vadas",
+                                    "age", 27, "city", "Beijing");
+        for (int i = 0; i < 100; i++) {
+            from.addEdge("transfer", to, "id", i, "amount", 1.0F,
+                         "message", "rent", "timestamp", (long) i);
+        }
+        graph.tx().commit();
+
+        GraphTraversalSource g = graph.traversal();
+        List<Edge> matches = g.E().hasLabel("transfer").has("message", "rent")
+                              .has("timestamp", P.lte(9L)).toList();
+        Assert.assertEquals(10, matches.size());
+        Assert.assertEquals(g.E().hasLabel("transfer").has("message", "rent")
+                             .has("timestamp", P.lt(10L)).toSet(),
+                            new HashSet<>(matches));
+    }
+
+    @Test
     public void testAddEdgeWithShardIndexAndTtl() {
         graph().schema().indexLabel("readByPlaceAndDate").onE("read")
                .by("place", "date").shard().ifNotExist().create();
