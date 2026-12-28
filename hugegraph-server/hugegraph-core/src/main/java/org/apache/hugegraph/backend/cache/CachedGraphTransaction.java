@@ -494,6 +494,29 @@ public final class CachedGraphTransaction extends GraphTransaction {
             }
         }
 
+        /**
+         * Note a commit of the value. It stays in the cache only if the cache
+         * holds this very object, as updates change a cached vertex in place
+         * and updates at the same moment share it. Any other object may be old.
+         */
+        public void commit(Id id, Object value) {
+            AtomicLong slot = this.slot(id);
+            synchronized (slot) {
+                slot.set(this.clock.incrementAndGet());
+                boolean kept = false;
+                try {
+                    kept = this.cache.get(id) == value &&
+                           this.cache.updateIfPresent(id, value);
+                } catch (RuntimeException e) {
+                    LOG.debug("Can't keep '{}' in cache", id, e);
+                } finally {
+                    if (!kept) {
+                        this.cache.invalidate(id);
+                    }
+                }
+            }
+        }
+
         public void clear() {
             AtomicLong last = this.slots[this.slots.length - 1];
             for (AtomicLong slot : this.slots) {
@@ -567,17 +590,24 @@ public final class CachedGraphTransaction extends GraphTransaction {
 
         int edgesInTxSize = this.edgesInTxSize();
 
+        boolean stored = false;
         try {
             super.commitMutation2Backend(mutations);
+            stored = true;
         } finally {
             /*
-             * Remove changed vertices from cache whatever success or fail. Don't
-             * put the new ones, a later commit may have replaced them already.
+             * Remove changed vertices from cache whatever success or fail, except
+             * a stored one that was changed in the cache. Don't put the new ones,
+             * a later commit may have replaced them already.
              */
             if (this.enableCacheVertex()) {
                 for (HugeVertex vertex : updates) {
                     vertexIds[vertexOffset++] = vertex.id();
-                    this.verticesGuard.invalidate(vertex.id());
+                    if (stored && this.needCacheVertex(vertex)) {
+                        this.verticesGuard.commit(vertex.id(), vertex);
+                    } else {
+                        this.verticesGuard.invalidate(vertex.id());
+                    }
                 }
                 for (HugeVertex vertex : deletions) {
                     vertexIds[vertexOffset++] = vertex.id();

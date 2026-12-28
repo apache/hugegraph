@@ -17,6 +17,8 @@
 
 package org.apache.hugegraph.unit.cache;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -26,9 +28,14 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
@@ -85,6 +92,8 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mockito;
+
+import com.google.common.collect.ImmutableSet;
 
 public class CachedGraphTransactionTest extends BaseUnitTest {
 
@@ -1012,6 +1021,53 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
     }
 
     @Test
+    public void testUpdatesOfSameVertexKeepEachOther() throws Exception {
+        this.graph.schema().propertyKey("tags").asText().valueSet().create();
+        for (int i = 0; i < 3; i++) {
+            this.graph.schema().propertyKey("p" + i).asInt().create();
+        }
+        this.graph.schema().vertexLabel("shared").useCustomizeNumberId()
+                  .properties("p0", "p1", "p2", "tags")
+                  .nullableKeys("p0", "p1", "p2", "tags").create();
+        this.graph.addVertex(T.label, "shared", T.id, 1L);
+        this.graph.tx().commit();
+
+        // Three clients, each one with a thread and a transaction of its own
+        List<ExecutorService> clients = new ArrayList<>();
+        Vertex[] vertices = new Vertex[3];
+        IntConsumer read = i -> vertices[i] = this.graph.vertices(1L).next();
+        IntConsumer update = i -> {
+            vertices[i].property("p" + i, i);
+            vertices[i].property("tags", "t" + i);
+            this.graph.tx().commit();
+        };
+        try {
+            for (int i = 0; i < 3; i++) {
+                clients.add(Executors.newSingleThreadExecutor());
+            }
+            // Client 1 commits after client 0 has read the vertex, client 2 reads it then
+            this.runAs(clients, 0, read);
+            this.runAs(clients, 1, read);
+            this.runAs(clients, 1, update);
+            this.runAs(clients, 2, read);
+            this.runAs(clients, 0, update);
+            this.runAs(clients, 2, update);
+            for (int i = 0; i < 3; i++) {
+                this.runAs(clients, i, client -> this.params.closeTx());
+            }
+        } finally {
+            clients.forEach(ExecutorService::shutdownNow);
+        }
+
+        this.cache.clearCache(null, false);
+        Vertex stored = this.cache.queryVertices(IdGenerator.of(1L)).next();
+        for (int i = 0; i < 3; i++) {
+            Assert.assertTrue("p" + i, stored.property("p" + i).isPresent());
+        }
+        Assert.assertEquals(ImmutableSet.of("t0", "t1", "t2"), stored.value("tags"));
+    }
+
+    @Test
     public void testCommitWithErrorRemovesVertexFromCache() {
         Id id = IdGenerator.of(1L);
         this.writeName(this.cache, id, "old");
@@ -1050,27 +1106,40 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
         Cache<Id, Object> readerCache = Mockito.spy(edges);
         Mockito.doAnswer(invocation -> {
             filling.countDown();
-            committed.await();
+            Assert.assertTrue(committed.await(10L, TimeUnit.SECONDS));
             return invocation.callRealMethod();
         }).when(readerCache).update(Mockito.any(), Mockito.any());
-        Thread reader = new Thread(() -> {
+        FutureTask<List<Id>> reading = new FutureTask<>(() -> {
             CachedGraphTransaction transaction = new CachedGraphTransaction(
                     this.params, this.params.loadGraphStore());
-            Whitebox.setInternalState(transaction, "edgesCache", readerCache);
-            this.fetchEdgeIds(transaction, second);
-            transaction.close();
+            try {
+                Whitebox.setInternalState(transaction, "edgesCache", readerCache);
+                return this.fetchEdgeIds(transaction, second);
+            } finally {
+                transaction.close();
+            }
         });
+        Thread reader = new Thread(reading);
+        reader.setDaemon(true);
 
-        // It starts when the commit is about to clear the cache
+        // It starts when the commit is about to clear the cache. Then it either fills
+        // the cache, or waits for the lock that the commit holds around the clear.
+        Object guard = Whitebox.getInternalState(this.cache, "edgesGuard");
+        AtomicLong[] locks = Whitebox.getInternalState(guard, "slots");
+        Assert.assertEquals(1, locks.length);
         Cache<Id, Object> writerCache = Mockito.spy(edges);
         Mockito.doAnswer(invocation -> {
             reader.start();
-            while (filling.getCount() > 0L && reader.getState() != Thread.State.BLOCKED) {
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10L);
+            while (filling.getCount() > 0L && !waitsFor(reader, locks[0])) {
+                Assert.assertFalse("The reader ended before it filled the cache",
+                                   reading.isDone());
+                Assert.assertTrue("The reader does not come to the cache",
+                                  System.nanoTime() < end);
                 Thread.sleep(1L);
             }
             return invocation.callRealMethod();
         }).when(writerCache).clear();
-        Object guard = Whitebox.getInternalState(this.cache, "edgesGuard");
         Whitebox.setInternalState(guard, "cache", writerCache);
         try {
             this.cache.removeEdge((HugeEdge) this.cache.queryEdges(ids.get(0)).next());
@@ -1078,9 +1147,21 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
         } finally {
             Whitebox.setInternalState(guard, "cache", edges);
             committed.countDown();
-            reader.join();
         }
+        this.assertEdgeIds(ids.subList(1, 2), reading.get(10L, TimeUnit.SECONDS));
         Assert.assertTrue(this.fetchEdgeIds(this.cache, first).isEmpty());
+    }
+
+    private static boolean waitsFor(Thread thread, Object lock) {
+        ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(thread.getId());
+        return info != null && info.getThreadState() == Thread.State.BLOCKED &&
+               info.getLockInfo() != null &&
+               info.getLockInfo().getIdentityHashCode() == System.identityHashCode(lock);
+    }
+
+    private void runAs(List<ExecutorService> clients, int client, IntConsumer step)
+            throws Exception {
+        clients.get(client).submit(() -> step.accept(client)).get(10L, TimeUnit.SECONDS);
     }
 
     private void writeName(CachedGraphTransaction transaction, Id id, String name) {
