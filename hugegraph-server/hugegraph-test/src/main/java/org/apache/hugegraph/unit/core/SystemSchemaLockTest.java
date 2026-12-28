@@ -21,6 +21,7 @@ import java.lang.reflect.Constructor;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CountDownLatch;
@@ -146,9 +147,58 @@ public class SystemSchemaLockTest extends BaseUnitTest {
     public void testLoseLockDuringVariablesSchemaCreation() throws Exception {
         int writes = this.loseLockAfterEachWrite(StandardHugeGraph::variables,
                                                  server -> {
-            this.checkLabel(server, "~variables", 23, 0);
+            this.checkLabel(server, "~variables", 23, false);
         });
         Assert.assertEquals(2 * 24, writes);
+    }
+
+    @Test
+    public void testUserSchemaWriteDuringVariablesSchemaCreation() throws Exception {
+        // The property key of the user has two writes, one of its id and one of its name
+        this.unlockBeforeRenewalOfUser(1);
+        this.unlockBeforeRenewalOfUser(2);
+    }
+
+    /**
+     * A user creates a property key while the same server creates '~variables'.
+     * If the user renews the lock too, the server unlocks it just before that.
+     */
+    private void unlockBeforeRenewalOfUser(int number) throws Exception {
+        this.pd.clear();
+        try (Server server = new Server(this.pd)) {
+            Gate write = this.pd.stopAt(10, false);
+            Future<?> start = server.start(StandardHugeGraph::variables);
+            write.await();
+
+            Thread user = Thread.currentThread();
+            AtomicInteger renewals = new AtomicInteger();
+            this.pd.beforeRenewal = () -> {
+                if (Thread.currentThread() == user &&
+                    renewals.incrementAndGet() == number) {
+                    write.open();
+                    start.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                }
+                return null;
+            };
+            Server.CURRENT.set(server.id);
+            try {
+                server.schema.addPropertyKey(server.graph.schema().propertyKey("age")
+                                                         .asInt().build());
+            } finally {
+                Server.CURRENT.remove();
+                this.pd.beforeRenewal = () -> null;
+                write.open();
+            }
+            start.get(WAIT_SECONDS, TimeUnit.SECONDS);
+
+            PropertyKey age = server.schema.getPropertyKey("age");
+            Assert.assertNotNull(age);
+            Assert.assertEquals(age.asMap(),
+                                server.schema.getPropertyKey(age.id()).asMap());
+            Assert.assertEquals(0, renewals.get());
+            this.checkLabel(server, "~variables", 23, false);
+            Assert.assertTrue(this.pd.locks.isEmpty());
+        }
     }
 
     /**
@@ -188,11 +238,11 @@ public class SystemSchemaLockTest extends BaseUnitTest {
     }
 
     private void checkTaskSchema(Server server) {
-        this.checkLabel(server, "~task", 14, 1);
-        this.checkLabel(server, "~taskresult", 1, 0);
+        this.checkLabel(server, "~task", 14, true);
+        this.checkLabel(server, "~taskresult", 1, false);
     }
 
-    private void checkLabel(Server server, String name, int properties, int indexes) {
+    private void checkLabel(Server server, String name, int properties, boolean indexed) {
         SchemaTransactionV2 schema = server.schema;
         VertexLabel label = schema.getVertexLabel(name);
         Assert.assertNotNull(name, label);
@@ -206,12 +256,14 @@ public class SystemSchemaLockTest extends BaseUnitTest {
                                 schema.getPropertyKey(key.name()).id());
         }
 
-        Assert.assertEquals(indexes, label.indexLabels().size());
+        // Can be two, if the first server stops after it wrote only the id key of the
+        // label with its index, and the next one adds its own index to this stored copy
+        Assert.assertEquals(indexed, !label.indexLabels().isEmpty());
         for (Id id : label.indexLabels()) {
             IndexLabel index = schema.getIndexLabel(id);
             Assert.assertNotNull(index);
-            Assert.assertEquals("Id of " + index.name(), id,
-                                schema.getIndexLabel(index.name()).id());
+            Id named = schema.getIndexLabel(index.name()).id();
+            Assert.assertTrue("Id of " + index.name(), label.indexLabels().contains(named));
             Assert.assertEquals(label.id(), index.baseValue());
             Assert.assertTrue(label.properties().containsAll(index.indexFields()));
         }
@@ -344,6 +396,7 @@ public class SystemSchemaLockTest extends BaseUnitTest {
         private final AtomicInteger locked = new AtomicInteger();
         private final AtomicLong ids = new AtomicLong(1L);
         private volatile Gate gate;
+        private volatile Callable<?> beforeRenewal = () -> null;
 
         FakePd() throws Exception {
             KvClient<?> client = Mockito.mock(KvClient.class);
@@ -369,6 +422,13 @@ public class SystemSchemaLockTest extends BaseUnitTest {
                 return response(owner == null);
             }).when(client).lockWithoutReentrant(Mockito.anyString(), Mockito.anyLong());
             Mockito.doAnswer(call -> {
+                // Here the server that has the lock gets it again
+                Long server = Server.CURRENT.get();
+                Long owner = this.locks.putIfAbsent(call.getArgument(0), server);
+                return response(owner == null || owner.equals(server));
+            }).when(client).lock(Mockito.anyString(), Mockito.anyLong());
+            Mockito.doAnswer(call -> {
+                this.beforeRenewal.call();
                 Long owner = this.locks.get(call.<String>getArgument(0));
                 return response(Server.CURRENT.get().equals(owner));
             }).when(client).keepAlive(Mockito.anyString());

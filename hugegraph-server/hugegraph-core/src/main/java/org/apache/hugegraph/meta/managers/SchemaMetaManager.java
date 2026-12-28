@@ -40,22 +40,23 @@ import org.apache.hugegraph.meta.PdMetaDriver;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.PropertyKey;
+import org.apache.hugegraph.struct.schema.SchemaElement;
 import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.util.JsonUtil;
 
 public class SchemaMetaManager extends AbstractMetaManager {
     private final HugeGraph graph;
-    private final Runnable beforePut;
+    private final Runnable beforeSystemPut;
 
     public SchemaMetaManager(MetaDriver metaDriver, String cluster, HugeGraph graph) {
         this(metaDriver, cluster, graph, () -> { });
     }
 
     public SchemaMetaManager(MetaDriver metaDriver, String cluster, HugeGraph graph,
-                             Runnable beforePut) {
+                             Runnable beforeSystemPut) {
         super(metaDriver, cluster);
         this.graph = graph;
-        this.beforePut = beforePut;
+        this.beforeSystemPut = beforeSystemPut;
     }
 
     public static void main(String[] args) {
@@ -80,8 +81,8 @@ public class SchemaMetaManager extends AbstractMetaManager {
     public void addPropertyKey(String graphSpace, String graph,
                                PropertyKey propertyKey) {
         String content = serialize(propertyKey);
-        this.put(propertyKeyIdKey(graphSpace, graph, propertyKey.id()), content);
-        this.put(propertyKeyNameKey(graphSpace, graph, propertyKey.name()), content);
+        this.put(propertyKey, propertyKeyIdKey(graphSpace, graph, propertyKey.id()), content);
+        this.put(propertyKey, propertyKeyNameKey(graphSpace, graph, propertyKey.name()), content);
     }
 
     public void updatePropertyKey(String graphSpace, String graph,
@@ -139,8 +140,8 @@ public class SchemaMetaManager extends AbstractMetaManager {
     public void addVertexLabel(String graphSpace, String graph,
                                VertexLabel vertexLabel) {
         String content = serialize(vertexLabel);
-        this.put(vertexLabelIdKey(graphSpace, graph, vertexLabel.id()), content);
-        this.put(vertexLabelNameKey(graphSpace, graph, vertexLabel.name()), content);
+        this.put(vertexLabel, vertexLabelIdKey(graphSpace, graph, vertexLabel.id()), content);
+        this.put(vertexLabel, vertexLabelNameKey(graphSpace, graph, vertexLabel.name()), content);
     }
 
     public void updateVertexLabel(String graphSpace, String graph,
@@ -200,8 +201,8 @@ public class SchemaMetaManager extends AbstractMetaManager {
     public void addEdgeLabel(String graphSpace, String graph,
                              EdgeLabel edgeLabel) {
         String content = serialize(edgeLabel);
-        this.put(edgeLabelIdKey(graphSpace, graph, edgeLabel.id()), content);
-        this.put(edgeLabelNameKey(graphSpace, graph, edgeLabel.name()), content);
+        this.put(edgeLabel, edgeLabelIdKey(graphSpace, graph, edgeLabel.id()), content);
+        this.put(edgeLabel, edgeLabelNameKey(graphSpace, graph, edgeLabel.name()), content);
     }
 
     public void updateEdgeLabel(String graphSpace, String graph,
@@ -261,8 +262,8 @@ public class SchemaMetaManager extends AbstractMetaManager {
     public void addIndexLabel(String graphSpace, String graph,
                               IndexLabel indexLabel) {
         String content = serialize(indexLabel);
-        this.put(indexLabelIdKey(graphSpace, graph, indexLabel.id()), content);
-        this.put(indexLabelNameKey(graphSpace, graph, indexLabel.name()), content);
+        this.put(indexLabel, indexLabelIdKey(graphSpace, graph, indexLabel.id()), content);
+        this.put(indexLabel, indexLabelNameKey(graphSpace, graph, indexLabel.name()), content);
     }
 
     public void updateIndexLabel(String graphSpace, String graph,
@@ -318,8 +319,11 @@ public class SchemaMetaManager extends AbstractMetaManager {
         return IdGenerator.ZERO;
     }
 
-    private void put(String key, String content) {
-        this.beforePut.run();
+    private void put(SchemaElement schema, String key, String content) {
+        // Users can change their schema while the system schema is created
+        if (schema.hidden()) {
+            this.beforeSystemPut.run();
+        }
         this.metaDriver.put(key, content);
     }
 
