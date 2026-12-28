@@ -5603,6 +5603,28 @@ public class VertexCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testShardRangeAfterEncodedDigitNine() {
+        HugeGraph graph = graph();
+        graph.schema().indexLabel("personByCityAndAge").onV("person")
+             .shard().by("city", "age").create();
+        for (int age = 0; age < 300; age++) {
+            graph.addVertex(T.label, "person", "name", "p" + age,
+                            "city", "Beijing", "age", age);
+        }
+        graph.tx().commit();
+
+        GraphTraversalSource g = graph.traversal();
+        for (int bound : new int[]{9, 73, 137}) {
+            List<Vertex> matches = g.V().hasLabel("person").has("city", "Beijing")
+                                    .has("age", P.gt(bound)).toList();
+            Assert.assertEquals(299 - bound, matches.size());
+            Assert.assertEquals(g.V().hasLabel("person").has("city", "Beijing")
+                                 .has("age", P.gte(bound + 1)).toSet(),
+                                new HashSet<>(matches));
+        }
+    }
+
+    @Test
     public void testQueryByShardIndex() {
         SchemaManager schema = graph().schema();
 
