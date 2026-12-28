@@ -93,7 +93,7 @@ public class HgStoreEngineOptions {
          * for themselves at the same time and can stay without a leader. It must be longer than
          * a round trip between two stores, otherwise they never connect.
          */
-        private final int rpcConnectTimeoutMs = 500;
+        private int rpcConnectTimeoutMs = 500;
         private final int electionTimeoutMs = 3000;
         // Upper bound of the random time added to electionTimeoutMs, so that the peers don't
         // start their elections together

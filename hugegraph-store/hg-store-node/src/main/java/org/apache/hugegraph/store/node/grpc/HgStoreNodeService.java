@@ -93,6 +93,7 @@ public class HgStoreNodeService implements RaftTaskHandler {
             setRaftOptions(new RaftOptions() {{
                 setMetrics(appConfig.getRaft().isMetrics());
                 setRpcDefaultTimeout(appConfig.getRaft().getRpcTimeOut());
+                setRpcConnectTimeoutMs(appConfig.getRaft().getRpcConnectTimeout());
                 setSnapshotLogIndexMargin(appConfig.getRaft().getSnapshotLogIndexMargin());
                 setSnapshotIntervalSecs(appConfig.getRaft().getSnapshotInterval());
                 setDisruptorBufferSize(appConfig.getRaft().getDisruptorBufferSize());

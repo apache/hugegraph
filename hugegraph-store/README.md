@@ -138,6 +138,7 @@ Extract the distribution package and edit `conf/application.yml`:
 | `grpc.host` | `127.0.0.1` | gRPC server bind address (**use actual IP for production**) |
 | `grpc.port` | `8500` | gRPC server port for client connections |
 | `raft.address` | `127.0.0.1:8510` | Raft service address for this Store node |
+| `raft.rpc-connect-timeout` | `500` | Timeout for opening a raft connection to another Store, in milliseconds. Set it to `1000`, the fixed value of earlier versions, when a round trip between two Stores takes more than 250 ms, see [Connect Timeout](docs/distributed-architecture.md#connect-timeout) |
 | `raft.snapshotInterval` | `1800` | Raft snapshot interval in seconds (30 minutes) |
 | `raft.maxSegmentFileSize` | `1073741824` | Maximum bytes per newly allocated segment log file when `raft.useRocksDBSegmentLogStorage=true`; nonempty files retain their size and incompatible blank allocations are isolated on restart |
 | `server.port` | `8520` | REST API port for management and metrics |

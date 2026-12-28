@@ -364,6 +364,14 @@ raft/
 - **For high write throughput**: Increase to 4096 or 8192
 - **Impact**: Larger buffer reduces contention but increases memory usage
 
+#### Connect Timeout
+
+**`raft.rpc-connect-timeout`**: How long a Store waits for a new raft connection to another Store (milliseconds). The TCP connect and the first ping share this time
+- **Default**: 500. Earlier versions always used 1000. The value must be greater than 0
+- **For slow links**: Set it to 1000 on every Store when a round trip between two Stores takes more than 250 ms. A Store reads it only when it starts, so for an upgrade set it before the new version starts. In a container, add `-Draft.rpc-connect-timeout=1000` to `JAVA_OPTS`
+- **Too small**: When a round trip takes more than half of the timeout, the first attempt fails and the next one works. When it takes longer than the timeout, the Store can't open a connection, and a partition can stay without a leader after a restart
+- **Trade-off**: A candidate waits this long for each Store whose address is gone, once in the pre-vote and once in the vote. So a larger value makes the election slower after such a loss. Keep it well below 3000, the time over which elections are spread
+
 ### Raft Failure Scenarios
 
 #### Leader Failure
