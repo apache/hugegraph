@@ -32,6 +32,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.api.filter.LoadDetectFilter;
@@ -287,26 +288,35 @@ public class SingleUpdateLockTest {
                 return null;
             }).when(this.tx).commit();
 
-            // One of two can wait, the other one is refused at once
+            // The first request of a new Server is slow, so don't measure it
+            Assert.assertEquals(204, (int) put(server, "2", "a").get(10, TimeUnit.SECONDS));
+
+            // The second update waits for the first one
+            long start = System.nanoTime();
             CompletableFuture<Integer> second = put(server, "1", "b");
-            CompletableFuture<Integer> third = put(server, "1", "b");
-            Assert.assertEquals(503, CompletableFuture.anyOf(second, third)
-                                                      .get(10, TimeUnit.SECONDS));
-            Assert.assertFalse(second.isDone() && third.isDone());
+            awaitWaitingRequest();
+
+            // Only one can wait. The third one is refused long before the timeout.
+            CompletableFuture<Integer> third = put(server, "1", "c");
+            Assert.assertEquals(503, (int) third.get(3, TimeUnit.SECONDS));
+            Assert.assertEquals(1, waitingRequests());
+            // Another vertex gets through, so it was the limit that refused the third one
             Assert.assertEquals(204, (int) put(server, "2", "b").get(10, TimeUnit.SECONDS));
-            Assert.assertFalse(second.isDone() && third.isDone());
+            Assert.assertEquals(1, waitingRequests());
+            Assert.assertFalse(second.isDone());
 
-            // The timeout ends the wait. Nothing is written and no worker thread is lost.
+            // The timeout ends the wait of the second one, although the first one still runs
             Assert.assertEquals(503, (int) second.get(20, TimeUnit.SECONDS));
-            Assert.assertEquals(503, (int) third.get(20, TimeUnit.SECONDS));
+            Assert.assertTrue(System.nanoTime() - start >= TimeUnit.SECONDS.toNanos(5));
             Assert.assertFalse(first.isDone());
-            Assert.assertEquals(Map.of("space1/S2", Map.of("b", "new")), this.stored);
-            Assert.assertEquals(0, load.get().get());
 
+            // Nothing of the two is written and no worker thread is lost
+            Assert.assertEquals(Map.of("space1/S2", Map.of("a", "new", "b", "new")), this.stored);
+            Assert.assertEquals(0, load.get().get());
             this.commit.countDown();
             first.get(10, TimeUnit.SECONDS);
-            Assert.assertEquals(204, (int) put(server, "1", "c").get(10, TimeUnit.SECONDS));
-            Assert.assertEquals(Map.of("a", "new", "c", "new"), this.stored.get("space1/S1"));
+            Assert.assertEquals(204, (int) put(server, "1", "b").get(10, TimeUnit.SECONDS));
+            Assert.assertEquals(Map.of("a", "new", "b", "new"), this.stored.get("space1/S1"));
             assertNoLockIsLeft();
         } finally {
             server.shutdownNow();
@@ -353,6 +363,28 @@ public class SingleUpdateLockTest {
     private static void assertNoLockIsLeft() {
         Object locks = Whitebox.getInternalState(BatchAPI.class, "ROW_LOCKS");
         Assert.assertEquals(Map.of(), Whitebox.getInternalState(locks, "locks"));
+    }
+
+    /**
+     * Requests in the queue of a row lock.
+     */
+    private static int waitingRequests() {
+        Object rowLocks = Whitebox.getInternalState(BatchAPI.class, "ROW_LOCKS");
+        Map<?, ?> entries = Whitebox.getInternalState(rowLocks, "locks");
+        int waiting = 0;
+        for (Object entry : entries.values()) {
+            ReentrantLock lock = Whitebox.getInternalState(entry, "lock");
+            waiting += lock.getQueueLength();
+        }
+        return waiting;
+    }
+
+    private static void awaitWaitingRequest() {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (waitingRequests() == 0 && System.nanoTime() < end) {
+            Thread.onSpinWait();
+        }
+        Assert.assertEquals(1, waitingRequests());
     }
 
     private FutureTask<?> start(Callable<?> update) {
