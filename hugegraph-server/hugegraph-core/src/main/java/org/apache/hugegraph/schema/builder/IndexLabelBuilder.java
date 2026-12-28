@@ -48,10 +48,14 @@ import org.apache.hugegraph.type.define.SchemaStatus;
 import org.apache.hugegraph.util.CollectionUtil;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.InsertionOrderUtil;
+import org.apache.hugegraph.util.Log;
 import org.apache.hugegraph.util.collection.IdSet;
+import org.slf4j.Logger;
 
 public class IndexLabelBuilder extends AbstractBuilder
         implements IndexLabel.Builder {
+
+    private static final Logger LOG = Log.logger(IndexLabelBuilder.class);
 
     private Id id;
     private final String name;
@@ -209,9 +213,8 @@ public class IndexLabelBuilder extends AbstractBuilder
             this.checkRepeatIndex(schemaLabel);
             Userdata.check(this.userdata, Action.INSERT);
 
-            // Async delete index label which is prefix of the new index label
-            // TODO: use event to replace direct call
-            Set<Id> removeTasks = this.removeSubIndex(schemaLabel);
+            // Index labels which the new one replaces, like its prefixes
+            Set<Id> subIndexes = this.collectSubIndex(schemaLabel);
 
             indexLabel = this.build();
             assert indexLabel.name().equals(name);
@@ -223,6 +226,7 @@ public class IndexLabelBuilder extends AbstractBuilder
             if (!this.rebuild) {
                 indexLabel.status(SchemaStatus.CREATED);
                 this.graph().addIndexLabel(schemaLabel, indexLabel);
+                this.removeSubIndex(subIndexes);
                 return new SchemaElement.TaskWithSchema(indexLabel,
                                                         IdGenerator.ZERO);
             }
@@ -230,6 +234,9 @@ public class IndexLabelBuilder extends AbstractBuilder
             // Create index label (just schema)
             indexLabel.status(SchemaStatus.CREATING);
             this.graph().addIndexLabel(schemaLabel, indexLabel);
+            // Async delete the replaced index labels, only if the new one is saved
+            // TODO: use event to replace direct call
+            Set<Id> removeTasks = this.removeSubIndex(subIndexes);
             try {
                 // Async rebuild index
                 Id rebuildTask = this.rebuildIndex(indexLabel, removeTasks);
@@ -585,7 +592,7 @@ public class IndexLabelBuilder extends AbstractBuilder
         }
     }
 
-    private Set<Id> removeSubIndex(SchemaLabel schemaLabel) {
+    private Set<Id> collectSubIndex(SchemaLabel schemaLabel) {
         Set<Id> overrideIndexLabelIds = InsertionOrderUtil.newSet();
         for (Id id : schemaLabel.indexLabels()) {
             IndexLabel old = this.graph().indexLabel(id);
@@ -608,11 +615,22 @@ public class IndexLabelBuilder extends AbstractBuilder
                 overrideIndexLabelIds.add(id);
             }
         }
+        return overrideIndexLabelIds;
+    }
+
+    private Set<Id> removeSubIndex(Set<Id> indexLabelIds) {
         Set<Id> tasks = InsertionOrderUtil.newSet();
-        for (Id id : overrideIndexLabelIds) {
-            Id task = this.graph().removeIndexLabel(id);
-            E.checkNotNull(task, "remove sub index label task");
-            tasks.add(task);
+        for (Id id : indexLabelIds) {
+            try {
+                Id task = this.graph().removeIndexLabel(id);
+                E.checkNotNull(task, "remove sub index label task");
+                tasks.add(task);
+            } catch (Throwable e) {
+                // The new index label is saved, so go on and keep both
+                LOG.warn("Failed to start or finish the removal of index " +
+                         "label '{}', which the new index label '{}' replaces",
+                         id, this.name, e);
+            }
         }
         return tasks;
     }

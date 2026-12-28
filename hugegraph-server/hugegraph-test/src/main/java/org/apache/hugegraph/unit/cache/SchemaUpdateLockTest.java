@@ -19,10 +19,13 @@ package org.apache.hugegraph.unit.cache;
 
 import java.math.BigDecimal;
 import java.util.Date;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -30,6 +33,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -39,6 +43,7 @@ import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.backend.cache.CachedSchemaTransactionV2;
 import org.apache.hugegraph.backend.store.BackendStore;
 import org.apache.hugegraph.backend.store.BackendStoreProvider;
+import org.apache.hugegraph.backend.tx.IdCounter;
 import org.apache.hugegraph.event.EventHub;
 import org.apache.hugegraph.exception.ExistedException;
 import org.apache.hugegraph.exception.HugeException;
@@ -74,6 +79,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mockito;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 
 /**
@@ -324,6 +330,74 @@ public class SchemaUpdateLockTest extends BaseUnitTest {
     }
 
     @Test
+    public void testIndexIsReplacedOnlyAfterTheNewOneIsSaved() throws Exception {
+        IndexLabel.Builder builder = this.indexThatReplacesTheFirst(this.tx).rebuild(false);
+        // The indexes of the label at the moment of each removal
+        List<Set<Id>> atRemoval = new CopyOnWriteArrayList<>();
+        Mockito.doAnswer(invocation -> {
+            Assert.assertEquals(INDEX_1, invocation.getArgument(0));
+            atRemoval.add(this.storedVertexLabel().indexLabels());
+            return IdGenerator.of(1);
+        }).when(this.graph).removeIndexLabel(Mockito.any());
+
+        // The label stays locked by another Server until this one gives up
+        String key = "VERTEX_LABEL/ID/" + LABEL.asString();
+        this.store.lockByOtherServer(key);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread thread = new Thread(() -> {
+            try {
+                builder.createWithTask();
+            } catch (Throwable e) {
+                failure.set(e);
+            }
+        });
+        thread.start();
+        this.store.awaitRefusedLock(key);
+        thread.interrupt();
+        thread.join(TimeUnit.SECONDS.toMillis(WAIT_SECONDS));
+        this.store.unlockByOtherServer();
+        Assert.assertContains("Interrupted while waiting", failure.get().getMessage());
+        Assert.assertEquals(ImmutableList.of(), atRemoval);
+        Assert.assertEquals(ImmutableSet.of(INDEX_1), this.storedVertexLabel().indexLabels());
+
+        Assert.assertEquals(IdGenerator.ZERO, builder.createWithTask().task());
+        Assert.assertEquals(ImmutableList.of(ImmutableSet.of(INDEX_1, INDEX_2)), atRemoval);
+    }
+
+    @Test
+    public void testNewIndexStaysIfTheOldOneCanNotBeRemoved() {
+        // For example because another Server has removed it by now
+        Mockito.doThrow(new IllegalArgumentException("Schema can't be null"))
+               .when(this.graph).removeIndexLabel(Mockito.any());
+
+        this.indexThatReplacesTheFirst(this.tx).rebuild(false).createWithTask();
+
+        Assert.assertEquals(ImmutableSet.of(INDEX_1, INDEX_2),
+                            this.storedVertexLabel().indexLabels());
+        Assert.assertEquals(SchemaStatus.CREATED, this.tx.getIndexLabel("i2").status());
+    }
+
+    @Test
+    public void testRebuildWaitsForTheRemovalOfTheReplacedIndex() {
+        Mockito.doAnswer(invocation -> {
+            Assert.assertEquals(ImmutableSet.of(INDEX_1, INDEX_2),
+                                this.storedVertexLabel().indexLabels());
+            return IdGenerator.of(1);
+        }).when(this.graph).removeIndexLabel(INDEX_1);
+
+        this.checkRebuildDependsOn(ImmutableSet.of(IdGenerator.of(1)));
+    }
+
+    @Test
+    public void testRebuildStartsIfTheOldIndexCanNotBeRemoved() {
+        Mockito.doThrow(new IllegalArgumentException("Schema can't be null"))
+               .when(this.graph).removeIndexLabel(Mockito.any());
+
+        this.checkRebuildDependsOn(ImmutableSet.of());
+        Assert.assertEquals(SchemaStatus.CREATING, this.tx.getIndexLabel("i2").status());
+    }
+
+    @Test
     public void testUpdateWaitsForTheServerThatHasTheLock() throws Exception {
         String key = "VERTEX_LABEL/ID/" + LABEL.asString();
         this.store.lockByOtherServer(key);
@@ -534,12 +608,44 @@ public class SchemaUpdateLockTest extends BaseUnitTest {
             this.tx.updateIndexLabel(invocation.getArgument(0));
             return null;
         }).when(this.graph).updateIndexLabel(Mockito.any());
+        Mockito.doAnswer(invocation -> {
+            this.tx.addIndexLabel(invocation.getArgument(0), invocation.getArgument(1));
+            return null;
+        }).when(this.graph).addIndexLabel(Mockito.any(), Mockito.any());
+        Mockito.doAnswer(invocation -> this.tx.getIndexLabel(invocation.<Id>getArgument(0)))
+               .when(this.graph).indexLabel(Mockito.any(Id.class));
+        Mockito.doAnswer(invocation -> this.tx.getVertexLabel(invocation.<String>getArgument(0)))
+               .when(this.graph).vertexLabel(Mockito.anyString());
+        Mockito.doAnswer(invocation -> this.tx.getPropertyKey(invocation.<String>getArgument(0)))
+               .when(this.graph).propertyKey(Mockito.anyString());
         Mockito.doCallRealMethod().when(this.graph).mapPkId2Name(Mockito.anyCollection());
     }
 
     private IndexLabel indexLabel(Id id, String name) {
         return this.objects.newIndexLabel(id, name, HugeType.VERTEX_LABEL, LABEL,
                                           IndexType.SECONDARY, A);
+    }
+
+    // An index on (a, b) replaces the one on (a)
+    private IndexLabel.Builder indexThatReplacesTheFirst(CachedSchemaTransactionV2 tx) {
+        this.changeOnOtherServer(HugeType.VERTEX_LABEL,
+                                 label -> ((VertexLabel) label).property(B));
+        this.tx.clearCache(false);
+        IdCounter ids = Mockito.mock(IdCounter.class);
+        Mockito.doReturn(INDEX_2).when(ids).nextId(HugeType.INDEX_LABEL);
+        Whitebox.setInternalState(tx, "idCounter", ids);
+        return new IndexLabelBuilder(tx, this.graph, "i2")
+                .onV("person").by("a", "b").secondary();
+    }
+
+    private void checkRebuildDependsOn(Set<Id> removeTasks) {
+        Id rebuildTask = IdGenerator.of(2);
+        CachedSchemaTransactionV2 spy = Mockito.spy(this.tx);
+        Mockito.doReturn(rebuildTask).when(spy).rebuildIndex(Mockito.any(), Mockito.any());
+
+        Assert.assertEquals(rebuildTask,
+                            this.indexThatReplacesTheFirst(spy).createWithTask().task());
+        Mockito.verify(spy).rebuildIndex(Mockito.any(), Mockito.eq(removeTasks));
     }
 
     private void update(HugeType type, String key, Object value, boolean append) {
