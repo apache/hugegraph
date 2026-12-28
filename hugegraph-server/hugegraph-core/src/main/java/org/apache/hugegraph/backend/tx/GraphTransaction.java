@@ -1119,7 +1119,14 @@ public class GraphTransaction extends IndexableTransaction {
             // Each branch is validated when activated, so later branches may fail
             // during iteration after earlier branches have already returned results.
             return QueryResults.flatMap(flattened.iterator(), branch -> {
-                branch.copyOffset(query);
+                if (query.offset() > 0L && branch.conditionsSize() == 1 &&
+                    branch.containsCondition(HugeKeys.LABEL)) {
+                    // Label scans may skip whole backend entries containing several edges.
+                    branch.offset(0L);
+                    branch.limit(Query.NO_LIMIT);
+                } else {
+                    branch.copyOffset(query);
+                }
                 return fetcher.apply(branch);
             });
         }
@@ -2057,18 +2064,14 @@ public class GraphTransaction extends IndexableTransaction {
         if (query.noLimitAndOffset()) {
             return results;
         }
-        // Skip offset
         long offset = query.offset();
-        if (offset > 0L && results.hasNext()) {
-            /*
-             * Must call results.hasNext() before query.actualOffset() due to
-             * some backends will go offset and update query.actualOffset
-             */
-            long current = query.actualOffset();
-            for (; current < offset && results.hasNext(); current++) {
-                results.next();
-                query.goOffset(1L);
+        while (query.actualOffset() < offset) {
+            // Opening a lazy index branch in hasNext() can consume the remaining offset.
+            if (!results.hasNext() || query.actualOffset() >= offset) {
+                break;
             }
+            results.next();
+            query.goOffset(1L);
         }
         // Stop if reach limit
         return new LimitIterator<>(results, elem -> {

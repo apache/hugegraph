@@ -494,7 +494,11 @@ For an indexed edge query with disjoint ranges, `range(low, high)` skips
 `low` matches once across the combined results. For example,
 `g.E().hasLabel("look").has("score", P.outside(20, 60)).range(15, 40)`
 returns up to 25 edges even when the window crosses from one range to the
-other. Use an explicit order when the result order matters.
+other. The same offset applies when a branch filters edges after fetching
+them and the next branch skips entries in an index. For queries over
+multiple edge labels, the offset counts matching edges even when one
+backend entry stores several edges. Use an explicit order when the result
+order matters.
 
 ### Negative label filters
 

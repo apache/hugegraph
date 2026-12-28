@@ -315,6 +315,29 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
                 .hasLabel("subB").has("coverageName", Text.contains("same")).limit(1).toList());
     }
 
+    @Test
+    public void testEdgeOffsetAfterParentIndexFilter() {
+        Assume.assumeTrue(storeFeatures().supportsFatherAndSubEdgeLabel());
+        SchemaManager schema = graph().schema();
+        Edge first = this.addSubEdges().get(0);
+        schema.edgeLabel("direct").link("coverageA", "coverageB")
+              .properties("coverageScore").multiTimes().sortKeys("coverageScore").create();
+        schema.indexLabel("parentByScore").onE("parentEdge").by("coverageScore").range().create();
+        schema.indexLabel("directByScore").onE("direct").by("coverageScore").range().create();
+        Vertex a = first.outVertex();
+        Vertex b = first.inVertex();
+        Edge second = a.addEdge("direct", b, "coverageScore", 3);
+        Edge third = a.addEdge("direct", b, "coverageScore", 4);
+        this.commitTx();
+
+        List<Object> ids = graph().traversal().E().hasLabel("subA", "direct")
+                                 .has("coverageScore", P.gte(1)).limit(4).id().toList();
+        Assert.assertEquals(List.of(first.id(), second.id(), third.id()), ids);
+        List<Object> page = graph().traversal().E().hasLabel("subA", "direct")
+                                  .has("coverageScore", P.gte(1)).range(2, 3).id().toList();
+        Assert.assertEquals(ids.subList(2, 3), page);
+    }
+
     private List<Edge> addSubEdges() {
         SchemaManager schema = graph().schema();
         schema.edgeLabel("parentEdge").asBase().properties("coverageName", "coverageScore")

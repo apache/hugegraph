@@ -1986,6 +1986,17 @@ public class EdgeCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testEdgeOffsetAcrossLabels() {
+        init18Edges();
+        GraphTraversalSource g = graph().traversal();
+        Set<Object> expected = g.E().hasLabel("look").id().toSet();
+        List<Object> page = g.E().hasLabel("friend", "look").range(4, 11).id().toList();
+        Assert.assertEquals(7, page.size());
+        Assert.assertEquals(expected, new HashSet<>(page));
+        Assert.assertEquals(1, g.E().hasLabel("friend", "look").range(10, 11).toList().size());
+    }
+
+    @Test
     public void testEdgeIndexOffsetAcrossRanges() {
         HugeGraph graph = graph();
         graph.schema().indexLabel("lookByScore").onE("look")
@@ -1999,24 +2010,26 @@ public class EdgeCoreTest extends BaseCoreTest {
         graph.tx().commit();
 
         GraphTraversalSource g = graph.traversal();
-        Set<Edge> matches = g.E().hasLabel("look")
-                             .has("score", P.outside(20, 60)).toSet();
-        Assert.assertEquals(59, matches.size());
-        List<Edge> page = g.E().hasLabel("look")
-                           .has("score", P.outside(20, 60))
-                           .range(15, 40).toList();
-        Assert.assertEquals(25, page.size());
-        Assert.assertEquals(25, new HashSet<>(page).size());
-        Assert.assertTrue(matches.containsAll(page));
-        Assert.assertTrue(page.stream().anyMatch(e -> e.<Integer>value("score") < 20));
-        Assert.assertTrue(page.stream().anyMatch(e -> e.<Integer>value("score") > 60));
+        for (P<Integer> predicate : List.of(P.outside(20, 60), P.lt(20).or(P.gt(60)))) {
+            // A finite limit preserves range-index order on HStore.
+            List<Edge> matches = g.E().hasLabel("look").has("score", predicate)
+                                  .limit(100).toList();
+            List<Object> ids = matches.stream().map(Edge::id).toList();
+            Assert.assertEquals(59, ids.size());
+            Assert.assertEquals(59, new HashSet<>(ids).size());
 
-        page = g.E().hasLabel("look")
-                .has("score", P.lt(20).or(P.gt(60)))
-                .range(40, 55).toList();
-        Assert.assertEquals(15, page.size());
-        Assert.assertEquals(15, new HashSet<>(page).size());
-        Assert.assertTrue(matches.containsAll(page));
+            int boundary = matches.get(0).<Integer>value("score") < 20 ? 20 : 39;
+            assertScorePage(g, predicate, ids, 15, 40);
+            assertScorePage(g, predicate, ids, boundary, boundary + 5);
+            assertScorePage(g, predicate, ids, 40, 55);
+        }
+    }
+
+    private static void assertScorePage(GraphTraversalSource g, P<Integer> predicate,
+                                        List<Object> ids, int from, int to) {
+        List<Object> page = g.E().hasLabel("look").has("score", predicate)
+                             .range(from, to).id().toList();
+        Assert.assertEquals(ids.subList(from, to), page);
     }
 
     @Test
