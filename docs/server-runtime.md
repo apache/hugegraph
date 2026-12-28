@@ -29,6 +29,15 @@ Each new JVM run leaves its own directory for inspection. For repeated runs, set
 `-Djava.io.tmpdir` to a dedicated scratch directory. Inspect or remove the
 `hugegraph-example-*` directories after the JVMs using them have exited.
 
+### Preloading example data
+
+`bin/start-hugegraph.sh -p true` regenerates `conf/gremlin-server-preload.yaml` and
+`scripts/example-preload.groovy` on each start. The source templates can be
+read-only, but both directories must be writable so the launcher can replace
+generated files on subsequent starts.
+If copying or editing either file fails, the launcher exits with a nonzero status
+before starting the server, even if files from an earlier run exist.
+
 ### Required JVM module options
 
 Server, store initialization, store dumping and Gremlin Console always load the
