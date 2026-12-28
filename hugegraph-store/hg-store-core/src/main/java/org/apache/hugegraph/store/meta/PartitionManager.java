@@ -18,6 +18,7 @@
 package org.apache.hugegraph.store.meta;
 
 import java.io.File;
+import java.nio.ByteBuffer;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -420,18 +421,22 @@ public class PartitionManager extends GlobalMetaStore {
                         // Partition ptFrpd = partitionsFrpd.get(id);
                         // pt.setShardsList(ptFrpd.getShardsList());
                         savePartition(pt, true, true);
-
+                        // PD may not know the last key range yet
+                        partitionsFrpd.get(id).setStartKey(pt.getStartKey());
+                        partitionsFrpd.get(id).setEndKey(pt.getEndKey());
                     }
                 });
-                if (partitionsFrpd != null) {
-                    partitionsFrpd.forEach((id, pt) -> {
-                        if (!v.containsKey(id)) {
-                            // New partition added
-                            savePartition(pt, true);
-                        }
-                    });
-                }
             });
+            graphPtFrpd.forEach((graphName, v) -> v.forEach((id, pt) -> {
+                if (!hasPartition(graphName, id)) {
+                    // New partition added
+                    try {
+                        savePartition(pt, true);
+                    } catch (Exception e) {
+                        log.error("Failed to save partition {}-{} of PD", graphName, id, e);
+                    }
+                }
+            }));
             partitions = graphPtFrpd;
         } finally {
             writeLock.unlock();
@@ -491,7 +496,13 @@ public class PartitionManager extends GlobalMetaStore {
      * would write the partition into the log again, are not notified.
      */
     public void applyPartition(Metapb.Partition partition) {
-        applyPartitions(() -> { }, List.of(partition));
+        Lock writeLock = readWriteLock.writeLock();
+        writeLock.lock();
+        try {
+            savePartition(new Partition(partition), true, true, false);
+        } finally {
+            writeLock.unlock();
+        }
     }
 
     /**
@@ -502,10 +513,30 @@ public class PartitionManager extends GlobalMetaStore {
         writeLock.lock();
         try {
             action.run();
-            partitions.forEach(p -> savePartition(new Partition(p), true, true, false));
+            partitions.forEach(p -> {
+                try {
+                    savePartition(new Partition(p), true, true, false);
+                } catch (Exception e) {
+                    log.error("Failed to save partition {}-{} at the start of a leader",
+                              p.getGraphName(), p.getId(), e);
+                }
+            });
         } finally {
             writeLock.unlock();
         }
+    }
+
+    /**
+     * Index of the last log entry that changed the saved partitions of a Raft group, or null.
+     */
+    public Long getPartitionLogIndex(int groupId) {
+        byte[] index = wrapper.get(groupId, MetadataKeyHelper.getPartitionLogIndexKey());
+        return index == null ? null : ByteBuffer.wrap(index).getLong();
+    }
+
+    public void savePartitionLogIndex(int groupId, long index) {
+        wrapper.put(groupId, MetadataKeyHelper.getPartitionLogIndexKey(),
+                    ByteBuffer.allocate(Long.BYTES).putLong(index).array());
     }
 
     public void updatePartitionRangeOrState(UpdatePartitionRequest req) {
@@ -775,6 +806,8 @@ public class PartitionManager extends GlobalMetaStore {
             }
             return partition;
         }
+        // PD did not know the graph when this Store started, so it is only on the disk
+        removePartitionFromLocalDb(graphName, partId);
         return null;
     }
 

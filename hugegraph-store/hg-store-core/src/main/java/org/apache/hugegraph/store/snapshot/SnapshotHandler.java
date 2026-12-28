@@ -195,6 +195,7 @@ public class SnapshotHandler {
         businessHandler.loadSnapshot(graphSnapshotDir, "", partitionEngine.getGroupId(),
                                      committedIndex);
         log.info("Raft {} end loadSnapshot.", partitionEngine.getGroupId());
+        partitionEngine.onPartitionsLoaded(committedIndex);
 
         for (Metapb.Partition snapPartition : partitionEngine.loadPartitionsFromLocalDb()) {
             log.info("onSnapshotLoad loaded partition from local db. Partition: {}", snapPartition);

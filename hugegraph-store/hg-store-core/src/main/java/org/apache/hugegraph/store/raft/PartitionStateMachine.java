@@ -58,6 +58,7 @@ public class PartitionStateMachine extends StateMachineAdapter {
 
     private final Lock lock = new ReentrantLock();
     private long committedIndex;
+    private long applyingIndex;
 
     public PartitionStateMachine(Integer groupId, SnapshotHandler snapshotHandler) {
         this.groupId = groupId;
@@ -82,6 +83,7 @@ public class PartitionStateMachine extends StateMachineAdapter {
     public void onApply(Iterator iter) {
         while (iter.hasNext()) {
             final DefaultRaftClosure done = (DefaultRaftClosure) iter.done();
+            applyingIndex = iter.getIndex();
             try {
                 for (RaftTaskHandler handler : taskHandlers) {
                     if (done != null) {
@@ -119,6 +121,13 @@ public class PartitionStateMachine extends StateMachineAdapter {
             // next entry
             iter.next();
         }
+    }
+
+    /**
+     * Index of the log entry that is applied now, only for its handlers.
+     */
+    public long getApplyingIndex() {
+        return applyingIndex;
     }
 
     public long getCommittedIndex() {

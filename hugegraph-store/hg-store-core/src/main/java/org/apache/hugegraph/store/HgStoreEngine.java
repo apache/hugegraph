@@ -294,7 +294,8 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
             partitionManager.getPartitions().forEach((k, g) -> {
                 g.forEach((id, p) -> {
                     try {
-                        createPartitionEngine(p);
+                        // The partition is saved already, a newer one can be in the log
+                        createPartitionEngine(id, partitionManager.getShardGroup(id), null);
                     } catch (Exception e) {
                         log.error("Partition {}-{} restore  exception {}", p.getGraphName(),
                                   p.getId(), e);
@@ -536,8 +537,8 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
      */
     public void deletePartition(Integer groupId, String graphName) {
         PartitionEngine ptEngine = partitionEngines.get(groupId);
-        // PD is not told about an old drop that is applied again: the graph may have been created
-        // again since then, and PD would lose the new partition.
+        // A new leader does not tell PD about a drop that the last leader may have applied: the
+        // graph may have been created again since then, and PD would lose the new partition.
         deletePartition(groupId, graphName, ptEngine != null && ptEngine.isStartedLeader());
     }
 
@@ -547,7 +548,15 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
             return;
         }
         PartitionEngine ptEngine = partitionEngines.get(groupId);
+        if (ptEngine.isAppliedAgain()) {
+            // Only the rows of older entries are back, the graph may have been created again
+            businessHandler.deletePartition(graphName, groupId);
+            return;
+        }
         ptEngine.removePartition(graphName);
+        // Deleting the data flushes this RocksDB. After a kill, a flush without the index would
+        // let this drop remove the partition of a graph that was created again.
+        ptEngine.savePartitionLogIndex();
         // Delete data
         businessHandler.deletePartition(graphName, groupId);
         // Notify PD to delete partition data

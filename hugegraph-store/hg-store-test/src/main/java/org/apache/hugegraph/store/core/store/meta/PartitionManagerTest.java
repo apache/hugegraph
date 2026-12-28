@@ -21,6 +21,12 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -31,8 +37,11 @@ import org.apache.hugegraph.store.cmd.request.UpdatePartitionRequest;
 import org.apache.hugegraph.store.core.StoreEngineTestBase;
 import org.apache.hugegraph.store.meta.Graph;
 import org.apache.hugegraph.store.meta.GraphManager;
+import org.apache.hugegraph.store.meta.Partition;
 import org.apache.hugegraph.store.meta.PartitionManager;
 import org.apache.hugegraph.store.pd.FakePdServiceProvider;
+import org.apache.hugegraph.store.pd.PdProvider;
+import org.apache.hugegraph.testutil.Whitebox;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -193,6 +202,79 @@ public class PartitionManagerTest extends StoreEngineTestBase {
         });
 
         assertTrue(manager.getPartitions().isEmpty());
+    }
+
+    @Test
+    public void testSyncPartitionsFromPDKeepsLocalKeyRange() throws PDException {
+        createPartitionEngine(0);
+        Metapb.Partition old = manager.getPartition("graph0", 0).getProtoObj();
+        long end = old.getEndKey() - 10;
+        manager.updatePartition(old.toBuilder().setEndKey(end).build(), true);
+
+        // PD has not heard of the new key range yet
+        PdProvider pd = manager.getPdProvider();
+        PdProvider late = spy(pd);
+        doReturn(List.of(new Partition(old))).when(late).getPartitionsByStore(anyLong());
+        Whitebox.setInternalState(manager, "pdProvider", late);
+        try {
+            manager.syncPartitionsFromPD(partition -> {
+            });
+        } finally {
+            Whitebox.setInternalState(manager, "pdProvider", pd);
+        }
+        assertEquals(end, manager.getPartition("graph0", 0).getEndKey());
+    }
+
+    @Test
+    public void testSyncPartitionsFromPDSavesNewPartitions() throws PDException {
+        createPartitionEngine(0);
+        Metapb.Partition added = manager.getPartition("graph0", 0).getProtoObj().toBuilder()
+                                        .setGraphName("only-in-pd").build();
+        PdProvider pd = manager.getPdProvider();
+        PdProvider more = spy(pd);
+        doReturn(List.of(new Partition(added))).when(more).getPartitionsByStore(anyLong());
+        Whitebox.setInternalState(manager, "pdProvider", more);
+        try {
+            manager.syncPartitionsFromPD(partition -> {
+            });
+        } finally {
+            Whitebox.setInternalState(manager, "pdProvider", pd);
+        }
+        assertTrue(manager.loadPartitionsFromDb(0).contains(added));
+    }
+
+    @Test
+    public void testSyncPartitionsFromPDGoesOnAfterAnError() throws PDException {
+        createPartitionEngine(0);
+        Metapb.Partition local = manager.getPartition("graph0", 0).getProtoObj();
+        Partition broken = new Partition(local.toBuilder().setGraphName("a-broken").build());
+        Partition added = new Partition(local.toBuilder().setGraphName("b-added").build());
+        PdProvider pd = manager.getPdProvider();
+        PdProvider more = spy(pd);
+        doReturn(List.of(new Partition(local), broken, added))
+                .when(more).getPartitionsByStore(anyLong());
+        doThrow(new IllegalStateException("cannot be saved"))
+                .when(more).updatePartitionCache(eq(broken), any());
+        Whitebox.setInternalState(manager, "pdProvider", more);
+        try {
+            manager.syncPartitionsFromPD(partition -> {
+            });
+        } finally {
+            Whitebox.setInternalState(manager, "pdProvider", pd);
+        }
+        assertTrue(manager.loadPartitionsFromDb(0).contains(added.getProtoObj()));
+    }
+
+    @Test
+    public void testRemovePartitionThatIsOnlyOnTheDisk() {
+        createPartitionEngine(0);
+        // PD did not know the graph when this Store started
+        manager.getPartitions().remove("graph0");
+        assertEquals(1, manager.loadPartitionsFromDb(0).stream()
+                               .filter(p -> p.getGraphName().equals("graph0")).count());
+        manager.removePartition("graph0", 0);
+        assertEquals(0, manager.loadPartitionsFromDb(0).stream()
+                               .filter(p -> p.getGraphName().equals("graph0")).count());
     }
 
 }

@@ -58,6 +58,7 @@ import org.apache.hugegraph.store.meta.Shard;
 import org.apache.hugegraph.store.meta.ShardGroup;
 import org.apache.hugegraph.store.meta.Store;
 import org.apache.hugegraph.store.meta.TaskManager;
+import org.apache.hugegraph.store.meta.base.PartitionMetaStore;
 import org.apache.hugegraph.store.options.HgStoreEngineOptions;
 import org.apache.hugegraph.store.options.PartitionEngineOptions;
 import org.apache.hugegraph.store.raft.DefaultRaftClosure;
@@ -91,6 +92,7 @@ import com.alipay.sofa.jraft.error.RaftException;
 import com.alipay.sofa.jraft.option.NodeOptions;
 import com.alipay.sofa.jraft.option.RaftOptions;
 import com.alipay.sofa.jraft.storage.LogStorage;
+import com.alipay.sofa.jraft.storage.RaftMetaStorage;
 import com.alipay.sofa.jraft.storage.impl.RocksDBLogStorage;
 import com.alipay.sofa.jraft.storage.log.RocksDBSegmentLogStorage;
 import com.alipay.sofa.jraft.util.Endpoint;
@@ -120,6 +122,9 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
     // The last partition of each graph that this leader saved before it was started
     private final Map<String, Metapb.Partition> savedBeforeStart =
             Collections.synchronizedMap(new HashMap<>());
+
+    // The saved partitions are at least as new as the log entries up to this one
+    private volatile long partitionLogIndex;
 
     private PartitionEngineOptions options;
     private PartitionStateMachine stateMachine;
@@ -152,6 +157,18 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
 
     public List<Metapb.Partition> loadPartitionsFromLocalDb() {
         return partitionManager.loadPartitionsFromDb(getGroupId());
+    }
+
+    /**
+     * The saved partitions were replaced by those of a snapshot.
+     */
+    public void onPartitionsLoaded(long snapshotIndex) {
+        Long saved = partitionManager.getPartitionLogIndex(getGroupId());
+        if (saved == null) {
+            saveFirstPartitionLogIndex(snapshotIndex);
+        } else {
+            this.partitionLogIndex = saved;
+        }
     }
 
     public void removePartition(String graphName) {
@@ -235,9 +252,19 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
 
         HgStoreEngineOptions.RaftOptions raft = options.getRaftOptions();
         nodeOptions.setServiceFactory(new DefaultJRaftServiceFactory() {
+            private LogStorage logStorage;
+
             @Override
             public LogStorage createLogStorage(final String uri, final RaftOptions raftOptions) {
-                return PartitionEngine.createLogStorage(uri, raftOptions, raft);
+                this.logStorage = PartitionEngine.createLogStorage(uri, raftOptions, raft);
+                return this.logStorage;
+            }
+
+            @Override
+            public RaftMetaStorage createRaftMetaStorage(String uri, RaftOptions raftOptions) {
+                // The log is open now, and no entry is applied or added yet
+                initPartitionLogIndex(this.logStorage.getLastLogIndex());
+                return super.createRaftMetaStorage(uri, raftOptions);
             }
         });
         // Initial cluster
@@ -280,6 +307,46 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
         log.info("PartitionEngine start successfully: id = {}, peers list = {}",
                  options.getGroupId(), nodeOptions.getInitialConf().getPeers());
         return this.started;
+    }
+
+    /**
+     * After a restart, JRaft applies the log again from the last snapshot on. The saved partitions
+     * already contain the changes of these entries, and also later ones.
+     *
+     * @param lastLogIndex last entry of the log at the start. Without a saved index, which older
+     *                     versions don't have, all entries up to this one count as applied, also
+     *                     the last ones that such a version may not have applied yet.
+     */
+    private void initPartitionLogIndex(long lastLogIndex) {
+        Long saved = partitionManager.getPartitionLogIndex(getGroupId());
+        // The index of another log is of no use, for example after the log was deleted
+        if (saved == null || saved > lastLogIndex) {
+            saveFirstPartitionLogIndex(lastLogIndex);
+        } else {
+            this.partitionLogIndex = saved;
+        }
+    }
+
+    private void saveFirstPartitionLogIndex(long index) {
+        partitionManager.savePartitionLogIndex(getGroupId(), index);
+        // This RocksDB has no write log: after a kill, partitions and index go back to the last
+        // flush together, but without any index too many entries would count as applied
+        new PartitionMetaStore(storeEngine.getBusinessHandler(), getGroupId()).flush();
+        this.partitionLogIndex = index;
+    }
+
+    /**
+     * True if the saved partitions already contain the log entry that is applied now.
+     */
+    public boolean isAppliedAgain() {
+        return stateMachine.getApplyingIndex() <= this.partitionLogIndex;
+    }
+
+    /**
+     * To be called after the log entry that is applied now has changed the saved partitions.
+     */
+    void savePartitionLogIndex() {
+        partitionManager.savePartitionLogIndex(getGroupId(), stateMachine.getApplyingIndex());
     }
 
     static LogStorage createLogStorage(String uri, RaftOptions raftOptions,
@@ -905,9 +972,8 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
     }
 
     /**
-     * A new leader first applies the log entries of earlier terms, after a restart also those that
-     * were applied before. Only after them it is a started leader. Until then its partitions follow
-     * the log like those of a follower.
+     * A new leader first applies the log entries of earlier terms. Only after them it is a started
+     * leader. Until then its partitions follow the log like those of a follower.
      */
     public boolean isStartedLeader() {
         return isLeader() && this.stateMachine.isLeader();
@@ -1231,6 +1297,11 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
         } else {
             log.info("handleCleanOp, partition is null. {}-{}", request.getGraphName(),
                      request.getPartitionId());
+            if (isAppliedAgain()) {
+                // It was removed after this entry, but older entries have written its rows again
+                storeEngine.getBusinessHandler().deletePartition(request.getGraphName(),
+                                                                 request.getPartitionId());
+            }
             partition = new Partition() {{
                 setId(request.getPartitionId());
                 setGraphName(request.getGraphName());
@@ -1450,10 +1521,14 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
                 case RaftOperation.SYNC_PARTITION:
                     log.info("receive sync partition {}", req);
                     Metapb.Partition partition = (Metapb.Partition) req;
+                    if (isAppliedAgain()) {
+                        break;
+                    }
                     // A started leader has saved it already
                     if (!isStartedLeader()) {
                         partitionManager.applyPartition(partition);
                     }
+                    savePartitionLogIndex();
                     break;
                 case RaftOperation.BLANK_TASK:
                     break;
@@ -1469,8 +1544,12 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
                 case RaftOperation.RAFT_UPDATE_PARTITION:
                     log.info("Raft {}, receive raft updatePartitionRangeOrState {}",
                              getGroupId(), req);
+                    if (isAppliedAgain()) {
+                        break;
+                    }
                     partitionManager.updatePartitionRangeOrState((UpdatePartitionRequest) (req),
                                                                  isStartedLeader());
+                    savePartitionLogIndex();
                     break;
                 case RaftOperation.DB_COMPACTION:
                     DbCompactionRequest dbCompactionRequest = (DbCompactionRequest) (req);

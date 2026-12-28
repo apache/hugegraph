@@ -55,6 +55,7 @@ import org.apache.hugegraph.pd.common.KVPair;
 import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.pd.grpc.Pdpb;
+import org.apache.hugegraph.rocksdb.access.RocksDBSession;
 import org.apache.hugegraph.store.business.BusinessHandler;
 import org.apache.hugegraph.store.meta.GraphManager;
 import org.apache.hugegraph.store.meta.MetadataKeyHelper;
@@ -184,7 +185,9 @@ public class PartitionRecoveryMembershipTest {
         replaceEngineField("partitionManager", manager);
         replaceEngineField("options", options);
         replaceEngineField("pdProvider", pd);
-        replaceEngineField("businessHandler", mock(BusinessHandler.class));
+        BusinessHandler handler = mock(BusinessHandler.class);
+        when(handler.getSession(GROUP)).thenReturn(mock(RocksDBSession.class));
+        replaceEngineField("businessHandler", handler);
         heartbeat = mock(HeartbeatService.class);
         replaceEngineField("heartbeatService", heartbeat);
         RpcServer rpc = mock(RpcServer.class);

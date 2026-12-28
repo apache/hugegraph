@@ -27,34 +27,45 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyByte;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import com.alipay.sofa.jraft.Status;
 import com.alipay.sofa.jraft.core.State;
+import com.alipay.sofa.jraft.storage.snapshot.SnapshotReader;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.GeneratedMessageV3;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.hugegraph.pd.grpc.Metapb;
+import org.apache.hugegraph.pd.grpc.pulse.CleanType;
 import org.apache.hugegraph.rocksdb.access.RocksDBFactory;
 import org.apache.hugegraph.rocksdb.access.RocksDBSession;
 import org.apache.hugegraph.store.HgStoreEngine;
 import org.apache.hugegraph.store.PartitionEngine;
 import org.apache.hugegraph.store.business.BusinessHandlerImpl;
+import org.apache.hugegraph.store.business.DataManagerImpl;
+import org.apache.hugegraph.store.cmd.request.CleanDataRequest;
 import org.apache.hugegraph.store.cmd.request.UpdatePartitionRequest;
 import org.apache.hugegraph.store.grpc.common.GraphMethod;
 import org.apache.hugegraph.store.grpc.common.Header;
@@ -75,6 +86,7 @@ import org.apache.hugegraph.store.node.grpc.HgStoreSessionImpl;
 import org.apache.hugegraph.store.node.grpc.HgStoreWrapperEx;
 import org.apache.hugegraph.store.pd.PdProvider;
 import org.apache.hugegraph.store.raft.RaftOperation;
+import org.apache.hugegraph.store.snapshot.SnapshotHandler;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
@@ -95,7 +107,7 @@ public class PartitionEngineLifecycleTest {
 
     @BeforeClass
     public static void startStore() throws IOException {
-        store = IsolatedStoreEngine.start(storage, 8);
+        store = IsolatedStoreEngine.start(storage, 19);
     }
 
     @AfterClass
@@ -171,6 +183,7 @@ public class PartitionEngineLifecycleTest {
         byte[] leavingKey = handler.getKeyCreator().getKey(group, leaving, code, KEY);
         byte[] remainingKey = handler.getKeyCreator().getKey(group, remaining, code, KEY);
 
+        applyBlank(engine);
         store.deletePartition(group, leaving);
 
         assertFalse(engine.hasPartition(leaving));
@@ -261,6 +274,9 @@ public class PartitionEngineLifecycleTest {
 
         Metapb.Partition whole = engine.getPartition(graph).getProtoObj();
         restartAndCheck(engine, whole, pd, code, write);
+        // As at the first start after an upgrade
+        manager.getWrapper().delete(group, MetadataKeyHelper.getPartitionLogIndexKey());
+        restartAndCheck(engine, whole, pd, code, write);
 
         // The entries of a split: offline, online, a smaller range
         for (var state : List.of(Metapb.PartitionState.PState_Offline,
@@ -300,7 +316,8 @@ public class PartitionEngineLifecycleTest {
         String graph = "engine-while";
         AtomicBoolean[] hold = holdLog(group);
         PartitionEngine engine = create(graph, group);
-        int code = Math.toIntExact(engine.getPartition(graph).getStartKey()) + 5;
+        Metapb.Partition whole = engine.getPartition(graph).getProtoObj();
+        int code = Math.toIntExact(whole.getStartKey()) + 5;
         BatchReq write = write(graph, code);
         apply(graph, group, HgStoreNodeService.BATCH_OP, write);
         apply(graph, group, HgStoreNodeService.GRAPH_OP, drop(graph));
@@ -312,7 +329,6 @@ public class PartitionEngineLifecycleTest {
         CompletableFuture<Status> applied = propose(graph, group, HgStoreNodeService.BATCH_OP,
                                                     write);
         // The range changes too, before the old drop is applied again
-        Metapb.Partition whole = engine.getPartition(graph).getProtoObj();
         Metapb.Partition half = whole.toBuilder().setStartKey(whole.getStartKey() + 1)
                                      .setEndKey(whole.getEndKey() - 1).build();
         store.getPartitionManager().updatePartition(half, true);
@@ -361,6 +377,39 @@ public class PartitionEngineLifecycleTest {
     }
 
     @Test(timeout = 20000)
+    public void startsTheLeaderWhenAPartitionCannotBeSaved() throws Exception {
+        int group = 8;
+        String graph = "engine-unsaved";
+        PartitionManager manager = store.getPartitionManager();
+        PdProvider pd = spy(manager.getPdProvider());
+        Whitebox.setInternalState(manager, "pdProvider", pd);
+        AtomicBoolean[] hold = holdLog(group);
+        PartitionEngine engine = create(graph, group);
+        Metapb.Partition whole = engine.getPartition(graph).getProtoObj();
+        apply(graph, group, HgStoreNodeService.GRAPH_OP, drop(graph));
+
+        hold[0].set(true);
+        engine.restartRaftNode();
+        await(engine::isLeader, "no leader");
+        assertFalse(engine.getLeaderTerm() > 0);
+        manager.updatePartition(whole, true);
+        AtomicBoolean failed = new AtomicBoolean();
+        doAnswer(call -> {
+            if (failed.compareAndSet(false, true)) {
+                throw new IllegalStateException("the partition cannot be saved");
+            }
+            return call.callRealMethod();
+        }).when(pd).updatePartitionCache(any(), any());
+        hold[0].set(false);
+
+        applyBlank(engine);
+        assertTrue(failed.get());
+        assertTrue(engine.hasPartition(graph));
+        // The old drop was not applied once more by the started leader
+        verify(pd, times(1)).delPartition(graph, group);
+    }
+
+    @Test(timeout = 20000)
     public void doesNotAddADroppedGraphAgain() throws Exception {
         int group = 6;
         String graph = "engine-dropped";
@@ -384,6 +433,9 @@ public class PartitionEngineLifecycleTest {
                           changed::complete);
         CompletableFuture<Status> dropped = propose(graph, group, HgStoreNodeService.GRAPH_OP,
                                                     drop(graph));
+        // PD changes the key range while the drop waits
+        Metapb.Partition whole = engine.getPartition(graph).getProtoObj();
+        manager.updatePartition(whole.toBuilder().setEndKey(whole.getEndKey() - 10).build(), true);
         hold[1].set(false);
         assertTrue(changed.get(5, TimeUnit.SECONDS).isOk());
         assertTrue(dropped.get(5, TimeUnit.SECONDS).isOk());
@@ -396,6 +448,356 @@ public class PartitionEngineLifecycleTest {
         doReturn(null).when(pd).getPartitionByID(graph, group);
         engine.restartRaftNode();
         await(() -> engine.getLeaderTerm() > 0, "the log was not applied again");
+        applyBlank(engine);
+        assertFalse(engine.hasPartition(graph));
+        assertEquals(List.of(), manager.getLeaderPartitionIds(graph));
+        assertNull(manager.getWrapper().get(group, MetadataKeyHelper.getPartitionKey(graph, group),
+                                            Metapb.Partition.parser()));
+    }
+
+    @Test(timeout = 20000)
+    public void keepsOldKeyRangesOutOfThePdCache() throws Exception {
+        int group = 9;
+        String graph = "engine-split";
+        PartitionManager manager = store.getPartitionManager();
+        useNodeService();
+        PartitionEngine engine = create(graph, group);
+        await(() -> engine.getLeaderTerm() > 0, "no started leader");
+        Metapb.Partition whole = engine.getPartition(graph).getProtoObj();
+        Metapb.Partition half = whole.toBuilder().setEndKey(whole.getEndKey() - 10).build();
+        manager.updatePartition(whole, true);
+        assertTrue(manager.updateState(whole, Metapb.PartitionState.PState_Normal).getStatus()
+                          .isOK());
+        manager.updatePartition(half, true);
+        applyBlank(engine);
+
+        PdProvider pd = spy(manager.getPdProvider());
+        Whitebox.setInternalState(manager, "pdProvider", pd);
+        engine.restartRaftNode();
+        await(() -> engine.getLeaderTerm() > 0, "the log was not applied again");
+        applyBlank(engine);
+        assertEquals(half, engine.getPartition(graph).getProtoObj());
+        // Writes are routed by this cache, also while the old entries are applied
+        verify(pd, never()).updatePartitionCache(any(), any());
+    }
+
+    @Test(timeout = 20000)
+    public void changesNoPartitionWhileTheLogIsAppliedAgain() throws Exception {
+        int group = 10;
+        String graph = "engine-steps";
+        PartitionManager manager = store.getPartitionManager();
+        Semaphore entries = new Semaphore(1000);
+        AtomicInteger applied = countLog(group, entries);
+        PartitionEngine engine = create(graph, group);
+        await(() -> engine.getLeaderTerm() > 0, "no started leader");
+        Metapb.Partition whole = engine.getPartition(graph).getProtoObj();
+        Metapb.Partition half = whole.toBuilder().setEndKey(whole.getEndKey() - 10).build();
+        manager.updatePartition(whole, true);
+        apply(graph, group, HgStoreNodeService.GRAPH_OP, drop(graph));
+        manager.updatePartition(whole, true);
+        manager.updatePartition(half, true);
+        applyBlank(engine);
+
+        entries.drainPermits();
+        applied.set(0);
+        engine.restartRaftNode();
+        await(engine::isLeader, "no leader");
+        for (int i = 1; i <= 4; i++) {
+            entries.release();
+            int count = i;
+            await(() -> applied.get() == count, "the entry was not applied again");
+            assertEquals(half, engine.getPartition(graph).getProtoObj());
+        }
+        // A drop at this time finds the graph
+        CompletableFuture<Status> dropped = propose(graph, group, HgStoreNodeService.GRAPH_OP,
+                                                    drop(graph));
+        entries.release(1000);
+        assertTrue(dropped.get(5, TimeUnit.SECONDS).isOk());
+        assertFalse(engine.hasPartition(graph));
+    }
+
+    @Test(timeout = 20000)
+    public void appliesAKeyRangeThatIsOnlyInTheLog() throws Exception {
+        int group = 11;
+        String graph = "engine-boot";
+        PartitionManager manager = store.getPartitionManager();
+        AtomicBoolean[] hold = holdLog(group);
+        PartitionEngine engine = create(graph, group);
+        await(() -> engine.getLeaderTerm() > 0, "no started leader");
+        Metapb.Partition whole = engine.getPartition(graph).getProtoObj();
+        Metapb.Partition half = whole.toBuilder().setEndKey(whole.getEndKey() - 10).build();
+        applyBlank(engine);
+        long last = manager.getPartitionLogIndex(group);
+        // As on a Store that was killed before it applied the new key range
+        CompletableFuture<Status> applied = new CompletableFuture<>();
+        engine.addRaftTask(RaftOperation.create(RaftOperation.SYNC_PARTITION, half),
+                           applied::complete);
+        assertTrue(applied.get(5, TimeUnit.SECONDS).isOk());
+        assertTrue(manager.getPartitionLogIndex(group) > last);
+        manager.savePartitionLogIndex(group, last);
+        assertEquals(whole, engine.getPartition(graph).getProtoObj());
+        PdProvider pd = spy(manager.getPdProvider());
+        Whitebox.setInternalState(manager, "pdProvider", pd);
+
+        hold[0].set(true);
+        engine.restartRaftNode();
+        await(engine::isLeader, "no leader");
+        assertFalse(engine.getLeaderTerm() > 0);
+        store.restoreLocalPartitionEngine();
+        hold[0].set(false);
+        applyBlank(engine);
+        assertEquals(half, engine.getPartition(graph).getProtoObj());
+        verify(pd).updatePartitionCache(argThat(p -> p.getEndKey() == half.getEndKey()), any());
+    }
+
+    @Test(timeout = 20000)
+    public void keepsAGraphCreatedAgainBeforeItsOldDropIsApplied() throws Exception {
+        int group = 12;
+        String graph = "engine-before";
+        Semaphore entries = new Semaphore(1000);
+        AtomicInteger applied = countLog(group, entries);
+        PartitionEngine engine = create(graph, group);
+        await(() -> engine.getLeaderTerm() > 0, "no started leader");
+        int code = Math.toIntExact(engine.getPartition(graph).getStartKey()) + 5;
+        BatchReq write = write(graph, code);
+        store.getPartitionManager().updatePartition(engine.getPartition(graph).getProtoObj(), true);
+        apply(graph, group, HgStoreNodeService.GRAPH_OP, drop(graph));
+        assertFalse(engine.hasPartition(graph));
+
+        // The old partition was written before the drop, it must not come back for a moment
+        entries.drainPermits();
+        applied.set(0);
+        engine.restartRaftNode();
+        await(engine::isLeader, "no leader");
+        entries.release();
+        await(() -> applied.get() == 1, "the entry was not applied again");
+        assertFalse(engine.hasPartition(graph));
+        CompletableFuture<Status> written = propose(graph, group, HgStoreNodeService.BATCH_OP,
+                                                    write);
+        entries.release(1000);
+
+        assertTrue(written.get(5, TimeUnit.SECONDS).isOk());
+        assertTrue(engine.hasPartition(graph));
+        assertArrayEquals(VALUE, store.getBusinessHandler().doGet(graph, code, VERTEX_TABLE, KEY));
+    }
+
+    @Test(timeout = 20000)
+    public void keepsAGraphCreatedAgainWhileItsDropEnds() throws Exception {
+        int group = 13;
+        String graph = "engine-ends";
+        PartitionManager manager = store.getPartitionManager();
+        useNodeService();
+        PartitionEngine engine = create(graph, group);
+        await(() -> engine.getLeaderTerm() > 0, "no started leader");
+        int code = Math.toIntExact(engine.getPartition(graph).getStartKey()) + 5;
+        BatchReq write = write(graph, code);
+        PdProvider real = manager.getPdProvider();
+        PdProvider pd = spy(real);
+        CompletableFuture<Status> written = new CompletableFuture<>();
+        doAnswer(call -> {
+            // The partition is removed, but the drop is not answered yet
+            propose(graph, group, HgStoreNodeService.BATCH_OP, write).thenAccept(written::complete);
+            return call.callRealMethod();
+        }).when(pd).delPartition(graph, group);
+        Whitebox.setInternalState(manager, "pdProvider", pd);
+        apply(graph, group, HgStoreNodeService.GRAPH_OP, drop(graph));
+        assertTrue(written.get(5, TimeUnit.SECONDS).isOk());
+        assertTrue(engine.hasPartition(graph));
+
+        engine.restartRaftNode();
+        await(() -> engine.getLeaderTerm() > 0, "the log was not applied again");
+        assertTrue(engine.hasPartition(graph));
+        assertArrayEquals(VALUE, store.getBusinessHandler().doGet(graph, code, VERTEX_TABLE, KEY));
+    }
+
+    @Test(timeout = 20000)
+    public void appliesTheChangesThatAKillLost() throws Exception {
+        int group = 14;
+        String graph = "engine-killed";
+        PartitionManager manager = store.getPartitionManager();
+        useNodeService();
+        PartitionEngine engine = create(graph, group);
+        await(() -> engine.getLeaderTerm() > 0, "no started leader");
+        Metapb.Partition whole = engine.getPartition(graph).getProtoObj();
+        Metapb.Partition half = whole.toBuilder().setEndKey(whole.getEndKey() - 10).build();
+        manager.updatePartition(half, true);
+        applyBlank(engine);
+        restartAfterAKill(engine);
+        assertEquals(List.of(half), manager.loadPartitionsFromDb(group));
+
+        try (RocksDBSession session = store.getBusinessHandler().getSession(group)) {
+            session.flush(true);
+        }
+        apply(graph, group, HgStoreNodeService.GRAPH_OP, drop(graph));
+        restartAfterAKill(engine);
+        assertEquals(List.of(), manager.loadPartitionsFromDb(group));
+    }
+
+    @Test(timeout = 20000)
+    public void keepsAGraphCreatedAgainAfterAKill() throws Exception {
+        int group = 15;
+        String graph = "engine-reborn";
+        useNodeService();
+        PartitionEngine engine = create(graph, group);
+        await(() -> engine.getLeaderTerm() > 0, "no started leader");
+        int code = Math.toIntExact(engine.getPartition(graph).getStartKey()) + 5;
+        BatchReq write = write(graph, code);
+        apply(graph, group, HgStoreNodeService.BATCH_OP, write);
+        apply(graph, group, HgStoreNodeService.GRAPH_OP, drop(graph));
+        kill(engine);
+        // A Store starts no group without partitions, only the new graph starts this one
+        assertEquals(List.of(), store.getPartitionManager().loadPartitionsFromDb(group));
+        store.getPartitionEngines().remove(group);
+
+        apply(graph, group, HgStoreNodeService.BATCH_OP, write);
+        PartitionEngine again = store.getPartitionEngine(group);
+        applyBlank(again);
+        assertTrue(again.hasPartition(graph));
+        assertArrayEquals(VALUE, store.getBusinessHandler().doGet(graph, code, VERTEX_TABLE, KEY));
+    }
+
+    @Test(timeout = 20000)
+    public void appliesTheEntriesOfANewLog() throws Exception {
+        int group = 16;
+        String graph = "engine-newlog";
+        PartitionManager manager = store.getPartitionManager();
+        useNodeService();
+        PartitionEngine engine = create(graph, group);
+        await(() -> engine.getLeaderTerm() > 0, "no started leader");
+        Metapb.Partition whole = engine.getPartition(graph).getProtoObj();
+        for (int i = 0; i < 10; i++) {
+            manager.updatePartition(whole, true);
+        }
+        applyBlank(engine);
+        assertTrue(manager.getPartitionLogIndex(group) > 10);
+        engine.shutdown();
+        FileUtils.deleteDirectory(new File(engine.getOptions().getRaftDataPath()));
+        engine.init(engine.getOptions());
+        await(() -> engine.getLeaderTerm() > 0, "no started leader");
+
+        apply(graph, group, HgStoreNodeService.GRAPH_OP, drop(graph));
+        assertFalse(engine.hasPartition(graph));
+    }
+
+    @Test(timeout = 20000)
+    public void appliesTheEntriesAfterASnapshotWithoutAnIndex() throws Exception {
+        int group = 17;
+        String graph = "engine-snapshot";
+        PartitionManager manager = store.getPartitionManager();
+        useNodeService();
+        PartitionEngine engine = create(graph, group);
+        await(() -> engine.getLeaderTerm() > 0, "no started leader");
+        Metapb.Partition whole = engine.getPartition(graph).getProtoObj();
+        Metapb.Partition half = whole.toBuilder().setEndKey(whole.getEndKey() - 10).build();
+        // As a snapshot of an older version
+        manager.getWrapper().delete(group, MetadataKeyHelper.getPartitionLogIndexKey());
+        applyBlank(engine);
+        long index = engine.getRaftNode().getLastAppliedLogIndex();
+        CompletableFuture<Status> saved = new CompletableFuture<>();
+        engine.getRaftNode().snapshot(saved::complete);
+        assertTrue(saved.get(5, TimeUnit.SECONDS).isOk());
+        manager.updatePartition(half, true);
+        applyBlank(engine);
+        engine.shutdown();
+
+        // A follower has loaded it, and stops before it applies the next entries
+        Path snapshot;
+        try (var files = Files.walk(Path.of(engine.getOptions().getRaftSnapShotPath()))) {
+            snapshot = files.filter(f -> f.getFileName().toString().startsWith("snapshot_"))
+                            .findFirst().get();
+        }
+        try (var files = Files.walk(snapshot)) {
+            for (Path file : files.filter(f -> f.endsWith("should_not_load")).toList()) {
+                Files.delete(file);
+            }
+        }
+        SnapshotReader reader = mock(SnapshotReader.class);
+        doReturn(snapshot.toString()).when(reader).getPath();
+        new SnapshotHandler(engine).onSnapshotLoad(reader, index);
+        assertEquals(List.of(whole), manager.loadPartitionsFromDb(group));
+        engine.init(engine.getOptions());
+        await(() -> engine.getLeaderTerm() > 0, "the log was not applied again");
+        applyBlank(engine);
+        assertEquals(half, engine.getPartition(graph).getProtoObj());
+    }
+
+    @Test(timeout = 20000)
+    public void deletesTheRowsOfARemovedPartitionAgain() throws Exception {
+        int group = 18;
+        String graph = "engine-merged";
+        var handler = (BusinessHandlerImpl) store.getBusinessHandler();
+        DataManagerImpl data = new DataManagerImpl();
+        data.setBusinessHandler(handler);
+        data.setMetaManager(store.getPartitionManager());
+        Whitebox.setInternalState(store, "dataManager", data);
+        useNodeService();
+        PartitionEngine engine = create("engine-other", group);
+        await(() -> engine.getLeaderTerm() > 0, "no started leader");
+        create(graph, group);
+        Metapb.Partition whole = engine.getPartition(graph).getProtoObj();
+        apply(graph, group, HgStoreNodeService.BATCH_OP,
+              write(graph, Math.toIntExact(whole.getStartKey()) + 5));
+        // The last step of a merge
+        CleanDataRequest clean = new CleanDataRequest();
+        clean.setGraphName(graph);
+        clean.setPartitionId(group);
+        clean.setKeyStart(whole.getStartKey());
+        clean.setKeyEnd(whole.getEndKey());
+        clean.setCleanType(CleanType.CLEAN_TYPE_EXCLUDE_RANGE);
+        clean.setDeletePartition(true);
+        // No snapshot, so the entries stay in the log
+        assertTrue(handler.tryLockCompactionRange(group));
+        try {
+            assertTrue(propose(graph, group, RaftOperation.create(RaftOperation.IN_CLEAN_OP, clean))
+                               .get(5, TimeUnit.SECONDS).isOk());
+            assertFalse(engine.hasPartition(graph));
+            engine.restartRaftNode();
+            await(() -> engine.getLeaderTerm() > 0, "the log was not applied again");
+            applyBlank(engine);
+        } finally {
+            handler.unlockCompactionRange(group);
+        }
+        assertFalse(engine.hasPartition(graph));
+        try (RocksDBSession session = handler.getSession(group);
+             var rows = session.sessionOp().scan(VERTEX_TABLE)) {
+            assertFalse(rows.hasNext());
+        }
+    }
+
+    private static void restartAfterAKill(PartitionEngine engine) throws Exception {
+        kill(engine);
+        engine.init(engine.getOptions());
+        await(() -> engine.getLeaderTerm() > 0, "the log was not applied again");
+        applyBlank(engine);
+    }
+
+    /** The RocksDB of a group has no write log, so a kill loses all that is not flushed yet. */
+    private static void kill(PartitionEngine engine) throws Exception {
+        int group = engine.getGroupId();
+        File copy = storage.newFolder();
+        File data;
+        try (RocksDBSession session = store.getBusinessHandler().getSession(group)) {
+            data = new File(session.getDbPath());
+        }
+        FileUtils.copyDirectory(data, copy);
+        engine.shutdown();
+        store.getBusinessHandler().closeDB(group);
+        FileUtils.deleteDirectory(data);
+        FileUtils.moveDirectory(copy, data);
+    }
+
+    /** Each old entry of the group takes a permit. Returns the number of applied ones. */
+    private static AtomicInteger countLog(int group, Semaphore entries) throws Exception {
+        AtomicInteger applied = new AtomicInteger();
+        HgStoreNodeService service = spy(useNodeService());
+        store.getOption().setTaskHandler(service);
+        doAnswer(call -> {
+            entries.acquire();
+            Object result = call.callRealMethod();
+            applied.incrementAndGet();
+            return result;
+        }).when(service).invoke(eq(group), any(byte[].class), any());
+        return applied;
     }
 
     /** Entries of the group wait while the value is true: old ones [0], own ones [1]. */
@@ -454,15 +856,23 @@ public class PartitionEngineLifecycleTest {
     private static CompletableFuture<Status> propose(String graph, int group, byte op,
                                                      GeneratedMessageV3 request)
             throws Exception {
+        return propose(graph, group, RaftOperation.create(op, request));
+    }
+
+    private static CompletableFuture<Status> propose(String graph, int group,
+                                                     RaftOperation operation) {
         CompletableFuture<Status> applied = new CompletableFuture<>();
-        store.addRaftTask(graph, group, RaftOperation.create(op, request),
-                          new GrpcClosure<FeedbackRes>() {
-                              @Override
-                              public void run(Status status) {
-                                  applied.complete(status);
-                              }
-                          });
+        store.addRaftTask(graph, group, operation, completes(applied));
         return applied;
+    }
+
+    private static GrpcClosure<FeedbackRes> completes(CompletableFuture<Status> applied) {
+        return new GrpcClosure<>() {
+            @Override
+            public void run(Status status) {
+                applied.complete(status);
+            }
+        };
     }
 
     private static PartitionEngine create(String graph, int group) throws Exception {

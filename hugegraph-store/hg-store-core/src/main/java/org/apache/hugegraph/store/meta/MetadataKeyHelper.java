@@ -25,6 +25,7 @@ public class MetadataKeyHelper {
     private static final String HUGEGRAPH = "HUGEGRAPH";
     private static final String STORE = "STORE";
     private static final String PARTITION = "PARTITION";
+    private static final String PARTITION_LOG_INDEX = "PARTITION_LOG_INDEX";
     private static final String TASK = "TASK";
     private static final String ASYNC_TASK = "A_TASK";
     private static final String INSTRUCTION_TASK = "INS_TASK";
@@ -72,6 +73,11 @@ public class MetadataKeyHelper {
                                         .append(PARTITION).append(DELIMITER)
                                         .toString();
         return key.getBytes(StandardCharsets.UTF_8);
+    }
+
+    public static byte[] getPartitionLogIndexKey() {
+        // HUGEGRAPH/PARTITION_LOG_INDEX
+        return (HUGEGRAPH + DELIMITER + PARTITION_LOG_INDEX).getBytes(StandardCharsets.UTF_8);
     }
 
     public static byte[] getShardGroupKey(int partitionId) {
