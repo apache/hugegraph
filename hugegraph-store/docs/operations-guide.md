@@ -782,6 +782,9 @@ stop writes before Step 1 and start them again when all Servers run 1.8.0.
 1.8.0, it was 1000 ms in 1.7.0. When a round trip between two Stores takes more than
 250 ms, set `raft.rpc-connect-timeout: 1000` in the copied `application.yml` before you
 start the new version, see [Connect Timeout](distributed-architecture.md#connect-timeout).
+PD can hold a shared `application-pd.yml` (KV key `S:FS`). When that copy also has this
+setting, its value takes precedence once a Store has applied it, so check it as well, see
+[Store Configuration](deployment-guide.md#store-configuration).
 
 ### Upgrade Procedure
 

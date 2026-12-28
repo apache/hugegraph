@@ -34,6 +34,7 @@ import org.apache.hugegraph.rocksdb.access.RocksDBOptions;
 import org.apache.hugegraph.store.options.JobOptions;
 import org.apache.hugegraph.store.util.ExecutorUtil;
 import org.junit.Test;
+import org.springframework.beans.factory.BeanCreationException;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.support.PropertySourcesPlaceholderConfigurer;
 import org.springframework.core.env.MapPropertySource;
@@ -84,6 +85,17 @@ public class AppConfigTuningTest {
         assertEquals(500, raftConnectTimeout(Map.of("raft.address", address)));
         assertEquals(1000, raftConnectTimeout(Map.of("raft.address", address,
                                                      "raft.rpc-connect-timeout", "1000")));
+    }
+
+    @Test
+    public void testNonPositiveRaftConnectTimeoutStopsStartup() {
+        for (String value : new String[]{"0", "-1"}) {
+            BeanCreationException error = assertThrows(
+                    BeanCreationException.class,
+                    () -> raftConnectTimeout(Map.of("raft.address", "127.0.0.1:8510",
+                                                    "raft.rpc-connect-timeout", value)));
+            assertTrue(error.getMessage().contains("raft.rpc-connect-timeout=" + value));
+        }
     }
 
     @Test

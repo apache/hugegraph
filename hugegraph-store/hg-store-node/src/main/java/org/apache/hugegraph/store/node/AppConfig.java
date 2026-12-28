@@ -220,6 +220,13 @@ public class AppConfig {
         @Value("${raft.maxBodySize:524288}")
         private int maxBodySize;
 
+        @PostConstruct
+        void checkRpcConnectTimeout() {
+            if (rpcConnectTimeout <= 0) {
+                throw new IllegalArgumentException(String.format(
+                        "raft.rpc-connect-timeout=%d must be greater than 0", rpcConnectTimeout));
+            }
+        }
     }
 
     @Data
