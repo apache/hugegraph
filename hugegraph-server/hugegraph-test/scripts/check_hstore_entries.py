@@ -39,18 +39,20 @@ import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPErrorProcessor, Request, build_opener
 
 from check_hstore_restore import canonical, canonical_data, snapshot, unique_fields
 
 
-class NoRedirect(HTTPRedirectHandler):
+class FirstResponse(HTTPErrorProcessor):
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+    def http_response(self, request, response):
+        return response
+
+    https_response = http_response
 
 
-urlopen = build_opener(NoRedirect).open
+urlopen = build_opener(FirstResponse).open
 
 
 def request(log, url, query=None):

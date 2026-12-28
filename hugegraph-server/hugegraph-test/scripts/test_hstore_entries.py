@@ -163,18 +163,21 @@ class HStoreEntriesTest(unittest.TestCase):
 
     def test_redirect_preserves_first_response(self):
         url = self.servers[0] + "/graphs"
-        redirect = addinfourl(io.BytesIO(b"Moved"), {"location": self.servers[1]}, url, 302)
-        redirect.msg = "Found"
-        final = addinfourl(io.BytesIO(b"{}"), {}, self.servers[1], 200)
-        final.msg = "OK"
-        with patch("urllib.request.HTTPHandler.http_open", side_effect=[redirect, final]) as send:
-            with self.assertRaisesRegex(ValueError, "302"):
-                entries.request(self.log, url)
-        send.assert_called_once()
-        row = json.loads(self.log.getvalue())
-        self.assertEqual(302, row["status"])
-        self.assertEqual(url, row["response_url"])
-        self.assertEqual("Moved", row["body"])
+        for location in (self.servers[1], "http://[broken"):
+            with self.subTest(location=location):
+                log = io.StringIO()
+                redirect = addinfourl(io.BytesIO(b"Moved"), {"location": location}, url, 302)
+                redirect.msg = "Found"
+                final = addinfourl(io.BytesIO(b"{}"), {}, self.servers[1], 200)
+                final.msg = "OK"
+                with patch("urllib.request.HTTPHandler.http_open", side_effect=[redirect, final]) as send:
+                    with self.assertRaisesRegex(ValueError, "302"):
+                        entries.request(log, url)
+                send.assert_called_once()
+                row = json.loads(log.getvalue())
+                self.assertEqual(302, row["status"])
+                self.assertEqual(url, row["response_url"])
+                self.assertEqual("Moved", row["body"])
 
     def test_http_error_preserves_first_body(self):
         url = self.servers[0]
