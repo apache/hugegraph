@@ -37,7 +37,6 @@ import ipaddress
 import json
 import time
 from pathlib import Path
-from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPErrorProcessor, Request, build_opener
 
@@ -58,11 +57,7 @@ urlopen = build_opener(FirstResponse).open
 def request(log, url, query=None):
     data = None if query is None else json.dumps(query).encode()
     req = Request(url, data, {"Content-Type": "application/json", "Accept-Encoding": "identity"})
-    try:
-        response = urlopen(req, timeout=30)
-    except HTTPError as error:
-        response = error
-    with response:
+    with urlopen(req, timeout=30) as response:
         raw = response.read()
         if raw.startswith(b"\x1f\x8b"):
             raw = gzip.decompress(raw)

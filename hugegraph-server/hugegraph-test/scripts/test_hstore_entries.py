@@ -19,7 +19,6 @@ import io
 import json
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.response import addinfourl
 
@@ -181,11 +180,14 @@ class HStoreEntriesTest(unittest.TestCase):
 
     def test_http_error_preserves_first_body(self):
         url = self.servers[0]
-        error = HTTPError(url, 503, "Unavailable", {}, io.BytesIO(b"Restoring"))
-        with patch.object(entries, "urlopen", side_effect=error):
+        response = addinfourl(io.BytesIO(b"Restoring"), {}, url, 503)
+        with patch("urllib.request.HTTPHandler.http_open", return_value=response) as send:
             with self.assertRaisesRegex(ValueError, "503"):
                 entries.request(self.log, url)
-        self.assertIn("Restoring", self.log.getvalue())
+        send.assert_called_once()
+        row = json.loads(self.log.getvalue())
+        self.assertEqual(503, row["status"])
+        self.assertEqual("Restoring", row["body"])
 
 
 if __name__ == "__main__":
