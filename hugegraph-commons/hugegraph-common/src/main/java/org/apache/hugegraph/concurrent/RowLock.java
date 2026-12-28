@@ -42,7 +42,8 @@ public class RowLock<K extends Comparable<K>> {
 
     /**
      * Like {@link #lock}, but an interrupt ends the wait, and it returns false at once
-     * if maxWaiters threads wait already. The key isn't locked in both cases.
+     * if the key is locked and maxWaiters threads wait already. The key isn't locked by
+     * this call in both cases. A repeated call of the holder counts as a waiter.
      */
     public boolean tryLock(K key, int maxWaiters) throws InterruptedException {
         E.checkArgument(maxWaiters >= 0, "Max waiters can't be negative");

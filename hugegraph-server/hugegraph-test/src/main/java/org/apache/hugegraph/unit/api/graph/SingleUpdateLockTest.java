@@ -19,9 +19,14 @@ package org.apache.hugegraph.unit.api.graph;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -29,17 +34,22 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.api.filter.LoadDetectFilter;
+import org.apache.hugegraph.api.filter.LoadReleaseFilter;
 import org.apache.hugegraph.api.graph.BatchAPI;
 import org.apache.hugegraph.api.graph.EdgeAPI;
 import org.apache.hugegraph.api.graph.VertexAPI;
+import org.apache.hugegraph.config.ConfigException;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.ServerOptions;
 import org.apache.hugegraph.core.GraphManager;
+import org.apache.hugegraph.define.WorkLoad;
 import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.id.IdUtil;
 import org.apache.hugegraph.serializer.JsonSerializer;
+import org.apache.hugegraph.server.RestServer;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.HugeEdge;
@@ -51,6 +61,10 @@ import org.apache.hugegraph.type.define.IdStrategy;
 import org.apache.hugegraph.unit.FakeObjects;
 import org.apache.hugegraph.util.JsonUtil;
 import org.apache.tinkerpop.gremlin.structure.Transaction;
+import org.glassfish.grizzly.http.server.HttpServer;
+import org.glassfish.hk2.utilities.binding.AbstractBinder;
+import org.glassfish.jersey.jackson.JacksonFeature;
+import org.glassfish.jersey.server.ResourceConfig;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -162,8 +176,7 @@ public class SingleUpdateLockTest {
         this.commitAtOnce();
         this.run(() -> this.updateVertex("space1", VERTEX, "a"));
         this.run(() -> this.updateEdge("space1", EDGE, "a"));
-        Object locks = Whitebox.getInternalState(BatchAPI.class, "ROW_LOCKS");
-        Assert.assertEquals(Map.of(), Whitebox.getInternalState(locks, "locks"));
+        assertNoLockIsLeft();
     }
 
     @Test
@@ -188,6 +201,7 @@ public class SingleUpdateLockTest {
         }
         first.get(10, TimeUnit.SECONDS);
         Assert.assertEquals(Map.of("space1/S1", Map.of("a", "new")), this.stored);
+        assertNoLockIsLeft();
     }
 
     @Test
@@ -218,6 +232,101 @@ public class SingleUpdateLockTest {
                             this.stored);
     }
 
+    @Test
+    public void testFewestWorkerThreads() throws Exception {
+        Assert.assertThrows(ConfigException.class,
+                            () -> ServerOptions.MAX_WORKER_THREADS.parseConvert("1"));
+        // With 2 the Server admits one request at a time, so no update can wait
+        Mockito.when(this.config.get(ServerOptions.MAX_WORKER_THREADS)).thenReturn(2);
+        FutureTask<?> first = this.start(() -> this.updateVertex("space1", VERTEX, "a"));
+        Assert.assertTrue(this.committing.await(10, TimeUnit.SECONDS));
+        this.run(() -> Assert.assertThrows(ServiceUnavailableException.class,
+                                           () -> this.updateVertex("space1", VERTEX, "b")));
+        this.commit.countDown();
+        first.get(10, TimeUnit.SECONDS);
+
+        // A client that is alone is never refused
+        this.run(() -> this.updateVertex("space1", VERTEX, "c"));
+        Assert.assertEquals(Map.of("space1/S1", Map.of("a", "new", "c", "new")), this.stored);
+    }
+
+    /**
+     * The worker threads, the request timeout and the load filter of the real Server.
+     */
+    @Test
+    public void testHttpRequestsThatWait() throws Exception {
+        Mockito.when(this.config.get(ServerOptions.MAX_WORKER_THREADS)).thenReturn(4);
+        Mockito.when(this.config.get(ServerOptions.REQUEST_TIMEOUT)).thenReturn(5);
+        Mockito.when(this.config.get(ServerOptions.CONN_IDLE_TIMEOUT)).thenReturn(30);
+        Mockito.when(this.config.get(ServerOptions.CONN_MAX_REQUESTS)).thenReturn(256);
+        Mockito.when(this.config.get(ServerOptions.MIN_FREE_MEMORY)).thenReturn(0);
+        WorkLoad load = new WorkLoad();
+        ResourceConfig resources = new ResourceConfig(VertexAPI.class, JacksonFeature.class,
+                                                      LoadDetectFilter.class,
+                                                      LoadReleaseFilter.class);
+        resources.register(new AbstractBinder() {
+            @Override
+            protected void configure() {
+                bind(SingleUpdateLockTest.this.config).to(HugeConfig.class);
+                bind(SingleUpdateLockTest.this.manager).to(GraphManager.class);
+                bind(load).to(WorkLoad.class);
+            }
+        });
+        HttpServer server = Whitebox.invoke(RestServer.class,
+                                            new Class<?>[]{URI.class, ResourceConfig.class},
+                                            "configHttpServer",
+                                            new RestServer(this.config, null, null),
+                                            URI.create("http://127.0.0.1:0/"), resources);
+        server.start();
+        try {
+            // Not a request of the Server, so its timeout doesn't end this update
+            FutureTask<?> first = this.start(() -> this.updateVertex("space1", VERTEX, "a"));
+            Assert.assertTrue(this.committing.await(10, TimeUnit.SECONDS));
+            Mockito.doAnswer(call -> {
+                this.store.get().run();
+                return null;
+            }).when(this.tx).commit();
+
+            // One of two can wait, the other one is refused at once
+            CompletableFuture<Integer> second = put(server, "1", "b");
+            CompletableFuture<Integer> third = put(server, "1", "b");
+            Assert.assertEquals(503, CompletableFuture.anyOf(second, third)
+                                                      .get(10, TimeUnit.SECONDS));
+            Assert.assertFalse(second.isDone() && third.isDone());
+            Assert.assertEquals(204, (int) put(server, "2", "b").get(10, TimeUnit.SECONDS));
+            Assert.assertFalse(second.isDone() && third.isDone());
+
+            // The timeout ends the wait. Nothing is written and no worker thread is lost.
+            Assert.assertEquals(503, (int) second.get(20, TimeUnit.SECONDS));
+            Assert.assertEquals(503, (int) third.get(20, TimeUnit.SECONDS));
+            Assert.assertFalse(first.isDone());
+            Assert.assertEquals(Map.of("space1/S2", Map.of("b", "new")), this.stored);
+            Assert.assertEquals(0, load.get().get());
+
+            this.commit.countDown();
+            first.get(10, TimeUnit.SECONDS);
+            Assert.assertEquals(204, (int) put(server, "1", "c").get(10, TimeUnit.SECONDS));
+            Assert.assertEquals(Map.of("a", "new", "c", "new"), this.stored.get("space1/S1"));
+            assertNoLockIsLeft();
+        } finally {
+            server.shutdownNow();
+        }
+    }
+
+    private static CompletableFuture<Integer> put(HttpServer server, String id, String key) {
+        int port = server.getListeners().iterator().next().getPort();
+        URI uri = URI.create("http://127.0.0.1:" + port + "/graphspaces/space1/graphs/graph/" +
+                             "graph/vertices/%22" + id + "%22?action=append");
+        String body = "{\"properties\":{\"" + key + "\":\"new\"}}";
+        return HttpClient.newHttpClient()
+                         .sendAsync(HttpRequest.newBuilder(uri)
+                                               .header("Content-Type", "application/json")
+                                               .PUT(HttpRequest.BodyPublishers.ofString(body))
+                                               .build(),
+                                    HttpResponse.BodyHandlers.discarding())
+                         .thenApply(HttpResponse::statusCode);
+    }
+
     /**
      * Start the other updates while the first one is in its commit.
      */
@@ -239,6 +348,11 @@ public class SingleUpdateLockTest {
         for (FutureTask<?> other : tasks) {
             other.get(10, TimeUnit.SECONDS);
         }
+    }
+
+    private static void assertNoLockIsLeft() {
+        Object locks = Whitebox.getInternalState(BatchAPI.class, "ROW_LOCKS");
+        Assert.assertEquals(Map.of(), Whitebox.getInternalState(locks, "locks"));
     }
 
     private FutureTask<?> start(Callable<?> update) {
