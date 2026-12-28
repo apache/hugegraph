@@ -281,6 +281,7 @@ public final class HugeFactoryAuthProxy {
                                            "matchEdgeSortKeys", "rightResultFromIndexQuery",
                                            "queryVertexBatchesFromBackend", "backendBatches",
                                            "fetchVertexBatch", "processBatches",
+                                           "queryElementBatches", "rawVertexBatch", "rawEdgeBatch",
                                            "queryEdgeBatchesFromBackend",
                                            "queryEdgeBatchesFromBackendInternal",
                                            "queryEdgesFromMemory", "fetchEdgeBatch");
