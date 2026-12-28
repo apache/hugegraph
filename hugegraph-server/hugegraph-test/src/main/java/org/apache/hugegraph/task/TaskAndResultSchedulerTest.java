@@ -20,9 +20,12 @@ package org.apache.hugegraph.task;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -32,6 +35,8 @@ import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.backend.query.QueryResults;
+import org.apache.hugegraph.config.CoreOptions;
+import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.core.BaseCoreTest;
 import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.testutil.Assert;
@@ -275,6 +280,120 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
         }
     }
 
+    @Test
+    public void testTaskMarkedDeletingBeforeSaveTakesStatus() throws Exception {
+        this.testTaskMarkedDeletingDuringSave(IdGenerator.of(88907), true);
+    }
+
+    @Test
+    public void testTaskMarkedDeletingAfterSaveTakesStatus() throws Exception {
+        this.testTaskMarkedDeletingDuringSave(IdGenerator.of(88908), false);
+    }
+
+    private void testTaskMarkedDeletingDuringSave(Id id, boolean before)
+            throws Exception {
+        TestDistributedTaskScheduler scheduler = this.newScheduler();
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        CountDownLatch paused = new CountDownLatch(1);
+        CountDownLatch resumed = new CountDownLatch(1);
+
+        try {
+            scheduler.init();
+            scheduler.save(newTask(id, "marked-task", TaskStatus.RUNNING, null));
+            HugeTask<Object> task = newTask(id, "marked-task",
+                                            TaskStatus.SUCCESS, "\"result\"");
+            List<String> steps = scheduler.recordStoredSteps(id);
+
+            Runnable pause = () -> {
+                paused.countDown();
+                await(resumed);
+            };
+            if (before) {
+                scheduler.beforeNextTaskVertex(pause);
+            } else {
+                scheduler.afterNextTaskVertex(pause);
+            }
+            Future<?> save = threads.submit(() -> scheduler.save(task));
+            await(paused);
+            // It marks the live task, then waits for the task DB thread
+            Future<?> mark = threads.submit(() -> scheduler.markDeleting(task));
+            while (task.status() != TaskStatus.DELETING) {
+                Assert.assertFalse(mark.isDone());
+                Thread.sleep(1L);
+            }
+            resumed.countDown();
+            save.get(30L, TimeUnit.SECONDS);
+            mark.get(30L, TimeUnit.SECONDS);
+
+            // The save is skipped as a whole, only the mark is stored
+            Assert.assertEquals(ImmutableList.of("DELETING, no result"), steps);
+
+            scheduler.cronSchedule();
+            Assert.assertFalse(scheduler.taskVertexExists(id));
+            Assert.assertFalse(scheduler.taskResultVertexExists(id));
+        } finally {
+            resumed.countDown();
+            threads.shutdownNow();
+            scheduler.deleteFromDBForTest(id);
+            scheduler.closeAndShutdown();
+        }
+    }
+
+    @Test
+    public void testTaskWithLostResultIsFailedOrRetried() {
+        Id id = IdGenerator.of(88909);
+        TestDistributedTaskScheduler scheduler = this.newScheduler();
+        HugeConfig config = this.params().configuration();
+        int oldRetry = config.get(CoreOptions.TASK_RETRY);
+
+        try {
+            scheduler.init();
+            for (int retry : new int[]{0, 1}) {
+                config.setProperty(CoreOptions.TASK_RETRY.name(), retry);
+                scheduler.save(newTask(id, "recovered-task",
+                                       TaskStatus.RUNNING, null));
+                scheduler.failNextTaskResultSave();
+                Assert.assertThrows(HugeException.class, () -> {
+                    scheduler.save(newTask(id, "recovered-task",
+                                           TaskStatus.SUCCESS, "\"result\""));
+                });
+
+                scheduler.cronSchedule();
+                HugeTask<Object> task = scheduler.task(id);
+                Assert.assertNull(task.result());
+                Assert.assertEquals(retry, task.retries());
+                if (retry == 0) {
+                    Assert.assertEquals(TaskStatus.FAILED, task.status());
+                    scheduler.cronSchedule();
+                    Assert.assertEquals(TaskStatus.FAILED,
+                                        scheduler.taskStatus(id));
+                } else {
+                    Assert.assertEquals(TaskStatus.NEW, task.status());
+                    // The second run of the task
+                    task.overwriteStatus(TaskStatus.SUCCESS);
+                    Whitebox.setInternalState(task, "result", "\"again\"");
+                    scheduler.save(task);
+                    task = scheduler.task(id);
+                    Assert.assertEquals(TaskStatus.SUCCESS, task.status());
+                    Assert.assertEquals("\"again\"", task.result());
+                }
+                scheduler.deleteFromDBForTest(id);
+            }
+        } finally {
+            config.setProperty(CoreOptions.TASK_RETRY.name(), oldRetry);
+            scheduler.deleteFromDBForTest(id);
+            scheduler.closeAndShutdown();
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            Assert.assertTrue(latch.await(30L, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            throw new HugeException("Interrupted while waiting", e);
+        }
+    }
+
     private TestDistributedTaskScheduler newScheduler() {
         return new TestDistributedTaskScheduler(this.params());
     }
@@ -358,6 +477,7 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
         private volatile boolean failNextTaskResultSave;
         private volatile Consumer<HugeVertex> afterAddVertex;
         private volatile Runnable beforeTaskVertex;
+        private volatile Runnable afterTaskVertex;
 
         TestDistributedTaskScheduler(HugeGraphParams graph) {
             this(graph, new ScheduledThreadPoolExecutor(1),
@@ -390,6 +510,7 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
             this.failNextTaskResultSave = false;
             this.afterAddVertex = null;
             this.beforeTaskVertex = null;
+            this.afterTaskVertex = null;
         }
 
         @Override
@@ -418,6 +539,19 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
         @Override
         protected boolean isLockedTask(String taskId) {
             return false;
+        }
+
+        @Override
+        protected boolean updateStatusWithLock(Id id, TaskStatus prestatus,
+                                               TaskStatus status) {
+            // Task locks need PD, there is none with the other backends
+            return super.updateStatus(id, prestatus, status);
+        }
+
+        public void markDeleting(HugeTask<?> task) {
+            Whitebox.invoke(DistributedTaskScheduler.class,
+                            new Class<?>[]{HugeTask.class},
+                            "markTaskDeleting", this, task);
         }
 
         public <V> HugeTask<V> deleteFromDBForTest(Id id) {
@@ -470,6 +604,10 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
             this.beforeTaskVertex = action;
         }
 
+        public void afterNextTaskVertex(Runnable action) {
+            this.afterTaskVertex = action;
+        }
+
         public void failNextTaskResultSave() {
             this.failNextTaskResultSave = true;
         }
@@ -493,7 +631,13 @@ public class TaskAndResultSchedulerTest extends BaseCoreTest {
                             beforeTaskVertex = null;
                             action.run();
                         }
-                        return super.constructTaskVertex(task);
+                        HugeVertex vertex = super.constructTaskVertex(task);
+                        action = afterTaskVertex;
+                        if (action != null) {
+                            afterTaskVertex = null;
+                            action.run();
+                        }
+                        return vertex;
                     }
 
                     @Override

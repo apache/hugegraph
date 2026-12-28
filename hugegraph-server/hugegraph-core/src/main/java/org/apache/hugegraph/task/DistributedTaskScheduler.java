@@ -473,14 +473,16 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
         }
 
         this.call(() -> {
-            boolean deleting = task.status() == TaskStatus.DELETING;
-            if (this.deletingTasks.contains(task.id()) ||
-                !deleting && this.storedTaskDeleting(task.id())) {
+            // A local delete can mark the task at any time. So take the status
+            // first and check the mark last, a later mark is saved after this
+            HugeVertex vertex = this.tx().constructTaskVertex(task);
+            boolean deleting = isDeleting(vertex);
+            if (!deleting && this.storedTaskDeleting(task.id()) ||
+                this.deletingTasks.contains(task.id())) {
                 LOG.info("Skip saving task({})@({}/{}) because it is deleting",
                          task.id(), this.graphSpace, this.graphName);
                 return null;
             }
-            HugeVertex vertex = this.tx().constructTaskVertex(task);
             if (!deleting) {
                 this.saveTaskResultToTx(task);
             }
@@ -503,11 +505,12 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
     private boolean storedTaskDeleting(Id id) {
         Iterator<Vertex> vertices = this.tx().queryTaskInfos(id);
         Vertex vertex = QueryResults.one(vertices);
-        if (vertex == null) {
-            return false;
-        }
-        HugeTask<?> task = HugeTask.fromVertex(vertex, false);
-        return task.status() == TaskStatus.DELETING;
+        return vertex != null && isDeleting(vertex);
+    }
+
+    private static boolean isDeleting(Vertex vertex) {
+        byte status = vertex.value(HugeTask.P.STATUS);
+        return status == TaskStatus.DELETING.code();
     }
 
     private void saveTaskWithoutResult(HugeTask<?> task) {
