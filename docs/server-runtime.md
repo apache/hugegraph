@@ -64,22 +64,38 @@ With the standard HugeGraph WebSocket and HTTP channelizer and
 permissions before dispatching each WebSocket request. This includes Bytecode
 and session requests. Password logins fail if the account changes between
 the reads before and after credential validation. Token logins also go
-through the configured token validator. Changes take effect when the
-authentication store and its caches reflect them.
+through the configured token validator. A token match still requires a
+current account and grant.
 
-If the account changes, its permissions change, the token becomes invalid or
-the check fails, the server rejects the request and closes that connection.
-An account or permission update alone does not close idle connections
-or cancel work already dispatched. When a failed check closes the
-connection, the associated sessions end. In policy mode, session cleanup
-can interrupt work still running. Reconnect with valid credentials and
-start a new session. Check the outcome of any outstanding transaction
-before retrying a write.
+Checks run in request order on each connection. Each request gets its own
+decision, including requests that arrived while an earlier check was in
+progress. For non-admin users, the auth manager checks the account version
+and reads the role in one call. With `auth.remote_url`, upgrade all remote
+authentication providers to support `AuthManager.currentRole` before
+upgrading the HugeGraph servers that call them. Token validation can
+require an additional call. Changes take effect when the authentication
+store and its caches reflect them. The connection handler does not cache
+decisions across requests.
 
-Each connection queues at most `maxWorkQueueSize` requests for these checks
-(minimum one). Excess requests receive `TOO_MANY_REQUESTS`. HTTP requests
-continue to use per-request authentication. Custom authentication handlers
-must implement their own revalidation.
+The server uses a dedicated pool of up to `gremlinPool` workers for these
+checks. `maxWorkQueueSize` (minimum one) limits both the pending requests
+per connection, including the active check, and the checks waiting for a
+worker across connections. Only the first pending request on each connection
+competes for a worker.
+
+- `TOO_MANY_REQUESTS` means a queue was full. The rejected request was not
+  dispatched. Back off before retrying it on the same connection. A retry
+  must pass a fresh check.
+- `UNAUTHORIZED` means the account, token or permissions no longer match.
+  `SERVER_ERROR` means the server could not complete the check. Both
+  outcomes prevent dispatch and close the connection and its sessions.
+
+An account or permission update alone does not close idle connections or
+cancel work already dispatched. In policy mode, session cleanup can interrupt
+work still running. After a disconnect, reconnect with valid credentials
+and start a new session. Check outstanding transactions before retrying
+writes. HTTP requests continue to use per-request authentication. Custom
+authentication handlers must implement their own revalidation.
 
 ### Gremlin and HStore transport reconnection
 

@@ -311,13 +311,13 @@ public class StandardAuthenticator implements HugeAuthenticator {
                     return false;
                 }
             }
-            HugeUser account = manager.findUser(user.username());
-            if (account == null || !this.sameVersion(account)) {
-                return false;
+            if (USER_ADMIN.equals(user.username())) {
+                HugeUser account = manager.findUser(user.username());
+                return account != null && this.sameVersion(account) && ROLE_ADMIN.equals(this.owner.role());
             }
-            RolePermission current = USER_ADMIN.equals(user.username()) ?
-                                     ROLE_ADMIN : manager.rolePermission(account);
-            return this.owner.role().equals(current);
+            // A cached token result cannot establish that the account and
+            // grant are still current. Recheck both even on a token hit.
+            return this.owner.role().equals(manager.currentRole(user.username(), this.created, this.updated));
         }
 
         /**

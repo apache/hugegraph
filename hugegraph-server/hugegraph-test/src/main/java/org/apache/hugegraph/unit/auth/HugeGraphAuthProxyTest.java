@@ -1348,6 +1348,30 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
     }
 
     @Test
+    public void testCurrentRoleCombinesOnlySelfLookups() {
+        AuthManager origin = Mockito.mock(AuthManager.class);
+        HugeUser target = new HugeUser("target");
+        Mockito.when(origin.findUser("target")).thenReturn(target);
+        Mockito.when(origin.rolePermission(target)).thenReturn(RolePermission.none());
+        long created = target.create().getTime();
+        long updated = target.update().getTime();
+        RolePermission grant = RolePermission.role("g", HugePermission.READ);
+        Mockito.when(origin.currentRole("target", created, updated)).thenReturn(grant);
+        AuthManager proxy = mockAuthManagerProxy(origin);
+
+        setUserContext("reader", RolePermission.none());
+        Assert.assertThrows(ForbiddenException.class, () -> proxy.currentRole("target", created, updated));
+        Mockito.verify(origin, Mockito.never()).currentRole("target", created, updated);
+
+        Mockito.clearInvocations(origin);
+        setUserContext("target", RolePermission.none());
+        Assert.assertEquals(grant, proxy.currentRole("target", created, updated));
+        Mockito.verify(origin).currentRole("target", created, updated);
+        Mockito.verify(origin, Mockito.never()).findUser(Mockito.anyString());
+        Mockito.verify(origin, Mockito.never()).rolePermission(Mockito.any());
+    }
+
+    @Test
     public void testFindUserRequiresReadPermission() {
         AuthManager origin = Mockito.mock(AuthManager.class);
         HugeUser target = new HugeUser("target");

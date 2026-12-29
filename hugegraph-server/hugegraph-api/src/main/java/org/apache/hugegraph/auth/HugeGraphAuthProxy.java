@@ -1459,8 +1459,13 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         public ContextThreadPoolExecutor(int corePoolSize, int maxPoolSize,
                                          ThreadFactory threadFactory) {
+            this(corePoolSize, maxPoolSize, threadFactory, Integer.MAX_VALUE);
+        }
+
+        ContextThreadPoolExecutor(int corePoolSize, int maxPoolSize,
+                                  ThreadFactory threadFactory, int capacity) {
             super(corePoolSize, maxPoolSize, 0L, TimeUnit.MILLISECONDS,
-                  new LinkedBlockingQueue<>(), threadFactory);
+                  new LinkedBlockingQueue<>(capacity), threadFactory);
         }
 
         @Override
@@ -1804,6 +1809,15 @@ public final class HugeGraphAuthProxy implements HugeGraph {
                 verifyUserPermission(HugePermission.READ, user);
             }
             return user;
+        }
+
+        @Override
+        public RolePermission currentRole(String name, long created, long updated) {
+            if (name.equals(this.currentUsername())) {
+                return this.authManager.currentRole(name, created, updated);
+            }
+            // Keep both proxy permission checks for a lookup of another user.
+            return AuthManager.super.currentRole(name, created, updated);
         }
 
         @Override

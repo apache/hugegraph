@@ -20,12 +20,14 @@ package org.apache.hugegraph.auth;
 import java.util.ArrayDeque;
 import java.util.Queue;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 
 import org.apache.hugegraph.auth.HugeAuthenticator.User;
 import org.apache.hugegraph.auth.StandardAuthenticator.TokenSaslAuthenticator;
 import org.apache.hugegraph.util.Log;
 import org.apache.tinkerpop.gremlin.server.handler.StateKey;
+import org.apache.tinkerpop.gremlin.server.util.ThreadFactoryUtil;
 import org.apache.tinkerpop.gremlin.util.message.RequestMessage;
 import org.apache.tinkerpop.gremlin.util.message.ResponseMessage;
 import org.apache.tinkerpop.gremlin.util.message.ResponseStatusCode;
@@ -54,6 +56,12 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
         this.limit = Math.max(1, limit);
     }
 
+    public static ExecutorService newExecutor(int threads, int capacity) {
+        int size = Math.max(1, threads);
+        return new HugeGraphAuthProxy.ContextThreadPoolExecutor(
+                size, size, ThreadFactoryUtil.create("auth-%d"), Math.max(1, capacity));
+    }
+
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object message) {
         if (!(message instanceof RequestMessage request)) {
@@ -64,8 +72,7 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
             return;
         }
         if (this.pending.size() >= this.limit) {
-            ctx.writeAndFlush(ResponseMessage.build(request)
-                             .code(ResponseStatusCode.TOO_MANY_REQUESTS).create());
+            busy(ctx, request);
             return;
         }
         this.pending.add(request);
@@ -90,12 +97,21 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
                     });
                 } catch (RuntimeException unavailable) {
                     logStoreFailure("revalidation", unavailable);
-                    ctx.executor().execute(() -> this.reject(ctx));
+                    ctx.executor().execute(() -> this.close(ctx, ResponseStatusCode.SERVER_ERROR,
+                                                           "Authentication service unavailable."));
                 }
             });
-        } catch (RejectedExecutionException stopping) {
-            this.reject(ctx);
+        } catch (RejectedExecutionException busy) {
+            // Nothing in this queue was dispatched. Report each request
+            // once and leave the connection ready for a fresh check.
+            while (!this.pending.isEmpty()) {
+                busy(ctx, this.pending.remove());
+            }
         }
+    }
+
+    private static void busy(ChannelHandlerContext ctx, RequestMessage request) {
+        ctx.writeAndFlush(ResponseMessage.build(request).code(ResponseStatusCode.TOO_MANY_REQUESTS).create());
     }
 
     static void logStoreFailure(String operation, RuntimeException failure) {
@@ -122,14 +138,17 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
     }
 
     private void reject(ChannelHandlerContext ctx) {
-        if (this.closed) {
+        this.close(ctx, ResponseStatusCode.UNAUTHORIZED, "Authentication changed. Reconnect to Gremlin Server.");
+    }
+
+    private void close(ChannelHandlerContext ctx, ResponseStatusCode status, String message) {
+        if (this.closed || !ctx.channel().isActive()) {
             return;
         }
         RequestMessage request = this.pending.element();
         this.clear(ctx);
         // Closing the bound channel also retires its TinkerPop sessions.
-        ctx.writeAndFlush(ResponseMessage.build(request).code(ResponseStatusCode.UNAUTHORIZED)
-                         .statusMessage("Authentication changed. Reconnect to Gremlin Server.").create())
+        ctx.writeAndFlush(ResponseMessage.build(request).code(status).statusMessage(message).create())
            .addListener(ChannelFutureListener.CLOSE);
     }
 

@@ -17,11 +17,14 @@
 
 package org.apache.hugegraph.server;
 
+import java.util.concurrent.ExecutorService;
+
 import org.apache.hugegraph.auth.GremlinConnectionAuth;
 import org.apache.hugegraph.auth.StandardAuthenticator;
 import org.apache.tinkerpop.gremlin.server.AbstractChannelizer;
 import org.apache.tinkerpop.gremlin.server.handler.SaslAuthenticationHandler;
 import org.apache.tinkerpop.gremlin.server.handler.WsAndHttpChannelizerHandler;
+import org.apache.tinkerpop.gremlin.server.util.LifeCycleHook;
 import org.apache.tinkerpop.gremlin.server.util.ServerGremlinExecutor;
 import org.apache.tinkerpop.gremlin.util.MessageSerializer;
 import org.apache.tinkerpop.gremlin.util.ser.MessageTextSerializer;
@@ -31,12 +34,29 @@ import io.netty.channel.ChannelPipeline;
 public class HugeGraphWsAndHttpChannelizer extends AbstractChannelizer {
 
     private WsAndHttpChannelizerHandler handler;
+    private ExecutorService authWorkers;
 
     @Override
     public void init(ServerGremlinExecutor executor) {
         super.init(executor);
         this.handler = new WsAndHttpChannelizerHandler();
         this.handler.init(executor, this.httpHandler());
+        if (this.authenticator instanceof StandardAuthenticator) {
+            // Share one bounded pool across channels, independent of query workers.
+            this.authWorkers = GremlinConnectionAuth.newExecutor(this.settings.gremlinPool,
+                                                                 this.settings.maxWorkQueueSize);
+            executor.getHooks().add(new LifeCycleHook() {
+                @Override
+                public void onStartUp(Context context) {
+                    // Threads start on demand.
+                }
+
+                @Override
+                public void onShutDown(Context context) {
+                    authWorkers.shutdownNow();
+                }
+            });
+        }
     }
 
     protected HttpGremlinRequestHandler httpHandler() {
@@ -58,7 +78,7 @@ public class HugeGraphWsAndHttpChannelizer extends AbstractChannelizer {
             pipeline.get(PIPELINE_AUTHENTICATOR) instanceof SaslAuthenticationHandler) {
             // SASL removes itself and replays pending requests through this handler.
             pipeline.addAfter(PIPELINE_AUTHENTICATOR, "hugegraph-connection-auth",
-                              new GremlinConnectionAuth(this.gremlinExecutorService,
+                              new GremlinConnectionAuth(this.authWorkers,
                                                         this.settings.maxWorkQueueSize));
         }
         pipeline.addAfter(PIPELINE_HTTP_REQUEST_DECODER,

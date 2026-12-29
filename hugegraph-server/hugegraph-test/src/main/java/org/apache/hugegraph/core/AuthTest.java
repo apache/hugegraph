@@ -1498,6 +1498,29 @@ public class AuthTest extends BaseCoreTest {
     }
 
     @Test
+    public void testCurrentRoleAfterMembershipRevocation() {
+        AuthManager manager = graph().authManager();
+        Id reader = manager.createUser(makeUser("live_reader", "p0"));
+        Id group = manager.createGroup(makeGroup("live_readers"));
+        HugeTarget target = makeTarget("live_target", "hugegraph", "url", HugeResource.ALL_RES);
+        Id targetId = manager.createTarget(target);
+        Id membership = manager.createBelong(makeBelong(reader, group));
+        manager.createAccess(makeAccess(group, targetId, HugePermission.READ));
+
+        HugeUser user = manager.findUser("live_reader");
+        long created = user.create().getTime();
+        long updated = user.update().getTime();
+        RolePermission grant = manager.currentRole(user.name(), created, updated);
+        Assert.assertEquals(RolePermission.role("hugegraph", HugePermission.READ), grant);
+        Assert.assertNull(manager.currentRole(user.name(), created + 1L, updated));
+        Assert.assertNull(manager.currentRole(user.name(), created, updated + 1L));
+        manager.deleteBelong(membership);
+        Assert.assertEquals(new RolePermission(), manager.currentRole(user.name(), created, updated));
+        manager.deleteUser(reader);
+        Assert.assertNull(manager.currentRole(user.name(), created, updated));
+    }
+
+    @Test
     public void testRolePermission() {
         HugeGraph graph = graph();
         AuthManager authManager = graph.authManager();
