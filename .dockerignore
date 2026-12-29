@@ -61,3 +61,7 @@ docker/conf/hubble/.compose-test.*
 **/docker-compose*.yaml
 **/*.md
 docs/
+# The Store assembly packages this upgrade guide.
+!docs/
+docs/*
+!docs/graphid-upgrade.md

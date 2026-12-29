@@ -43,6 +43,7 @@ import org.apache.hugegraph.backend.page.PageInfo;
 import org.apache.hugegraph.backend.page.PageState;
 import org.apache.hugegraph.backend.page.SortByCountIdHolderList;
 import org.apache.hugegraph.backend.query.ConditionQueryFlatten;
+import org.apache.hugegraph.backend.query.NegativeLabelQuery;
 import org.apache.hugegraph.backend.query.QueryBatch;
 import org.apache.hugegraph.backend.query.QueryResults;
 import org.apache.hugegraph.backend.serializer.AbstractSerializer;
@@ -347,8 +348,25 @@ public class GraphIndexTransaction extends AbstractTransaction {
         return holders;
     }
 
+    // A null plan preserves the original bounded scan. Only decline before
+    // opening any cursors, never after an index or backend read failure.
+    IdHolderList tryQueryByNegativeLabel(NegativeLabelQuery scan) {
+        if (this.hasUpdate()) {
+            return null;
+        }
+        ConditionQuery properties = scan.properties();
+        properties.copyBasic(scan);
+        properties.checkFlattened();
+        properties.optimized(OptimizedType.INDEX);
+        return this.queryByUserprop(properties, scan);
+    }
+
     @Watched(prefix = "index")
     private IdHolderList queryByUserprop(ConditionQuery query) {
+        return this.queryByUserprop(query, null);
+    }
+
+    private IdHolderList queryByUserprop(ConditionQuery query, NegativeLabelQuery scan) {
         // Get user applied label or collect all qualified labels with
         // related index labels
         if (!this.graph().readMode().showOlap()) {
@@ -374,7 +392,18 @@ public class GraphIndexTransaction extends AbstractTransaction {
                 (visibility.showHidden() || !label.hidden()) &&
                 (visibility.showDeleting() || !label.status().deleting()))
                                                                .collect(Collectors.toList());
-        if (visibleLabels.size() != schemaLabels.size()) {
+        if (scan != null) {
+            // Exclude parent labels with shared indexes. Only direct indexes
+            // can cover a child without fetching its excluded siblings.
+            Set<Id> required = this.requiredIndexProperties(query);
+            visibleLabels = visibleLabels.stream()
+                                         .filter(label -> !scan.excludes(label) &&
+                                                          isIndexQueryCandidate(label, required))
+                                         .collect(Collectors.toList());
+            if (visibleLabels.isEmpty()) {
+                return emptyCandidates(query);
+            }
+        } else if (visibleLabels.size() != schemaLabels.size()) {
             Set<Id> properties = this.requiredIndexProperties(query);
             boolean hadCandidates = schemaLabels.stream().anyMatch(label ->
                     isIndexQueryCandidate(label, properties));
@@ -383,16 +412,14 @@ public class GraphIndexTransaction extends AbstractTransaction {
             // Only visibility exclusions justify an empty result here. Visible
             // candidates without usable indexes must still fail below.
             if (hadCandidates && !hasVisibleCandidates) {
-                IdHolderList empty = new IdHolderList(paging);
-                if (paging) {
-                    // Keep a page slot so an empty first page is valid.
-                    empty.add(new PagingIdHolder(query, q -> PageIds.EMPTY));
-                }
-                return empty;
+                return emptyCandidates(query);
             }
         }
-        Set<MatchedIndex> indexes = this.collectMatchedIndexes(query, visibleLabels);
+        Set<MatchedIndex> indexes = this.collectMatchedIndexes(query, visibleLabels, scan != null);
         if (indexes.isEmpty()) {
+            if (scan != null) {
+                return null;
+            }
             Id label = query.singleConditionValueOrNull(HugeKeys.LABEL);
             throw noIndexException(this.graph(), query, label);
         }
@@ -402,12 +429,25 @@ public class GraphIndexTransaction extends AbstractTransaction {
             return IdHolderList.empty(paging);
         }
 
-        this.checkIndexCoverage(query, visibleLabels, indexes);
+        if (!this.hasIndexCoverage(query, visibleLabels, indexes)) {
+            if (scan != null) {
+                return null;
+            }
+            // Authorization filters elements after the backend query. Do not
+            // disclose an implicitly discovered schema label in this error.
+            throw new NoIndexException("Incomplete index coverage for properties %s; " +
+                                       "specify a label or create compatible indexes " +
+                                       "for every candidate label",
+                                       this.graph().mapPkId2Name(query.userpropKeys()));
+        }
 
         // Validate the whole plan before opening any backend iterators. A later
         // label's unavailable index must not leave earlier iterators unowned.
         for (MatchedIndex index : indexes) {
             for (IndexLabel il : index.indexLabels()) {
+                if (scan != null && !il.status().ok()) {
+                    return null;
+                }
                 validateIndexLabel(il);
             }
             if (paging && index.indexLabels().size() > 1) {
@@ -444,6 +484,15 @@ public class GraphIndexTransaction extends AbstractTransaction {
         } catch (Throwable failure) {
             throw closeIndexHolders(failure, holders);
         }
+    }
+
+    private static IdHolderList emptyCandidates(ConditionQuery query) {
+        IdHolderList empty = new IdHolderList(query.paging());
+        if (query.paging()) {
+            // Keep a page slot so an empty first page is valid.
+            empty.add(new PagingIdHolder(query, q -> PageIds.EMPTY));
+        }
+        return empty;
     }
 
     private static ConditionQuery prepareIndexQuery(ConditionQuery query, MatchedIndex index) {
@@ -778,16 +827,17 @@ public class GraphIndexTransaction extends AbstractTransaction {
 
     private Set<MatchedIndex> collectMatchedIndexes(ConditionQuery query) {
         // Cleanup callers must still inspect invisible labels' indexes.
-        return this.collectMatchedIndexes(query, this.querySchemaLabels(query));
+        return this.collectMatchedIndexes(query, this.querySchemaLabels(query), false);
     }
 
     @Watched(prefix = "index")
     private Set<MatchedIndex> collectMatchedIndexes(ConditionQuery query,
-                                                   List<? extends SchemaLabel> schemaLabels) {
+                                                   List<? extends SchemaLabel> schemaLabels,
+                                                   boolean usableOnly) {
         // Collect MatchedIndex for each SchemaLabel
         Set<MatchedIndex> matchedIndexes = InsertionOrderUtil.newSet();
         for (SchemaLabel schemaLabel : schemaLabels) {
-            MatchedIndex index = this.collectMatchedIndex(schemaLabel, query);
+            MatchedIndex index = this.collectMatchedIndex(schemaLabel, query, usableOnly);
             if (index != null) {
                 matchedIndexes.add(index);
                 // Prefer a compatible direct index for an explicit sub-label.
@@ -815,16 +865,16 @@ public class GraphIndexTransaction extends AbstractTransaction {
         return requiredProperties;
     }
 
-    private void checkIndexCoverage(ConditionQuery query,
-                                    List<? extends SchemaLabel> labels,
-                                    Set<MatchedIndex> indexes) {
+    private boolean hasIndexCoverage(ConditionQuery query,
+                                     List<? extends SchemaLabel> labels,
+                                     Set<MatchedIndex> indexes) {
         // Check at execution, before creating any lazy index iterator. Cleanup
         // callers only need matching indexes and must not require full coverage.
         Set<Id> requiredProperties = this.requiredIndexProperties(query);
         if (requiredProperties.isEmpty()) {
             // A shared OLAP index can match several labels, while MatchedIndex
             // deduplicates those matches by index labels alone.
-            return;
+            return true;
         }
         Set<Id> covered = new HashSet<>();
         for (MatchedIndex index : indexes) {
@@ -843,13 +893,9 @@ public class GraphIndexTransaction extends AbstractTransaction {
                     continue;
                 }
             }
-            // Authorization filters elements after the backend query. Do not
-            // disclose an implicitly discovered schema label in this error.
-            throw new NoIndexException("Incomplete index coverage for properties %s; " +
-                                       "specify a label or create compatible indexes " +
-                                       "for every candidate label",
-                                       this.graph().mapPkId2Name(query.userpropKeys()));
+            return false;
         }
+        return true;
     }
 
     /**
@@ -857,11 +903,13 @@ public class GraphIndexTransaction extends AbstractTransaction {
      *
      * @param schemaLabel find indexLabels of this schemaLabel
      * @param query       conditions container
+     * @param usableOnly  exclude unavailable indexes before selecting a plan
      * @return MatchedLabel object contains schemaLabel and matched indexLabels
      */
     @Watched(prefix = "index")
     private MatchedIndex collectMatchedIndex(SchemaLabel schemaLabel,
-                                             ConditionQuery query) {
+                                             ConditionQuery query,
+                                             boolean usableOnly) {
         ISchemaTransaction schema = this.params().schemaTransaction();
         Set<IndexLabel> ils = InsertionOrderUtil.newSet();
         for (Id il : schemaLabel.indexLabels()) {
@@ -883,11 +931,16 @@ public class GraphIndexTransaction extends AbstractTransaction {
                 }
             }
         }
+        if (usableOnly) {
+            // Several composite indexes can share a prefix. A rebuilding
+            // index must not hide a usable one later in the iteration order.
+            ils.removeIf(index -> !index.status().ok());
+        }
         if (ils.isEmpty()) {
             return null;
         }
         // Try to match single or composite index
-        Set<IndexLabel> matchedILs = matchSingleOrCompositeIndex(query, ils);
+        Set<IndexLabel> matchedILs = matchSingleOrCompositeIndex(query, ils, usableOnly);
         if (matchedILs.isEmpty()) {
             // Try to match joint indexes
             matchedILs = matchJointIndexes(query, ils);
@@ -972,7 +1025,8 @@ public class GraphIndexTransaction extends AbstractTransaction {
 
     private static Set<IndexLabel> matchSingleOrCompositeIndex(
             ConditionQuery query,
-            Set<IndexLabel> indexLabels) {
+            Set<IndexLabel> indexLabels,
+            boolean usableOnly) {
         if (query.hasNeqCondition()) {
             return ImmutableSet.of();
         }
@@ -1001,6 +1055,15 @@ public class GraphIndexTransaction extends AbstractTransaction {
             }
             if (requireRange && !indexType.isNumeric()) {
                 continue;
+            }
+            if (usableOnly && requireRange && indexType.isShard()) {
+                // constructShardConditions() stops at the first range.
+                // Only the last field in the matched prefix may use one.
+                Id last = indexFields.get(queryPropKeys.size() - 1);
+                if (query.userpropRelations().stream().anyMatch(
+                        r -> r.relation().isRangeType() && !last.equals(r.key()))) {
+                    continue;
+                }
             }
             return ImmutableSet.of(indexLabel);
         }

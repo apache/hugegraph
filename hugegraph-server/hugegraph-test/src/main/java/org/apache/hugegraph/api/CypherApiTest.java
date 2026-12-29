@@ -235,12 +235,51 @@ public class CypherApiTest extends BaseApiTest {
         Assert.assertEquals("cypher_person", source.get("_label"));
         Assert.assertEquals("marko", source.get("name"));
         Assert.assertEquals("cypher_knows", relation.get("_label"));
+        Assert.assertEquals("relationship", relation.get("_type"));
+        Assert.assertEquals(source.get("_id"), relation.get("_outV"));
+        Assert.assertEquals(target.get("_id"), relation.get("_inV"));
         Assert.assertEquals("node", target.get("_type"));
         Assert.assertEquals("cypher_person", target.get("_label"));
         Assert.assertEquals("peter", target.get("name"));
         assertContains("marko", content);
         assertContains("peter", content);
         assertNoHugeGraphIdLeak(content);
+    }
+
+    @Test
+    public void testAliasedPathKeepsRelationshipDirection() {
+        String cypher = "MATCH p=(n:cypher_person)<-[r:cypher_knows]-(m:cypher_person) " +
+                        "WHERE n.name = 'peter' RETURN p, p AS route, r AS edge";
+        Map<?, ?> row = assertSingleMapRow(query(cypher));
+        List<?> path = assertListValue(row, "route");
+        Map<?, ?> edge = assertMapValue(row, "edge");
+
+        Assert.assertEquals(3, path.size());
+        Assert.assertEquals("peter", assertMapValue(path, 0).get("name"));
+        Assert.assertEquals("marko", assertMapValue(path, 2).get("name"));
+        Assert.assertNotNull(edge.get("_id"));
+        Assert.assertEquals("relationship", edge.get("_type"));
+        Assert.assertEquals(vertexId("marko"), edge.get("_outV"));
+        Assert.assertEquals(vertexId("peter"), edge.get("_inV"));
+        Assert.assertEquals(edge, assertMapValue(path, 1));
+        Assert.assertEquals(assertListValue(row, "p"), path);
+    }
+
+    @Test
+    public void testCollectedPathKeepsBothRelationships() {
+        String cypher = "MATCH p=(:cypher_person)-[:cypher_knows]->(:cypher_person)" +
+                        "-[:cypher_knows]->(:cypher_person) RETURN collect(p) AS routes";
+        List<?> routes = assertListValue(assertSingleMapRow(query(cypher)), "routes");
+        Assert.assertEquals(1, routes.size());
+        Assert.assertInstanceOf(List.class, routes.get(0));
+        List<?> path = (List<?>) routes.get(0);
+        Assert.assertEquals(5, path.size());
+        for (int i : new int[]{1, 3}) {
+            Map<?, ?> edge = assertMapValue(path, i);
+            Assert.assertEquals("relationship", edge.get("_type"));
+            Assert.assertEquals(assertMapValue(path, i - 1).get("_id"), edge.get("_outV"));
+            Assert.assertEquals(assertMapValue(path, i + 1).get("_id"), edge.get("_inV"));
+        }
     }
 
     @Test
