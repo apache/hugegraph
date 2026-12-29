@@ -121,6 +121,8 @@ public final class LongEncoding {
     public static long decode(String encoded, String symbols) {
         final int B = symbols.length();
         E.checkArgument(B > 0, "The symbols parameter can't be empty");
+        E.checkArgument(B > 1, "The symbols parameter must contain " +
+                        "at least two characters");
         long num = 0L;
         for (char ch : encoded.toCharArray()) {
             num *= B;
@@ -139,6 +141,8 @@ public final class LongEncoding {
         final int B = symbols.length();
         E.checkArgument(num >= 0L, "Expected non-negative number: %s", num);
         E.checkArgument(B > 0, "The symbols parameter can't be empty");
+        E.checkArgument(B > 1, "The symbols parameter must contain " +
+                        "at least two characters");
 
         StringBuilder sb = new StringBuilder();
         do {
