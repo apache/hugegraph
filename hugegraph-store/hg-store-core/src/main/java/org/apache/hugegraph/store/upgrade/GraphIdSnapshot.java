@@ -95,7 +95,7 @@ record GraphIdSnapshot(SnapshotMeta meta, Metapb.ShardGroup live, Metapb.ShardGr
                 expectedDigest = GraphIdRewriter.digest(active, null, local).hash();
             }
             require(expectedDigest.equals(GraphIdRewriter.digest(db, null, local).hash()),
-                    "Snapshot differs from active DB. Verify 1.7 history before taking a fresh snapshot", snapshot);
+                    "Snapshot differs from active DB. Keep the stopped copy. Check for replayed writes", snapshot);
         }
         StablePBMeta stable = new ProtoBufFile(raft.resolve("meta/raft_meta").toString()).load();
         require(stable != null && stable.getTerm() >= meta.getLastIncludedTerm() &&
@@ -121,8 +121,8 @@ record GraphIdSnapshot(SnapshotMeta meta, Metapb.ShardGroup live, Metapb.ShardGr
             byte[] boundary = db.db.get(start);
             if (boundary != null) {
                 var anchor = V2Decoder.INSTANCE.decode(boundaryBytes(log, index, boundary));
-                require(anchor != null, "Cannot verify snapshot boundary. Check the 1.7 log and " +
-                                        "request a fresh Store snapshot on 1.7", log);
+                require(anchor != null, "Cannot verify snapshot boundary. Keep the stopped copy and " +
+                                        "inspect the 1.7 log", log);
                 require(anchor.getId().getIndex() == index && anchor.getId().getTerm() == term,
                         "Snapshot boundary does not match the retained log", log);
                 // JRaft writes both families in one batch. checkConfiguration has already
@@ -142,7 +142,7 @@ record GraphIdSnapshot(SnapshotMeta meta, Metapb.ShardGroup live, Metapb.ShardGr
                         entry.getType() == EntryType.ENTRY_TYPE_CONFIGURATION &&
                         Arrays.equals(raw, db.db.get(db.families.get(CONFIGURATION), it.key())) &&
                         matchesVoters(entry, meta),
-                        "Log tail needs replay and a fresh snapshot on 1.7", log);
+                        "Log tail after snapshot. Preserve the stopped copy. Restart can repeat a MERGE", log);
                 term = entry.getId().getTerm();
             }
             it.status();

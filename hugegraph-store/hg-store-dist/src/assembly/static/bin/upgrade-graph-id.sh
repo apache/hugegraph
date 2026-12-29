@@ -22,11 +22,19 @@ umask 077
 
 usage() {
     cat <<'USAGE'
-Usage: upgrade-graph-id.sh --check|--stage VERIFIED_GRAPH STORE_ROOT [STORE_ROOT ...]
-  --check   Inspect all stopped 1.7 Store roots on this host. No output directories.
-  --stage   Repeat the checks and build a sibling .graphid-1.8 for each root.
-Only for a single proven historical owner with aligned snapshots and a cold backup.
-Keep all services stopped. Do not start any output unless the entire command succeeds.
+Usage: upgrade-graph-id.sh COMMAND VERIFIED_GRAPH PATHS...
+  --check       GRAPH ROOT... [--pd PD_DB...]     Check all cold Store roots together.
+  --stage       GRAPH ROOT... [--pd PD_DB...]     Produce sibling .graphid-1.8 roots.
+  --report      GRAPH ROOT REPORT                 Inspect one Store without staging.
+  --plan        GRAPH PLAN REPORT... [--pd PD_DB...]  Check all reports on one host.
+  --stage-local GRAPH ROOT PLAN RECEIPT           Recheck and stage only this Store.
+  --verify      GRAPH PLAN RECEIPT...             Require one receipt per planned Store.
+
+Only for a stopped 1.7 cluster with a cold backup and one proven historical owner.
+PD_DB is a cold pd_data/rocksdb directory. Supply all PD copies for a missing local
+registration. PD records show current placement and cannot prove historical ownership.
+Use new report, plan and receipt paths outside all data directories. Keep all services
+stopped through coordinated cutover. No command activates the staged directories.
 USAGE
 }
 
@@ -34,11 +42,15 @@ if [[ ${1:-} == --help ]]; then
     usage
     exit 0
 fi
-if [[ $# -lt 3 || ( $1 != --check && $1 != --stage ) || -z $2 ]]; then
+case ${1:-} in
+    --check|--stage|--report|--plan|--stage-local|--verify) ;;
+    *) usage >&2; exit 2 ;;
+esac
+if [[ $# -lt 3 || -z $2 ]]; then
     usage >&2
     exit 2
 fi
-if [[ $1 == --stage ]] && ! cp --version 2>/dev/null | grep -q 'GNU coreutils'; then
+if [[ $1 == --stage || $1 == --stage-local ]] && ! cp --version 2>/dev/null | grep -q 'GNU coreutils'; then
     echo "Staging requires GNU cp for sparse Raft segments." >&2
     exit 2
 fi

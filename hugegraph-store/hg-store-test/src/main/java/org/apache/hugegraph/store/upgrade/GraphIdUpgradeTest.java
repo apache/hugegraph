@@ -33,11 +33,16 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.store.meta.GraphIdManager;
 import org.apache.hugegraph.store.meta.MetadataKeyHelper;
 import org.apache.hugegraph.store.snapshot.SnapshotHandler;
+import org.apache.hugegraph.store.upgrade.GraphIdPlan.Image;
+import org.apache.hugegraph.store.upgrade.GraphIdPlan.Placement;
+import org.apache.hugegraph.store.upgrade.GraphIdPlan.Store;
 import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Rule;
@@ -219,6 +224,123 @@ public class GraphIdUpgradeTest {
              var db = new GraphIdRewriter.Database(this.source.resolve("db/00000"), options, false)) {
             db.db.put(MetadataKeyHelper.getShardGroupKey(0), group(0, store, counter));
         }
+    }
+
+    private static void command(String... args) throws Exception {
+        GraphIdUpgrade.execute(args);
+    }
+
+    @Test
+    public void stageFromReportAndCheckTheExactReceiptSet() throws Exception {
+        Assume.assumeTrue(System.getProperty("os.name").equals("Linux"));
+        String root = this.source.toString();
+        String report = this.source.resolveSibling("store.json").toString();
+        String first = this.source.resolveSibling("first.json").toString();
+        String second = this.source.resolveSibling("second.json").toString();
+        String receipt = this.source.resolveSibling("ready.json").toString();
+        command("--report", GRAPH, root, report);
+        assertFalse(Files.exists(this.output));
+        assertThrows(IOException.class, () -> command("--report", GRAPH, root, report));
+        assertThrows(IOException.class, () -> command("--plan", GRAPH, first, report, report));
+        command("--plan", GRAPH, first, report);
+        command("--plan", GRAPH, second, report);
+        assertThrows(IOException.class, () -> command("--stage-local", "other", root, first, receipt));
+        command("--stage-local", GRAPH, root, first, receipt);
+        this.verify(this.source.resolve("db/00000"), false);
+        this.verify(this.output.resolve("db/00000"), true);
+        this.verify(this.output.resolve("raft/00000/snapshot/snapshot_12/data"), true);
+        command("--verify", GRAPH, first, receipt);
+        assertThrows(IOException.class, () -> command("--verify", GRAPH, second, receipt));
+        assertThrows(IOException.class, () -> command("--verify", GRAPH, first, receipt, receipt));
+        assertThrows(IOException.class, () -> command("--verify", GRAPH, first, report));
+        assertThrows(IOException.class, () -> command("--verify", GRAPH, first));
+    }
+
+    @Test
+    public void doNotWriteReportsIntoSourcesOrStageChangedSources() throws Exception {
+        String root = this.source.toString();
+        Path report = this.source.resolveSibling("report.json");
+        Path receipt = this.source.resolveSibling("receipt.json");
+        String plan = this.source.resolveSibling("plan.json").toString();
+        assertThrows(IOException.class, () -> command("--report", GRAPH, root, root + "/inventory"));
+        assertFalse(Files.exists(this.source.resolve("inventory")));
+        command("--report", GRAPH, root, report.toString());
+        command("--plan", GRAPH, plan, report.toString());
+        try (Options options = new Options();
+             RocksDB db = RocksDB.open(options, this.source.resolve("hgstore-metadata").toString())) {
+            db.put(METADATA, VALUE);
+        }
+        IOException e = assertThrows(IOException.class,
+                                     () -> command("--stage-local", GRAPH, root, plan, receipt.toString()));
+        assertTrue(e.toString(), e.getMessage().contains("differs from plan"));
+        assertFalse(Files.exists(this.output));
+        assertFalse(Files.exists(receipt));
+    }
+
+    private Path createPdBackup(String name, String endpoint) throws Exception {
+        Path path = this.tmp.newFolder(name).toPath();
+        var part = Metapb.Partition.newBuilder().setId(0).setGraphName(GRAPH).setEndKey(65535)
+                         .setState(Metapb.PartitionState.PState_Normal).build();
+        var store = Metapb.Store.newBuilder().setId(1).setRaftAddress(endpoint).build();
+        try (Options options = new Options().setCreateIfMissing(true);
+             RocksDB db = RocksDB.open(options, path.toString())) {
+            db.put(org.apache.hugegraph.pd.meta.MetadataKeyHelper.getPartitionKey(GRAPH, 0), part.toByteArray());
+            db.put(org.apache.hugegraph.pd.meta.MetadataKeyHelper.getShardGroupKey(0), group(0, 1, 1));
+            db.put(org.apache.hugegraph.pd.meta.MetadataKeyHelper.getStoreInfoKey(1), store.toByteArray());
+        }
+        return path;
+    }
+
+    @Test
+    public void compareAllSuppliedPdBackupsWithTheActualVoters() throws Exception {
+        String root = this.source.toString();
+        String good = this.createPdBackup("matches", VOTER).toString();
+        String other = this.createPdBackup("elsewhere", "127.0.0.1:8511").toString();
+        command("--check", GRAPH, root, "--pd", good);
+        assertThrows(IOException.class, () -> command("--check", GRAPH, root, "--pd"));
+        assertThrows(IOException.class, () -> command("--check", GRAPH, root, "--pd", good, good));
+        IOException conflict = assertThrows(IOException.class,
+                                            () -> command("--stage", GRAPH, root, "--pd", good, other));
+        assertTrue(conflict.toString(), conflict.getMessage().contains("PD copies disagree"));
+        IOException mismatch = assertThrows(IOException.class,
+                                            () -> command("--stage", GRAPH, root, "--pd", other));
+        assertTrue(mismatch.toString(), mismatch.getMessage().contains("PD range or membership mismatch"));
+        assertFalse(Files.exists(this.output));
+    }
+
+    private static Image image(int id, long start, long end, boolean registered, String hash) {
+        var part = Metapb.Partition.newBuilder().setId(id).setGraphName(GRAPH)
+                         .setStartKey(start).setEndKey(end).setState(Metapb.PartitionState.PState_Normal).build();
+        var cut = SnapshotMeta.newBuilder().setLastIncludedIndex(12).setLastIncludedTerm(1)
+                              .addPeers(VOTER).addPeers("127.0.0.1:8511").addPeers("127.0.0.1:8512").build();
+        return new Image(String.valueOf(id), registered ? GraphIdPlan.encode(part) : null,
+                         GraphIdPlan.encode(cut), Set.of(1L, 2L, 3L), hash, GraphIdMigrationPlan.LEGACY_ID,
+                         null, new GraphIdRewriter.Digest(hash, 7, 92));
+    }
+
+    @Test
+    public void requirePeerAndPdAgreementForAMissingLocalRegistration() throws Exception {
+        Image common = image(0, 0, 32768, true, "a");
+        Image local = image(1, 32768, 65536, true, "b");
+        Image missing = image(1, 32768, 65536, false, "b");
+        var peers = Map.of(1L, VOTER, 2L, "127.0.0.1:8511", 3L, "127.0.0.1:8512");
+        var pd = Map.of(0, new Placement(0, 32768, peers), 1, new Placement(32768, 65536, peers));
+        Store a = new Store(GRAPH, 1L, VOTER, "1", Map.of(0, common, 1, local));
+        Store b = new Store(GRAPH, 2L, peers.get(2L), "2", Map.of(0, common, 1, missing));
+        Store c = new Store(GRAPH, 3L, peers.get(3L), "3", Map.of(0, common, 1, missing));
+        assertTrue(new GraphIdPlan("run", GRAPH, List.of(b, c, a), pd).verify());
+        assertThrows(IOException.class, () -> new GraphIdPlan("run", GRAPH, List.of(a, b, c), Map.of()).verify());
+        assertThrows(IOException.class, () -> new GraphIdPlan("run", GRAPH, List.of(a, b), pd).verify());
+        Store orphan = new Store(GRAPH, 1L, VOTER, "1", b.images());
+        assertThrows(IOException.class, () -> new GraphIdPlan("run", GRAPH, List.of(orphan, b, c), pd).verify());
+        Store stale = new Store(GRAPH, 2L, peers.get(2L), "2",
+                                Map.of(0, common, 1, image(1, 32768, 65536, false, "other")));
+        assertThrows(IOException.class, () -> new GraphIdPlan("run", GRAPH, List.of(a, stale, c), pd).verify());
+        Store unknown = new Store(GRAPH, 2L, peers.get(2L), "2",
+                                  Map.of(0, image(0, 0, 32768, false, "a"), 1, missing));
+        assertThrows(IOException.class, () -> new GraphIdPlan("run", GRAPH, List.of(a, unknown, c), pd).verify());
+        var wrong = Map.of(0, pd.get(0), 1, new Placement(32768, 65535, peers));
+        assertThrows(IOException.class, () -> new GraphIdPlan("run", GRAPH, List.of(a, b, c), wrong).verify());
     }
 
     @Test
@@ -496,7 +618,7 @@ public class GraphIdUpgradeTest {
             log.db.put(key(12), new byte[16]);
         }
         IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
-        assertTrue(failure.getMessage().contains("fresh Store snapshot on 1.7"));
+        assertTrue(failure.getMessage().contains("Keep the stopped copy"));
         assertFalse(Files.exists(this.output));
     }
 
