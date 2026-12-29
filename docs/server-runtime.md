@@ -469,6 +469,9 @@ sub-label's parent ID. After a restart, a sub-label can still use the parent's
 index. Older schema records without a label type load as ordinary edge labels.
 Upgrading cannot recover a parent relationship that was never stored.
 
+A parent edge label cannot be removed while a sub-label still refers to it.
+This also applies after a schema reload from RocksDB or PD.
+
 | Candidate state | Query behavior |
 | --- | --- |
 | Every visible candidate has compatible indexes | The query combines the indexed results. Composite and joint index plans may serve different labels in the same query. |
