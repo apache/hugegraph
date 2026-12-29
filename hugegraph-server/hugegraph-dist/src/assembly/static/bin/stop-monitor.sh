@@ -25,11 +25,26 @@ function abs_path() {
     echo "$( cd -P "$( dirname "$SOURCE" )" && pwd )"
 }
 
-BIN=`abs_path`
-TOP="$(cd $BIN/../ && pwd)"
+BIN="$(abs_path)"
+TOP="$(cd "$BIN"/../ && pwd)"
 
-. $BIN/util.sh
+. "$BIN"/util.sh
 
-CRONTAB_JOB="$TOP/bin/monitor-hugegraph.sh"
+# Must match the serialized form start-monitor.sh saves (one quoted shell word).
+# shell_quote (not cron_quote) so removal is not blocked by validation.
+MONITOR_RAW="$TOP/bin/monitor-hugegraph.sh"
+MONITOR_Q="$(shell_quote "$MONITOR_RAW")"
 
-crontab_remove "$CRONTAB_JOB"
+# Match a complete command suffix so a legacy default job cannot match an
+# explicit pidfile, another install, or a commented-out job.
+PID_TAG="default"
+if [ -n "$PID_FILE_OVERRIDE" ]; then
+    PID_TAG="$(shell_quote "$PID_FILE_OVERRIDE")"
+fi
+MONITOR_KEYS=("&& $MONITOR_Q # pidfile:$PID_TAG")
+if [ -n "$PID_FILE_OVERRIDE" ]; then
+    MONITOR_KEYS+=("&& $MONITOR_RAW # pidfile:$PID_FILE_OVERRIDE")
+else
+    MONITOR_KEYS+=("&& $MONITOR_RAW" "&& $MONITOR_RAW # pidfile:default")
+fi
+crontab_remove --monitor "${MONITOR_KEYS[@]}"
