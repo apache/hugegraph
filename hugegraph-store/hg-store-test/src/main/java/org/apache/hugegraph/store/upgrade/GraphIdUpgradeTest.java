@@ -71,6 +71,7 @@ public class GraphIdUpgradeTest {
     private static final String GRAPH = "DEFAULT/test/g";
     private static final String VOTER = "127.0.0.1:8510";
     private static final byte[] LEGACY = {-1, -2, 0, -1, 0, -2, -1};
+    private static final byte[] METADATA = {-1, -3, 0, -1, 0, -2, -1};
     private static final byte[] VALUE = {-1, -2, 0, 1};
 
     @Rule
@@ -97,6 +98,11 @@ public class GraphIdUpgradeTest {
     }
 
     private Path createGroup(int id, long start, long end, boolean localRecord, int prefix) throws Exception {
+        return this.createGroup(id, start, end, localRecord, prefix, METADATA);
+    }
+
+    private Path createGroup(int id, long start, long end, boolean localRecord, int prefix,
+                             byte[] metadataKey) throws Exception {
         String name = String.format(Locale.ROOT, "%05d", id);
         Path active = Files.createDirectories(this.source.resolve("db").resolve(name));
         Path raft = Files.createDirectories(this.source.resolve("raft").resolve(name));
@@ -128,7 +134,7 @@ public class GraphIdUpgradeTest {
                                                 .setStartKey(start).setEndKey(end)
                                                 .setState(Metapb.PartitionState.PState_Normal).build();
                 db.put(MetadataKeyHelper.getPartitionKey(GRAPH, id), partition.toByteArray());
-                db.put(LEGACY, VALUE); // Same bytes in the default CF are opaque metadata.
+                db.put(metadataKey, VALUE);
                 byte[] row = LEGACY.clone();
                 if (prefix != GraphIdMigrationPlan.LEGACY_ID) {
                     ByteBuffer.wrap(row).putShort((short) prefix);
@@ -324,6 +330,24 @@ public class GraphIdUpgradeTest {
     }
 
     @Test
+    public void rejectLegacyPrefixInDefaultFamilyBeforeStaging() throws Exception {
+        this.source = this.tmp.newFolder("reserved").toPath();
+        this.createGroup(0, 0, 65535, true, GraphIdMigrationPlan.LEGACY_ID, LEGACY);
+        for (String operation : List.of("--check", "--stage")) {
+            IOException error = assertThrows(IOException.class, () -> this.run(operation));
+            assertTrue(error.getMessage(), error.getMessage().contains("0xFFFE in the default column family"));
+            assertFalse(Files.exists(this.source.resolveSibling("reserved.graphid-1.8")));
+        }
+        for (String path : List.of("db/00000", "raft/00000/snapshot/snapshot_12/data")) {
+            try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+                 var db = new GraphIdRewriter.Database(this.source.resolve(path), options, true)) {
+                assertArrayEquals(VALUE, db.db.get(LEGACY));
+                assertArrayEquals(VALUE, db.db.get(db.families.get("g+v"), LEGACY));
+            }
+        }
+    }
+
+    @Test
     public void rejectShardChangesAndOtherMetadataDrift() throws Exception {
         this.replaceGroup(2, 3);
         assertThrows(IOException.class, () -> this.run("--stage"));
@@ -332,7 +356,7 @@ public class GraphIdUpgradeTest {
         this.replaceGroup(1, 3);
         try (ColumnFamilyOptions options = new ColumnFamilyOptions();
              var db = new GraphIdRewriter.Database(this.source.resolve("db/00000"), options, false)) {
-            db.db.delete(LEGACY); // Unrelated key in the default CF.
+            db.db.delete(METADATA); // Unrelated key in the default CF.
         }
         IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
         assertTrue(failure.getMessage().contains("Snapshot differs"));
@@ -364,7 +388,7 @@ public class GraphIdUpgradeTest {
             ColumnFamilyHandle cf = db.families.get("g+v");
             byte[] rewritten = LEGACY.clone();
             rewritten[0] = rewritten[1] = 0;
-            assertArrayEquals(VALUE, db.db.get(LEGACY));
+            assertArrayEquals(VALUE, db.db.get(METADATA));
             assertArrayEquals(VALUE, db.db.get(cf, converted ? rewritten : LEGACY));
             assertNull(db.db.get(cf, converted ? LEGACY : rewritten));
             byte[] mapping = db.db.get(MetadataKeyHelper.getGraphIDKey(GRAPH));
@@ -408,6 +432,8 @@ public class GraphIdUpgradeTest {
         }
         IOException failure = assertThrows(IOException.class, () -> this.run("--check"));
         assertTrue(failure.getMessage().contains("Pending file deletion"));
+        // Starting a Store on this root, 1.7 included, can delete the listed paths.
+        assertTrue(failure.getMessage().contains("Do not start this Store"));
         assertThrows(IOException.class, () -> this.run("--stage"));
         assertFalse(Files.exists(this.output));
 
@@ -417,6 +443,7 @@ public class GraphIdUpgradeTest {
         IOException moved = assertThrows(IOException.class, () ->
                 GraphIdUpgrade.execute(new String[]{"--stage", GRAPH, mounted.toString()}));
         assertTrue(moved.getMessage().contains("Pending file deletion"));
+        assertTrue(moved.getMessage().contains("Do not start this Store"));
         assertFalse(Files.exists(mounted.resolveSibling("storage.graphid-1.8")));
     }
 
@@ -536,6 +563,40 @@ public class GraphIdUpgradeTest {
             entry.setPeers(List.of(PeerId.parsePeer(VOTER)));
             log.db.put(log.families.get("Configuration"), key(12), V2Encoder.INSTANCE.encode(entry));
             log.db.put(key(12), V2Encoder.INSTANCE.encode(entry));
+        }
+        this.run("--check");
+    }
+
+    @Test
+    public void rejectBoundaryConfigurationMissingFromFamily() throws Exception {
+        // JRaft loads the startup voters from the Configuration family, but
+        // replicates a retained entry to a lagging peer from the default family.
+        for (String voter : List.of("127.0.0.2:8510", VOTER)) {
+            try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+                 var log = this.log(options)) {
+                LogEntry entry = new LogEntry(EntryType.ENTRY_TYPE_CONFIGURATION);
+                entry.setId(new LogId(12, 1));
+                entry.setPeers(List.of(PeerId.parsePeer(voter)));
+                log.db.put(key(12), V2Encoder.INSTANCE.encode(entry));
+            }
+            for (String operation : List.of("--check", "--stage")) {
+                IOException missing = assertThrows(voter, IOException.class, () -> this.run(operation));
+                assertTrue(missing.getMessage().contains("Snapshot boundary configuration"));
+                assertFalse(Files.exists(this.output));
+            }
+        }
+    }
+
+    @Test
+    public void acceptInstalledSnapshotWithoutRetainedLog() throws Exception {
+        // A lagging replica that installed the snapshot drops the whole log
+        // prefix, including the boundary entry. Only the first index remains.
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var log = this.log(options)) {
+            var family = log.families.get("Configuration");
+            log.db.delete(key(13));
+            log.db.delete(family, key(13));
+            log.db.put(family, "meta/firstLogIndex".getBytes(StandardCharsets.UTF_8), key(13));
         }
         this.run("--check");
     }

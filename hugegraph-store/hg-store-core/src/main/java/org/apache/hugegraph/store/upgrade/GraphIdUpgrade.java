@@ -51,6 +51,7 @@ import com.google.protobuf.Int64Value;
 public final class GraphIdUpgrade implements AutoCloseable {
 
     private static final int HSTORE_17_DATA_VERSION = 1;
+    private static final byte[] LEGACY_PREFIX = {(byte) 0xFF, (byte) 0xFE};
     private static final String STORE_META = "hgstore-metadata";
     private static final String INCOMPLETE = "INCOMPLETE";
 
@@ -158,7 +159,7 @@ public final class GraphIdUpgrade implements AutoCloseable {
                               store.getRaftAddress(), root, Files.getFileStore(root.getParent()).getUsableSpace());
             // Store startup replays these deletions against the original paths after cutover.
             require(count(database, MetadataKeyHelper.getDeletedFilePrefix()) == 0,
-                    "Pending file deletion in " + root + ". Inspect on 1.7 before upgrading.");
+                    "Pending file deletion in " + root + ". Do not start this Store. Check its paths offline.");
             require(count(database, MetadataKeyHelper.getPartitionStorePrefix()) == databases.size() &&
                     count(database, MetadataKeyHelper.getPartitionRaftPrefix()) == databases.size(),
                     "Incomplete partition inventory in " + root);
@@ -229,6 +230,9 @@ public final class GraphIdUpgrade implements AutoCloseable {
                     tables.add(table);
                 }
             }
+            // The converter preserves metadata, but startup rejects 0xFFFE in any column family.
+            require(count(db, LEGACY_PREFIX) == 0,
+                    "Reserved prefix 0xFFFE in the default column family of " + active);
             allocation = this.allocation(db, active);
             data = GraphIdRewriter.digest(db, allocation.prefix());
             if (partition == null) {

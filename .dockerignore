@@ -58,4 +58,7 @@ apache-hugegraph-*/
 **/docker-compose*.yml
 **/docker-compose*.yaml
 **/*.md
-docs/
+# The Store distribution includes the upgrade guides alongside their commands.
+docs/*
+!docs/graphid-upgrade.md
+!docs/graphid-offline-upgrade-design.md

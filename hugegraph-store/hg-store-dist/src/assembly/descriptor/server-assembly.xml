@@ -75,6 +75,11 @@
             <outputDirectory>conf</outputDirectory>
             <fileMode>644</fileMode>
         </file>
+        <file>
+            <source>${project.basedir}/../../docs/graphid-offline-upgrade-design.md</source>
+            <outputDirectory>docs</outputDirectory>
+            <fileMode>644</fileMode>
+        </file>
     </files>
 
     <dependencySets>

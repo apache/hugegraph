@@ -125,6 +125,11 @@ record GraphIdSnapshot(SnapshotMeta meta, Metapb.ShardGroup live, Metapb.ShardGr
                                         "request a fresh Store snapshot on 1.7", log);
                 require(anchor.getId().getIndex() == index && anchor.getId().getTerm() == term,
                         "Snapshot boundary does not match the retained log", log);
+                // JRaft writes both families in one batch. checkConfiguration has already
+                // compared an existing row with the log and the snapshot voters.
+                require(anchor.getType() != EntryType.ENTRY_TYPE_CONFIGURATION ||
+                        Arrays.equals(boundary, db.db.get(db.families.get(CONFIGURATION), start)),
+                        "Snapshot boundary configuration is missing from the Raft configuration family", log);
             }
             Bits.putLong(start, 0, index + 1);
             for (it.seek(start); it.isValid(); it.next()) {

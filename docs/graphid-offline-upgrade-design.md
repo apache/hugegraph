@@ -20,6 +20,11 @@ It runs only during a maintenance window and adds no branching to normal reads.
 | Replica or snapshot mismatch, pending data in the log, interrupted shutdown | Reconcile on 1.7 first. Quiesce writes and obtain fresh completed snapshots. |
 | Legacy rows alongside mapped rows or an allocation in the same partition, unknown history, shared rows or key collisions | Stop. Preserve every copy, including backups from before any upgrade. Reconcile ownership and write/delete history separately. |
 
+The converter rewrites graph tables only. A key starting with `0xFFFE` in the
+default column family would survive conversion and prevent Store startup.
+Both `--check` and `--stage` stop before creating output in this case.
+Keep the original data intact and investigate the key offline.
+
 GraphID allocation is local to a partition. Ordinary 1.7 batch writes do
 not allocate IDs. If a mapping already exists, verify when and why it was
 created **before** proceeding. Stop if its origin is unknown or 1.8 ever
@@ -140,6 +145,13 @@ A successful leader read does not establish that every voter has this record.
 For `Missing owner for a nonempty partition`, keep the original backup and
 compare PD, graph history, data and membership before restarting anything.
 
+Before a restart, rule out pending file deletions on **every** root. The
+check stops at the first error. If it stopped at a missing owner, later
+Stores may not have been examined. Repeat the same all-root `--check`
+with each unchecked root first. A missing-owner error during partition
+inspection comes after the deletion check for that Store. Stop on any
+other error or uncertainty. Never stage a subset of the roots.
+
 On an isolated copy of a healthy, single-owner 1.7 cluster, try one normal
 1.7 restart with the original PD and all Stores, keeping writers fenced.
 In a three-Store rehearsal each Store already knew the graph on at least one
@@ -187,8 +199,10 @@ procedure from a verified 1.7 state.
 
    Require exit zero and `No legacy graph keys found. Nothing staged.`
    Compare the resulting inventory with the recorded one. Renames are local
-   to each volume. On failure keep everything stopped and follow the rollback
-   steps below. After success, unmount any maintenance mounts, return each
+   to each volume. If a check fails before the first rename, leave all roots
+   in place. A pre-existing `storage.1.7` is not a rollback copy from this
+   switch. If a rename has started, keep everything stopped and follow the
+   rollback steps below. After success, unmount any maintenance mounts, return each
    volume to its recorded host and verify the configured path and ownership.
 2. Start the matched 1.8 PD, all Stores and Server in that order. Keep the
    original Store identities, addresses and graph configuration. Confirm
@@ -201,8 +215,9 @@ procedure from a verified 1.7 state.
 ## Roll back before opening writes
 
 Stop all services. Inspect every root before undoing a partial switch. Leave
-untouched originals in place. Where `storage.1.7` exists, move any activated
-`storage` to a fresh quarantine path, then rename `storage.1.7` to `storage`.
+untouched originals in place. Reverse only renames confirmed to belong to
+this attempt. On each such volume, move any activated `storage` to a fresh
+quarantine path, then rename `storage.1.7` to `storage`.
 Keep unused staged copies separate. If uncertain, restore the independent
 cold backup. Sync the volumes and return them to their original hosts.
 
