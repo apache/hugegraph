@@ -471,14 +471,9 @@ public class FixGraphIdController {
                                               "Graph ID must be in [0, 65535)");
         }
         var storeEngine = nodeService.getStoreEngine();
-        if (storeEngine.getPartitionEngine(pid) == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND,
-                                              "Partition " + pid + " not found");
-        }
-        byte[] prefix = getShortBytes(gid);
-        var businessHandler = storeEngine.getBusinessHandler();
-        var tables = List.of("g+v", "g+ie", "g+oe", "g+index", "g+olap");
-        try (var session = businessHandler.getSession(pid)) {
+        boolean local = storeEngine.withLocalPartitionSession(pid, session -> {
+            byte[] prefix = getShortBytes(gid);
+            var tables = List.of("g+v", "g+ie", "g+oe", "g+index", "g+olap");
             var op = session.sessionOp();
             op.prepare();
             try {
@@ -491,7 +486,7 @@ public class FixGraphIdController {
                 }
                 if (changed) {
                     op.commit();
-                    return "OK";
+                    return;
                 }
             } catch (RuntimeException | Error failure) {
                 try {
@@ -504,6 +499,10 @@ public class FixGraphIdController {
                 throw failure;
             }
             op.rollback();
+        });
+        if (!local) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+                                              "Partition " + pid + " not found");
         }
         return "OK";
     }

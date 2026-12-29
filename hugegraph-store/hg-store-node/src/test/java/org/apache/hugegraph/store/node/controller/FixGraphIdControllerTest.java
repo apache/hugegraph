@@ -18,6 +18,7 @@
 package org.apache.hugegraph.store.node.controller;
 
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -30,10 +31,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import org.apache.hugegraph.config.HugeConfig;
@@ -49,6 +54,8 @@ import org.apache.hugegraph.store.PartitionEngine;
 import org.apache.hugegraph.store.business.BusinessHandlerImpl;
 import org.apache.hugegraph.store.meta.GraphIdManager;
 import org.apache.hugegraph.store.meta.MetadataKeyHelper;
+import org.apache.hugegraph.store.meta.PartitionManager;
+import org.apache.hugegraph.store.meta.StoreMetadata;
 import org.apache.hugegraph.store.node.grpc.HgStoreNodeService;
 import org.apache.hugegraph.store.util.HgStoreException;
 import org.junit.jupiter.api.Assertions;
@@ -59,9 +66,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.rocksdb.RocksDB;
+import org.springframework.beans.BeanUtils;
+import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.google.protobuf.Int64Value;
 import com.google.protobuf.InvalidProtocolBufferException;
@@ -73,6 +83,7 @@ public class FixGraphIdControllerTest {
     private static final String GRAPH = "graph-a";
 
     private FixGraphIdController controller;
+    private HgStoreEngine storeEngine;
     private BusinessHandlerImpl handler;
     private RocksDBSession session;
     private SessionOperator operator;
@@ -85,11 +96,11 @@ public class FixGraphIdControllerTest {
 
         this.handler = mock(BusinessHandlerImpl.class);
         when(this.handler.getSession(PARTITION_ID)).thenReturn(this.session);
-        HgStoreEngine storeEngine = mock(HgStoreEngine.class);
-        when(storeEngine.getBusinessHandler()).thenReturn(this.handler);
-        when(storeEngine.getPartitionEngine(PARTITION_ID)).thenReturn(mock(PartitionEngine.class));
+        this.storeEngine = BeanUtils.instantiateClass(HgStoreEngine.class);
+        ReflectionTestUtils.setField(this.storeEngine, "businessHandler", this.handler);
+        this.storeEngine.getPartitionEngines().put(PARTITION_ID, mock(PartitionEngine.class));
         HgStoreNodeService nodeService = mock(HgStoreNodeService.class);
-        when(nodeService.getStoreEngine()).thenReturn(storeEngine);
+        when(nodeService.getStoreEngine()).thenReturn(this.storeEngine);
         this.controller = new FixGraphIdController();
         ReflectionTestUtils.setField(this.controller, "nodeService", nodeService);
     }
@@ -175,6 +186,107 @@ public class FixGraphIdControllerTest {
         mvc.perform(get("/fix/delete_graph_id/{partition}/{graph_id}", missingPartition, GRAPH_ID))
            .andExpect(status().isNotFound());
         verify(this.handler, never()).getSession(anyInt());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testDeleteGraphIdRejectsPartitionRemovedBeforeBorrow(boolean replaced)
+            throws Exception {
+        PartitionEngine partition = this.partitionForRemoval();
+        var repair = new FutureTask<>(() -> Assertions.assertThrows(
+                ResponseStatusException.class,
+                () -> this.controller.deleteGraphId(PARTITION_ID, GRAPH_ID)));
+        doAnswer(invocation -> {
+            // The engine is still visible until destroy() returns.
+            startAndAwaitBlocked(repair);
+            verify(this.handler, never()).getSession(anyInt());
+            return null;
+        }).when(partition).destroy();
+        if (replaced) {
+            doAnswer(invocation -> {
+                this.storeEngine.getPartitionEngines().put(PARTITION_ID, mock(PartitionEngine.class));
+                return null;
+            }).when(this.handler).destroyGraphDB(GRAPH, PARTITION_ID);
+        }
+
+        this.storeEngine.destroyPartitionEngine(PARTITION_ID, List.of(GRAPH));
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, repair.get(5, TimeUnit.SECONDS).getStatus());
+        verify(this.handler, never()).getSession(anyInt());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testDeleteGraphIdBlocksRemovalThroughSessionClose(boolean failCommit)
+            throws Exception {
+        PartitionEngine partition = this.partitionForRemoval();
+        var removal = new FutureTask<>(() -> this.storeEngine.destroyPartitionEngine(
+                PARTITION_ID, List.of(GRAPH)), null);
+        doAnswer(invocation -> {
+            startAndAwaitBlocked(removal);
+            return this.session;
+        }).when(this.handler).getSession(PARTITION_ID);
+        when(this.session.tableIsExist("g+v")).thenReturn(true);
+
+        if (failCommit) {
+            var failure = new IllegalStateException("write failed");
+            doThrow(failure).when(this.operator).commit();
+            Assertions.assertSame(failure, Assertions.assertThrows(
+                    IllegalStateException.class,
+                    () -> this.controller.deleteGraphId(PARTITION_ID, GRAPH_ID)));
+        } else {
+            Assertions.assertEquals("OK", this.controller.deleteGraphId(PARTITION_ID, GRAPH_ID));
+        }
+        removal.get(5, TimeUnit.SECONDS);
+        InOrder order = inOrder(this.operator, this.session, partition);
+        order.verify(this.operator).commit();
+        if (failCommit) {
+            order.verify(this.operator).rollback();
+        }
+        order.verify(this.session).close();
+        order.verify(partition).removePartition(GRAPH);
+        order.verify(partition).destroy();
+    }
+
+    @Test
+    public void testDeleteGraphIdProceedsDuringUnrelatedRemoval() {
+        PartitionEngine partition = this.partitionForRemoval();
+        int other = PARTITION_ID + 1;
+        this.storeEngine.getPartitionEngines().put(other, mock(PartitionEngine.class));
+        when(this.handler.getSession(other)).thenReturn(this.session);
+        doAnswer(invocation -> {
+            var repair = new FutureTask<>(() -> this.controller.deleteGraphId(other, GRAPH_ID));
+            new Thread(repair, "unrelated-partition-repair").start();
+            Assertions.assertEquals("OK", repair.get(5, TimeUnit.SECONDS));
+            return null;
+        }).when(partition).destroy();
+
+        this.storeEngine.destroyPartitionEngine(PARTITION_ID, List.of(GRAPH));
+        verify(this.handler).getSession(other);
+        verify(this.session).close();
+    }
+
+    private PartitionEngine partitionForRemoval() {
+        var manager = mock(PartitionManager.class);
+        when(manager.getStoreMetadata()).thenReturn(mock(StoreMetadata.class));
+        this.storeEngine.setPartitionManager(manager);
+        return this.storeEngine.getPartitionEngine(PARTITION_ID);
+    }
+
+    private static void startAndAwaitBlocked(FutureTask<?> task) {
+        Thread contender = new Thread(task, "partition-lifecycle-contender");
+        contender.setDaemon(true);
+        contender.start();
+        var threads = ManagementFactory.getThreadMXBean();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (contender.isAlive() && System.nanoTime() < deadline) {
+            var info = threads.getThreadInfo(contender.getId());
+            if (info != null && info.getThreadState() == Thread.State.BLOCKED &&
+                info.getLockOwnerId() == Thread.currentThread().getId()) {
+                return;
+            }
+            Thread.yield();
+        }
+        Assertions.fail("Expected the competing operation to wait for this partition");
     }
 
     @Test
