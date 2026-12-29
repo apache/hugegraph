@@ -25,18 +25,14 @@ Each new JVM run leaves its own directory for inspection. For repeated runs, set
 
 Set `auth.audit_log_rate` in each graph's properties file, such as
 `conf/graphs/<graph-name>.properties`. It limits permission-check records per user
-and per graph. The default rate is `1000.0`. At `0`, the proxy stops recording permission
-checks. Authentication, authorization, and login logging continue to run.
+and per graph. The default rate is `1000` records per second. At `0`, the proxy stops
+recording permission-check records; authentication, authorization, and login logging
+continue to run.
 
-For a positive rate below `1`, the first record can be logged immediately. At `0.5`,
-subsequent records are at least two seconds apart while the user's limiter remains in
-the cache. The limiter state is held in memory and resets when the cache entry is
-removed or the Server restarts.
-
-For values of `1` or above, the record limit is the integer part of the rate, capped at
-`Integer.MAX_VALUE`. For example, `1.9` sets a limit of one record. Once the count
-reaches the limit, the existing timer clears the count on its next one-second tick.
-A partial count carries forward.
+The rate is applied as an integer number of records per second. Positive fractional
+values are rounded up to the next integer: for example, `0.5` becomes `1`, and
+`10.5` becomes `11`. The existing timer resets the count on its next one-second tick
+after the configured limit is reached. A partial count carries forward.
 
 ### Required JVM module options
 

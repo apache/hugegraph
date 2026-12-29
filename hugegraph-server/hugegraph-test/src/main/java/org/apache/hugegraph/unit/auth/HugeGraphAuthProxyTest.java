@@ -19,18 +19,8 @@ package org.apache.hugegraph.unit.auth;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.CyclicBarrier;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BiConsumer;
-import java.util.function.Function;
 import java.util.function.Predicate;
 
 import org.apache.hugegraph.exception.HugeException;
@@ -70,7 +60,6 @@ import org.junit.After;
 import org.junit.Test;
 import org.mockito.Mockito;
 
-import com.google.common.base.Ticker;
 
 public class HugeGraphAuthProxyTest extends BaseUnitTest {
 
@@ -664,68 +653,21 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
     }
 
     @Test
-    public void testFractionalAuditRateLogsFirstEvent() {
-        this.assertAuditEvents(0.5, 1, 1L, (proxy, request) -> request.run());
+    public void testFractionalAuditRateRoundsUp() {
+        this.assertAuditEvents(0.5, 2, 1L);
     }
 
     @Test
-    public void testZeroAuditRateDisablesLogging() {
-        this.assertAuditEvents(0.0, 1, 0L, (proxy, request) -> request.run());
+    public void testZeroAuditRateDisablesPermissionCheckLogging() {
+        this.assertAuditEvents(0.0, 1, 0L);
     }
 
     @Test
-    public void testConcurrentFractionalAuditRequestsShareFirstPermit() {
-        this.assertAuditEvents(0.5, 2, 1L, (proxy, request) -> {
-            Id userKey = IdGenerator.of("audit-user");
-            Cache<Id, RateLimiter> cache = Whitebox.getInternalState(proxy, "auditLimiters");
-            Cache<Id, RateLimiter> synchronizedMisses = Mockito.spy(cache);
-            CyclicBarrier bothMissed = new CyclicBarrier(2);
-            Mockito.doAnswer(call -> {
-                RateLimiter limiter = cache.get(userKey);
-                Assert.assertNull(limiter);
-                bothMissed.await(10, TimeUnit.SECONDS);
-                return null;
-            }).when(synchronizedMisses).get(userKey);
-
-            Ticker fixedTime = new Ticker() {
-                @Override
-                public long read() {
-                    return 0L;
-                }
-            };
-            Mockito.doAnswer(call -> {
-                Function<Id, RateLimiter> factory = call.getArgument(1);
-                return cache.getOrFetch(userKey, key -> {
-                    RateLimiter limiter = factory.apply(key);
-                    Whitebox.setInternalState(limiter, "ticker", fixedTime);
-                    return limiter;
-                });
-            }).when(synchronizedMisses).getOrFetch(Mockito.eq(userKey), Mockito.any());
-            Whitebox.setInternalState(proxy, "auditLimiters", synchronizedMisses);
-
-            ExecutorService workers = Executors.newFixedThreadPool(2);
-            try {
-                try {
-                    Future<?> first = workers.submit(request);
-                    Future<?> second = workers.submit(request);
-                    first.get(15L, TimeUnit.SECONDS);
-                    second.get(15L, TimeUnit.SECONDS);
-                } finally {
-                    workers.shutdownNow();
-                }
-                Assert.assertTrue(workers.awaitTermination(5L, TimeUnit.SECONDS));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("Interrupted while waiting for audit workers", e);
-            } catch (ExecutionException | TimeoutException e) {
-                throw new AssertionError("Concurrent audit requests did not complete", e);
-            }
-            Mockito.verify(synchronizedMisses, Mockito.times(2)).get(userKey);
-        });
+    public void testFractionalAuditRateAboveOneRoundsUp() {
+        this.assertAuditEvents(10.5, 11, 11L);
     }
 
-    private void assertAuditEvents(double rate, int requestCount, long expectedEvents,
-                                   BiConsumer<HugeGraphAuthProxy, Runnable> sender) {
+    private void assertAuditEvents(double rate, int requestCount, long expectedEvents) {
         String graphName = ("audit_rate_" + rate + "_" + requestCount).replace('.', '_');
         HugeGraph graph = Mockito.mock(HugeGraph.class);
         HugeConfig config = Mockito.mock(HugeConfig.class);
@@ -764,7 +706,9 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
         configuration.addLogger(loggerName, logger);
         context.updateLoggers();
         try {
-            sender.accept(proxy, request);
+            for (int i = 0; i < requestCount; i++) {
+                request.run();
+            }
 
             Mockito.verify(graph, Mockito.times(requestCount)).loadingMode();
             long auditEvents = appender.events().stream()
@@ -910,7 +854,7 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
         TestAppender() {
             super("HugeGraphAuthProxyTestAppender", (Filter) null,
                   (Layout<?>) null, true, Property.EMPTY_ARRAY);
-            this.events = Collections.synchronizedList(new ArrayList<>());
+            this.events = new ArrayList<>();
         }
 
         @Override

@@ -35,7 +35,6 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -173,23 +172,10 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             HugeAuthenticator.ROLE_NONE.equals(user.role())) {
             return;
         }
-        this.auditLimiter(auditLimiterKey(user.username()));
-    }
-
-    private RateLimiter auditLimiter(Id userKey) {
-        Function<Id, RateLimiter> factory = id -> RateLimiter.create(this.auditLogMaxRate);
-        if (this.auditLogMaxRate > 0.0 && this.auditLogMaxRate < 1.0) {
-            RateLimiter limiter = this.auditLimiters.get(userKey);
-            if (limiter != null) {
-                return limiter;
-            }
-            // Share the first permit when requests arrive concurrently for an uncached user.
-            synchronized (this.auditLimiters) {
-                return this.auditLimiters.getOrFetch(userKey, factory);
-            }
-        }
-        return this.auditLimiters.getOrFetch(userKey, factory);
-    }
+        Id userKey = auditLimiterKey(user.username());
+        this.auditLimiters.getOrFetch(userKey, id -> {
+            return RateLimiter.create(this.auditLogMaxRate);
+        });
 
     private static Id auditLimiterKey(String username) {
         return IdGenerator.of(username);
@@ -1295,7 +1281,10 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         }
 
         // Log user action, limit rate for each user
-        RateLimiter auditLimiter = this.auditLimiter(auditLimiterKey(username));
+        Id userKey = auditLimiterKey(username);
+        RateLimiter auditLimiter = this.auditLimiters.getOrFetch(userKey, id -> {
+            return RateLimiter.create(this.auditLogMaxRate);
+        });
 
         if (!(actionPerm == HugePermission.READ && ro.type().isSchema()) &&
             auditLimiter.tryAcquire()) {
