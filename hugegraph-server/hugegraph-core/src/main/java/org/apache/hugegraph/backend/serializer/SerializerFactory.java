@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.backend.serializer;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -32,7 +33,7 @@ public class SerializerFactory {
     }
 
     public static AbstractSerializer serializer(HugeConfig config, String name) {
-        name = name.toLowerCase();
+        name = name.toLowerCase(Locale.ROOT);
         switch (name) {
             case "binary":
                 return new BinarySerializer(config);

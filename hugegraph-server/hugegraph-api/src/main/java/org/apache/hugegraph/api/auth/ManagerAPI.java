@@ -21,6 +21,7 @@ package org.apache.hugegraph.api.auth;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import org.apache.commons.lang3.StringUtils;
 
@@ -281,7 +282,7 @@ public class ManagerAPI extends API {
 
         HugeDefaultRole defaultRole;
         try {
-            defaultRole = HugeDefaultRole.valueOf(role.toUpperCase());
+            defaultRole = HugeDefaultRole.valueOf(role.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             E.checkArgument(false, "Invalid role value '%s'", role);
             defaultRole = null; // unreachable, satisfies compiler
