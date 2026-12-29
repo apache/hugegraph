@@ -67,6 +67,12 @@ import org.apache.hugegraph.store.options.HgStoreEngineOptions;
 import org.apache.hugegraph.store.pd.DefaultPdProvider;
 import org.apache.hugegraph.store.pd.PdProvider;
 import org.apache.hugegraph.store.util.PartitionMetaStoreWrapper;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -393,6 +399,36 @@ public class PartitionRecoveryMembershipTest {
         when(pd.getPartitionByIDForRecovery("graph", GROUP)).thenThrow(
                 new PDException(Pdpb.ErrorType.PD_UNREACHABLE_VALUE, "RPC failed"));
         assertRecoveryBlocked();
+    }
+
+    @Test
+    public void testBlockedRecoveryLogsItsReasonBeforeStoreExits() {
+        IllegalStateException cause = new IllegalStateException("PD is unavailable");
+        doThrow(cause).when(pd).getShardGroupDirect(GROUP);
+        List<Throwable> errors = new ArrayList<>();
+        AbstractAppender appender = new AbstractAppender("recovery-exit", null, null, true,
+                                                         Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                if (event.getLevel() == Level.ERROR) {
+                    errors.add(event.getThrown());
+                }
+            }
+        };
+        Logger logger = (Logger) LogManager.getLogger(HgStoreEngine.class);
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            engine.stateChanged(metadata.getStore(), Metapb.StoreState.Offline,
+                                Metapb.StoreState.Up);
+        } finally {
+            logger.removeAppender(appender);
+            appender.stop();
+        }
+        verify(heartbeat).requestExit(0);
+        assertEquals(1, errors.size());
+        assertTrue(errors.get(0) instanceof PartitionManager.InvalidShardException);
+        assertSame(cause, errors.get(0).getCause());
     }
 
     @Test
