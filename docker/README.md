@@ -283,20 +283,9 @@ The Hubble `latest` image is expected to work with HugeGraph Server 1.7 and Serv
 
 Each topology creates its own normal Compose network and named volumes. No network or volume needs to be created in advance.
 
-**PD and Store data of 1.7.0, or of a `latest` image built before 26 August 2026: do not start newer images on it, even when it is in named volumes.** Old graphs can share one internal ID. The first reads after an upgrade can look right, but the start itself or a later write can hide old rows, and dropping or clearing one graph can delete the rows of the others. Changing the owner of the files, as described in [Container user](#container-user), does not solve this. Before you move to a newer version:
+**Upgrading PD and Store data from 1.7.0:** HugeGraph 1.8.0 includes an upgrade check and an in-place GraphID conversion procedure. Follow the upgrade instructions included with 1.8.0. If the data cannot be converted in place, export each graph using HugeGraph 1.7.0 and restore it into a new deployment.
 
-1. Stop all writes, then stop the topology with `docker compose ... stop`, not with `down`. Do not stop a container that was started with `--rm`, see below.
-2. Back up the data of PD and of every Store, including the Raft data. Keep this backup as it is and never start anything on it.
-3. Start the old version again, without any client that writes. The source depends on what has opened the data:
-   - **Only the old version:** start the existing containers with `docker compose ... start`, with the same Compose files and the same `-p` and `-f` flags as before. They keep their image. Do not use a plain `up`, it can take `latest` and open the old volumes. If you need `up` for 1.7.0, keep the same Compose files and pin the image first: set `HUGEGRAPH_VERSION=1.7.0`, or write the tag `:1.7.0` into the Compose files of 1.7.0, which do not read this variable. For an old `latest` build, use only `start`.
-   - **Also a newer image:** do not export from these volumes, the old image does not repair them. Use a backup that was made before the newer image started, not the one from step 2. Copy it, compare the checksums of both, and start the old version on the copy, with its image pinned and its original configuration. Do this on another machine: the Compose files of 1.7.0 use the host network and fixed container names. Without such a backup, load the data again from its source.
-   - If the 1.7.0 Server stops with `Already existed master`, set `server.role=worker` in its `conf/rest-server.properties`.
-4. Export each graph with the old version, check the export, and restore it into a new, empty deployment.
-   - Give the new deployment another project name, and use it in every later command too (`-p <name>`). With the old name, Compose attaches the old volumes.
-   - The export of one graph can contain rows of the others. Compare it with your own records before you restore it.
-5. Check the schema, the rows and an index query of each graph before you allow writes again.
-
-If you can't migrate, stay on the old version for this data, or load it again from its source into a new deployment with its own volumes.
+Before upgrading, stop all writes and back up PD and every Store, including the Raft data. Keep the backup until the new deployment has been fully verified.
 
 **Containers of 1.7.0 without a data volume:** the Compose files of 1.7.0, and a plain `docker run`, mount no data volume. The data is in the anonymous volumes of the old containers. If you run `down` and then `up` with the current files, the new deployment starts empty. The old data is not deleted, but nothing uses it any more.
 
