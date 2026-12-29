@@ -18,22 +18,36 @@
 package org.apache.hugegraph.opencypher;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import org.opencypher.gremlin.translation.ir.model.And;
+import org.opencypher.gremlin.translation.ir.model.BothE;
+import org.opencypher.gremlin.translation.ir.model.Contains;
+import org.opencypher.gremlin.translation.ir.model.EndsWith;
 import org.opencypher.gremlin.translation.ir.model.Eq;
 import org.opencypher.gremlin.translation.ir.model.GremlinPredicate;
 import org.opencypher.gremlin.translation.ir.model.GremlinStep;
 import org.opencypher.gremlin.translation.ir.model.Gt;
 import org.opencypher.gremlin.translation.ir.model.Gte;
+import org.opencypher.gremlin.translation.ir.model.Has;
+import org.opencypher.gremlin.translation.ir.model.HasKey;
+import org.opencypher.gremlin.translation.ir.model.HasLabel;
+import org.opencypher.gremlin.translation.ir.model.HasNot;
+import org.opencypher.gremlin.translation.ir.model.HasP;
+import org.opencypher.gremlin.translation.ir.model.InE;
 import org.opencypher.gremlin.translation.ir.model.Is;
 import org.opencypher.gremlin.translation.ir.model.Lt;
 import org.opencypher.gremlin.translation.ir.model.Lte;
 import org.opencypher.gremlin.translation.ir.model.Neq;
 import org.opencypher.gremlin.translation.ir.model.Not;
 import org.opencypher.gremlin.translation.ir.model.Or;
+import org.opencypher.gremlin.translation.ir.model.OutE;
+import org.opencypher.gremlin.translation.ir.model.SelectK;
+import org.opencypher.gremlin.translation.ir.model.StartsWith;
 import org.opencypher.gremlin.translation.ir.model.WhereP;
 import org.opencypher.gremlin.translation.ir.model.WhereT;
+import org.opencypher.gremlin.translation.ir.model.Within;
 
 import scala.collection.JavaConverters;
 import scala.collection.Seq;
@@ -94,13 +108,19 @@ public final class CypherNotAndNulls {
         if (branches.isEmpty()) {
             return null;
         }
+        boolean rewrittenAny = false;
         List<Seq<GremlinStep>> negated = new ArrayList<>(branches.size());
         for (Seq<GremlinStep> branch : branches) {
             List<GremlinStep> negatedBranch = negateBranch(branch);
             if (negatedBranch == null) {
-                return null;
+                negatedBranch = Collections.singletonList(new Not(branch));
+            } else {
+                rewrittenAny = true;
             }
             negated.add(JavaConverters.asScalaBuffer(negatedBranch).toList());
+        }
+        if (!rewrittenAny) {
+            return null;
         }
         if (negated.size() == 1) {
             return JavaConverters.seqAsJavaList(negated.get(0));
@@ -115,13 +135,19 @@ public final class CypherNotAndNulls {
         if (branches.isEmpty()) {
             return null;
         }
+        boolean rewrittenAny = false;
         List<Seq<GremlinStep>> negated = new ArrayList<>(branches.size());
         for (Seq<GremlinStep> branch : branches) {
             List<GremlinStep> negatedBranch = negateBranch(branch);
             if (negatedBranch == null) {
-                return null;
+                negatedBranch = Collections.singletonList(new Not(branch));
+            } else {
+                rewrittenAny = true;
             }
             negated.add(JavaConverters.asScalaBuffer(negatedBranch).toList());
+        }
+        if (!rewrittenAny) {
+            return null;
         }
         if (negated.size() == 1) {
             return JavaConverters.seqAsJavaList(negated.get(0));
@@ -147,26 +173,106 @@ public final class CypherNotAndNulls {
         }
         GremlinStep last = steps.get(steps.size() - 1);
         if (last instanceof Is isStep) {
-            GremlinPredicate inverted = invertPredicate(isStep.predicate());
-            if (inverted == null) {
-                return null;
-            }
+            return negateIs(steps, isStep);
+        }
+        if (last instanceof WhereP whereP) {
+            return negateWhereP(steps, whereP);
+        }
+        return null;
+    }
+
+    private static List<GremlinStep> negateIs(List<GremlinStep> steps, Is isStep) {
+        List<GremlinStep> prefix = steps.subList(0, steps.size() - 1);
+        if (containsExistenceOrFilterStep(prefix)) {
+            return null;
+        }
+        GremlinPredicate predicate = isStep.predicate();
+        GremlinPredicate inverted = invertPredicate(predicate);
+        if (inverted != null) {
             List<GremlinStep> out = new ArrayList<>(steps.size() + 1);
-            out.addAll(steps.subList(0, steps.size() - 1));
+            out.addAll(prefix);
             out.add(new Is(new Neq(RESERVED_NULL_VALUE)));
             out.add(new Is(inverted));
             return out;
         }
-        if (last instanceof WhereP whereP) {
-            GremlinPredicate inverted = invertPredicate(whereP.predicate());
-            if (inverted == null) {
-                return null;
-            }
+        if (isGuardedNegatablePredicate(predicate)) {
             List<GremlinStep> out = new ArrayList<>(steps.size() + 1);
-            out.addAll(steps.subList(0, steps.size() - 1));
+            out.addAll(prefix);
             out.add(new Is(new Neq(RESERVED_NULL_VALUE)));
-            out.add(new WhereP(inverted));
+            Seq<GremlinStep> inner = JavaConverters.asScalaBuffer(
+                    Collections.singletonList((GremlinStep) new Is(predicate))).toList();
+            out.add(new Not(inner));
             return out;
+        }
+        return null;
+    }
+
+    private static List<GremlinStep> negateWhereP(List<GremlinStep> steps, WhereP whereP) {
+        GremlinPredicate inverted = invertPredicate(whereP.predicate());
+        if (inverted == null) {
+            return null;
+        }
+        List<GremlinStep> out = new ArrayList<>(steps.size() + 2);
+        out.addAll(steps.subList(0, steps.size() - 1));
+        out.add(new Is(new Neq(RESERVED_NULL_VALUE)));
+        Object rhs = predicateValue(whereP.predicate());
+        if (rhs instanceof String label) {
+            List<GremlinStep> guard = new ArrayList<>(2);
+            guard.add(new SelectK(JavaConverters.asScalaBuffer(
+                    Collections.singletonList(label)).toList()));
+            guard.add(new Is(new Neq(RESERVED_NULL_VALUE)));
+            out.add(new WhereT(JavaConverters.asScalaBuffer(guard).toList()));
+        }
+        out.add(new WhereP(inverted));
+        return out;
+    }
+
+    private static boolean containsExistenceOrFilterStep(List<GremlinStep> steps) {
+        for (GremlinStep step : steps) {
+            if (isExistenceOrFilterStep(step)) {
+                return true;
+            }
+            boolean foundInChild = step.foldTraversals(
+                    false,
+                    (acc, sub) -> acc || containsExistenceOrFilterStep(
+                            JavaConverters.seqAsJavaList(sub)));
+            if (foundInChild) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isExistenceOrFilterStep(GremlinStep step) {
+        return step instanceof OutE || step instanceof InE || step instanceof BothE ||
+               step instanceof WhereT || step instanceof WhereP ||
+               step instanceof Has || step instanceof HasLabel ||
+               step instanceof HasNot || step instanceof HasP || step instanceof HasKey;
+    }
+
+    private static boolean isGuardedNegatablePredicate(GremlinPredicate predicate) {
+        return predicate instanceof Within || predicate instanceof StartsWith ||
+               predicate instanceof EndsWith || predicate instanceof Contains;
+    }
+
+    private static Object predicateValue(GremlinPredicate predicate) {
+        if (predicate instanceof Gt gt) {
+            return gt.value();
+        }
+        if (predicate instanceof Gte gte) {
+            return gte.value();
+        }
+        if (predicate instanceof Lt lt) {
+            return lt.value();
+        }
+        if (predicate instanceof Lte lte) {
+            return lte.value();
+        }
+        if (predicate instanceof Eq eq) {
+            return eq.value();
+        }
+        if (predicate instanceof Neq neq) {
+            return neq.value();
         }
         return null;
     }

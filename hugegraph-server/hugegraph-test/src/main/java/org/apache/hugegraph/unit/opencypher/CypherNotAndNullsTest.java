@@ -112,6 +112,88 @@ public class CypherNotAndNullsTest extends BaseUnitTest {
                             actual);
     }
 
+    @Test
+    public void testNotTrueAndExistsPatternKeepsVerticesWithoutEdges() {
+        TinkerGraph graph = TinkerGraph.open();
+        Vertex withEdge = graph.addVertex("T");
+        withEdge.property("uid", "withEdge");
+
+        Vertex target = graph.addVertex("T");
+        target.property("uid", "target");
+
+        withEdge.addEdge("LINK", target);
+
+        List<Object> actual = runCypher(graph,
+                                        "MATCH (a:T) WHERE NOT (true AND exists((a)-->())) " +
+                                        "RETURN a.uid AS uid");
+        Assert.assertEquals(Collections.singletonList(Collections.singletonMap("uid", "target")),
+                            actual);
+    }
+
+    @Test
+    public void testNotAndWithStringPredicateLabelAndInDropsNulls() {
+        TinkerGraph graph = TinkerGraph.open();
+
+        Vertex missing = graph.addVertex("T");
+        missing.property("uid", "missing");
+
+        Vertex matchAll = graph.addVertex("T");
+        matchAll.property("uid", "matchAll");
+        matchAll.property("k", 5);
+        matchAll.property("name", "alpha");
+
+        Vertex lowNonAlpha = graph.addVertex("T");
+        lowNonAlpha.property("uid", "lowNonAlpha");
+        lowNonAlpha.property("k", 1);
+        lowNonAlpha.property("name", "beta");
+
+        Vertex missingNameHighK = graph.addVertex("T");
+        missingNameHighK.property("uid", "missingNameHighK");
+        missingNameHighK.property("k", 5);
+
+        Vertex otherLabelHighK = graph.addVertex("Other");
+        otherLabelHighK.property("uid", "otherLabelHighK");
+        otherLabelHighK.property("k", 5);
+
+        List<Object> startsWith = runCypher(graph,
+                                            "MATCH (a:T) WHERE NOT " +
+                                            "(a.k > 3 AND a.name STARTS WITH 'a') " +
+                                            "RETURN a.uid AS uid ORDER BY uid");
+        Assert.assertEquals(Collections.singletonList(
+                                    Collections.singletonMap("uid", "lowNonAlpha")),
+                            startsWith);
+
+        List<Object> labelAnd = runCypher(graph,
+                                          "MATCH (a) WHERE NOT (a.k > 3 AND a:T) " +
+                                          "RETURN a.uid AS uid ORDER BY uid");
+        Assert.assertEquals(Arrays.asList(Collections.singletonMap("uid", "lowNonAlpha"),
+                                          Collections.singletonMap("uid", "otherLabelHighK")),
+                            labelAnd);
+
+        List<Object> inList = runCypher(graph,
+                                        "MATCH (a:T) WHERE NOT (true AND a.k IN [5, 6]) " +
+                                        "RETURN a.uid AS uid ORDER BY uid");
+        Assert.assertEquals(Collections.singletonList(
+                                    Collections.singletonMap("uid", "lowNonAlpha")),
+                            inList);
+    }
+
+    @Test
+    public void testNotTrueAndWherePBothOperandOrdersDropNull() {
+        TinkerGraph graph = TinkerGraph.open();
+        List<Object> expected = Collections.singletonList(Collections.singletonMap("k", 1L));
+
+        List<Object> literalLeft = runCypher(graph,
+                                             "UNWIND [null, 5, 1] AS k WITH k " +
+                                             "WHERE NOT (true AND 5 = k) RETURN k");
+        Assert.assertEquals(expected, literalLeft);
+
+        List<Object> varLeft = runCypher(graph,
+                                         "UNWIND [null, 5, 1] AS k WITH k " +
+                                         "WHERE NOT (true AND k = 5) RETURN k");
+        Assert.assertEquals(expected, varLeft);
+    }
+
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static List<Object> runCypher(TinkerGraph graph, String cypher) {
         GraphTraversalSource gts = graph.traversal();
