@@ -33,6 +33,7 @@ import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.exception.LimitExceedException;
 import org.apache.hugegraph.exception.NoIndexException;
 import org.apache.hugegraph.exception.NotAllowException;
+import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.exception.NotSupportException;
 import org.apache.hugegraph.job.system.DeleteExpiredJob;
 import org.apache.hugegraph.query.Condition;
@@ -231,6 +232,7 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
         Assume.assumeTrue("rocksdb".equals(graph().backend()));
         SchemaManager schema = graph().schema();
         Edge expected = this.addSubEdges().get(1);
+        schema.edgeLabel("unrelatedParent").asBase().create();
         schema.indexLabel("parentByScore").onE("parentEdge").by("coverageScore").range().create();
 
         CachedSchemaTransaction tx = (CachedSchemaTransaction) this.params().schemaTransaction();
@@ -242,6 +244,9 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
         Assert.assertEquals(parent.id(), child.fatherId());
         Assert.assertEquals(ImmutableList.of(expected), graph().traversal().E()
                 .hasLabel("subB").has("coverageScore", P.gte(1)).toList());
+
+        schema.edgeLabel("unrelatedParent").remove();
+        Assert.assertThrows(NotFoundException.class, () -> schema.getEdgeLabel("unrelatedParent"));
         Assert.assertThrows(NotAllowException.class, () -> schema.edgeLabel("parentEdge").remove());
     }
 
