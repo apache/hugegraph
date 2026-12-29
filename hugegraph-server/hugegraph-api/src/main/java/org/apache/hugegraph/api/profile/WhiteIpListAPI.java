@@ -77,8 +77,8 @@ public class WhiteIpListAPI extends API {
     @Produces(APPLICATION_JSON_WITH_CHARSET)
     @RolesAllowed("admin")
     @Operation(summary = "update white ip list")
-    public Map<String, Object> updateWhiteIPs(@Context GraphManager manager,
-                                              Map<String, Object> actionMap) {
+    public synchronized Map<String, Object> updateWhiteIPs(@Context GraphManager manager,
+                                                           Map<String, Object> actionMap) {
         E.checkArgument(actionMap != null,
                         "Missing argument: actionMap");
         Set<String> whiteIpList = manager.authManager().listWhiteIPs();

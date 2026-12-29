@@ -18,7 +18,8 @@
 # Checks that the Store Docker entrypoint passes HG_STORE_ROCKSDB_TOTAL_MEMORY_SIZE
 # into SPRING_APPLICATION_JSON as rocksdb.total_memory_size, leaves the rocksdb key
 # out when the variable is unset (so conf/application-pd.yml or auto-sizing applies),
-# and refuses values other than auto or a plain number of bytes.
+# and refuses values other than auto or a plain number of bytes. Also checks that a
+# jemalloc the caller preloads stays the only one.
 
 set -euo pipefail
 
@@ -39,6 +40,7 @@ cp "${ENTRYPOINT}" "${TMP_DIR}/docker-entrypoint.sh"
 cat > "${TMP_DIR}/bin/start-hugegraph-store.sh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s' "${SPRING_APPLICATION_JSON}" > ./spring.json
+printf '%s' "${LD_PRELOAD:-}" > ./preload
 STUB
 chmod +x "${TMP_DIR}/bin/start-hugegraph-store.sh" "${TMP_DIR}/docker-entrypoint.sh"
 
@@ -103,6 +105,15 @@ for bad in '4GB' '-1' '1.5e9' '1 2' '1"}' 'automatic'; do
         PASS=$((PASS + 1))
     fi
 done
+
+caller=/caller/libjemalloc.so:/caller/libtrace.so
+if run_entrypoint LD_PRELOAD="${caller}" >/dev/null 2>&1 && [[ "$(cat "${TMP_DIR}/preload")" == "${caller}" ]]; then
+    echo "  PASS the caller's jemalloc is kept"
+    PASS=$((PASS + 1))
+else
+    echo "  FAIL the caller's jemalloc is kept"
+    FAIL=$((FAIL + 1))
+fi
 
 echo "${PASS} passed, ${FAIL} failed"
 [[ "${FAIL}" -eq 0 ]]

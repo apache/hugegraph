@@ -364,14 +364,22 @@ raft/
 - **For high write throughput**: Increase to 4096 or 8192
 - **Impact**: Larger buffer reduces contention but increases memory usage
 
+#### Connect Timeout
+
+**`raft.rpc-connect-timeout`**: How long a Store waits for a new raft connection to another Store (milliseconds). The TCP connect and the first ping share this time
+- **Default**: 500. Earlier versions always used 1000. The value must be greater than 0
+- **For slow links**: Set it to 1000 on every Store when a round trip between two Stores takes more than 250 ms. A Store reads it only when it starts, so for an upgrade set it before the new version starts. In a container, add `-Draft.rpc-connect-timeout=1000` to `JAVA_OPTS`
+- **Too small**: When a round trip takes more than half of the timeout, the first attempt fails and the next one works. When it takes longer than the timeout, the Store can't open a connection, and a partition can stay without a leader after a restart
+- **Trade-off**: A candidate waits this long for each Store whose address is gone, once in the pre-vote and once in the vote. So a larger value makes the election slower after such a loss. Keep it well below 3000, the time over which elections are spread
+
 ### Raft Failure Scenarios
 
 #### Leader Failure
 
-1. **Detection**: Followers detect leader failure via missed heartbeats (default: 5 seconds)
-2. **Election**: Followers start leader election (timeout: randomized 1-2 seconds)
+1. **Detection**: Every 3 to 6 seconds (random), a follower checks whether the last message of the leader is older than 3 seconds
+2. **Election**: The first follower that notices it starts the election, 3 to 9 seconds after the leader was lost
 3. **New Leader**: Follower with most up-to-date log becomes new leader
-4. **Client Impact**: Write requests fail during election (~2-10 seconds)
+4. **Client Impact**: Write requests wait or fail until there is a new leader (about 3 to 10 seconds, longer when the address of the Store is gone too)
 5. **Recovery**: Clients retry writes with new leader
 
 **PD Notification**: New leader reports leadership to PD via `updatePartitionLeader()` call

@@ -31,6 +31,19 @@ For a standalone legacy graph with no GraphSpace, use `<graph>` and
 configured GraphSpace and graph. Verify the configured names before treating a
 `Could not rebind` response as a graph-registration failure.
 
+## Work with schema templates
+
+Schema templates are available in PD mode. Select the graph space explicitly when
+working with its templates. Who can list, read and create them depends on the `auth`
+setting of the space:
+
+- `auth: true`: users with any role in the space, either on the whole space or on one
+  of its graphs.
+- `auth: false`, as in the built-in `DEFAULT` space: every authenticated user.
+
+To update or delete a template, the user must also be its creator or a manager of the
+space. Global administrators can do all of this in every space.
+
 ## Count vertices reached by a traversal
 
 `POST /graphspaces/{graphspace}/graphs/{graph}/traversers/count` requires a

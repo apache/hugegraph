@@ -198,14 +198,14 @@ public class StandardAuthManager implements AuthManager {
         Id username = IdGenerator.of(name);
         HugeUser user = this.usersCache.get(username);
         if (user != null) {
-            return user;
+            return user.copy();
         }
 
         List<HugeUser> users = this.users.query(P.NAME, name, 2L);
         if (!users.isEmpty()) {
             assert users.size() == 1;
             user = users.get(0);
-            this.usersCache.update(username, user);
+            this.usersCache.update(username, user.copy());
         }
         return user;
     }
@@ -764,6 +764,15 @@ public class StandardAuthManager implements AuthManager {
         return this.rolePermission(accesses);
     }
 
+    private RolePermission cachedRole(HugeUser user) {
+        // The role stays with the cached user until a change clears the cache
+        HugeUser cached = this.usersCache.get(IdGenerator.of(user.name()));
+        if (cached == null || !cached.id().equals(user.id())) {
+            return this.rolePermission(user);
+        }
+        return this.rolePermission(cached).copy();
+    }
+
     private RolePermission rolePermission(HugeUser user) {
         if (user.role() != null) {
             // Return cached role (40ms => 10ms)
@@ -840,7 +849,7 @@ public class StandardAuthManager implements AuthManager {
         if (user == null) {
             return new UserWithRole(username);
         }
-        return new UserWithRole(user.id, username, this.rolePermission(user));
+        return new UserWithRole(user.id, username, this.cachedRole(user));
     }
 
     @Override
@@ -871,7 +880,7 @@ public class StandardAuthManager implements AuthManager {
                                    Math.negateExact(bornTime));
         }
 
-        return new UserWithRole(user.id(), username, this.rolePermission(user));
+        return new UserWithRole(user.id(), username, this.cachedRole(user));
     }
 
     @Override

@@ -59,7 +59,7 @@ For a full distributed deployment, use the compose file in the `docker/` directo
 
 ```bash
 cd docker
-HUGEGRAPH_VERSION=1.7.0 docker compose -f docker-compose-3pd-3store-3server.yml up -d
+docker compose -f docker-compose-3pd-3store-3server.yml up -d
 ```
 
 See [docker/README.md](../docker/README.md) for the full setup guide.

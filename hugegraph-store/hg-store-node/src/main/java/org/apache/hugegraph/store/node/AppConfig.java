@@ -194,6 +194,9 @@ public class AppConfig {
 
         @Value("${raft.rpc-timeout:10000}")
         private int rpcTimeOut;
+        // Raise it when a round trip between two stores takes more than half of it
+        @Value("${raft.rpc-connect-timeout:500}")
+        private int rpcConnectTimeout;
         @Value("${raft.metrics:true}")
         private boolean metrics;
         @Value("${raft.snapshotLogIndexMargin:0}")
@@ -217,6 +220,13 @@ public class AppConfig {
         @Value("${raft.maxBodySize:524288}")
         private int maxBodySize;
 
+        @PostConstruct
+        void checkRpcConnectTimeout() {
+            if (rpcConnectTimeout <= 0) {
+                throw new IllegalArgumentException(String.format(
+                        "raft.rpc-connect-timeout=%d must be greater than 0", rpcConnectTimeout));
+            }
+        }
     }
 
     @Data
