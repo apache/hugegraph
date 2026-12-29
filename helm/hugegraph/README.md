@@ -12,6 +12,10 @@ for Hubble. The chart creates PVCs; it does not create a storage provisioner.
 SeaTunnel and Vermeer are **disabled by default**, including in the single-node
 and cluster presets. Optional components add resources only when enabled.
 
+For **new installations and upgrades**, the [per-Pod Helm test](docs/operations.md#business-query-assertions)
+requires a Server image with `graph.schema().checkAttachedIndexesReady()`.
+Pin a compatible build with `server.image.digest`.
+
 ## Install a published Chart
 
 For a quick trial, install the latest available Chart from GHCR:
@@ -338,10 +342,15 @@ with `-f`; see [values.yaml](values.yaml) for all fields and their comments.
 
 ## Upgrade and verify
 
+Set `SERVER_DIGEST` to the `sha256:…` digest of a compatible Server image.
+`--reuse-values` can retain an older image pin. Upgrade the chart and Server
+image together and wait for the rollout to finish before running `helm test`.
+
 ```bash
 helm get values hugegraph -n hugegraph --all
 helm upgrade hugegraph ./helm/hugegraph -n hugegraph --reuse-values \
-  --wait --timeout 15m
+  --set-string server.image.digest="${SERVER_DIGEST:?Set SERVER_DIGEST}" --wait --timeout 15m
+kubectl rollout status deployment/hugegraph-server -n hugegraph --timeout=15m
 helm test hugegraph -n hugegraph --logs --timeout 5m
 ```
 

@@ -18,6 +18,7 @@
 package org.apache.hugegraph.auth;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -243,6 +244,40 @@ public class StandardAuthManagerV2CacheTest {
     }
 
     @Test
+    public void testChangeThroughOtherGraphSpace() {
+        long capacity = AuthOptions.AUTH_CACHE_CAPACITY.defaultValue();
+        HugeGraph withoutProxy = Mockito.mock(HugeGraph.class);
+        Mockito.when(withoutProxy.graphSpace()).thenReturn("SPACE_B");
+        this.onStarted = null;
+        HugeGraphAuthProxy server = authProxy(capacity, "DEFAULT");
+        // The last one has a role cache of its own
+        List<AuthManager> managers = List.of(server.authManager(),
+                                             server.authManagerFor(withoutProxy),
+                                             authProxy(capacity, "SPACE_C").authManager());
+        // The caches are shared, the listener of setup() is enough
+        Assert.assertNull(this.onStarted);
+
+        // Only the changes themselves can clear the caches
+        this.watchLive = false;
+        String password = "old";
+        for (int i = 0; i < managers.size(); i++) {
+            assertAccepted(managers, password, true);
+            HugeUser user = managers.get(i).getUser(ID);
+            user.password(StringEncoding.hashPassword("new" + i));
+            managers.get(i).updateUser(user);
+            assertAccepted(managers, password, false);
+            password = "new" + i;
+        }
+
+        // The same for a change made by the other Server
+        this.watchLive = true;
+        assertAccepted(managers, password, true);
+        this.changePassword("last");
+        assertAccepted(managers, password, false);
+        assertAccepted(managers, "last", true);
+    }
+
+    @Test
     public void testFindAndDeleteUserWithZeroCapacity() throws Exception {
         Id id = IdGenerator.of("guest");
         HugeUser guest = new HugeUser("guest");
@@ -281,13 +316,27 @@ public class StandardAuthManagerV2CacheTest {
         return this.auth.validateUser(NAME, password).role() != null;
     }
 
+    private static void assertAccepted(List<AuthManager> managers, String password,
+                                       boolean expected) {
+        for (AuthManager manager : managers) {
+            Assert.assertEquals(expected, manager.validateUser(NAME, password).role() != null);
+            // The role cache may be shared, so look at the user too
+            Assert.assertEquals(expected, StringEncoding.checkPassword(
+                                password, manager.findUser(NAME).password()));
+        }
+    }
+
     private static AuthManager authManager(long capacity) {
+        return authProxy(capacity, "DEFAULT").authManager();
+    }
+
+    private static HugeGraphAuthProxy authProxy(long capacity, String graphSpace) {
         PropertiesConfiguration options = new PropertiesConfiguration();
         options.setProperty(AuthOptions.AUTH_CACHE_CAPACITY.name(), capacity);
         HugeConfig config = new HugeConfig(options);
         HugeGraph graph = Mockito.mock(HugeGraph.class);
-        Mockito.when(graph.graphSpace()).thenReturn("DEFAULT");
-        Mockito.when(graph.spaceGraphName()).thenReturn("DEFAULT-auth_cache_test");
+        Mockito.when(graph.graphSpace()).thenReturn(graphSpace);
+        Mockito.when(graph.spaceGraphName()).thenReturn(graphSpace + "-auth_cache_test");
         Mockito.when(graph.configuration()).thenReturn(config);
         Mockito.when(graph.taskScheduler()).thenReturn(Mockito.mock(TaskScheduler.class));
         HugeGraphParams params = Mockito.mock(HugeGraphParams.class);
@@ -296,6 +345,6 @@ public class StandardAuthManagerV2CacheTest {
         AuthManager manager = new StandardAuthManagerV2(params);
         Mockito.when(graph.authManager()).thenReturn(manager);
         HugeGraphAuthProxy.setContext(HugeGraphAuthProxy.Context.admin());
-        return new HugeGraphAuthProxy(graph).authManager();
+        return new HugeGraphAuthProxy(graph);
     }
 }

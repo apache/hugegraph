@@ -232,11 +232,17 @@ public class SubGraphTraverser extends HugeTraverser {
                             continue;
                         }
 
+                        // The source node has no parent, its self-loop
+                        // is a ring like A->A rather than a step back
+                        Node parent = node.parent();
+                        boolean backToParent = parent != null &&
+                                               target.equals(parent.id());
+
                         // Rays found if it's fake ring like:
                         // path is pattern: A->B<-A && A is only neighbor of B
                         boolean uniqueEdge = neighborCount == 1 &&
                                              !edges.hasNext();
-                        boolean bothBack = target.equals(node.parent().id()) &&
+                        boolean bothBack = backToParent &&
                                            direction == Directions.BOTH;
                         if (!this.rings && bothBack && uniqueEdge) {
                             paths.add(new Path(node.path()));
@@ -252,7 +258,7 @@ public class SubGraphTraverser extends HugeTraverser {
                             // 1. sourceInRing is false, or
                             // 2. sourceInRing is true and target == source
                             if (!sourceInRing || target.equals(this.source)) {
-                                if (!target.equals(node.parent().id())) {
+                                if (!backToParent) {
                                     ringsFound = true;
                                 } else if (direction != Directions.BOTH) {
                                     ringsFound = true;

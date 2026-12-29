@@ -100,6 +100,13 @@
         <lombok.version>1.18.30</lombok.version>
         <!-- JRaft 1.3.14 supports the RocksDB 8.x table options API. -->
         <jraft.version>1.3.14</jraft.version>
+        <!-- Keep the three versions after sofa-rpc at what sofa-rpc-all declares, and check
+             javassist, guava and the exclusions too. hugegraph-server manages them for RPC and
+             JRaft; PD and Store must keep the versions that JRaft brings. -->
+        <sofa-rpc.version>5.12.0</sofa-rpc.version>
+        <sofa-bolt.version>1.6.6</sofa-bolt.version>
+        <sofa-hessian.version>3.5.2</sofa-hessian.version>
+        <sofa-common-tools.version>1.3.15</sofa-common-tools.version>
         <release.name>hugegraph</release.name>
         <maven.compiler.release>17</maven.compiler.release>
         <!-- Java 17 is the only qualified build/runtime release. Expand this

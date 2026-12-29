@@ -19,6 +19,7 @@ package org.apache.hugegraph.struct.schema;
 
 import java.util.Collections;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import org.apache.hugegraph.HugeGraphSupplier;
 import org.apache.hugegraph.exception.HugeException;
@@ -62,7 +63,12 @@ public abstract class SchemaElement implements Namifiable, Typifiable,
 
     private final Id id;
     private final String name;
-    private final Userdata userdata;
+    /*
+     * A schema element is shared through the schema cache, and is read without
+     * any lock while it is updated. So an update never changes the collections
+     * of an element, but replaces them with changed copies.
+     */
+    private volatile Userdata userdata;
     private SchemaStatus status;
 
     public SchemaElement(final HugeGraphSupplier graph, Id id, String name) {
@@ -101,29 +107,33 @@ public abstract class SchemaElement implements Namifiable, Typifiable,
     public void userdata(String key, Object value) {
         E.checkArgumentNotNull(key, "userdata key");
         E.checkArgumentNotNull(value, "userdata value");
-        this.userdata.put(key, value);
+        this.updateUserdata(copy -> copy.put(key, value));
     }
 
     public void userdata(Userdata userdata) {
         E.checkArgumentNotNull(userdata, "userdata");
-        this.userdata.putAll(userdata);
+        this.updateUserdata(copy -> copy.putAll(userdata));
     }
 
     public void userdata(Map<String, Object> userdata) {
         E.checkArgumentNotNull(userdata, "userdata");
-        this.userdata.putAll(userdata);
+        this.updateUserdata(copy -> copy.putAll(userdata));
     }
 
     public void removeUserdata(String key) {
         E.checkArgumentNotNull(key, "The userdata key can't be null");
-        this.userdata.remove(key);
+        this.updateUserdata(copy -> copy.remove(key));
     }
 
     public void removeUserdata(Userdata userdata) {
         E.checkArgumentNotNull(userdata, "userdata");
-        for (String key : userdata.keySet()) {
-            this.userdata.remove(key);
-        }
+        this.updateUserdata(copy -> copy.keySet().removeAll(userdata.keySet()));
+    }
+
+    private void updateUserdata(Consumer<Userdata> updater) {
+        Userdata copy = new Userdata(this.userdata);
+        updater.accept(copy);
+        this.userdata = copy;
     }
 
     public SchemaStatus status() {

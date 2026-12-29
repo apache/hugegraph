@@ -3489,6 +3489,48 @@ public class GraphManagerConfigTest {
     }
 
     @Test
+    public void testGremlinTimeoutForPdGraphs() {
+        OptionSpace.register("core", CoreOptions.instance());
+        var option = CoreOptions.TASK_GREMLIN_TIMEOUT;
+        PropertiesConfiguration properties = new PropertiesConfiguration();
+        properties.setProperty(option.name(), "600");
+        GraphManager manager = newManager(properties);
+        MetaManager meta = Mockito.mock(MetaManager.class);
+        Whitebox.setInternalState(manager, "metaManager", meta);
+        Whitebox.setInternalState(manager, "PDExist", true);
+        Mockito.when(meta.graphSpace("DEFAULT")).thenReturn(new GraphSpace("DEFAULT"));
+        Map<String, Object> saved = new HashMap<>(Map.of("store", "existing", "backend", "memory",
+                                                        "serializer", "text"));
+        Map<String, Object> explicit = new HashMap<>(saved);
+        explicit.put("store", "fixed");
+        explicit.put(option.name(), "300");
+        Mockito.when(meta.graphConfigs("DEFAULT")).thenReturn(Map.of("DEFAULT-existing", saved,
+                                                                     "DEFAULT-fixed", explicit));
+        try {
+            // Load an existing graph whose PD record predates the timeout option.
+            HugeGraph graph = manager.graph("DEFAULT", "existing");
+            Assert.assertEquals(600L, graph.option(option));
+            Assert.assertFalse(saved.containsKey(option.name()));
+
+            // A clone must still inherit the Server setting on the next restart.
+            HugeGraph clone = manager.cloneGraph("DEFAULT", "existing", "copied", Map.of("nickname", "copied"));
+            Assert.assertEquals(600L, clone.option(option));
+            Mockito.verify(meta).addGraphConfig(Mockito.eq("DEFAULT"), Mockito.eq("copied"),
+                                                Mockito.argThat(config -> !config.containsKey(option.name())));
+
+            HugeGraph fixed = manager.graph("DEFAULT", "fixed");
+            Assert.assertEquals(300L, fixed.option(option));
+            manager.cloneGraph("DEFAULT", "fixed", "fixedcopy", Map.of("nickname", "fixedcopy"));
+            Mockito.verify(meta).addGraphConfig(Mockito.eq("DEFAULT"), Mockito.eq("fixedcopy"),
+                                                Mockito.argThat(config -> "300".equals(config.get(option.name()))));
+        } finally {
+            List<HugeGraph> graphs = manager.graphs().stream().map(manager::graph).toList();
+            manager.close();
+            graphs.forEach(HugeFactory::remove);
+        }
+    }
+
+    @Test
     public void testAttachExplicitLocalResourceLimits() {
         PropertiesConfiguration properties = new PropertiesConfiguration();
         properties.setProperty(CoreOptions.SCHEMA_CACHE_CAPACITY.name(), 1000L);
@@ -3566,6 +3608,7 @@ public class GraphManagerConfigTest {
         try {
             Map<String, Object> attached = attach(manager, new HashMap<>());
 
+            Assert.assertFalse(attached.containsKey(CoreOptions.TASK_GREMLIN_TIMEOUT.name()));
             Assert.assertFalse(attached.containsKey(
                     CoreOptions.SCHEMA_CACHE_CAPACITY.name()));
             Assert.assertFalse(attached.containsKey(
@@ -3578,6 +3621,7 @@ public class GraphManagerConfigTest {
     @Test
     public void testDoNotAttachResourceLimitsToAliasGraph() {
         PropertiesConfiguration properties = new PropertiesConfiguration();
+        properties.setProperty(CoreOptions.TASK_GREMLIN_TIMEOUT.name(), 600L);
         properties.setProperty(CoreOptions.SCHEMA_CACHE_CAPACITY.name(), 1000L);
         properties.setProperty(
                 CoreOptions.SERIALIZER_BUFFER_MAX_CAPACITY.name(), 8388608);

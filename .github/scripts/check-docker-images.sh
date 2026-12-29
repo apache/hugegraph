@@ -69,6 +69,18 @@ for pair in \
             ' helm-tools "${HELM_TOOLS[@]}"
         fi
 
+        # Store must find jemalloc in the image: the HA network has no internet access.
+        # The launcher is replaced by a check of the libraries loaded behind the entrypoint.
+        if [[ "$dockerfile" == hugegraph-store/* ]]; then
+            docker run --rm --pull never --network none --entrypoint bash \
+                -e HG_STORE_PD_ADDRESS=pd:8686 -e HG_STORE_GRPC_HOST=store \
+                -e HG_STORE_RAFT_ADDRESS=store:8510 "$IMAGE_ID" -c '
+                    set -e
+                    echo "grep -q /libjemalloc.so.2 /proc/self/maps" > bin/start-hugegraph-store.sh
+                    ./docker-entrypoint.sh
+                ' || { echo "ERROR: Store does not preload jemalloc in $dockerfile"; exit 1; }
+        fi
+
         JAVA_VERSION=$(docker run --rm --pull never --entrypoint java "$IMAGE_ID" -version 2>&1)
         echo "$JAVA_VERSION"
         grep -Eq 'version "17\.' <<< "$JAVA_VERSION" || {
@@ -85,6 +97,74 @@ for pair in \
                 echo "ERROR: no usable socket-table tool (ss/netstat) in $dockerfile"
                 exit 1
             }
+
+            # Test both a replaceable graph and a real, writable file mount.
+            # The container changes the file's owner. Keep its parent runner-owned
+            # so that cleanup also works under a sticky /tmp.
+            MOUNT_DIR=$(mktemp -d)
+            trap 'rm -rf "$MOUNT_DIR"' EXIT
+            GRAPH_FILE="$MOUNT_DIR/hugegraph.properties"
+            touch "$GRAPH_FILE"
+            for layout in directory file; do
+                mounts=()
+                if [[ "$layout" == file ]]; then
+                    mounts+=(--mount "type=bind,src=$GRAPH_FILE,dst=/hugegraph-server/conf/graphs/hugegraph.properties")
+                fi
+                docker run --rm --pull never --tty --user 0 "${mounts[@]}" --entrypoint bash "$IMAGE_ID" -ec '
+                    [[ -t 0 ]]
+                    rest=conf/rest-server.properties
+                    graph=conf/graphs/hugegraph.properties
+                    # Stop at init-store, after config writes and before starting the JVM.
+                    mkdir -p docker
+                    touch docker/init_complete
+                    printf "#!/bin/bash\nexit 42\n" > bin/init-store.sh
+                    export HG_SERVER_AUTH_TOKEN_SECRET=12345678901234567890123456789012
+                    run_entrypoint() {
+                        local status=0
+                        timeout -k 5s 15s setpriv --reuid=10001 --regid=10001 --clear-groups \
+                            ./docker-entrypoint.sh || status=$?
+                        [[ "$status" == "$1" ]] || { echo "Expected $1, got $status"; exit 1; }
+                    }
+
+                    # Non-replaceable, group-writable files require explicit consent.
+                    if [[ "$1" == file ]]; then
+                        printf "backend=rocksdb\n" > "$graph"
+                    fi
+                    cp "$graph" docker/expected-graph
+                    chown 0:10001 "$graph"
+                    chmod 0660 "$graph"
+                    chmod 0555 conf/graphs
+                    chmod 0640 "$rest"
+                    cp "$rest" docker/expected
+                    run_entrypoint 1
+                    chmod 0666 "$graph"
+                    HG_SERVER_PRESERVE_CONFIG_GROUP=true run_entrypoint 1
+                    chmod 0660 "$graph"
+                    cmp "$rest" docker/expected
+                    cmp "$graph" docker/expected-graph
+                    [[ "$(stat -c %a "$rest")" == 640 ]]
+                    HG_SERVER_PRESERVE_CONFIG_GROUP=true run_entrypoint 42
+                    [[ "$(stat -c %u:%g:%a "$graph")" == 0:10001:660 ]]
+                    grep -Fxq "auth.token_secret=$HG_SERVER_AUTH_TOKEN_SECRET" "$graph"
+
+                    # No TTY prompt for a different owner. A file mount must keep its inode.
+                    chmod 0755 conf/graphs
+                    chown 0:0 "$rest" "$graph"
+                    if [[ "$1" == file ]]; then
+                        chown 10001:10001 "$graph"
+                    fi
+                    chmod 0644 "$rest" "$graph"
+                    export HG_SERVER_AUTH_TOKEN_SECRET=abcdefghijklmnopqrstuvwxyz123456
+                    run_entrypoint 42
+                    for file in "$rest" "$graph"; do
+                        [[ "$(stat -c %u:%a "$file")" == 10001:600 ]]
+                        grep -Fxq "auth.token_secret=$HG_SERVER_AUTH_TOKEN_SECRET" "$file"
+                    done
+                    [[ -z "$(find conf /tmp -name ".hg-config.*" -print)" ]]
+                ' test "$layout"
+            done
+            rm -rf "$MOUNT_DIR"
+            trap - EXIT
         fi
 
         if [[ "$dockerfile" == hugegraph-server/* ]]; then

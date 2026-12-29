@@ -427,12 +427,18 @@ dependencies, rather than replacing the JAR in an upgraded data directory.
 All components use JRaft 1.3.14. Older JRaft versions call compressed-cache methods removed from RocksDB 8.x, preventing
 Raft storage initialization, including Server when `raft.mode=true`. Treat the JNI and
 JRaft changes as one service upgrade and validate existing Raft logs with the complete
-new package.
+new package. Server runs JRaft with newer Bolt and Hessian versions than PD and Store,
+because it shares them with SOFARPC.
 
 Use the complete matching application package for an upgrade or backup-based rollback.
 Validate service-created data and Raft logs separately from the synthetic JNI check. A
 successful JNI compatibility run does not establish that a cluster rolling upgrade or
 downgrade is safe.
+
+If you plan a rolling upgrade with RPC peers, test the exact version pair in a staging
+cluster first. After restarting a Server, wait for it to become ready. Confirm a
+normal application call between peers in each direction before proceeding to the next
+Server. Repeat the check across hosts if your deployment spans multiple hosts.
 
 ### RocksDB compatibility runner
 
