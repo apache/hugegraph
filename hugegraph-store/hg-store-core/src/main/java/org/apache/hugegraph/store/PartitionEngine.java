@@ -118,7 +118,7 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
     private final ShardGroup shardGroup;
     private final AtomicBoolean changingPeer;
     private final AtomicBoolean snapshotFlag;
-    private final Object leaderChangedEvent = "leaderChangedEvent";
+    private final Object leaderChangedEvent = new Object();
     // The last partition of each graph that this leader saved before it was started
     private final Map<String, Metapb.Partition> savedBeforeStart =
             Collections.synchronizedMap(new HashMap<>());
@@ -287,6 +287,7 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
         raftOptions.setMaxEntriesSize(raft.getMaxEntriesSize());
         raftOptions.setMaxReplicatorInflightMsgs(raft.getMaxReplicatorInflightMsgs());
         raftOptions.setMaxByteCountPerRpc(1024 * 1024);
+        raftOptions.setMaxElectionDelayMs(raft.getMaxElectionDelayMs());
         nodeOptions.setEnableMetrics(true);
         final PeerId serverId = JRaftUtils.getPeerId(options.getRaftAddress());
 
@@ -856,7 +857,7 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
 
     @Override
     public void onStartFollowing(final PeerId newLeaderId, final long newTerm) {
-        onConfigurationCommitted(getCurrentConf());
+        // JRaft restricts peer queries to leaders. Followers receive membership via onConfigurationCommitted.
         synchronized (leaderChangedEvent) {
             leaderChangedEvent.notifyAll();
         }

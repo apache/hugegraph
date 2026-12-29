@@ -70,6 +70,12 @@ and its rows in `result.data`, for example:
 }
 ```
 
+With the default Cypher translator, `MATCH p=(a)-[r]->(b) RETURN p AS route`
+returns alternating node and relationship maps in `route`. A relationship
+keeps its `_id` and `_type` of `relationship` when the path is aliased.
+Its `_outV` and `_inV` identify the stored source and target even when the
+path is traversed in reverse.
+
 When query submission or execution fails inside the Cypher client, the existing
 HTTP 200 / `status.code = 400` convention and `status.message` are preserved.
 Authentication, request validation and other HTTP-layer errors remain separate

@@ -69,6 +69,18 @@ for pair in \
             ' helm-tools "${HELM_TOOLS[@]}"
         fi
 
+        # Store must find jemalloc in the image: the HA network has no internet access.
+        # The launcher is replaced by a check of the libraries loaded behind the entrypoint.
+        if [[ "$dockerfile" == hugegraph-store/* ]]; then
+            docker run --rm --pull never --network none --entrypoint bash \
+                -e HG_STORE_PD_ADDRESS=pd:8686 -e HG_STORE_GRPC_HOST=store \
+                -e HG_STORE_RAFT_ADDRESS=store:8510 "$IMAGE_ID" -c '
+                    set -e
+                    echo "grep -q /libjemalloc.so.2 /proc/self/maps" > bin/start-hugegraph-store.sh
+                    ./docker-entrypoint.sh
+                ' || { echo "ERROR: Store does not preload jemalloc in $dockerfile"; exit 1; }
+        fi
+
         JAVA_VERSION=$(docker run --rm --pull never --entrypoint java "$IMAGE_ID" -version 2>&1)
         echo "$JAVA_VERSION"
         grep -Eq 'version "17\.' <<< "$JAVA_VERSION" || {

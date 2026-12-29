@@ -219,6 +219,30 @@ public class CgroupMemoryLimitTest {
     }
 
     @Test
+    public void testInvalidMountKeepsOtherLimitsForSameMembership() throws IOException {
+        Path root = Files.createTempDirectory("cgroup-mixed-mounts");
+        try {
+            Path mount = root.resolve("v2");
+            write(mount, "memory.max", String.valueOf(4 * GIB));
+            write(mount, "pod/memory.max", "max");
+            Path proc = write(root, "proc-self-cgroup", "0::/pod\n");
+            for (String mountRoot : new String[]{"/", "/.."}) {
+                String valid = "30 25 0:26 " + mountRoot + " " + mount + " rw - cgroup2 cgroup2 rw\n";
+                String invalid = "31 25 0:26 " + mountRoot + " " + mount + "\\000x rw - cgroup2 cgroup2 rw\n";
+                for (String order : new String[]{invalid + valid, valid + invalid}) {
+                    Path mountinfo = write(root, "mountinfo", order);
+                    CgroupMemoryLimit limit = CgroupMemoryLimit.read(proc, mountinfo, root);
+                    assertEquals(order, 4 * GIB, limit.bytes);
+                    assertEquals(2, limit.version);
+                    assertTrue(limit.incomplete);
+                }
+            }
+        } finally {
+            FileUtils.deleteQuietly(root.toFile());
+        }
+    }
+
+    @Test
     public void testCgroupV2MountOrderDoesNotHideAncestorLimit() throws IOException {
         Path root = Files.createTempDirectory("cgroup-v2-mounts");
         try {

@@ -65,10 +65,13 @@ import org.apache.hugegraph.unit.api.filter.LoadDetectFilterTest;
 import org.apache.hugegraph.unit.api.filter.PathFilterTest;
 import org.apache.hugegraph.unit.api.filter.VertexAuthorizationTest;
 import org.apache.hugegraph.unit.api.gremlin.GremlinQueryAPITest;
+import org.apache.hugegraph.unit.api.job.AlgorithmAPITest;
 import org.apache.hugegraph.unit.api.job.RebuildAPITest;
+import org.apache.hugegraph.unit.api.job.TaskAPITest;
 import org.apache.hugegraph.unit.api.profile.ProfileAPITest;
 import org.apache.hugegraph.unit.api.space.GraphSpaceAPITest;
 import org.apache.hugegraph.unit.api.space.SchemaTemplateAPITest;
+import org.apache.hugegraph.unit.auth.HugeAuthenticatorTest;
 import org.apache.hugegraph.unit.auth.HugeGraphAuthProxyTest;
 import org.apache.hugegraph.unit.cache.CacheManagerTest;
 import org.apache.hugegraph.unit.cache.CacheTest;
@@ -182,7 +185,9 @@ import org.junit.runners.Suite;
 
 @RunWith(Suite.class)
 @Suite.SuiteClasses({
+        AlgorithmAPITest.class,
         RebuildAPITest.class,
+        TaskAPITest.class,
         ProfileAPITest.class,
         /* api filter */
         AccessLogFilterTest.class,
@@ -309,6 +314,7 @@ import org.junit.runners.Suite;
         TaskCallableTest.class,
         EphemeralJobBuilderTest.class,
         DeleteExpiredJobTest.class,
+        HugeAuthenticatorTest.class,
         HugeGraphAuthProxyTest.class,
         SchemaElementTest.class,
         HugeGraphTestInfrastructureTest.class,
