@@ -475,6 +475,11 @@ including when none of those tables exist. The operation bypasses Raft and uses
 RocksDB with its write-ahead log disabled. A successful response carries no
 replica or crash-durability guarantee.
 
+Graph ID mapping and next-ID updates also run on the selected Store node.
+All three repair writes return HTTP `404` before borrowing a session if the
+local partition engine is absent or is replaced while the repair waits.
+Once a repair starts, partition removal waits for it to finish.
+
 ### Backup Strategies
 
 #### Full Store member backup
