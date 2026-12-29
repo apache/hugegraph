@@ -26,40 +26,11 @@ import org.opencypher.gremlin.traversal.CustomPredicate;
 /**
  * Adapt the extension factories compiled against the pre-3.8 P constructor.
  * The original predicates retain Cypher type checks and whole-string regex matching.
- * Also normalizes IEEE 754 signed zero (-0.0 vs 0.0) in relational comparisons
- * to match Cypher numeric equality and ordering semantics.
+ * Relational factories inherit {@link Compare} directly so HugeGraph can push down
+ * property, label, and id filters; signed zero normalization happens in
+ * {@link CypherGremlinSteps}.
  */
 public final class CypherGremlinPredicates extends TraversalGremlinPredicates {
-
-    @Override
-    public P<Object> isEq(Object value) {
-        return compare(Compare.eq, value);
-    }
-
-    @Override
-    public P<Object> neq(Object value) {
-        return compare(Compare.neq, value);
-    }
-
-    @Override
-    public P<Object> gt(Object value) {
-        return compare(Compare.gt, value);
-    }
-
-    @Override
-    public P<Object> gte(Object value) {
-        return compare(Compare.gte, value);
-    }
-
-    @Override
-    public P<Object> lt(Object value) {
-        return compare(Compare.lt, value);
-    }
-
-    @Override
-    public P<Object> lte(Object value) {
-        return compare(Compare.lte, value);
-    }
 
     @Override
     public P<Object> regexMatch(Object value) {
@@ -97,7 +68,7 @@ public final class CypherGremlinPredicates extends TraversalGremlinPredicates {
         return predicate(CustomPredicate.cypherIsString, null);
     }
 
-    private static P<Object> compare(Compare delegate, Object value) {
+    static P<Object> normalizedCompare(Compare delegate, Object value) {
         PBiPredicate<Object, Object> adapter = (first, second) ->
                 delegate.test(normalizeSignedZero(first), normalizeSignedZero(second));
         return new P<>(adapter, value);

@@ -27,16 +27,28 @@ import java.util.Map;
 import javax.script.Bindings;
 import javax.script.ScriptException;
 
+import org.apache.hugegraph.HugeFactory;
+import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.config.CoreOptions;
+import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.masterelection.GlobalMasterInfo;
 import org.apache.hugegraph.opencypher.CypherGremlinPredicates;
+import org.apache.hugegraph.opencypher.CypherGremlinSteps;
 import org.apache.hugegraph.opencypher.CypherPlugin;
 import org.apache.hugegraph.testutil.Assert;
+import org.apache.hugegraph.traversal.optimize.HugeGraphStep;
 import org.apache.hugegraph.unit.BaseUnitTest;
+import org.apache.hugegraph.unit.FakeObjects;
 import org.apache.tinkerpop.gremlin.groovy.jsr223.GremlinGroovyScriptEngine;
 import org.apache.tinkerpop.gremlin.jsr223.Customizer;
+import org.apache.tinkerpop.gremlin.process.traversal.Compare;
 import org.apache.tinkerpop.gremlin.process.traversal.P;
+import org.apache.tinkerpop.gremlin.process.traversal.Step;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.DefaultGraphTraversal;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversal;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversalSource;
+import org.apache.tinkerpop.gremlin.process.traversal.step.util.HasContainer;
+import org.apache.tinkerpop.gremlin.structure.T;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
 import org.apache.tinkerpop.gremlin.structure.util.empty.EmptyGraph;
 import org.apache.tinkerpop.gremlin.structure.util.reference.ReferenceEdge;
@@ -50,13 +62,15 @@ import org.opencypher.gremlin.translation.ir.TranslationWriter;
 import org.opencypher.gremlin.translation.ir.model.GremlinStep;
 import org.opencypher.gremlin.translation.translator.Translator;
 import org.opencypher.gremlin.translation.traversal.TraversalGremlinBindings;
-import org.opencypher.gremlin.translation.traversal.TraversalGremlinSteps;
 import org.opencypher.gremlin.traversal.ProcedureContext;
 import org.opencypher.gremlin.traversal.ReturnNormalizer;
 
 import scala.collection.Seq;
 
 public class CypherGremlinPredicatesTest extends BaseUnitTest {
+
+    private static final String DEFINITION =
+            "gremlin+cfog_server_extensions+inline_parameters";
 
     @Test
     public void testRegexUsesWholeStringMatching() {
@@ -84,19 +98,30 @@ public class CypherGremlinPredicatesTest extends BaseUnitTest {
     }
 
     @Test
-    public void testSignedZeroComparisons() {
+    public void testRelationalPredicatesKeepCompareForPushdown() {
         CypherGremlinPredicates predicates = new CypherGremlinPredicates();
-        Assert.assertTrue(predicates.isEq(0.0d).test(-0.0d));
-        Assert.assertTrue(predicates.isEq(-0.0d).test(0.0d));
-        Assert.assertFalse(predicates.neq(0.0d).test(-0.0d));
-        Assert.assertFalse(predicates.neq(-0.0d).test(0.0d));
-        Assert.assertFalse(predicates.lt(0.0d).test(-0.0d));
-        Assert.assertFalse(predicates.gt(-0.0d).test(0.0d));
-        Assert.assertTrue(predicates.lte(0.0d).test(-0.0d));
-        Assert.assertTrue(predicates.gte(-0.0d).test(0.0d));
-        Assert.assertTrue(predicates.isEq(0.0f).test(-0.0f));
-        Assert.assertFalse(predicates.lt(0.0f).test(-0.0f));
-        Assert.assertFalse(predicates.isEq(0.0d).test(Double.NaN));
+        Assert.assertEquals(Compare.eq, predicates.isEq("Beijing").getBiPredicate());
+        Assert.assertEquals(Compare.neq, predicates.neq("Beijing").getBiPredicate());
+        Assert.assertEquals(Compare.gt, predicates.gt(1).getBiPredicate());
+        Assert.assertEquals(Compare.gte, predicates.gte(1).getBiPredicate());
+        Assert.assertEquals(Compare.lt, predicates.lt(1).getBiPredicate());
+        Assert.assertEquals(Compare.lte, predicates.lte(1).getBiPredicate());
+    }
+
+    @Test
+    public void testSignedZeroComparisonsViaSteps() {
+        TinkerGraph graph = TinkerGraph.open();
+        Assert.assertTrue(evalIs(graph, -0.0d, P.eq(0.0d)));
+        Assert.assertTrue(evalIs(graph, 0.0d, P.eq(-0.0d)));
+        Assert.assertFalse(evalIs(graph, -0.0d, P.neq(0.0d)));
+        Assert.assertFalse(evalIs(graph, 0.0d, P.neq(-0.0d)));
+        Assert.assertFalse(evalIs(graph, -0.0d, P.lt(0.0d)));
+        Assert.assertFalse(evalIs(graph, 0.0d, P.gt(-0.0d)));
+        Assert.assertTrue(evalIs(graph, -0.0d, P.lte(0.0d)));
+        Assert.assertTrue(evalIs(graph, 0.0d, P.gte(-0.0d)));
+        Assert.assertTrue(evalIs(graph, -0.0f, P.eq(0.0f)));
+        Assert.assertFalse(evalIs(graph, -0.0f, P.lt(0.0f)));
+        Assert.assertFalse(evalIs(graph, Double.NaN, P.eq(0.0d)));
     }
 
     @Test
@@ -140,6 +165,62 @@ public class CypherGremlinPredicatesTest extends BaseUnitTest {
     }
 
     @Test
+    public void testIndexedCypherFilterPushedDownOnHugeGraph() throws Exception {
+        HugeConfig config = FakeObjects.newConfig();
+        config.setProperty(CoreOptions.BACKEND.name(), "memory");
+        config.setProperty(CoreOptions.SERIALIZER.name(), "text");
+        config.setProperty(CoreOptions.STORE.name(), "cypher_pushdown_test");
+        HugeGraph graph = HugeFactory.open(config);
+        try {
+            graph.initBackend();
+            graph.serverStarted(GlobalMasterInfo.master("cypher-pushdown-test"));
+            graph.schema().propertyKey("name").asText().create();
+            graph.schema().propertyKey("city").asText().create();
+            graph.schema().vertexLabel("person").useCustomizeStringId()
+                 .properties("name", "city").create();
+            graph.schema().indexLabel("personByCity").onV("person").by("city")
+                 .secondary().create();
+
+            graph.addVertex(T.label, "person", T.id, "v1",
+                            "name", "marko", "city", "Beijing");
+            graph.addVertex(T.label, "person", T.id, "v2",
+                            "name", "vadas", "city", "Shanghai");
+            graph.tx().commit();
+
+            String cypher = "MATCH (n:person) WHERE n.city = 'Beijing' " +
+                            "RETURN n.name AS name";
+            CypherAst ast = CypherAst.parse(cypher, Collections.emptyMap());
+            GraphTraversal<?, ?> traversal = translate(graph.traversal(), ast);
+            traversal.asAdmin().applyStrategies();
+
+            boolean pushedCityFilter = false;
+            for (Step<?, ?> step : traversal.asAdmin().getSteps()) {
+                if (step instanceof HugeGraphStep<?, ?> hugeStep) {
+                    for (HasContainer hc : hugeStep.getHasContainers()) {
+                        if ("city".equals(hc.getKey()) &&
+                            "Beijing".equals(hc.getValue()) &&
+                            hc.getPredicate().getBiPredicate() == Compare.eq) {
+                            pushedCityFilter = true;
+                        }
+                    }
+                }
+            }
+            Assert.assertTrue("Expected city='Beijing' to be pushed down as Compare.eq",
+                              pushedCityFilter);
+
+            ReturnNormalizer normalizer = ReturnNormalizer.create(ast.getReturnTypes());
+            List<Object> results = new ArrayList<>();
+            normalizer.normalize(traversal).forEachRemaining(results::add);
+            Assert.assertEquals(
+                    Collections.singletonList(Collections.singletonMap("name", "marko")),
+                    results);
+        } finally {
+            graph.clearBackend();
+            graph.close();
+        }
+    }
+
+    @Test
     public void testPublicFactoriesThroughPluginImports() throws ScriptException {
         GremlinGroovyScriptEngine engine = pluginEngine();
         Bindings bindings = engine.createBindings();
@@ -164,8 +245,7 @@ public class CypherGremlinPredicatesTest extends BaseUnitTest {
         Assert.assertTrue(ast.getOptions().contains(StatementOption.EXPLAIN));
         Translator<String, GroovyPredicate> translator = Translator.builder()
                                                                    .gremlinGroovy()
-                                                                   .build("gremlin+cfog_server_extensions+" +
-                                                                          "inline_parameters");
+                                                                   .build(DEFINITION);
         String gremlin = ast.buildTranslation(translator);
         Assert.assertTrue(gremlin.contains("cypherRegex("));
         GremlinGroovyScriptEngine engine = pluginEngine();
@@ -178,25 +258,35 @@ public class CypherGremlinPredicatesTest extends BaseUnitTest {
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
-    private static List<Object> runCypher(TinkerGraph graph, String cypher) {
-        String definition = "gremlin+cfog_server_extensions+inline_parameters";
-        GraphTraversalSource gts = graph.traversal();
+    private static boolean evalIs(TinkerGraph graph, Object value, P<?> predicate) {
+        DefaultGraphTraversal g = new DefaultGraphTraversal(graph.traversal().clone());
+        g.inject(value);
+        CypherGremlinSteps steps = new CypherGremlinSteps(g);
+        steps.is(predicate);
+        return steps.current().hasNext();
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static GraphTraversal<?, ?> translate(GraphTraversalSource gts, CypherAst ast) {
         DefaultGraphTraversal g = new DefaultGraphTraversal(gts.clone());
-        CypherAst ast = CypherAst.parse(cypher, Collections.emptyMap());
         Translator<String, GroovyPredicate> strTranslator = Translator.builder()
                                                                       .gremlinGroovy()
-                                                                      .build(definition);
+                                                                      .build(DEFINITION);
         Translator<GraphTraversal, P> traversalTranslator =
                 Translator.builder()
-                          .custom(new TraversalGremlinSteps(g),
+                          .custom(new CypherGremlinSteps(g),
                                   new CypherGremlinPredicates(),
                                   new TraversalGremlinBindings())
-                          .build(definition);
+                          .build(DEFINITION);
         Seq<GremlinStep> ir = ast.translate(strTranslator.flavor(),
                                             strTranslator.features(),
                                             ProcedureContext.empty());
-        GraphTraversal<?, ?> traversal = TranslationWriter.write(ir, traversalTranslator,
-                                                                 Collections.emptyMap());
+        return TranslationWriter.write(ir, traversalTranslator, Collections.emptyMap());
+    }
+
+    private static List<Object> runCypher(TinkerGraph graph, String cypher) {
+        CypherAst ast = CypherAst.parse(cypher, Collections.emptyMap());
+        GraphTraversal<?, ?> traversal = translate(graph.traversal(), ast);
         ReturnNormalizer normalizer = ReturnNormalizer.create(ast.getReturnTypes());
         List<Object> results = new ArrayList<>();
         normalizer.normalize(traversal).forEachRemaining(results::add);
@@ -207,5 +297,4 @@ public class CypherGremlinPredicatesTest extends BaseUnitTest {
         Customizer[] customizers = CypherPlugin.instance().getCustomizers("gremlin-groovy").get();
         return new GremlinGroovyScriptEngine(customizers);
     }
-
 }
