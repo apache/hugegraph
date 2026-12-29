@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.opencypher;
 
+import org.apache.tinkerpop.gremlin.process.traversal.Compare;
 import org.apache.tinkerpop.gremlin.process.traversal.P;
 import org.apache.tinkerpop.gremlin.process.traversal.PBiPredicate;
 import org.opencypher.gremlin.translation.traversal.TraversalGremlinPredicates;
@@ -25,8 +26,40 @@ import org.opencypher.gremlin.traversal.CustomPredicate;
 /**
  * Adapt the extension factories compiled against the pre-3.8 P constructor.
  * The original predicates retain Cypher type checks and whole-string regex matching.
+ * Also normalizes IEEE 754 signed zero (-0.0 vs 0.0) in relational comparisons
+ * to match Cypher numeric equality and ordering semantics.
  */
 public final class CypherGremlinPredicates extends TraversalGremlinPredicates {
+
+    @Override
+    public P<Object> isEq(Object value) {
+        return compare(Compare.eq, value);
+    }
+
+    @Override
+    public P<Object> neq(Object value) {
+        return compare(Compare.neq, value);
+    }
+
+    @Override
+    public P<Object> gt(Object value) {
+        return compare(Compare.gt, value);
+    }
+
+    @Override
+    public P<Object> gte(Object value) {
+        return compare(Compare.gte, value);
+    }
+
+    @Override
+    public P<Object> lt(Object value) {
+        return compare(Compare.lt, value);
+    }
+
+    @Override
+    public P<Object> lte(Object value) {
+        return compare(Compare.lte, value);
+    }
 
     @Override
     public P<Object> regexMatch(Object value) {
@@ -62,6 +95,22 @@ public final class CypherGremlinPredicates extends TraversalGremlinPredicates {
 
     public static P<Object> cypherIsString() {
         return predicate(CustomPredicate.cypherIsString, null);
+    }
+
+    private static P<Object> compare(Compare delegate, Object value) {
+        PBiPredicate<Object, Object> adapter = (first, second) ->
+                delegate.test(normalizeSignedZero(first), normalizeSignedZero(second));
+        return new P<>(adapter, value);
+    }
+
+    private static Object normalizeSignedZero(Object value) {
+        if (value instanceof Double d && d == 0.0d) {
+            return 0.0d;
+        }
+        if (value instanceof Float f && f == 0.0f) {
+            return 0.0f;
+        }
+        return value;
     }
 
     private static P<Object> predicate(CustomPredicate predicate, Object value) {
