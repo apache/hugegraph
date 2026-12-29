@@ -247,6 +247,35 @@ public class PartitionRecoveryMembershipTest {
     }
 
     @Test
+    public void testPartitionThatPdDoesNotListIsKept() throws Exception {
+        // PD was restarted and has no entry of the graph, as after an upgrade from 1.7.0
+        when(pd.getPartitionsByStore(SELF)).thenReturn(List.of());
+
+        manager.loadPartition();
+        manager.syncPartitionsFromPD(p -> {
+            throw new AssertionError("PD still has this partition");
+        });
+
+        assertTrue(manager.hasPartition("graph", GROUP));
+        verify(wrapper, never()).delete(anyInt(), any(byte[].class));
+    }
+
+    @Test
+    public void testPartitionDroppedDuringRecoveryIsRemoved() throws Exception {
+        when(pd.getPartitionsByStore(SELF)).thenReturn(List.of());
+        manager.loadPartition();
+        doThrow(new PDException(Pdpb.ErrorType.NOT_FOUND_VALUE, "Graph was dropped"))
+                .when(pd).getPartitionByIDForRecovery("graph", GROUP);
+        List<Partition> removed = new ArrayList<>();
+
+        manager.syncPartitionsFromPD(removed::add);
+
+        assertEquals(1, removed.size());
+        assertFalse(manager.hasPartition("graph", GROUP));
+        verify(wrapper).delete(GROUP, MetadataKeyHelper.getPartitionKey("graph", GROUP));
+    }
+
+    @Test
     public void testNullDirectGroupPreservesMetadata() {
         directGroup = null;
         assertRecoveryBlocked();

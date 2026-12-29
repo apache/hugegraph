@@ -22,6 +22,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
@@ -33,6 +34,7 @@ import java.util.List;
 
 import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.grpc.Metapb;
+import org.apache.hugegraph.pd.grpc.Pdpb;
 import org.apache.hugegraph.store.cmd.request.UpdatePartitionRequest;
 import org.apache.hugegraph.store.core.StoreEngineTestBase;
 import org.apache.hugegraph.store.meta.Graph;
@@ -197,9 +199,17 @@ public class PartitionManagerTest extends StoreEngineTestBase {
     @Test
     public void testSyncPartitionsFromPD() throws PDException {
         createPartitionEngine(0);
-        // from fake pd
-        manager.syncPartitionsFromPD(partition -> {
-        });
+        PdProvider pd = manager.getPdProvider();
+        PdProvider empty = spy(pd);
+        doThrow(new PDException(Pdpb.ErrorType.NOT_FOUND_VALUE, "Graph was dropped"))
+                .when(empty).getPartitionByIDForRecovery(any(), anyInt());
+        Whitebox.setInternalState(manager, "pdProvider", empty);
+        try {
+            manager.syncPartitionsFromPD(partition -> {
+            });
+        } finally {
+            Whitebox.setInternalState(manager, "pdProvider", pd);
+        }
 
         assertTrue(manager.getPartitions().isEmpty());
     }

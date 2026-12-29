@@ -408,6 +408,24 @@ public class PartitionManager extends GlobalMetaStore {
                 }
             });
 
+            // PD can lose the entry of a graph that is dropped and created again, for example with
+            // a 1.7.0 Server. After its next start PD does not list the partitions of this graph,
+            // but it still has each of them.
+            for (Map<Integer, Partition> local : partitions.values()) {
+                for (Partition partition : local.values()) {
+                    String graphName = partition.getGraphName();
+                    Map<Integer, Partition> listed = graphPtFrpd.get(graphName);
+                    if (listed != null && listed.containsKey(partition.getId())) {
+                        continue;
+                    }
+                    Partition unlisted = findPartitionInPD(graphName, partition.getId());
+                    if (unlisted != null && isLocalPartition(unlisted)) {
+                        graphPtFrpd.computeIfAbsent(graphName, k -> new ConcurrentHashMap<>())
+                                   .put(unlisted.getId(), unlisted);
+                    }
+                }
+            }
+
             // Traverse the local map, delete the local extras, and append the new ones.
             partitions.forEach((graphName, v) -> {
                 Map<Integer, Partition> partitionsFrpd = graphPtFrpd.get(graphName);
@@ -440,6 +458,17 @@ public class PartitionManager extends GlobalMetaStore {
             partitions = graphPtFrpd;
         } finally {
             writeLock.unlock();
+        }
+    }
+
+    private Partition findPartitionInPD(String graphName, int partId) throws PDException {
+        try {
+            return pdProvider.getPartitionByIDForRecovery(graphName, partId);
+        } catch (PDException e) {
+            if (e.getErrorCode() == Pdpb.ErrorType.NOT_FOUND_VALUE) {
+                return null;
+            }
+            throw e;
         }
     }
 
