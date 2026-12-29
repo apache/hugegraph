@@ -270,7 +270,8 @@ public final class GraphManager {
          * for PD to report the cluster ready first (issue #3203). A cluster
          * that already has partitions is not waited for at all.
          */
-        if (conf.get(ServerOptions.USE_PD)) {
+        PDExist = conf.get(ServerOptions.USE_PD);
+        if (PDExist) {
             this.waitForActiveStores();
         }
 
@@ -287,7 +288,6 @@ public final class GraphManager {
             this.localGraphs = ImmutableSet.of();
         }
 
-        PDExist = conf.get(ServerOptions.USE_PD);
         if (PDExist) {
             try {
                 loadMetaFromPD();
@@ -2195,6 +2195,16 @@ public final class GraphManager {
     private synchronized void publishGraph(String name, HugeGraph graph) {
         if (this.graphs.get(name) == graph) {
             return;
+        }
+        if (this.isPDEnabled() && this.requireAuthentication() &&
+            this.authenticator.graph() instanceof HugeGraphAuthProxy server &&
+            !server.sameAs(graph)) {
+            if (graph instanceof HugeGraphAuthProxy proxy) {
+                proxy.useWhiteIpListOf(server);
+            } else {
+                // The auth data is shared in PD: use the auth manager of the server
+                graph.switchAuthManager(server.authManagerFor(graph));
+            }
         }
         this.registerRpcServices(graph);
         this.graphs.put(name, graph);

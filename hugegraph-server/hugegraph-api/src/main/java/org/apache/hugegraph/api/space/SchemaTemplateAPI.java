@@ -66,9 +66,11 @@ public class SchemaTemplateAPI extends API {
     @Produces(APPLICATION_JSON_WITH_CHARSET)
     @RolesAllowed({"space_member", "$dynamic"})
     public Object list(@Context GraphManager manager,
-                       @PathParam("graphspace") String graphSpace) {
+                       @PathParam("graphspace") String graphSpace,
+                       @Context SecurityContext sc) {
         LOG.debug("List all schema templates for graph space {}", graphSpace);
         ensurePdModeEnabled(manager);
+        checkSpaceRole(sc, graphSpace);
 
         Set<String> templates = manager.schemaTemplates(graphSpace);
         return ImmutableMap.of("schema_templates", templates);
@@ -81,10 +83,12 @@ public class SchemaTemplateAPI extends API {
     @RolesAllowed({"space_member", "$dynamic"})
     public Object get(@Context GraphManager manager,
                       @PathParam("graphspace") String graphSpace,
-                      @PathParam("name") String name) {
+                      @PathParam("name") String name,
+                      @Context SecurityContext sc) {
         LOG.debug("Get schema template by name '{}' for graph space {}",
                   name, graphSpace);
         ensurePdModeEnabled(manager);
+        checkSpaceRole(sc, graphSpace);
 
         return manager.serializer().writeSchemaTemplate(
                        schemaTemplate(manager, graphSpace, name));
@@ -98,10 +102,12 @@ public class SchemaTemplateAPI extends API {
     @RolesAllowed({"space_member", "$dynamic"})
     public String create(@Context GraphManager manager,
                          @PathParam("graphspace") String graphSpace,
+                         @Context SecurityContext sc,
                          JsonSchemaTemplate jsonSchemaTemplate) {
         LOG.debug("Create schema template {} for graph space: '{}'",
                   jsonSchemaTemplate, graphSpace);
         ensurePdModeEnabled(manager);
+        checkSpaceRole(sc, graphSpace);
         E.checkArgumentNotNull(jsonSchemaTemplate,
                                "Request body cannot be null or empty");
         jsonSchemaTemplate.checkCreate(false);
@@ -128,6 +134,7 @@ public class SchemaTemplateAPI extends API {
         LOG.debug("Remove schema template by name '{}' for graph space '{}'",
                   name, graphSpace);
         ensurePdModeEnabled(manager);
+        checkSpaceRole(sc, graphSpace);
         E.checkArgument(manager.graphSpace(graphSpace) != null,
                         "The graph space '%s' is not exist", graphSpace);
 
@@ -156,6 +163,7 @@ public class SchemaTemplateAPI extends API {
                        @Context SecurityContext sc,
                        JsonSchemaTemplate jsonSchemaTemplate) {
         ensurePdModeEnabled(manager);
+        checkSpaceRole(sc, graphSpace);
         E.checkArgumentNotNull(jsonSchemaTemplate,
                                "Request body cannot be null or empty");
         jsonSchemaTemplate.checkUpdate();
@@ -178,6 +186,15 @@ public class SchemaTemplateAPI extends API {
         }
         throw new ForbiddenException("No permission to update schema template");
 
+    }
+
+    // The templates are for users who have a role in the graph space
+    private static void checkSpaceRole(SecurityContext sc, String graphSpace) {
+        if (!sc.isUserInRole("space_member") &&
+            !HugeGraphAuthProxy.hasRoleInSpace(graphSpace)) {
+            throw new ForbiddenException(
+                      "Permission denied: no role in graph space " + graphSpace);
+        }
     }
 
     private static boolean canManage(Supplier<AuthManager> authManagerSupplier,
