@@ -60,7 +60,6 @@ import org.junit.After;
 import org.junit.Test;
 import org.mockito.Mockito;
 
-
 public class HugeGraphAuthProxyTest extends BaseUnitTest {
 
     @Test
