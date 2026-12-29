@@ -42,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import io.grpc.ManagedChannel;
@@ -189,6 +190,7 @@ public final class GraphManager {
     private final Set<String> creatingGraphs;
     private final HugeAuthenticator authenticator;
     private final AuthManager authManager;
+    private final WhiteIpChecker whiteIpChecker;
     private final MetaManager metaManager = MetaManager.instance();
     private final K8sManager k8sManager = K8sManager.instance();
     private final String serviceGraphSpace;
@@ -260,6 +262,7 @@ public final class GraphManager {
         } else {
             this.authManager = null;
         }
+        this.whiteIpChecker = new WhiteIpChecker(this.authManager);
 
         /*
          * With PD, opening the first hstore graph on a cold start (a local
@@ -1814,6 +1817,29 @@ public final class GraphManager {
         return this.authenticator().authManager();
     }
 
+    public WhiteIpChecker whiteIpChecker() {
+        return this.whiteIpChecker;
+    }
+
+    /**
+     * Change the white ip list
+     *
+     * @param change gets the current list and changes it
+     * @return the result of `change`
+     */
+    public <T> T updateWhiteIPs(Function<Set<String>, T> change) {
+        AuthManager authManager = this.authManager();
+        // Otherwise the list is kept by the auth server or in this server
+        if (this.conf.get(ServerOptions.AUTH_REMOTE_URL).isEmpty() &&
+            authManager.supportsGraphSpaceAuth()) {
+            return this.metaManager.updateWhiteIpList(change);
+        }
+        Set<String> ips = new HashSet<>(authManager.listWhiteIPs());
+        T result = change.apply(ips);
+        authManager.setWhiteIPs(ips);
+        return result;
+    }
+
     public GlobalMasterInfo globalNodeRoleInfo() {
         return this.globalNodeRoleInfo;
     }
@@ -1832,6 +1858,7 @@ public final class GraphManager {
                 LOG.warn("Failed to close graph '{}'", graph, e);
             }
         }
+        this.whiteIpChecker.close();
         this.destroyRpcServer();
         this.unlistenChanges();
     }

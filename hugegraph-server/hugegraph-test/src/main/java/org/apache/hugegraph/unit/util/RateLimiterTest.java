@@ -50,6 +50,17 @@ public abstract class RateLimiterTest {
     }
 
     @Test
+    public void testFractionalRatesAreRoundedUp() {
+        RateLimiter half = RateLimiter.create(0.5);
+        Assert.assertInstanceOf(FixedTimerWindowRateLimiter.class, half);
+        Assert.assertEquals(1, Whitebox.getInternalState(half, "limit"));
+
+        RateLimiter fractional = RateLimiter.create(10.5);
+        Assert.assertInstanceOf(FixedTimerWindowRateLimiter.class, fractional);
+        Assert.assertEquals(11, Whitebox.getInternalState(fractional, "limit"));
+    }
+
+    @Test
     public void testTryAcquire() {
         int rateLimit = 400;
         RateLimiter limiter = this.newRateLimiter(rateLimit);
