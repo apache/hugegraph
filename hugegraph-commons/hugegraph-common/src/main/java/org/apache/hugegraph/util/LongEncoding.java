@@ -135,10 +135,22 @@ public final class LongEncoding {
         return num;
     }
 
+    /**
+     * Encode a non-negative number using the supplied symbols.
+     * A single-symbol alphabet can encode zero only.
+     * @param num the non-negative number to encode
+     * @param symbols the non-empty encoding alphabet
+     * @return the encoded number
+     * @throws IllegalArgumentException if the number is negative, the alphabet
+     *         is empty, or a positive number is given a single-symbol alphabet
+     */
     public static String encode(long num, String symbols) {
         final int B = symbols.length();
         E.checkArgument(num >= 0L, "Expected non-negative number: %s", num);
         E.checkArgument(B > 0, "The symbols parameter can't be empty");
+        if (B == 1) {
+            E.checkArgument(num == 0L, "A single symbol can only encode zero");
+        }
 
         StringBuilder sb = new StringBuilder();
         do {

@@ -18,11 +18,16 @@
 package org.apache.hugegraph.unit.util;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Random;
 import java.util.TimeZone;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.Test;
 
@@ -112,6 +117,10 @@ public class LongEncodingTest extends BaseUnitTest {
 
     @Test
     public void testEncodeWithMultiString() {
+        Assert.assertEquals("0", LongEncoding.encode(0L, "01"));
+        Assert.assertEquals("1", LongEncoding.encode(1L, "01"));
+        Assert.assertEquals(Long.toBinaryString(Long.MAX_VALUE),
+                            LongEncoding.encode(Long.MAX_VALUE, "01"));
         Assert.assertEquals("0", LongEncoding.encode(0L, "0123456789"));
         Assert.assertEquals("1", LongEncoding.encode(1L, "0123456789"));
         Assert.assertEquals("123", LongEncoding.encode(123L, "0123456789"));
@@ -202,6 +211,54 @@ public class LongEncodingTest extends BaseUnitTest {
             Assert.assertContains("Expected non-negative number",
                                   e.getMessage());
         });
+    }
+
+    @Test
+    public void testEncodeZeroWithSingleSymbol() {
+        for (String symbols : new String[]{"0", "a", "\u4e2d"}) {
+            Assert.assertEquals(symbols, LongEncoding.encode(0L, symbols));
+        }
+    }
+
+    @Test
+    public void testEncodePositiveWithSingleSymbol() throws Exception {
+        // Isolate a regression: the old implementation grows a buffer until OOM.
+        String java = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
+        String classpath = System.getProperty("surefire.test.class.path",
+                                              System.getProperty("java.class.path"));
+        Path output = Files.createTempFile("long-encoding-single-symbol-", ".log");
+        Process process = null;
+        try {
+            process = new ProcessBuilder(java, "-Xmx32m", "-cp", classpath,
+                                         SingleSymbolProbe.class.getName())
+                    .redirectErrorStream(true)
+                    .redirectOutput(output.toFile())
+                    .start();
+            boolean finished = process.waitFor(30, TimeUnit.SECONDS);
+            String diagnostic = Files.readString(output, StandardCharsets.UTF_8);
+            Assert.assertTrue("Single-symbol probe timed out: " + diagnostic, finished);
+            Assert.assertEquals(diagnostic, 0, process.exitValue());
+        } finally {
+            if (process != null && process.isAlive()) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+            }
+            Files.deleteIfExists(output);
+        }
+    }
+
+    public static class SingleSymbolProbe {
+
+        public static void main(String[] args) {
+            for (String symbols : new String[]{"0", "a", "\u4e2d"}) {
+                Assert.assertThrows(IllegalArgumentException.class, () -> {
+                    LongEncoding.encode(1L, symbols);
+                });
+                Assert.assertThrows(IllegalArgumentException.class, () -> {
+                    LongEncoding.encode(Long.MAX_VALUE, symbols);
+                });
+            }
+        }
     }
 
     @Test
