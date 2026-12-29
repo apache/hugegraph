@@ -244,6 +244,28 @@ public class StandardAuthManagerV2CacheTest {
     }
 
     @Test
+    public void testCreatedUserIsNotOutdated() throws Exception {
+        HugeUser guest = new HugeUser("guest");
+        guest.password(StringEncoding.hashPassword("old"));
+        guest.creator(NAME);
+        // Another Server changes the new user before createUser() returns
+        this.listeners.replaceAll((key, listener) -> event -> {
+            listener.accept(event);
+            this.listeners.put(key, listener);
+            try {
+                HugeUser user = this.otherServer.findUser("guest");
+                user.password(StringEncoding.hashPassword("new"));
+                this.otherServer.updateUser(user);
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        this.auth.createUser(guest);
+        Assert.assertTrue(StringEncoding.checkPassword(
+                          "new", this.auth.findUser("guest").password()));
+    }
+
+    @Test
     public void testChangeThroughOtherGraphSpace() {
         long capacity = AuthOptions.AUTH_CACHE_CAPACITY.defaultValue();
         HugeGraph withoutProxy = Mockito.mock(HugeGraph.class);
