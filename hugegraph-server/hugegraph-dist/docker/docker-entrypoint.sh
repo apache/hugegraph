@@ -17,6 +17,12 @@
 #
 set -euo pipefail
 
+# Keep bootstrap values in this shell. Only the storage readiness probe
+# needs the PD password. The launcher and the JVM must never inherit them.
+set +x
+export -n PASSWORD HG_SERVER_AUTH_TOKEN_SECRET PD_AUTH_PASSWORD
+export -n AUTH_ADMIN_PASSWORD_ENCODED AUTH_TOKEN_SECRET_ENCODED rest_secret graph_secret
+
 DOCKER_FOLDER="./docker"
 INIT_FLAG_FILE="init_complete"
 GRAPH_CONF="./conf/graphs/hugegraph.properties"
@@ -61,7 +67,7 @@ encode_prop_value() {
 
 set_prop_encoded() {
     local key="$1" encoded_val="$2" file="$3"
-    local esc_key esc_val key_re
+    local esc_key esc_val key_re newline=""
 
     esc_key=$(printf '%s' "$key" | sed -e 's/[][(){}.^$*+?|\\/]/\\&/g')
     esc_val=$(printf '%s' "$encoded_val" | sed -e 's/[&|\\~]/\\&/g')
@@ -69,9 +75,27 @@ set_prop_encoded() {
 
     if grep -qE "${key_re}" "${file}"; then
         sed -ri "0,/${key_re}/!{/${key_re}/d;}" "${file}"
-        sed -ri "0,/${key_re}/s~${key_re}.*~${key}=${esc_val}~" "${file}"
+        # Keep the replacement out of the process argument list.
+        printf '0,/%s/s~%s.*~%s=%s~\n' "${key_re}" "${key_re}" "${key}" "${esc_val}" | \
+            sed -ri -f - "${file}"
     else
-        printf '%s=%s\n' "$key" "$encoded_val" >> "${file}"
+        if [[ -s "$file" && -n "$(tail -c 1 "$file")" ]]; then
+            newline=$'\n'
+        fi
+        if [[ ! -f "$file" || -w "$file" ]]; then
+            printf '%s%s=%s\n' "$newline" "$key" "$encoded_val" >> "$file"
+            return
+        fi
+        # A missing, ordinary key may need adding to a read-only template.
+        # Preserve its mode just as sed -i does for an existing key.
+        (
+            tmp=$(mktemp -- "${file}.XXXXXX")
+            trap 'rm -f -- "$tmp"' EXIT
+            cat -- "$file" > "$tmp"
+            printf '%s%s=%s\n' "$newline" "$key" "$encoded_val" >> "$tmp"
+            chmod --reference="$file" -- "$tmp"
+            mv -fT -- "$tmp" "$file"
+        )
     fi
 }
 
@@ -222,52 +246,6 @@ case "${DEPLOY_IN_K8S}" in
        exit 1 ;;
 esac
 
-# ── Map env → properties file ─────────────────────────────────────────
-# TODO: drop the Helm chart's (helm/hugegraph) rest-server.properties wrapper once its minimum
-# Server image has the server.urls_to_pd and server.deploy_in_k8s mappings below. A read-only root
-# filesystem also needs the conf files on a writable path, since set_prop in this script edits them
-# in place; the chart refuses readOnlyRootFilesystem until then.
-[[ -n "${HG_SERVER_BACKEND:-}"  ]] && set_prop "backend"  "${HG_SERVER_BACKEND}"  "${GRAPH_CONF}"
-[[ -n "${HG_SERVER_PD_PEERS:-}" ]] && set_prop "pd.peers" "${HG_SERVER_PD_PEERS}" "${GRAPH_CONF}"
-[[ -n "${HG_SERVER_USE_PD:-}" ]] && \
-    set_prop "usePD" "${HG_SERVER_USE_PD}" "${REST_SERVER_CONF}"
-[[ -n "${HG_SERVER_PD_PEERS:-}" ]] && \
-    set_prop "pd.peers" "${HG_SERVER_PD_PEERS}" "${REST_SERVER_CONF}"
-[[ -n "${HG_SERVER_TASK_GREMLIN_TIMEOUT:-}" ]] && \
-    set_prop "task.gremlin_timeout" "${HG_SERVER_TASK_GREMLIN_TIMEOUT}" "${REST_SERVER_CONF}"
-[[ -n "${HG_SERVER_CLUSTER:-}" ]] && \
-    set_prop "cluster" "${HG_SERVER_CLUSTER}" "${REST_SERVER_CONF}"
-if [[ -n "${HG_SERVER_SERVICE_ID:-}" ]]; then
-    # Service names can contain spaces. Commons Configuration keeps a backslash
-    # before a literal space, but decodes Unicode escapes, including at the edges.
-    service_id_encoded=$(encode_prop_value "${HG_SERVER_SERVICE_ID}" | sed 's/\\ /\\u0020/g')
-    set_prop_encoded "server.service_id" "${service_id_encoded}" "${REST_SERVER_CONF}"
-fi
-[[ -n "${HG_SERVER_GRAPHSPACE:-}" ]] && \
-    set_prop "server.graphspace" "${HG_SERVER_GRAPHSPACE}" "${REST_SERVER_CONF}"
-[[ -n "${HG_SERVER_REST_URL:-}" ]] && set_prop "restserver.url" \
-    "${HG_SERVER_REST_URL}" "${REST_SERVER_CONF}"
-# The address list this Server registers in PD, read only when
-# server.deploy_in_k8s is true; otherwise it registers restserver.url.
-[[ -n "${URLS_TO_PD}" ]] && set_prop "server.urls_to_pd" \
-    "${URLS_TO_PD}" "${REST_SERVER_CONF}"
-[[ -n "${DEPLOY_IN_K8S}" ]] && set_prop "server.deploy_in_k8s" \
-    "${DEPLOY_IN_K8S}" "${REST_SERVER_CONF}"
-[[ -n "${HG_SERVER_MIN_FREE_MEMORY:-}" ]] && set_prop "restserver.min_free_memory" \
-    "${HG_SERVER_MIN_FREE_MEMORY}" "${REST_SERVER_CONF}"
-if [[ -n "${AUTH_TOKEN_SECRET_ENCODED}" ]]; then
-    set_prop_encoded "auth.token_secret" "${AUTH_TOKEN_SECRET_ENCODED}" \
-        "${REST_SERVER_CONF}"
-    set_prop_encoded "auth.token_secret" "${AUTH_TOKEN_SECRET_ENCODED}" \
-        "${GRAPH_CONF}"
-fi
-if [[ -n "${PASSWORD:-}" ]]; then
-    set_prop_encoded "auth.admin_pa" "${AUTH_ADMIN_PASSWORD_ENCODED}" "${REST_SERVER_CONF}"
-    # This script is idempotent and must run outside the initialization guard:
-    # an upgrade can preserve the marker from an unauthenticated deployment.
-    ./bin/enable-auth.sh
-fi
-
 # Normalized once here and reused by the init-flag guard below. The accepted
 # spellings are the ones HugeConfig accepts, case-insensitive: commons-lang 2.x
 # BooleanUtils, reached through commons-configuration 1.x PropertyConverter.
@@ -282,8 +260,175 @@ case "${INIT_STORE_ENABLED}" in
            "'${HG_SERVER_INIT_STORE_ENABLED}'"
        exit 1 ;;
 esac
-[[ -n "${INIT_STORE_ENABLED}" ]] && \
-    set_prop "init_store.enabled" "${INIT_STORE_ENABLED}" "${REST_SERVER_CONF}"
+
+write_properties() {
+    local REST_SERVER_CONF="$1" GRAPH_CONF="$2" file service_id_encoded
+
+    # ── Map env → properties file ─────────────────────────────────────────
+    # TODO: drop the Helm chart's (helm/hugegraph) rest-server.properties wrapper once its minimum
+    # Server image has the server.urls_to_pd and server.deploy_in_k8s mappings below. A read-only root
+    # filesystem also needs the conf files on a writable path, since set_prop in this script edits them
+    # in place; the chart refuses readOnlyRootFilesystem until then.
+    [[ -n "${HG_SERVER_BACKEND:-}"  ]] && set_prop "backend"  "${HG_SERVER_BACKEND}"  "${GRAPH_CONF}"
+    [[ -n "${HG_SERVER_PD_PEERS:-}" ]] && set_prop "pd.peers" "${HG_SERVER_PD_PEERS}" "${GRAPH_CONF}"
+    [[ -n "${HG_SERVER_USE_PD:-}" ]] && \
+        set_prop "usePD" "${HG_SERVER_USE_PD}" "${REST_SERVER_CONF}"
+    [[ -n "${HG_SERVER_PD_PEERS:-}" ]] && \
+        set_prop "pd.peers" "${HG_SERVER_PD_PEERS}" "${REST_SERVER_CONF}"
+    [[ -n "${HG_SERVER_TASK_GREMLIN_TIMEOUT:-}" ]] && \
+        set_prop "task.gremlin_timeout" "${HG_SERVER_TASK_GREMLIN_TIMEOUT}" "${REST_SERVER_CONF}"
+    [[ -n "${HG_SERVER_CLUSTER:-}" ]] && \
+        set_prop "cluster" "${HG_SERVER_CLUSTER}" "${REST_SERVER_CONF}"
+    if [[ -n "${HG_SERVER_SERVICE_ID:-}" ]]; then
+        # Service names can contain spaces. Commons Configuration keeps a backslash
+        # before a literal space, but decodes Unicode escapes, including at the edges.
+        service_id_encoded=$(encode_prop_value "${HG_SERVER_SERVICE_ID}" | sed 's/\\ /\\u0020/g')
+        set_prop_encoded "server.service_id" "${service_id_encoded}" "${REST_SERVER_CONF}"
+    fi
+    [[ -n "${HG_SERVER_GRAPHSPACE:-}" ]] && \
+        set_prop "server.graphspace" "${HG_SERVER_GRAPHSPACE}" "${REST_SERVER_CONF}"
+    [[ -n "${HG_SERVER_REST_URL:-}" ]] && set_prop "restserver.url" \
+        "${HG_SERVER_REST_URL}" "${REST_SERVER_CONF}"
+    # The address list this Server registers in PD, read only when
+    # server.deploy_in_k8s is true; otherwise it registers restserver.url.
+    [[ -n "${URLS_TO_PD}" ]] && set_prop "server.urls_to_pd" \
+        "${URLS_TO_PD}" "${REST_SERVER_CONF}"
+    [[ -n "${DEPLOY_IN_K8S}" ]] && set_prop "server.deploy_in_k8s" \
+        "${DEPLOY_IN_K8S}" "${REST_SERVER_CONF}"
+    [[ -n "${HG_SERVER_MIN_FREE_MEMORY:-}" ]] && set_prop "restserver.min_free_memory" \
+        "${HG_SERVER_MIN_FREE_MEMORY}" "${REST_SERVER_CONF}"
+    [[ -n "${INIT_STORE_ENABLED}" ]] && \
+        set_prop "init_store.enabled" "${INIT_STORE_ENABLED}" "${REST_SERVER_CONF}"
+    if [[ -n "${AUTH_TOKEN_SECRET_ENCODED}" ]]; then
+        for file in "${REST_SERVER_CONF}" "${GRAPH_CONF}"; do
+            # Give the bundled helper only the value it is writing. A key
+            # reused from an existing file is already encoded for that file.
+            if [[ -x ./bin/auth-config.sh && -n "${HG_SERVER_AUTH_TOKEN_SECRET:-}" ]]; then
+                HG_SERVER_AUTH_TOKEN_SECRET="$HG_SERVER_AUTH_TOKEN_SECRET" \
+                    ./bin/auth-config.sh set-from-env "$file" auth.token_secret HG_SERVER_AUTH_TOKEN_SECRET
+            else
+                set_prop_encoded "auth.token_secret" "${AUTH_TOKEN_SECRET_ENCODED}" "$file"
+            fi
+        done
+    fi
+    if [[ -n "${PASSWORD:-}" ]]; then
+        if [[ -x ./bin/auth-config.sh ]]; then
+            PASSWORD="$PASSWORD" ./bin/auth-config.sh set-from-env "${REST_SERVER_CONF}" auth.admin_pa PASSWORD
+        else
+            set_prop_encoded "auth.admin_pa" "${AUTH_ADMIN_PASSWORD_ENCODED}" "${REST_SERVER_CONF}"
+        fi
+    fi
+}
+
+# Keep edits private until both writers have succeeded. A replacement lives
+# beside its destination so rename stays on the same filesystem. A bind-mounted
+# file or a file in a non-writable directory has to keep its inode.
+write_auth_properties() (
+    umask 077
+    local files=("$REST_SERVER_CONF" "$GRAPH_CONF") dirs=("" "") in_place=(false false)
+    local original_modes=() modes=(600 600) committed=false i file dir parent staged
+
+    restore_config() {
+        local i="$1" file="${files[$1]}" dir="${dirs[$1]}"
+        if [[ "${in_place[i]}" == true ]]; then
+            cat "$dir/original" > "$file" || return 1
+            if [[ "${modes[i]}" != "${original_modes[i]}" ]]; then
+                chmod "${original_modes[i]}" "$file"
+            fi
+        elif [[ ! "$file" -ef "$dir/original" ]]; then
+            mv -fT "$dir/original" "$file"
+        fi
+    }
+
+    cleanup_configs() {
+        local i dir file
+        for i in 1 0; do
+            dir="${dirs[i]}"
+            [[ -n "$dir" ]] || continue
+            file="${files[i]}"
+            if [[ "$committed" == false && ( -e "$dir/original" || -L "$dir/original" ) ]] &&
+               ! restore_config "$i"; then
+                log "ERROR: restore $file from $dir/original" >&2
+                continue
+            fi
+            rm -rf -- "$dir"
+        done
+    }
+    trap cleanup_configs EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    for i in 0 1; do
+        file="${files[i]}"
+        parent="${file%/*}"
+        if [[ ! -f "$file" || ! -r "$file" ]]; then
+            log "ERROR: cannot read configuration file $file" >&2
+            exit 1
+        fi
+        original_modes[i]=$(stat -Lc %a "$file")
+        if [[ "${HG_SERVER_PRESERVE_CONFIG_GROUP:-false}" == true &&
+              ( "${original_modes[i]}" == 640 || "${original_modes[i]}" == 660 ) ]]; then
+            modes[i]="${original_modes[i]}"
+        fi
+        if [[ ! -w "$parent" ]] || mountpoint -q -- "$file"; then
+            # enable-auth.sh replaces the properties files on first enablement.
+            if [[ ! -w "$file" || -L "$file" || $(stat -c %h "$file") != 1 ||
+                  ( -n "${PASSWORD:-}" && ! -d ./conf-bak ) ||
+                  ( ! -O "$file" && "${modes[i]}" != 660 ) ]]; then
+                log "ERROR: cannot safely update $file. Mount a writable configuration directory for the Server user." >&2
+                exit 1
+            fi
+            in_place[i]=true
+            parent="${TMPDIR:-/tmp}"
+        fi
+        dirs[i]=$(mktemp -d -- "$parent/.hg-config.XXXXXX")
+        staged="${dirs[i]}/${file##*/}"
+        cat -- "$file" > "$staged"
+        chmod 600 "$staged"
+    done
+
+    write_properties "${dirs[0]}/${files[0]##*/}" "${dirs[1]}/${files[1]##*/}"
+
+    for i in 0 1; do
+        file="${files[i]}"
+        dir="${dirs[i]}"
+        staged="$dir/${file##*/}"
+        if [[ "${in_place[i]}" == true ]]; then
+            cat "$file" > "$dir/backup"
+            mv -fT "$dir/backup" "$dir/original"
+            if [[ "${modes[i]}" != "${original_modes[i]}" ]]; then
+                chmod "${modes[i]}" "$file"
+            fi
+            cat "$staged" > "$file"
+        else
+            if [[ "${modes[i]}" != 600 ]]; then
+                chgrp --reference="$file" "$staged"
+            fi
+            chmod "${modes[i]}" "$staged"
+            # A different UID's file may be readable but not linkable.
+            ln -- "$file" "$dir/original" 2>/dev/null || mv -fT "$file" "$dir/original"
+            mv -fT "$staged" "$file"
+        fi
+    done
+    committed=true
+)
+
+if [[ -n "${AUTH_TOKEN_SECRET_ENCODED}" ]]; then
+    write_auth_properties
+else
+    write_properties "$REST_SERVER_CONF" "$GRAPH_CONF"
+fi
+if [[ -n "${PASSWORD:-}" ]]; then
+    # This script is idempotent and must run outside the initialization guard:
+    # an upgrade can preserve the marker from an unauthenticated deployment.
+    (
+        umask 077
+        ./bin/enable-auth.sh
+    )
+fi
+
+unset HG_SERVER_AUTH_TOKEN_SECRET AUTH_TOKEN_SECRET_ENCODED AUTH_ADMIN_PASSWORD_ENCODED
+unset rest_secret graph_secret
 
 # ── Build wait-storage env ─────────────────────────────────────────────
 WAIT_ENV=()
@@ -301,11 +446,14 @@ INIT_MARKER_PATH="$(cd "${DOCKER_FOLDER}" && pwd)/${INIT_FLAG_FILE}"
 export HG_SERVER_INIT_COMPLETE_MARKER="${INIT_MARKER_PATH}"
 
 if [[ ! -f "${INIT_MARKER_PATH}" ]]; then
-    if (( ${#WAIT_ENV[@]} > 0 )); then
-        env "${WAIT_ENV[@]}" ./bin/wait-storage.sh
-    else
-        ./bin/wait-storage.sh
-    fi
+    (
+        export PD_AUTH_PASSWORD
+        if (( ${#WAIT_ENV[@]} > 0 )); then
+            exec env "${WAIT_ENV[@]}" ./bin/wait-storage.sh
+        fi
+        exec ./bin/wait-storage.sh
+    )
+    unset PD_AUTH_PASSWORD
 
     if [[ -z "${PASSWORD:-}" ]]; then
         log "init hugegraph with non-auth mode"
@@ -332,6 +480,9 @@ else
     # backend or reads stdin, so neither wait-storage nor PASSWORD is needed.
     run_startup_step ./bin/init-store.sh
 fi
+
+# Both first start and marker-based restart reach this point.
+unset PASSWORD PD_AUTH_PASSWORD
 
 # Own the foreground launcher so wait can recover the JVM's actual status.
 # A daemon JVM is not our child; watching its PID with tail loses that status.
