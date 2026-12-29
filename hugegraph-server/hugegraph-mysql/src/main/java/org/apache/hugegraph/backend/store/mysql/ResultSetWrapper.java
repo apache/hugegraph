@@ -27,6 +27,7 @@ public class ResultSetWrapper implements AutoCloseable {
 
     private final ResultSet resultSet;
     private final Statement statement;
+    private boolean closed;
 
     public ResultSetWrapper(ResultSet resultSet, Statement statement) {
         this.resultSet = resultSet;
@@ -37,8 +38,17 @@ public class ResultSetWrapper implements AutoCloseable {
         return !this.resultSet.isClosed() && this.resultSet.next();
     }
 
+    /**
+     * Idempotent because an exhausted iterator closes the result, and the
+     * caller may close the iterator afterwards. A second close on the MySQL
+     * statement must not fail the query that already succeeded.
+     */
     @Override
     public void close() {
+        if (this.closed) {
+            return;
+        }
+        this.closed = true;
         try {
             if (this.resultSet != null) {
                 this.resultSet.close();
