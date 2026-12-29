@@ -76,6 +76,7 @@ import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.struct.schema.SchemaElement;
 import org.apache.hugegraph.struct.schema.SchemaLabel;
 import org.apache.hugegraph.struct.schema.VertexLabel;
+import org.apache.hugegraph.structure.BaseProperty;
 import org.apache.hugegraph.structure.HugeEdge;
 import org.apache.hugegraph.structure.HugeEdgeProperty;
 import org.apache.hugegraph.structure.HugeElement;
@@ -122,7 +123,7 @@ public class GraphTransaction extends IndexableTransaction {
     // These are used to rollback state
     private Map<Id, HugeVertex> updatedVertices;
     private Map<Id, HugeEdge> updatedEdges;
-    private Set<HugeProperty<?>> updatedOldestProps; // Oldest props
+    private List<Runnable> propertyUndos; // In the order of the updates
 
     private final LockUtil.LocksTable locksTable;
 
@@ -250,9 +251,8 @@ public class GraphTransaction extends IndexableTransaction {
         if (this.removedProps == null || !this.removedProps.isEmpty()) {
             this.removedProps = InsertionOrderUtil.newSet();
         }
-        if (this.updatedOldestProps == null ||
-            !this.updatedOldestProps.isEmpty()) {
-            this.updatedOldestProps = InsertionOrderUtil.newSet();
+        if (this.propertyUndos == null || !this.propertyUndos.isEmpty()) {
+            this.propertyUndos = new ArrayList<>();
         }
     }
 
@@ -501,11 +501,15 @@ public class GraphTransaction extends IndexableTransaction {
         BackendMutation mutation = this.mutation();
         BackendMutation idxMutation = this.indexTransaction().mutation();
 
+        // The property updates are not in this part, they can still be undone
+        List<Runnable> undos = this.propertyUndos;
+        this.propertyUndos = new ArrayList<>();
         try {
             this.commitMutation2Backend(mutation, idxMutation);
         } catch (Throwable e) {
             this.rollbackBackend();
         } finally {
+            this.propertyUndos = undos;
             mutation.clear();
             idxMutation.clear();
         }
@@ -523,15 +527,72 @@ public class GraphTransaction extends IndexableTransaction {
     }
 
     @Override
-    public void rollback() throws BackendException {
-        // Rollback properties changes
-        for (HugeProperty<?> prop : this.updatedOldestProps) {
-            prop.element().setProperty(prop);
-        }
+    protected void commit2Backend() {
         try {
-            super.rollback();
+            super.commit2Backend();
+        } catch (Throwable e) {
+            // commit() forgets the updates, so a later rollback() can't do it
+            try {
+                this.undoPropertyUpdates();
+            } catch (Throwable undoError) {
+                suppress(undoError, e);
+            }
+            throw e;
+        }
+    }
+
+    /** The JVM can throw the same OutOfMemoryError again, it can't suppress itself */
+    protected static void suppress(Throwable suppressed, Throwable error) {
+        if (suppressed != error) {
+            error.addSuppressed(suppressed);
+        }
+    }
+
+    @Override
+    protected void commitMutation2Backend(BackendMutation... mutations) {
+        super.commitMutation2Backend(mutations);
+        // Stored now, so an error after this must not take the updates back
+        this.propertyUndos.clear();
+    }
+
+    /**
+     * An updated element may be the one in the cache, which others read and
+     * update too. So only take back what this transaction has changed.
+     */
+    protected void undoPropertyUpdates() {
+        for (int i = this.propertyUndos.size() - 1; i >= 0; i--) {
+            this.propertyUndos.get(i).run();
+        }
+        this.propertyUndos.clear();
+    }
+
+    private static void undoPropertyUpdate(HugeElement element, HugeProperty<?> property,
+                                           HugeProperty<?> oldProperty) {
+        Id key = (property != null ? property : oldProperty).propertyKey().id();
+        BaseProperty<?> updated = property == null ? null : property.baseProperty();
+        synchronized (element.element().propertiesLock()) {
+            if (element.element().getProperty(key) != updated) {
+                // Updated by another transaction meanwhile
+                return;
+            }
+            if (oldProperty == null) {
+                element.removeProperty(key);
+            } else {
+                element.setProperty(oldProperty);
+            }
+        }
+    }
+
+    @Override
+    public void rollback() throws BackendException {
+        try {
+            this.undoPropertyUpdates();
         } finally {
-            this.locksTable.unlock();
+            try {
+                super.rollback();
+            } finally {
+                this.locksTable.unlock();
+            }
         }
     }
 
@@ -1249,7 +1310,13 @@ public class GraphTransaction extends IndexableTransaction {
             this.indexTx.updateVertexIndex(vertex, true);
             // Update(remove) vertex property
             HugeProperty<?> removed = vertex.removeProperty(propKey.id());
-            this.propertyUpdated(vertex, null, removed);
+            if (removed != null) {
+                this.propertyUpdated(vertex, null, removed);
+            } else {
+                // Removed by another transaction meanwhile, still write the index again
+                this.updatedVertices.put(vertex.id(), vertex);
+                this.removedProps.add(prop);
+            }
         });
     }
 
@@ -1325,8 +1392,14 @@ public class GraphTransaction extends IndexableTransaction {
             // Update old edge to remove index (with the property)
             this.indexTx.updateEdgeIndex(edge, true);
             // Update(remove) edge property
-            this.propertyUpdated(edge, null,
-                                 edge.removeProperty(propKey.id()));
+            HugeProperty<?> removed = edge.removeProperty(propKey.id());
+            if (removed != null) {
+                this.propertyUpdated(edge, null, removed);
+            } else {
+                // Removed by another transaction meanwhile, still write the index again
+                this.updatedEdges.put(edge.id(), edge);
+                this.removedProps.add(prop);
+            }
         });
     }
 
@@ -2216,8 +2289,10 @@ public class GraphTransaction extends IndexableTransaction {
             this.updatedEdges.put(element.id(), (HugeEdge) element);
         }
 
-        if (oldProperty != null) {
-            this.updatedOldestProps.add(oldProperty);
+        if (property != null && property.undo() != null) {
+            this.propertyUndos.add(property.undo());
+        } else {
+            this.propertyUndos.add(() -> undoPropertyUpdate(element, property, oldProperty));
         }
         if (property == null) {
             this.removedProps.add(oldProperty);

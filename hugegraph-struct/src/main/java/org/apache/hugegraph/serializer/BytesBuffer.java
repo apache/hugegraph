@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.UUID;
 
 import org.apache.hugegraph.id.EdgeId;
@@ -643,7 +644,11 @@ public class BytesBuffer extends OutputStream {
             return this;
         }
         assert cardinality == Cardinality.LIST || cardinality == Cardinality.SET;
-        Collection<?> values = (Collection<?>) value;
+        // Another transaction may add values meanwhile, so count what is written
+        List<Object> values;
+        synchronized (value) {
+            values = new ArrayList<>((Collection<?>) value);
+        }
         this.writeVInt(values.size());
         for (Object item : values) {
             this.writeProperty(dataType, item);

@@ -25,7 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.id.EdgeId;
@@ -150,9 +150,11 @@ public abstract class HugeElement implements Element, GraphType, Idfiable, Compa
 
     public Set<Id> getPropertyKeys() {
         Set<Id> propKeys = InsertionOrderUtil.newSet();
-        IntIterator keys = this.element().properties().keysView().intIterator();
-        while (keys.hasNext()) {
-            propKeys.add(IdGenerator.of(keys.next()));
+        synchronized (this.element().propertiesLock()) {
+            IntIterator keys = this.element().properties().keysView().intIterator();
+            while (keys.hasNext()) {
+                propKeys.add(IdGenerator.of(keys.next()));
+            }
         }
         return propKeys;
     }
@@ -204,9 +206,11 @@ public abstract class HugeElement implements Element, GraphType, Idfiable, Compa
 
     public Collection<HugeProperty<?>> getAggregateProperties() {
         List<HugeProperty<?>> aggrProps = InsertionOrderUtil.newList();
-        for (HugeProperty<?> prop : this.getProperties()) {
-            if (prop.type().isAggregateProperty()) {
-                aggrProps.add(prop);
+        synchronized (this.element().propertiesLock()) {
+            for (HugeProperty<?> prop : this.getProperties()) {
+                if (prop.type().isAggregateProperty()) {
+                    aggrProps.add(prop);
+                }
             }
         }
         return aggrProps;
@@ -254,14 +258,16 @@ public abstract class HugeElement implements Element, GraphType, Idfiable, Compa
 
     @Watched(prefix = "element")
     public <V> HugeProperty<V> addProperty(PropertyKey pkey, V value, boolean notify) {
-        Consumer<BaseProperty<?>> callback = property -> {
+        BiConsumer<BaseProperty<?>, Runnable> callback = (prop, undo) -> {
             if (notify) {
-                this.onUpdateProperty(pkey.cardinality(), this.wrapProperty(property));
+                HugeProperty<?> updated = this.wrapProperty(prop);
+                updated.undo(undo);
+                this.onUpdateProperty(pkey.cardinality(), updated);
             }
         };
-        BaseProperty<V> property = this.element().addProperty(
+        BaseProperty<V> property = this.element().addPropertyWithUndo(
                 pkey, value, (key, val) -> this.newProperty(key, val).baseProperty(),
-                callback, callback);
+                prop -> callback.accept(prop, null), callback);
         return this.wrapProperty(property);
     }
 

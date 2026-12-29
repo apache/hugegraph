@@ -27,7 +27,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -63,6 +63,8 @@ public abstract class BaseElement implements GraphType, Idfiable, Serializable, 
     private static final int MAX_PROPERTIES = BytesBuffer.MAX_PROPERTIES;
 
     private MutableIntObjectMap<BaseProperty<?>> properties;
+    // Clones share the properties and this lock, like the two rows of an edge
+    private final byte[] propertiesLock = new byte[0];
 
     Id id;
     private SchemaLabel schemaLabel;
@@ -189,6 +191,14 @@ public abstract class BaseElement implements GraphType, Idfiable, Serializable, 
         return new BaseProperty<>(pkey, val);
     }
 
+    /**
+     * Guards the properties, as an element in the cache is shared: a transaction
+     * can read or write it while another one updates it.
+     */
+    public Object propertiesLock() {
+        return this.propertiesLock;
+    }
+
     public boolean hasProperty(Id key) {
         return this.properties.containsKey(intFromId(key));
     }
@@ -238,10 +248,12 @@ public abstract class BaseElement implements GraphType, Idfiable, Serializable, 
      * Direct changes update this container only, without engine transaction callbacks.
      */
     public MutableIntObjectMap<BaseProperty<?>> properties() {
-        if (this.properties == EMPTY_MAP) {
-            this.properties = CollectionFactory.newIntObjectMap();
+        synchronized (this.propertiesLock) {
+            if (this.properties == EMPTY_MAP) {
+                this.properties = CollectionFactory.newIntObjectMap();
+            }
+            return this.properties;
         }
-        return this.properties;
     }
 
     public void properties(MutableIntObjectMap<BaseProperty<?>> properties) {
@@ -253,49 +265,112 @@ public abstract class BaseElement implements GraphType, Idfiable, Serializable, 
 
     private <V> BaseProperty<V> addProperty(PropertyKey pkey, V value,
                                             Supplier<Collection<V>> supplier,
-            BiFunction<PropertyKey, Object, BaseProperty<?>> factory) {
+            BiFunction<PropertyKey, Object, BaseProperty<?>> factory,
+            BiConsumer<BaseProperty<?>, Runnable> afterMultiple) {
         assert pkey.cardinality().multiple();
-        BaseProperty<Collection<V>> property;
-        if (this.hasProperty(pkey.id())) {
-            property = this.getProperty(pkey.id());
-        } else {
-            property = (BaseProperty<Collection<V>>) factory.apply(pkey, supplier.get());
-            this.addProperty(property);
-        }
-
+        // The input can be the collection of a cached element, which changes below
         Collection<V> values;
-        if (pkey.cardinality() == Cardinality.SET) {
-            if (value instanceof Set) {
-                values = (Set<V>) value;
-            } else {
-                values = CollectionUtil.toSet(value);
+        synchronized (value instanceof Collection ? value : this.propertiesLock) {
+            values = pkey.cardinality() == Cardinality.SET ?
+                     CollectionUtil.toSet(value) : CollectionUtil.toList(value);
+        }
+        // Check the values first, an invalid one must not leave an empty property
+        values = pkey.validValueOrThrow(values);
+
+        // Others may update a cached element too, so only take out the own values
+        BaseProperty<Collection<V>> property;
+        List<V> added = new ArrayList<>(values.size());
+        Runnable undo;
+        synchronized (this.propertiesLock) {
+            property = this.getProperty(pkey.id());
+            boolean created = property == null;
+            if (created) {
+                property = (BaseProperty<Collection<V>>) factory.apply(pkey, supplier.get());
             }
-        } else {
-            assert pkey.cardinality() == Cardinality.LIST;
-            if (value instanceof List) {
-                values = (List<V>) value;
-            } else {
-                values = CollectionUtil.toList(value);
+            undo = this.undoAdded(property, added, created);
+            try {
+                if (created) {
+                    this.addProperty(property);
+                }
+                synchronized (property.value()) {
+                    for (V v : values) {
+                        if (property.value().add(v)) {
+                            added.add(v);
+                        }
+                    }
+                }
+            } catch (Throwable e) {
+                undo.run();
+                throw e;
             }
         }
-        property.value().addAll(pkey.validValueOrThrow(values));
+        try {
+            afterMultiple.accept(property, undo);
+        } catch (Throwable e) {
+            undo.run();
+            throw e;
+        }
 
         // Any better ways?
         return (BaseProperty) property;
     }
 
-    public <V> BaseProperty<V> addProperty(PropertyKey pkey, V value) {
-        return this.addProperty(pkey, value, (key, val) -> this.newProperty(key, val),
-                                prop -> {}, prop -> {});
+    private <V> Runnable undoAdded(BaseProperty<Collection<V>> property, List<V> added,
+                                   boolean created) {
+        BaseProperty<?> updated = property;
+        Id key = property.propertyKey().id();
+        Collection<V> all = property.value();
+        return () -> {
+            synchronized (this.propertiesLock) {
+                synchronized (all) {
+                    added.forEach(v -> removeLast(all, v));
+                }
+                added.clear();
+                if (created && all.isEmpty() && this.getProperty(key) == updated) {
+                    this.removeProperty(key);
+                }
+            }
+        };
     }
 
-    /** Single updates notify before replacement; collection updates notify afterwards. */
-    @SuppressWarnings("unchecked")
+    private static <V> void removeLast(Collection<V> values, V value) {
+        if (values instanceof List<V> list) {
+            int index = list.lastIndexOf(value);
+            if (index >= 0) {
+                list.remove(index);
+            }
+        } else {
+            values.remove(value);
+        }
+    }
+
+    public <V> BaseProperty<V> addProperty(PropertyKey pkey, V value) {
+        return this.addPropertyWithUndo(pkey, value, (key, val) -> this.newProperty(key, val),
+                                        prop -> {}, (prop, undo) -> {});
+    }
+
+    /**
+     * Single updates notify before replacement; collection updates notify afterwards.
+     */
     public <V> BaseProperty<V> addProperty(
             PropertyKey pkey, V value,
             BiFunction<PropertyKey, Object, BaseProperty<?>> factory,
             Consumer<BaseProperty<?>> beforeSingle,
             Consumer<BaseProperty<?>> afterMultiple) {
+        return this.addPropertyWithUndo(pkey, value, factory, beforeSingle,
+                                        (prop, undo) -> afterMultiple.accept(prop));
+    }
+
+    /**
+     * Like addProperty(), but collection updates notify with an action that takes
+     * the added values out again.
+     */
+    @SuppressWarnings("unchecked")
+    public <V> BaseProperty<V> addPropertyWithUndo(
+            PropertyKey pkey, V value,
+            BiFunction<PropertyKey, Object, BaseProperty<?>> factory,
+            Consumer<BaseProperty<?>> beforeSingle,
+            BiConsumer<BaseProperty<?>, Runnable> afterMultiple) {
         BaseProperty<V> prop;
         switch (pkey.cardinality()) {
             case SINGLE:
@@ -304,12 +379,10 @@ public abstract class BaseElement implements GraphType, Idfiable, Serializable, 
                 this.addProperty(prop);
                 break;
             case SET:
-                prop = this.addProperty(pkey, value, HashSet::new, factory);
-                afterMultiple.accept(prop);
+                prop = this.addProperty(pkey, value, HashSet::new, factory, afterMultiple);
                 break;
             case LIST:
-                prop = this.addProperty(pkey, value, ArrayList::new, factory);
-                afterMultiple.accept(prop);
+                prop = this.addProperty(pkey, value, ArrayList::new, factory, afterMultiple);
                 break;
             default:
                 throw new AssertionError("Unknown property cardinality: " + pkey.cardinality());
@@ -318,28 +391,34 @@ public abstract class BaseElement implements GraphType, Idfiable, Serializable, 
     }
 
     public <V> BaseProperty<?> addProperty(BaseProperty<V> prop) {
-        this.properties();
-        PropertyKey pkey = prop.propertyKey();
+        synchronized (this.propertiesLock) {
+            this.properties();
+            PropertyKey pkey = prop.propertyKey();
 
-        E.checkArgument(this.properties.containsKey(intFromId(pkey.id())) ||
-                        this.properties.size() < MAX_PROPERTIES,
-                "Exceeded the maximum number of properties");
-        return this.properties.put(intFromId(pkey.id()), prop);
+            E.checkArgument(this.properties.containsKey(intFromId(pkey.id())) ||
+                            this.properties.size() < MAX_PROPERTIES,
+                    "Exceeded the maximum number of properties");
+            return this.properties.put(intFromId(pkey.id()), prop);
+        }
     }
     public Map<Id, BaseProperty<?>> getProperties() {
-        Map<Id, BaseProperty<?>> props = new HashMap<>();
-        for (IntObjectPair<BaseProperty<?>> e : this.properties.keyValuesView()) {
-            props.put(IdGenerator.of(e.getOne()), e.getTwo());
+        synchronized (this.propertiesLock) {
+            Map<Id, BaseProperty<?>> props = new HashMap<>();
+            for (IntObjectPair<BaseProperty<?>> e : this.properties.keyValuesView()) {
+                props.put(IdGenerator.of(e.getOne()), e.getTwo());
+            }
+            return props;
         }
-        return props;
     }
 
     public <V> BaseProperty<?> removeProperty(Id key) {
-        int propertyId = intFromId(key);
-        if (this.properties == EMPTY_MAP) {
-            return null;
+        synchronized (this.propertiesLock) {
+            int propertyId = intFromId(key);
+            if (this.properties == EMPTY_MAP) {
+                return null;
+            }
+            return this.properties.remove(propertyId);
         }
-        return this.properties.remove(propertyId);
     }
 
     /* a util may be should be moved to other place */
@@ -352,32 +431,40 @@ public abstract class BaseElement implements GraphType, Idfiable, Serializable, 
     public abstract Object sysprop(HugeKeys key);
 
     public Map<Id, Object> getPropertiesMap() {
-        Map<Id, Object> props = InsertionOrderUtil.newMap();
-        for (IntObjectPair<BaseProperty<?>> e : this.properties.keyValuesView()) {
-            props.put(IdGenerator.of(e.getOne()), e.getTwo().value());
+        synchronized (this.propertiesLock) {
+            Map<Id, Object> props = InsertionOrderUtil.newMap();
+            for (IntObjectPair<BaseProperty<?>> e : this.properties.keyValuesView()) {
+                props.put(IdGenerator.of(e.getOne()), e.getTwo().value());
+            }
+            return props;
         }
-        return props;
     }
 
     public int sizeOfProperties() {
-        return this.properties.size();
+        synchronized (this.propertiesLock) {
+            return this.properties.size();
+        }
     }
 
     public int sizeOfSubProperties() {
-        int size = 0;
-        for (BaseProperty<?> p : this.properties.values()) {
-            size++;
-            if (p.propertyKey().cardinality() != Cardinality.SINGLE &&
-                p.value() instanceof Collection<?> values) {
-                size += values.size();
+        synchronized (this.propertiesLock) {
+            int size = 0;
+            for (BaseProperty<?> p : this.properties.values()) {
+                size++;
+                if (p.propertyKey().cardinality() != Cardinality.SINGLE &&
+                    p.value() instanceof Collection<?> values) {
+                    size += values.size();
+                }
             }
+            return size;
         }
-        return size;
     }
 
     public void copyProperties(BaseElement source) {
-        this.properties = source.properties == EMPTY_MAP ? EMPTY_MAP :
-                          CollectionFactory.newIntObjectMap(source.properties);
+        synchronized (source.propertiesLock) {
+            this.properties = source.properties == EMPTY_MAP ? EMPTY_MAP :
+                              CollectionFactory.newIntObjectMap(source.properties);
+        }
         this.propLoaded(true);
     }
 

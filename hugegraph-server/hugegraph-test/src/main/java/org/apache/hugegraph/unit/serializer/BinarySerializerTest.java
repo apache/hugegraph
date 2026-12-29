@@ -23,6 +23,7 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.hugegraph.backend.BackendColumn;
 import org.apache.hugegraph.backend.serializer.AbstractSerializer;
@@ -42,6 +43,8 @@ import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.struct.schema.Userdata;
 import org.apache.hugegraph.structure.HugeEdge;
+import org.apache.hugegraph.structure.HugeElement;
+import org.apache.hugegraph.structure.HugeProperty;
 import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.structure.Index.IdWithExpiredTime;
 import org.apache.hugegraph.structure.Index;
@@ -85,6 +88,55 @@ public class BinarySerializerTest extends BaseUnitTest {
             multiple.query(Condition.in(HugeKeys.LABEL,
                                          Arrays.asList(IdGenerator.of(2), IdGenerator.of(3))));
             Assert.assertThrows(IllegalStateException.class, () -> serializer.writeQuery(multiple));
+        }
+    }
+
+    @Test
+    public void testElementWrittenDuringUpdatesCanBeRead() throws Exception {
+        BinarySerializer serializer = new BinarySerializer(FakeObjects.newConfig());
+        FakeObjects objects = new FakeObjects();
+        HugeEdge edge = objects.newEdge(123, 456);
+        PropertyKey numbers = objects.newPropertyKey(IdGenerator.of(9), "numbers",
+                                                     DataType.INT, Cardinality.LIST);
+
+        HugeVertex vertex = edge.sourceVertex();
+        this.writeDuringUpdates(vertex, IdGenerator.of(1), numbers, () -> {
+            BackendEntry entry = serializer.writeVertex(vertex);
+            Assert.assertEquals(vertex.id(), serializer.readVertex(edge.graph(), entry).id());
+        });
+        // An edge is written twice, once for each of its vertices
+        this.writeDuringUpdates(edge, IdGenerator.of(4), numbers, () -> {
+            for (HugeEdge e : new HugeEdge[]{edge, edge.switchOwner()}) {
+                BackendEntry entry = serializer.writeEdge(e);
+                Assert.assertEquals(e.id(), serializer.readEdge(edge.graph(), entry).id());
+            }
+        });
+    }
+
+    /** Transactions share a cached element, so one can write it while another updates it. */
+    private void writeDuringUpdates(HugeElement element, Id key, PropertyKey numbers,
+                                    Runnable write) throws InterruptedException {
+        element.addProperty(numbers, 0);
+        AtomicBoolean stop = new AtomicBoolean();
+        Thread updates = new Thread(() -> {
+            HugeProperty<?> property = element.getProperty(key);
+            for (int i = 1; !stop.get(); i++) {
+                element.removeProperty(key);
+                element.setProperty(property);
+                element.addProperty(numbers, i);
+                if (i % 20 == 0) {
+                    element.removeProperty(numbers.id());
+                }
+            }
+        });
+        updates.start();
+        try {
+            for (int i = 0; i < 20000; i++) {
+                write.run();
+            }
+        } finally {
+            stop.set(true);
+            updates.join();
         }
     }
 

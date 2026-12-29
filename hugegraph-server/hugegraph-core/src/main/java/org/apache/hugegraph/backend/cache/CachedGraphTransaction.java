@@ -88,6 +88,8 @@ public final class CachedGraphTransaction extends GraphTransaction {
     private EventListener cacheEventListener;
     private CacheListenerHolder holder;
     private StoreListenerHolder storeHolder;
+    // Whether the current commit has begun to write to the store
+    private boolean writing;
 
     public CachedGraphTransaction(HugeGraphParams graph, BackendStore store) {
         super(graph, store);
@@ -484,8 +486,75 @@ public final class CachedGraphTransaction extends GraphTransaction {
     }
 
     @Override
+    protected void undoPropertyUpdates() {
+        try {
+            super.undoPropertyUpdates();
+        } catch (Throwable e) {
+            // Some elements still have the changes
+            this.invalidateChanged(e);
+            throw e;
+        }
+        if (this.edgesInTxSize() > 0) {
+            // A read of anybody may have copied the changes to the off-heap level
+            this.edgesCache.clear();
+        }
+    }
+
+    @Override
+    protected void commit2Backend() {
+        this.writing = false;
+        try {
+            super.commit2Backend();
+        } catch (Throwable e) {
+            if (this.writing) {
+                this.invalidateChanged(e);
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * After an error of the store or of a cache level it's unknown whether the
+     * cache has the stored values, so let the next read load them.
+     */
+    private void invalidateChanged(Throwable error) {
+        if (this.enableCacheVertex()) {
+            List<HugeVertex> vertices = new ArrayList<>(this.verticesInTxUpdated());
+            vertices.addAll(this.verticesInTxRemoved());
+            Id[] ids = vertices.stream().map(HugeVertex::id).toArray(Id[]::new);
+            for (Id id : ids) {
+                try {
+                    this.verticesCache.invalidate(id);
+                } catch (Throwable e) {
+                    suppress(e, error);
+                }
+            }
+            try {
+                if (ids.length > 0) {
+                    this.notifyChanges(Cache.ACTION_INVALID, HugeType.VERTEX, ids);
+                }
+            } catch (Throwable e) {
+                suppress(e, error);
+            }
+        }
+        if (this.enableCacheEdge()) {
+            try {
+                this.edgesCache.clear();
+            } catch (Throwable e) {
+                suppress(e, error);
+            }
+            try {
+                this.notifyChanges(Cache.ACTION_CLEAR, HugeType.EDGE);
+            } catch (Throwable e) {
+                suppress(e, error);
+            }
+        }
+    }
+
+    @Override
     @Watched(prefix = "graphcache")
     protected void commitMutation2Backend(BackendMutation... mutations) {
+        this.writing = true;
         // Collect changes before commit
         Collection<HugeVertex> updates = this.verticesInTxUpdated();
         Collection<HugeVertex> deletions = this.verticesInTxRemoved();
