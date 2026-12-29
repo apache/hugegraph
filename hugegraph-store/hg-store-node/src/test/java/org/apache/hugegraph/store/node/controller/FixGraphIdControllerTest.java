@@ -18,16 +18,22 @@
 package org.apache.hugegraph.store.node.controller;
 
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.IOException;
@@ -52,8 +58,10 @@ import org.apache.hugegraph.serializer.BytesBuffer;
 import org.apache.hugegraph.store.HgStoreEngine;
 import org.apache.hugegraph.store.PartitionEngine;
 import org.apache.hugegraph.store.business.BusinessHandlerImpl;
+import org.apache.hugegraph.store.business.InnerKeyCreator;
 import org.apache.hugegraph.store.meta.GraphIdManager;
 import org.apache.hugegraph.store.meta.MetadataKeyHelper;
+import org.apache.hugegraph.store.meta.Partition;
 import org.apache.hugegraph.store.meta.PartitionManager;
 import org.apache.hugegraph.store.meta.StoreMetadata;
 import org.apache.hugegraph.store.node.grpc.HgStoreNodeService;
@@ -63,11 +71,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.rocksdb.RocksDB;
 import org.springframework.beans.BeanUtils;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -81,6 +92,10 @@ public class FixGraphIdControllerTest {
     private static final int PARTITION_ID = 1;
     private static final int GRAPH_ID = 5;
     private static final String GRAPH = "graph-a";
+
+    private enum Repair {
+        DELETE, MAPPING, NEXT_ID
+    }
 
     private FixGraphIdController controller;
     private HgStoreEngine storeEngine;
@@ -179,23 +194,37 @@ public class FixGraphIdControllerTest {
     }
 
     @Test
-    public void testDeleteGraphIdRejectsMissingLocalPartition() throws Exception {
+    public void testGraphIdRepairsRejectMissingLocalPartition() throws Exception {
         int missingPartition = PARTITION_ID + 1;
         MockMvc mvc = MockMvcBuilders.standaloneSetup(this.controller).build();
 
         mvc.perform(get("/fix/delete_graph_id/{partition}/{graph_id}", missingPartition, GRAPH_ID))
            .andExpect(status().isNotFound());
+        mvc.perform(post("/fix/update_graph_id/{partition_id}", missingPartition)
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"graph-a\":5}"))
+           .andExpect(status().isNotFound());
+        mvc.perform(put("/fix/update_next_id/{partition_id}/{graph_id}", missingPartition, GRAPH_ID))
+           .andExpect(status().isNotFound());
         verify(this.handler, never()).getSession(anyInt());
+        verify(this.handler, never()).getKeyCreator();
+    }
+
+    private String runRepair(Repair repair) throws IOException {
+        return switch (repair) {
+            case DELETE -> this.controller.deleteGraphId(PARTITION_ID, GRAPH_ID);
+            case MAPPING -> this.controller.updateGraphId(PARTITION_ID, Map.of(GRAPH, (long) GRAPH_ID));
+            case NEXT_ID -> this.controller.updateMaxGraphId(PARTITION_ID, Long.MAX_VALUE);
+        };
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    public void testDeleteGraphIdRejectsPartitionRemovedBeforeBorrow(boolean replaced)
+    @CsvSource({"DELETE,false", "DELETE,true", "MAPPING,false", "MAPPING,true",
+                "NEXT_ID,false", "NEXT_ID,true"})
+    public void testRepairRejectsPartitionRemovedBeforeBorrow(Repair operation, boolean replaced)
             throws Exception {
         PartitionEngine partition = this.partitionForRemoval();
         var repair = new FutureTask<>(() -> Assertions.assertThrows(
-                ResponseStatusException.class,
-                () -> this.controller.deleteGraphId(PARTITION_ID, GRAPH_ID)));
+                ResponseStatusException.class, () -> this.runRepair(operation)));
         doAnswer(invocation -> {
             // The engine is still visible until destroy() returns.
             startAndAwaitBlocked(repair);
@@ -212,6 +241,7 @@ public class FixGraphIdControllerTest {
         this.storeEngine.destroyPartitionEngine(PARTITION_ID, List.of(GRAPH));
         Assertions.assertEquals(HttpStatus.NOT_FOUND, repair.get(5, TimeUnit.SECONDS).getStatus());
         verify(this.handler, never()).getSession(anyInt());
+        verify(this.handler, never()).getKeyCreator();
     }
 
     @ParameterizedTest
@@ -219,21 +249,24 @@ public class FixGraphIdControllerTest {
     public void testDeleteGraphIdBlocksRemovalThroughSessionClose(boolean failCommit)
             throws Exception {
         PartitionEngine partition = this.partitionForRemoval();
-        var removal = new FutureTask<>(() -> this.storeEngine.destroyPartitionEngine(
-                PARTITION_ID, List.of(GRAPH)), null);
-        doAnswer(invocation -> {
-            startAndAwaitBlocked(removal);
-            return this.session;
-        }).when(this.handler).getSession(PARTITION_ID);
+        var removal = this.removal(PARTITION_ID);
         when(this.session.tableIsExist("g+v")).thenReturn(true);
 
         if (failCommit) {
+            doAnswer(invocation -> {
+                startAndAwaitBlocked(removal);
+                return null;
+            }).when(this.session).close();
             var failure = new IllegalStateException("write failed");
             doThrow(failure).when(this.operator).commit();
             Assertions.assertSame(failure, Assertions.assertThrows(
                     IllegalStateException.class,
                     () -> this.controller.deleteGraphId(PARTITION_ID, GRAPH_ID)));
         } else {
+            doAnswer(invocation -> {
+                startAndAwaitBlocked(removal);
+                return this.session;
+            }).when(this.handler).getSession(PARTITION_ID);
             Assertions.assertEquals("OK", this.controller.deleteGraphId(PARTITION_ID, GRAPH_ID));
         }
         removal.get(5, TimeUnit.SECONDS);
@@ -255,7 +288,7 @@ public class FixGraphIdControllerTest {
         when(this.handler.getSession(other)).thenReturn(this.session);
         doAnswer(invocation -> {
             var repair = new FutureTask<>(() -> this.controller.deleteGraphId(other, GRAPH_ID));
-            new Thread(repair, "unrelated-partition-repair").start();
+            daemonWorker(repair, "unrelated-partition-repair").start();
             Assertions.assertEquals("OK", repair.get(5, TimeUnit.SECONDS));
             return null;
         }).when(partition).destroy();
@@ -265,6 +298,174 @@ public class FixGraphIdControllerTest {
         verify(this.session).close();
     }
 
+    @Test
+    public void testWaitingRemovalDoesNotBlockAnotherPartitionRemoval() throws Exception {
+        PartitionEngine partition = this.partitionForRemoval();
+        int other = PARTITION_ID + 1;
+        PartitionEngine unrelated = mock(PartitionEngine.class);
+        this.storeEngine.getPartitionEngines().put(other, unrelated);
+        var waiting = this.removal(PARTITION_ID);
+        var independent = this.removal(other);
+        Thread first = daemonWorker(waiting, "waiting-partition-removal");
+        Thread second = daemonWorker(independent, "independent-partition-removal");
+        doAnswer(invocation -> {
+            // Removal must wait for this repair before taking the store monitor.
+            startAndAwaitBlocked(first);
+            second.start();
+            independent.get(5, TimeUnit.SECONDS);
+            verify(unrelated).destroy();
+            verify(partition, never()).removePartition(GRAPH);
+            return this.session;
+        }).when(this.handler).getSession(PARTITION_ID);
+
+        try {
+            Assertions.assertEquals("OK", this.runRepair(Repair.DELETE));
+            waiting.get(5, TimeUnit.SECONDS);
+            verify(partition).destroy();
+        } finally {
+            first.join(5000);
+            second.join(5000);
+            Assertions.assertFalse(first.isAlive() || second.isAlive());
+        }
+    }
+
+    @Test
+    public void testWaitingShardRemovalLeavesReplacementUntouched() throws Exception {
+        PartitionEngine original = this.partitionForRemoval();
+        PartitionEngine replacement = mock(PartitionEngine.class);
+        var metadata = this.storeEngine.getPartitionManager().getStoreMetadata();
+        var staleRemoval = new FutureTask<>(() -> this.storeEngine.handleShardGroupOp(
+                PARTITION_ID, List.of()), null);
+        doAnswer(invocation -> {
+            startAndAwaitBlocked(staleRemoval);
+            verify(original, never()).getPartitions();
+            return null;
+        }).when(original).removePartition(GRAPH);
+        doAnswer(invocation -> {
+            this.storeEngine.getPartitionEngines().put(PARTITION_ID, replacement);
+            return null;
+        }).when(metadata).removePartitionStore(PARTITION_ID);
+
+        this.storeEngine.destroyPartitionEngine(PARTITION_ID, List.of(GRAPH));
+        staleRemoval.get(5, TimeUnit.SECONDS);
+        Assertions.assertSame(replacement, this.storeEngine.getPartitionEngine(PARTITION_ID));
+        verifyNoInteractions(replacement);
+        verify(original).getPartitions();
+        verify(original, never()).shutdown();
+        verify(metadata).removePartitionStore(PARTITION_ID);
+        verify(this.handler).destroyGraphDB(GRAPH, PARTITION_ID);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testShardRemovalDestroysGroupWithOrWithoutGraphs(boolean hasGraph) {
+        PartitionEngine partition = this.partitionForRemoval();
+        if (hasGraph) {
+            when(partition.getPartitions()).thenReturn(Map.of(GRAPH, mock(Partition.class)))
+                                           .thenReturn(Map.of());
+        }
+
+        this.storeEngine.handleShardGroupOp(PARTITION_ID, List.of());
+        Assertions.assertNull(this.storeEngine.getPartitionEngine(PARTITION_ID));
+        verify(partition).destroy();
+        verify(partition, never()).shutdown();
+        verify(this.handler).destroyGraphDB(hasGraph ? GRAPH : "", PARTITION_ID);
+        verify(this.storeEngine.getPartitionManager().getStoreMetadata()).removePartitionStore(PARTITION_ID);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testEmptyShardDepartureHandlesSyncDuringDestroy(boolean replaced) {
+        PartitionEngine original = this.partitionForRemoval();
+        PartitionEngine replacement = mock(PartitionEngine.class);
+        var metadata = this.storeEngine.getPartitionManager().getStoreMetadata();
+        Map<String, Partition> graphs = new LinkedHashMap<>();
+        when(original.getPartitions()).thenAnswer(invocation -> new LinkedHashMap<>(graphs));
+        doAnswer(invocation -> {
+            // The empty check has already selected destroy(), which joins the follower.
+            Assertions.assertTrue(graphs.isEmpty());
+            graphs.put("during-destroy", mock(Partition.class));
+            if (replaced) {
+                this.storeEngine.getPartitionEngines().put(PARTITION_ID, replacement);
+            }
+            return null;
+        }).when(original).destroy();
+        doAnswer(invocation -> {
+            Assertions.assertSame(original, this.storeEngine.getPartitionEngine(PARTITION_ID));
+            graphs.remove("during-destroy");
+            return null;
+        }).when(original).removePartition("during-destroy");
+
+        this.storeEngine.handleShardGroupOp(PARTITION_ID, List.of());
+        verify(original).destroy();
+        verify(this.handler, never()).deletePartition(anyString(), anyInt());
+        if (replaced) {
+            Assertions.assertSame(replacement, this.storeEngine.getPartitionEngine(PARTITION_ID));
+            verifyNoInteractions(replacement);
+            verify(original, times(2)).getPartitions();
+            Assertions.assertTrue(graphs.containsKey("during-destroy"));
+            verify(this.handler, never()).destroyGraphDB(anyString(), anyInt());
+            verify(metadata, never()).removePartitionStore(PARTITION_ID);
+        } else {
+            Assertions.assertTrue(graphs.isEmpty());
+            Assertions.assertNull(this.storeEngine.getPartitionEngine(PARTITION_ID));
+            InOrder order = inOrder(original, this.handler, metadata);
+            order.verify(original).destroy();
+            order.verify(original).removePartition("during-destroy");
+            order.verify(this.handler).destroyGraphDB("", PARTITION_ID);
+            order.verify(metadata).removePartitionStore(PARTITION_ID);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testShardDepartureDrainsLateGraphsOnlyOnCurrentEngine(boolean replaced) {
+        PartitionEngine original = this.partitionForRemoval();
+        PartitionEngine replacement = mock(PartitionEngine.class);
+        Map<String, Partition> graphs = new LinkedHashMap<>();
+        var row = mock(Partition.class);
+        graphs.put(GRAPH, row);
+        when(original.getPartitions()).thenAnswer(invocation -> new LinkedHashMap<>(graphs));
+        doAnswer(invocation -> {
+            String graph = invocation.getArgument(0);
+            graphs.remove(graph);
+            if (GRAPH.equals(graph)) {
+                graphs.put("late", row);
+            }
+            return null;
+        }).when(original).removePartition(anyString());
+        doAnswer(invocation -> {
+            graphs.put("during-drain", row);
+            if (replaced) {
+                this.storeEngine.getPartitionEngines().put(PARTITION_ID, replacement);
+            }
+            return null;
+        }).when(original).shutdown();
+
+        this.storeEngine.handleShardGroupOp(PARTITION_ID, List.of());
+        verify(original).shutdown();
+        verify(this.handler).dbCompaction(GRAPH, PARTITION_ID);
+        verify(this.handler, never()).destroyGraphDB(anyString(), anyInt());
+        if (replaced) {
+            Assertions.assertSame(replacement, this.storeEngine.getPartitionEngine(PARTITION_ID));
+            verifyNoInteractions(replacement);
+            verify(original, times(2)).getPartitions();
+            Assertions.assertEquals(List.of("late", "during-drain"), List.copyOf(graphs.keySet()));
+        } else {
+            Assertions.assertTrue(graphs.isEmpty());
+            Assertions.assertNull(this.storeEngine.getPartitionEngine(PARTITION_ID));
+            var failure = Assertions.assertThrows(ResponseStatusException.class,
+                                                  () -> this.runRepair(Repair.MAPPING));
+            Assertions.assertEquals(HttpStatus.NOT_FOUND, failure.getStatus());
+            verify(this.handler, never()).getSession(anyInt());
+        }
+    }
+
+    private FutureTask<Void> removal(int pid) {
+        return new FutureTask<>(() -> this.storeEngine.destroyPartitionEngine(pid, List.of(GRAPH)),
+                                null);
+    }
+
     private PartitionEngine partitionForRemoval() {
         var manager = mock(PartitionManager.class);
         when(manager.getStoreMetadata()).thenReturn(mock(StoreMetadata.class));
@@ -272,9 +473,17 @@ public class FixGraphIdControllerTest {
         return this.storeEngine.getPartitionEngine(PARTITION_ID);
     }
 
+    private static Thread daemonWorker(Runnable task, String name) {
+        Thread worker = new Thread(task, name);
+        worker.setDaemon(true);
+        return worker;
+    }
+
     private static void startAndAwaitBlocked(FutureTask<?> task) {
-        Thread contender = new Thread(task, "partition-lifecycle-contender");
-        contender.setDaemon(true);
+        startAndAwaitBlocked(daemonWorker(task, "partition-lifecycle-contender"));
+    }
+
+    private static void startAndAwaitBlocked(Thread contender) {
         contender.start();
         var threads = ManagementFactory.getThreadMXBean();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
@@ -327,6 +536,114 @@ public class FixGraphIdControllerTest {
         order.verify(this.operator).rollback();
         order.verify(this.session).close();
         verify(this.operator, never()).commit();
+    }
+
+    @Test
+    public void testMetadataRepairsPersistAndReturnBorrowedSessions(@TempDir Path tempDir)
+            throws IOException {
+        var keyCreator = mock(InnerKeyCreator.class);
+        when(this.handler.getKeyCreator()).thenReturn(keyCreator);
+        try (var owner = repairDb(tempDir)) {
+            when(this.handler.getSession(PARTITION_ID)).thenAnswer(invocation -> owner.clone());
+            var op = owner.sessionOp();
+            Assertions.assertEquals("OK", this.runRepair(Repair.MAPPING));
+            Assertions.assertArrayEquals(Int64Value.of(GRAPH_ID).toByteArray(),
+                                         op.get(GraphIdManager.DEFAULT_CF_NAME,
+                                                MetadataKeyHelper.getGraphIDKey(GRAPH)));
+            verify(this.handler, times(3)).getSession(PARTITION_ID);
+            Assertions.assertEquals(1, owner.getRefCount());
+
+            Assertions.assertEquals("OK", this.runRepair(Repair.NEXT_ID));
+            Assertions.assertArrayEquals(Int64Value.of(Long.MAX_VALUE).toByteArray(),
+                                         op.get(GraphIdManager.DEFAULT_CF_NAME,
+                                                MetadataKeyHelper.getCidKey("@GRAPH_ID@")));
+            verify(this.handler, times(5)).getSession(PARTITION_ID);
+            verify(keyCreator).clearCache(PARTITION_ID);
+            Assertions.assertEquals(1, owner.getRefCount());
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Repair.class, names = {"MAPPING", "NEXT_ID"})
+    public void testMetadataRepairBlocksRemovalThroughCleanup(Repair repair) throws Exception {
+        PartitionEngine partition = this.partitionForRemoval();
+        var removal = this.removal(PARTITION_ID);
+        var keyCreator = mock(InnerKeyCreator.class);
+        when(this.handler.getKeyCreator()).thenReturn(keyCreator);
+        if (repair == Repair.MAPPING) {
+            when(this.operator.scan(GraphIdManager.DEFAULT_CF_NAME, MetadataKeyHelper.getGraphIDKey("")))
+                    .thenReturn(mock(ScanIterator.class));
+            doAnswer(invocation -> {
+                startAndAwaitBlocked(removal);
+                return null;
+            }).when(keyCreator).clearCache(PARTITION_ID);
+        } else {
+            doAnswer(invocation -> {
+                startAndAwaitBlocked(removal);
+                return null;
+            }).when(this.session).flush(true);
+        }
+
+        Assertions.assertEquals("OK", this.runRepair(repair));
+        removal.get(5, TimeUnit.SECONDS);
+        InOrder order = inOrder(this.operator, this.session, keyCreator, partition);
+        order.verify(this.operator).commit();
+        order.verify(this.session).flush(true);
+        order.verify(this.session).close();
+        if (repair == Repair.MAPPING) {
+            order.verify(keyCreator).clearCache(PARTITION_ID);
+        }
+        order.verify(partition).removePartition(GRAPH);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testUpdateGraphIdInvalidatesCommittedMappingOnFlushFailure(boolean failClose) {
+        when(this.operator.scan(GraphIdManager.DEFAULT_CF_NAME, MetadataKeyHelper.getGraphIDKey("")))
+                .thenReturn(mock(ScanIterator.class));
+        var keyCreator = mock(InnerKeyCreator.class);
+        when(this.handler.getKeyCreator()).thenReturn(keyCreator);
+        var failure = new IllegalStateException("flush or close failed");
+        var cacheFailure = new IllegalStateException("cache invalidation failed");
+        if (failClose) {
+            doNothing().doNothing().doThrow(failure).when(this.session).close();
+        } else {
+            doThrow(failure).when(this.session).flush(true);
+            doThrow(cacheFailure).when(keyCreator).clearCache(PARTITION_ID);
+        }
+
+        Assertions.assertSame(failure, Assertions.assertThrows(
+                IllegalStateException.class, () -> this.runRepair(Repair.MAPPING)));
+        InOrder order = inOrder(this.operator, this.session, keyCreator);
+        order.verify(this.operator).commit();
+        order.verify(this.session).flush(true);
+        order.verify(this.session).close();
+        order.verify(keyCreator).clearCache(PARTITION_ID);
+        if (!failClose) {
+            Assertions.assertArrayEquals(new Throwable[]{cacheFailure}, failure.getSuppressed());
+        }
+    }
+
+    @Test
+    public void testUpdateGraphIdKeepsCacheOnCommitFailure() {
+        when(this.operator.scan(GraphIdManager.DEFAULT_CF_NAME, MetadataKeyHelper.getGraphIDKey("")))
+                .thenReturn(mock(ScanIterator.class));
+        var failure = new IllegalStateException("commit failed");
+        doThrow(failure).when(this.operator).commit();
+
+        Assertions.assertSame(failure, Assertions.assertThrows(
+                IllegalStateException.class, () -> this.runRepair(Repair.MAPPING)));
+        verify(this.operator).rollback();
+        verify(this.session, never()).flush(true);
+        verify(this.handler, never()).getKeyCreator();
+    }
+
+    @Test
+    public void testUpdateGraphIdRejectsNullBeforePartitionLookup() {
+        var failure = Assertions.assertThrows(HgStoreException.class, () ->
+                this.controller.updateGraphId(PARTITION_ID + 1, Collections.singletonMap(GRAPH, null)));
+        Assertions.assertTrue(failure.getMessage().contains("Invalid null graph ID"));
+        verify(this.handler, never()).getSession(anyInt());
     }
 
     @Test

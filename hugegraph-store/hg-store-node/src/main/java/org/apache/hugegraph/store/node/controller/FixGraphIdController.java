@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.store.node.controller;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.util.AbstractMap;
 import java.util.ArrayList;
@@ -30,11 +31,13 @@ import java.util.Random;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.apache.commons.lang3.function.FailableConsumer;
 import org.apache.hugegraph.backend.BackendColumn;
 import org.apache.hugegraph.rocksdb.access.RocksDBSession;
 import org.apache.hugegraph.rocksdb.access.ScanIterator;
 import org.apache.hugegraph.rocksdb.access.SessionOperator;
 import org.apache.hugegraph.serializer.BinaryElementSerializer;
+import org.apache.hugegraph.store.business.BusinessHandler;
 import org.apache.hugegraph.store.business.BusinessHandlerImpl;
 import org.apache.hugegraph.store.business.InnerKeyCreator;
 import org.apache.hugegraph.store.meta.GraphIdManager;
@@ -78,17 +81,29 @@ public class FixGraphIdController {
         return buf;
     }
 
+    private <E extends Exception> String repairLocalPartition(
+            int pid, FailableConsumer<BusinessHandler, E> repair) throws E {
+        var storeEngine = nodeService.getStoreEngine();
+        boolean local = storeEngine.withLocalPartition(
+                pid, engine -> repair.accept(storeEngine.getBusinessHandler()));
+        if (!local) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+                                              "Partition " + pid + " not found");
+        }
+        return "OK";
+    }
+
     @PutMapping(value = "/update_next_id/{partition_id}/{graph_id}", produces = "application/json")
     public String updateMaxGraphId(@PathVariable(value = "partition_id") int pid, @PathVariable(
             "graph_id") long graphId) throws IOException {
-        var businessHandler = nodeService.getStoreEngine().getBusinessHandler();
-        try (var manager = new GraphIdManager(businessHandler, pid)) {
-            var key = MetadataKeyHelper.getCidKey(GRAPH_ID_PREFIX);
-            log.info("update max graph id to {}, partition, {}", graphId, pid);
-            manager.put(key, Int64Value.of(graphId));
-            manager.flush();
-        }
-        return "OK";
+        return repairLocalPartition(pid, handler -> {
+            try (var manager = new GraphIdManager(handler, pid)) {
+                var key = MetadataKeyHelper.getCidKey(GRAPH_ID_PREFIX);
+                log.info("update max graph id to {}, partition, {}", graphId, pid);
+                manager.put(key, Int64Value.of(graphId));
+                manager.flush();
+            }
+        });
     }
 
     @GetMapping(value = "/next_id/{partition_id}", produces = "application/json")
@@ -109,16 +124,20 @@ public class FixGraphIdController {
                                 @RequestBody Map<String, Long> idMap) throws IOException {
         GraphIdManager.checkGraphIds(idMap, pid);
 
-        var handler = (BusinessHandlerImpl) nodeService.getStoreEngine().getBusinessHandler();
-        try (var manager = new GraphIdManager(handler, pid)) {
-            idMap.forEach((graphName, graphId) ->
-                                  log.info("update graph id of {} to {}, partition, {}",
-                                           graphName, graphId, pid));
-            manager.updateGraphIds(idMap);
-            manager.flush();
-        }
-        handler.getKeyCreator().clearCache(pid);
-        return "OK";
+        return repairLocalPartition(pid, handler -> {
+            var businessHandler = (BusinessHandlerImpl) handler;
+            try (var manager = new GraphIdManager(businessHandler, pid)) {
+                idMap.forEach((graphName, graphId) ->
+                                      log.info("update graph id of {} to {}, partition, {}",
+                                               graphName, graphId, pid));
+                manager.updateGraphIds(idMap);
+                // A later flush failure must not leave the old mapping cached. Resource
+                // cleanup also preserves the flush exception if invalidation fails.
+                try (Closeable invalidate = () -> businessHandler.getKeyCreator().clearCache(pid)) {
+                    manager.flush();
+                }
+            }
+        });
     }
 
     /**
@@ -470,8 +489,11 @@ public class FixGraphIdController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                                               "Graph ID must be in [0, 65535)");
         }
-        var storeEngine = nodeService.getStoreEngine();
-        boolean local = storeEngine.withLocalPartitionSession(pid, session -> {
+        return repairLocalPartition(pid, handler -> deleteGraphIdPrefix(handler, pid, gid));
+    }
+
+    private static void deleteGraphIdPrefix(BusinessHandler handler, int pid, int gid) {
+        try (var session = handler.getSession(pid)) {
             byte[] prefix = getShortBytes(gid);
             var tables = List.of("g+v", "g+ie", "g+oe", "g+index", "g+olap");
             var op = session.sessionOp();
@@ -499,12 +521,7 @@ public class FixGraphIdController {
                 throw failure;
             }
             op.rollback();
-        });
-        if (!local) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND,
-                                              "Partition " + pid + " not found");
         }
-        return "OK";
     }
 
     @GetMapping(value = "/clean/{graph:.+}", produces = "application/json")
