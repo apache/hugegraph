@@ -94,10 +94,10 @@ public class MysqlEntryIterator extends BackendEntryIterator {
             throw new BackendException("Fetch next error", e);
         }
         /*
-         * No unread row is buffered. Callers such as EdgeAPI.getVertex()
-         * take the one row and drop the iterator, and the connection keeps
-         * the statement until close. Close here so a finished result does
-         * not stay on the connection until the server stops.
+         * No unread row is buffered. If a caller drops an exhausted iterator
+         * without closing it, the connection keeps the statement until
+         * close. Close here so a finished result does not stay on the
+         * connection until the server stops.
          */
         if (this.next == null) {
             this.results.close();
