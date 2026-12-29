@@ -176,6 +176,7 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         this.auditLimiters.getOrFetch(userKey, id -> {
             return RateLimiter.create(this.auditLogMaxRate);
         });
+    }
 
     private static Id auditLimiterKey(String username) {
         return IdGenerator.of(username);
