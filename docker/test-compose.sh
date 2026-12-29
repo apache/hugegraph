@@ -96,19 +96,23 @@ assert_common() {
     local rendered="$1"
     local services="$2"
     local volumes="$3"
+    local networks="${4:-}"
+    [[ -n "${networks}" ]] || networks='["hg-net"]'
 
     jq -e \
        --arg password "${PASSWORD}" \
        --arg secret "${SECRET}" \
        --argjson services "${services}" \
-       --argjson volumes "${volumes}" '
+       --argjson volumes "${volumes}" \
+       --argjson networks "${networks}" '
         (.services | keys) == $services and
         (.volumes | keys) == $volumes and
-        (.networks | keys) == ["hg-net"] and
+        (.networks | keys) == $networks and
         all(.networks[]; .external != true) and
         all(.volumes[]; .external != true) and
         all(.services[];
-            (.networks | keys) == ["hg-net"] and
+            (.networks | length) > 0 and
+            ((.networks | keys) - $networks) == [] and
             .healthcheck.test[0] == "CMD-SHELL") and
         all(
             [.services | to_entries[] |
@@ -239,11 +243,42 @@ assert_hstore() {
                          "operations.store.allowed_targets=[http://store:8520]"
 }
 
+# PD and Store must stay reachable only inside the backend network: no host
+# port, and no second network through which one could be published.
+assert_ha_networks() {
+    local rendered="$1" service
+    for service in pd0 pd1 pd2 store0 store1 store2; do
+        jq -e --arg s "${service}" '
+            .services[$s] |
+            ((.ports // []) | length) == 0 and
+            (.networks | keys) == ["hg-backend"]
+        ' "${rendered}" >/dev/null || {
+            echo "${service} must publish no host port and join only" \
+                 "hg-backend in ${rendered}" >&2
+            return 1
+        }
+    done
+    jq -e '
+        .networks["hg-backend"].internal == true and
+        .networks["hg-frontend"].internal != true and
+        all(.services.server0, .services.server1, .services.server2,
+            .services.hubble;
+            (.networks | keys) == ["hg-backend","hg-frontend"]) and
+        ([.services.server0, .services.server1, .services.server2,
+          .services.hubble] |
+            map(.ports | map([.host_ip, .published, .target]))) ==
+            [[[null, "8080", 8080]], [[null, "8081", 8080]],
+             [[null, "8082", 8080]], [["127.0.0.1", "8088", 8088]]]
+    ' "${rendered}" >/dev/null
+}
+
 assert_ha() {
     local rendered="$1"
     assert_common "${rendered}" \
         '["hubble","pd0","pd1","pd2","server0","server1","server2","store0","store1","store2"]' \
-        '["hg-pd0-data","hg-pd1-data","hg-pd2-data","hg-store0-data","hg-store1-data","hg-store2-data","hubble-data"]'
+        '["hg-pd0-data","hg-pd1-data","hg-pd2-data","hg-store0-data","hg-store1-data","hg-store2-data","hubble-data"]' \
+        '["hg-backend","hg-frontend"]'
+    assert_ha_networks "${rendered}"
     assert_hubble "${rendered}" "hstore-ha.local.properties" \
                   server0 server1 server2
     assert_hubble_bind_pinned \
@@ -252,7 +287,8 @@ assert_ha() {
     jq -e '
         all([.services.pd0, .services.pd1, .services.pd2][];
             .image == "hugegraph/pd:ci-version" and
-            .pull_policy == "missing") and
+            .pull_policy == "missing" and
+            .environment.JAVA_OPTS == "-Dpartition.default-shard-count=3") and
         all([.services.store0, .services.store1, .services.store2][];
             .image == "hugegraph/store:ci-version" and
             .pull_policy == "missing") and
@@ -265,11 +301,13 @@ assert_ha() {
                 "pd0:8686,pd1:8686,pd2:8686" and
             .environment.HG_SERVER_CLUSTER == "hg" and
             .environment.HG_SERVER_USE_PD == "true" and
+            .environment.HG_SERVER_REST_URL == "http://0.0.0.0:8080" and
+            .environment.HG_SERVER_DEPLOY_IN_K8S == "true" and
             .environment.HG_SERVER_INIT_STORE_ENABLED == "false" and
             .environment.HG_SERVER_REQUIRE_AUTH_TOKEN_SECRET == "true") and
-        [.services.server0.environment.HG_SERVER_REST_URL,
-         .services.server1.environment.HG_SERVER_REST_URL,
-         .services.server2.environment.HG_SERVER_REST_URL] ==
+        [.services.server0.environment.HG_SERVER_URLS_TO_PD,
+         .services.server1.environment.HG_SERVER_URLS_TO_PD,
+         .services.server2.environment.HG_SERVER_URLS_TO_PD] ==
             ["http://server0:8080",
              "http://server1:8080",
              "http://server2:8080"] and

@@ -120,6 +120,13 @@ for arch in x86_64 aarch64 arm64; do
     inherited="/caller/libtrace.so:$jemalloc:/caller/liballoc.so"
     run_launcher "$arch" success rocksdb "$inherited" "$name"
     test "$(cat "$TEST_ROOT/$name/main-preloads")" = "$inherited"
+
+    # Another jemalloc, such as the package in the Store image, needs no download.
+    name="$arch-other-jemalloc"
+    inherited="/usr/lib/$arch-linux-gnu/libjemalloc.so.2:/caller/libtrace.so"
+    run_launcher "$arch" success rocksdb "$inherited" "$name"
+    test "$(cat "$TEST_ROOT/$name/main-preloads")" = "$inherited"
+    test -z "$(find "$TEST_ROOT/$name/bin" -name 'libjemalloc*')"
 done
 
 # Topling is supported only on x86_64; selected JNI precedes allocator and caller libraries.

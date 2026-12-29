@@ -277,6 +277,9 @@ startup fails if the file is missing or unreadable. Direct Java launches must in
 On supported architectures, startup reuses a checksum-verified jemalloc library or tries to download it.
 The optional download allows 5 seconds to connect and 30 seconds for the complete transfer. If it fails
 or times out, Store continues without adding jemalloc to `LD_PRELOAD`; partial downloads are discarded.
+If `LD_PRELOAD` already contains a jemalloc library, startup uses that one and downloads nothing. The Docker
+image does this with the Ubuntu package `libjemalloc2`, so its Stores do not need internet access for it.
+To use another build in a container, set `LD_PRELOAD` to its path, which must contain `libjemalloc`.
 
 Default JVM memory settings (defined in `start-hugegraph-store.sh`):
 - Max heap: 32GB
