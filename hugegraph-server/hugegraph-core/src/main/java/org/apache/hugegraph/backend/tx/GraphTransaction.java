@@ -1165,8 +1165,13 @@ public class GraphTransaction extends IndexableTransaction {
             return this.processBatches(fetcher.apply(query));
         }
         QueryList<R> queries = this.optimizeQueries(query, fetcher);
-        return this.processBatches(queries.empty() ? QueryResults.empty() :
-                                   queries.fetch(this.pageSize));
+        QueryResults<R> results = this.processBatches(
+                queries.empty() ? QueryResults.empty() : queries.fetch(this.pageSize));
+        if (query.resultType().isVertex() && !query.paging() && queries.total() > 1) {
+            Set<Id> seen = new HashSet<>();
+            results = results.filter((context, element) -> seen.add(element.id()));
+        }
+        return results;
     }
 
     protected QueryResults<HugeEdge> fetchEdgeBatch(Query query) {

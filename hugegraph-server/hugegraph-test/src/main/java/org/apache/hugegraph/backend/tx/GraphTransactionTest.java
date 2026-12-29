@@ -243,6 +243,57 @@ public class GraphTransactionTest {
         }
     }
 
+    @Test
+    public void testJointIndexOverwriteWithOrBranchesReturnsUniqueVertex() throws Exception {
+        org.apache.hugegraph.config.HugeConfig config = FakeObjects.newConfig();
+        config.setProperty(org.apache.hugegraph.config.CoreOptions.BACKEND.name(), "memory");
+        config.setProperty(org.apache.hugegraph.config.CoreOptions.SERIALIZER.name(), "text");
+        config.setProperty(org.apache.hugegraph.config.CoreOptions.STORE.name(), "joint_index_or_test");
+        config.setProperty(org.apache.hugegraph.config.CoreOptions.QUERY_INDEX_INTERSECT_THRESHOLD.name(), 2);
+        config.setProperty(org.apache.hugegraph.config.CoreOptions.QUERY_BATCH_SIZE.name(), 4);
+        HugeGraph graph = HugeFactory.open(config);
+        HugeGraphParams params = Whitebox.getInternalState(graph, "params");
+        try {
+            graph.initBackend();
+            graph.serverStarted(org.apache.hugegraph.masterelection.GlobalMasterInfo.master("joint-index-or-test"));
+            graph.schema().propertyKey("tag").asText().create();
+            graph.schema().propertyKey("score").asInt().create();
+            graph.schema().vertexLabel("event").useCustomizeNumberId()
+                 .properties("tag", "score").create();
+            graph.schema().indexLabel("eventByTag").onV("event").by("tag")
+                 .secondary().create();
+            graph.schema().indexLabel("eventByScore").onV("event").by("score")
+                 .range().create();
+
+            graph.addVertex(T.label, "event", T.id, 1L, "tag", "old", "score", 1);
+            graph.addVertex(T.label, "event", T.id, 2L, "tag", "new", "score", 2);
+            graph.tx().commit();
+            graph.addVertex(T.label, "event", T.id, 1L, "tag", "new", "score", 3);
+            graph.tx().commit();
+
+            Id tag = graph.propertyKey("tag").id();
+            Id score = graph.propertyKey("score").id();
+            ConditionQuery q = new ConditionQuery(HugeType.VERTEX);
+            q.eq(HugeKeys.LABEL, graph.vertexLabel("event").id());
+            q.query(Condition.gte(score, 1));
+            q.query(Condition.or(
+                    Condition.and(Condition.eq(tag, "new"), Condition.gte(score, 3)),
+                    Condition.eq(tag, "old")));
+
+            List<Object> ids = new ArrayList<>();
+            graph.vertices(q).forEachRemaining(v -> ids.add(v.id()));
+            Assert.assertEquals(1, ids.size());
+            Assert.assertEquals(Collections.singletonList(IdGenerator.of(1L)), ids);
+        } finally {
+            try {
+                org.apache.hugegraph.task.TaskManager.instance().closeScheduler(params);
+            } finally {
+                graph.clearBackend();
+                graph.close();
+            }
+        }
+    }
+
     private static final class FilterFixture implements AutoCloseable {
 
         private final HugeGraph graph;
