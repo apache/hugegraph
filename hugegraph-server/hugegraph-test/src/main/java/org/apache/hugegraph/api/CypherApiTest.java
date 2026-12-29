@@ -102,6 +102,20 @@ public class CypherApiTest extends BaseApiTest {
         assertColumn(query(QUERY), "name", "marko", "peter");
     }
 
+    @Test(timeout = 60000L)
+    public void testUnsupportedQueryEndsAndServerStaysUsable() {
+        // A query that never ends would keep one REST worker thread each time
+        String cypher = "MATCH (n:cypher_person) RETURN CASE n.age WHEN 30 THEN 'a' " +
+                        "ELSE 'b' END AS x";
+        for (int i = 0; i < 20; i++) {
+            String content = assertResponseStatus(200, client().post(PATH, cypher));
+            Map<?, ?> status = assertMapValue(JsonUtil.fromJson(content, Map.class), "status");
+            Assert.assertEquals(content, 400, ((Number) status.get("code")).intValue());
+            assertContains("TraversalOptionParent", String.valueOf(status.get("message")));
+        }
+        assertColumn(query(QUERY), "name", "marko", "peter");
+    }
+
     @Test
     public void testRejectPlainTextPost() {
         Response response = client().post(PATH, Entity.entity(QUERY, MediaType.TEXT_PLAIN_TYPE));
