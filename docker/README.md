@@ -287,66 +287,9 @@ Each topology creates its own normal Compose network and named volumes. No netwo
 
 Before upgrading, stop all writes and back up PD and every Store, including the Raft data. Keep the backup until the new deployment has been fully verified.
 
-**Containers of 1.7.0 without a data volume:** the Compose files of 1.7.0, and a plain `docker run`, mount no data volume. The data is in the anonymous volumes of the old containers. If you run `down` and then `up` with the current files, the new deployment starts empty. The old data is not deleted, but nothing uses it any more.
+For containers created by the 1.7.0 Compose files or plain `docker run`, data may reside in anonymous volumes. Preserve those volumes before recreating containers. In particular, do not stop a container started with `--rm`, or run `down -v` / `docker volume prune` before verifying the new deployment.
 
-**Do not stop a container that was started with `--rm`** (`docker inspect -f '{{.HostConfig.AutoRemove}}' <old-container>` prints `true`): Docker deletes its data when it stops. These commands make a helper container that keeps its volumes, then stop the old container. Never start the helper. Use `hugegraph-old` in place of the old container:
-
-```bash
-docker create --name hugegraph-old --entrypoint true --volumes-from <old-container> <new-image> &&
-docker stop <old-container>
-```
-
-Stop all other old containers with `docker compose ... stop` or `docker stop`. Before you remove any, write down their volumes:
-
-```bash
-docker inspect -f '{{range .Mounts}}{{.Type}} {{.Name}} {{.Destination}}{{println}}{{end}}' <old-container>
-```
-
-Keep these volumes until you have checked the new deployment. Do not run `docker compose down -v` or `docker volume prune` before that.
-
-<details>
-<summary>Standalone with RocksDB: copy the data of a 1.7.0 container into the new volume</summary>
-
-This is for `docker-compose.yml` and the default paths, where all RocksDB files are in `/hugegraph-server/rocksdb-data`. If you changed `rocksdb.data_path`, `rocksdb.wal_path` or `rocksdb.data_disks`, it does not copy everything. It copies no configuration files, also not the ones of more graphs in `conf/graphs`.
-
-Stop all writes. **If the old container was started with `--rm`, do not stop it yourself:** Docker would delete the data. Run the helper commands above, leave the helper stopped, and set `OLD=hugegraph-old`.
-
-Run this in the `docker/` directory **before the first start of the new deployment**. If you start it with `-p` or with more `-f` files, add them to the `docker compose` line too:
-
-```bash
-OLD=<old-container>
-IMAGE=<new-image>
-NEW=$(docker compose -f docker-compose.yml config | sed -n '/^  server-data:$/{n;s/^ *name: //p;}')
-
-echo "Copy from the container '${OLD}' to the volume '${NEW}'"
-if [ "$(docker inspect -f '{{.HostConfig.AutoRemove}}' "${OLD}")" != "false" ]; then
-  echo "Nothing stopped or copied: '${OLD}' does not exist, or it was started with --rm and needs the helper container"
-elif ! docker stop "${OLD}" || [ -n "$(docker ps -q $(docker inspect -f \
-    '{{range .Mounts}}{{if .Name}}--filter volume={{.Name}} {{end}}{{end}}' "${OLD}"))" ]; then
-  echo "Nothing copied: '${OLD}' or another container with the same data still runs"
-elif [ -z "${NEW}" ] || [ -n "$(docker ps -aq --filter "volume=${NEW}")" ]; then
-  echo "Nothing copied: the new volume has no name or a container uses it"
-else
-  docker run --rm -u 0 --entrypoint sh \
-    --volumes-from "${OLD}:ro" -v "${NEW}:/new" "${IMAGE}" -c '
-      old=/hugegraph-server/rocksdb-data
-      [ -n "$(ls -A "$old")" ] || { echo "Nothing copied: no data in $old"; exit 1; }
-      [ -z "$(ls -A /new)" ] || { echo "Nothing copied: the new volume is not empty"; exit 1; }
-      cp -a "$old/." /new/ && chown -R 10001:10001 /new && echo "Copied" ||
-        { echo "The copy failed, do not use the new volume"; exit 1; }'
-fi
-```
-
-The old data is mounted read-only. Only the last line `Copied` means that the new volume is complete. After a failed copy, or when the new deployment has already run, the volume is not empty, and the block copies nothing. Only if it holds nothing that you need, remove it and run the block again. Use the same `-p` and `-f` flags as in the block. `<new-volume>` is the full name that the block printed, by default `hugegraph-standalone_server-data`:
-
-```bash
-docker compose -f docker-compose.yml down &&
-docker volume rm <new-volume>
-```
-
-After `Copied`, start the new deployment. Compose may warn that the volume was not created by Docker Compose, it still uses it. Check the schema, the number of vertices and edges and an index query of each graph, then allow writes again. Keep the old container and its volumes until all of this is right.
-
-</details>
+For detailed steps to preserve anonymous volumes and migrate Standalone RocksDB data into a named volume, see [Docker data migration](data-migration.md).
 
 <details>
 <summary>Data locations inside the containers</summary>
