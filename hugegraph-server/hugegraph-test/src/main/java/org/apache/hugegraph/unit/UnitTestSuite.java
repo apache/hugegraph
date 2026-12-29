@@ -129,6 +129,7 @@ import org.apache.hugegraph.unit.id.EdgeIdTest;
 import org.apache.hugegraph.unit.id.IdTest;
 import org.apache.hugegraph.unit.id.IdUtilTest;
 import org.apache.hugegraph.unit.id.SplicingIdGeneratorTest;
+import org.apache.hugegraph.unit.opencypher.CypherContainerIndexNullsTest;
 import org.apache.hugegraph.unit.opencypher.CypherGremlinPredicatesTest;
 import org.apache.hugegraph.unit.rocksdb.RocksDBCountersTest;
 import org.apache.hugegraph.unit.rocksdb.RocksDBIngesterTest;
@@ -201,6 +202,7 @@ import org.junit.runners.Suite;
         /* api gremlin */
         GremlinQueryAPITest.class,
         CypherClientTest.class,
+        CypherContainerIndexNullsTest.class,
         CypherGremlinPredicatesTest.class,
         CypherOpProcessorTest.class,
         WsAndHttpBasicAuthHandlerTest.class,

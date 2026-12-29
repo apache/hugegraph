@@ -225,6 +225,7 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
 
         Seq<GremlinStep> ir = ast.translate(strTranslator.flavor(),
                                             strTranslator.features(), procedureContext);
+        ir = CypherContainerIndexNulls.guardComparisons(ir);
 
         Map<String, Object> explainParameters =
                 CypherTemporalFunctions.explainParameters(parameters);
