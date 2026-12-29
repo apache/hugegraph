@@ -130,7 +130,7 @@ function read_property() {
     file_name=$1
     # replace "." to "\."
     property_name=$(echo "$2" | sed 's/\./\\\./g')
-    cat "$file_name" | sed -n -e "s/^[ ]*//g;/^#/d;s/^$property_name=//p" | tail -1
+    cat "$file_name" | sed -n -e "s/^[ ]*//g;/^#/d;s/^$property_name[ ]*=[ ]*//p" | tail -1
 }
 
 function write_property() {
@@ -747,7 +747,9 @@ function wait_for_startup() {
     local stop_s=$((now_s + timeout_s))
 
     local status
-    local error_file_name="startup_error.txt"
+    # Use a mktemp path: the caller's cwd (e.g. a read-only install root) may
+    # not be writable, which would make curl itself fail before probing.
+    local error_file_name=$(mktemp "${TMPDIR:-/tmp}/hugegraph_startup_error.XXXXXX") || return 1
 
     echo -n "Connecting to $server_name ($server_url)"
     while [ "$now_s" -lt "$stop_s" ]; do

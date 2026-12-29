@@ -262,11 +262,14 @@ if [ "$(ps -ef | grep -v grep | grep java | grep -cF -- "-Dspring.config.locatio
 fi
 
 JVM_OPTIONS=("-Dlog4j.configurationFile=${CONF}/log4j2.xml"
-             "-Dlogging.config=${CONF}/log4j2.xml"
              "-DLOG_PATH=${LOGS}"
              "-Dbolt.log.path=${LOGS}"
              "-Dlogging.path=${LOGS}"
              "-Djava.util.logging.manager=org.apache.logging.log4j.jul.LogManager")
+# only override logging.config under -c
+if [ -n "${CONF_OVERRIDE:-}" ]; then
+    JVM_OPTIONS+=("-Dlogging.config=${CONF}/log4j2.xml")
+fi
 
 source "$BIN/preload-topling.sh" || exit 1
 BOOT_JARS=("${LIB}"/hg-pd-service-*.jar)

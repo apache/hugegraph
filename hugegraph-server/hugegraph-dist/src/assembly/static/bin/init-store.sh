@@ -73,6 +73,8 @@ ensure_file_readable "${CONF}/rest-server.properties" "REST server config" || ex
 # below), not relative to $CONF, so a relative value would silently initialize
 # the packaged graphs instead of the ones under an overridden -c directory.
 GRAPHS_DIR=$(read_property "${CONF}/rest-server.properties" "graphs")
+# Empty means unset, defaults to './conf/graphs'
+GRAPHS_DIR="${GRAPHS_DIR:-./conf/graphs}"
 reject_relative_conf_path "$GRAPHS_DIR" "graphs" "${CONF}/rest-server.properties" || exit 1
 
 if [[ -n "$JAVA_HOME" ]]; then

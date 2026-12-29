@@ -122,6 +122,8 @@ REST_SERVER_URL=$(read_property "$CONF/rest-server.properties" "restserver.url")
 # 'graphs' is read by HugeGraphServer/GraphManager relative to the working
 # directory (set to $TOP below), not relative to $CONF.
 GRAPHS_DIR=$(read_property "$CONF/rest-server.properties" "graphs")
+# Empty means unset, defaults to './conf/graphs'
+GRAPHS_DIR="${GRAPHS_DIR:-./conf/graphs}"
 reject_relative_conf_path "$GRAPHS_DIR" "graphs" "$CONF/rest-server.properties" || exit 1
 
 # enable-auth.sh writes 'config: {tokens: conf/rest-server.properties}' into
@@ -136,11 +138,10 @@ reject_relative_conf_path "$GRAPHS_DIR" "graphs" "$CONF/rest-server.properties" 
 #
 # Only look at 'config:' lines that also carry a 'tokens:' key on the same
 # line: that is the only form this check (and the TOKENS_FILE parse below)
-# cares about.
 if [ -n "${CONF_OVERRIDE:-}" ]; then
     CONFIG_LINE=$(grep -E '^[[:blank:]]*config:.*tokens:' "$CONF/gremlin-server.yaml" | tail -1)
     if [ -n "$CONFIG_LINE" ] && \
-       ! echo "$CONFIG_LINE" | grep -qE '^[[:blank:]]*config:[[:blank:]]*\{[^{}]*\}[[:blank:]]*(#.*)?$'; then
+       ! echo "$CONFIG_LINE" | grep -qE '^[[:blank:]]*config:[[:blank:]]*\{[^{}]*\}[[:blank:]]*,?[[:blank:]]*(#.*)?$'; then
         echo "ERROR: '$CONF/gremlin-server.yaml' has a 'config:' entry with a" \
              "'tokens:' key that is not a single-line inline mapping" \
              "(e.g. 'config: {tokens: conf/rest-server.properties}')." >&2
@@ -152,6 +153,12 @@ if [ -n "${CONF_OVERRIDE:-}" ]; then
     TOKENS_FILE=$(sed -n -e 's/^[[:blank:]]*config:.*tokens:[[:blank:]]*\([^,}[:blank:]]*\).*/\1/p' \
                           "$CONF/gremlin-server.yaml" | tail -1)
     reject_relative_conf_path "$TOKENS_FILE" "tokens" "$CONF/gremlin-server.yaml" || exit 1
+
+    # Also reject a relative value on any other uncommented 'tokens:' line
+    # (e.g. block-style 'config:' with 'tokens:')
+    TOKENS_FILE_BLOCK=$(sed -n -e 's/^[[:blank:]]*tokens:[[:blank:]]*\([^,}[:blank:]]*\).*/\1/p' \
+                          "$CONF/gremlin-server.yaml" | tail -1)
+    reject_relative_conf_path "$TOKENS_FILE_BLOCK" "tokens" "$CONF/gremlin-server.yaml" || exit 1
 fi
 
 check_port "$GREMLIN_SERVER_URL"

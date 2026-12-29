@@ -114,9 +114,9 @@ the original value.
 When `-c` points at an external conf directory, keep `graphs` in
 `rest-server.properties`, `ssl.keystore_file` (when `restserver.url` is
 `https`), and `tokens` under `gremlin-server.yaml`'s `config:` block (written
-by `enable-auth.sh`) as absolute paths, or under that `-c` directory. All
-three are otherwise resolved by the JVM against the working directory
-(`$TOP`).
+by `enable-auth.sh`) as absolute paths. All three are otherwise resolved by
+the JVM against the working directory (`$TOP`), and the launcher rejects any
+relative value for these keys.
 
 The Cypher endpoint's `conf/remote-objects.yaml` (the Gremlin host/port it
 connects to) is resolved from the `-c` conf dir when set, instead of always

@@ -254,11 +254,14 @@ esac
 
 JVM_OPTIONS=("-Dlog4j.configurationFile=${CONF}/log4j2.xml"
              "-Dfastjson.parser.safeMode=true"
-             "-Dlogging.config=${CONF}/log4j2.xml"
              "-DLOG_PATH=${LOGS}"
              "-Dbolt.log.path=${LOGS}"
              "-Dlogging.path=${LOGS}"
              "-Djava.util.logging.manager=org.apache.logging.log4j.jul.LogManager")
+# only override logging.config under -c
+if [ -n "${CONF_OVERRIDE:-}" ]; then
+    JVM_OPTIONS+=("-Dlogging.config=${CONF}/log4j2.xml")
+fi
 
 if [ "${OPEN_TELEMETRY}" == "true" ]; then
     OT_JAR="opentelemetry-javaagent.jar"

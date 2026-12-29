@@ -28,14 +28,33 @@ function abs_path() {
 
 BIN=$(abs_path)
 TOP="$(cd "${BIN}"/../ && pwd)"
-CONF="$TOP/conf"
+while getopts "c:" arg; do
+    case ${arg} in
+        c) CONF_OVERRIDE="$OPTARG" ;;
+        ?) echo "USAGE: $0 [-c conf_dir]" && exit 1 ;;
+    esac
+done
+
+. "${BIN}"/util.sh
+
+reject_unsafe_path "$CONF_OVERRIDE" "-c conf dir" crlf || exit 1
+
+# Canonicalize a relative path override to an absolute path
+CONF_OVERRIDE="$(canonicalize_dir "$CONF_OVERRIDE" nocreate)" || exit 1
+
+CONF="${CONF_OVERRIDE:-$TOP/conf}"
 
 GREMLIN_SERVER_CONF="gremlin-server.yaml"
 REST_SERVER_CONF="rest-server.properties"
 GRAPH_CONF="hugegraph.properties"
 
+ensure_file_readable "${CONF}/${GREMLIN_SERVER_CONF}" "Gremlin server config" || exit 1
+ensure_file_readable "${CONF}/${REST_SERVER_CONF}" "REST server config" || exit 1
+ensure_file_readable "${CONF}/graphs/${GRAPH_CONF}" "Graph config" || exit 1
+
+ensure_path_writable "$CONF"
 # make a backup
-BAK_CONF="$TOP/conf-bak"
+BAK_CONF="$CONF/conf-bak"
 if [ ! -d "$BAK_CONF" ]; then
     mkdir -p "$BAK_CONF"
     cp "${CONF}/${GREMLIN_SERVER_CONF}" "${BAK_CONF}/${GREMLIN_SERVER_CONF}.bak"
