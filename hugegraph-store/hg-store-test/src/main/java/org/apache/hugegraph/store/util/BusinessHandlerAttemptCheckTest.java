@@ -159,8 +159,15 @@ public class BusinessHandlerAttemptCheckTest {
         QueryTypeParam range = QueryTypeParam.ofRangeScanParam(new byte[]{1}, new byte[]{9}, 0);
         List<QueryTypeParam> params = List.of(range, idParam(1));
 
-        ScanIterator iterator = handler.scan("graph", "table", params, DeDupOption.PRECISE_DEDUP);
+        AtomicInteger checks = new AtomicInteger();
+        ScanIterator iterator = handler.scan("graph", "table", params, DeDupOption.PRECISE_DEDUP,
+                                             checks::incrementAndGet);
 
         assertNotNull(iterator);
+        while (iterator.hasNext()) {
+            iterator.next();
+        }
+        // PRECISE_DEDUP scans the params twice, and each id lookup runs the check
+        assertEquals(2, checks.get());
     }
 }
