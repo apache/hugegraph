@@ -550,6 +550,19 @@ echo "8. Deadline boundary starts no probe"
     PROBE_CALLS=$(wc -l < "$CURL_FILE" | tr -d ' ')
     expect "no startup probe begins at the deadline" "0" "$PROBE_CALLS"
 
+    # A refused request also shows that the server runs: 401 without a login,
+    # 403 if the white IP list doesn't have the address of this host.
+    date() { cat "$CLOCK_FILE"; }
+    curl() { echo 101 > "$CLOCK_FILE"; echo "$PROBE_STATUS"; }
+    for PROBE_STATUS in 200 401 403 503; do
+        echo 100 > "$CLOCK_FILE"
+        WAIT_STATUS=0
+        wait_for_startup "$$" "status-server" "http://127.0.0.1:1" 1 \
+                         >/dev/null 2>&1 || WAIT_STATUS=$?
+        EXPECTED=0
+        [[ "$PROBE_STATUS" -eq 503 ]] && EXPECTED=1
+        expect "startup probe with HTTP $PROBE_STATUS" "$EXPECTED" "$WAIT_STATUS"
+    done
 )
 
 if [[ -n "$STORE_UTIL_SH" ]]; then

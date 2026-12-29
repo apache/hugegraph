@@ -82,8 +82,6 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
     private final Cache<Id, String> tokenCache;
     private final TokenGenerator tokenGenerator;
     private final long tokenExpire;
-    private Set<String> ipWhiteList;
-    private Boolean ipWhiteListEnabled;
     private final MetaManager metaManager = MetaManager.instance();
     private String graphSpace;
 
@@ -181,10 +179,6 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
 
         this.tokenGenerator = new TokenGenerator(config.get(AuthOptions.AUTH_TOKEN_SECRET));
         LOG.info("Randomly generate a JWT secret key now");
-
-        this.ipWhiteList = new HashSet<>();
-
-        this.ipWhiteListEnabled = false;
     }
 
     /**
@@ -1419,22 +1413,22 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
 
     @Override
     public Set<String> listWhiteIPs() {
-        return ipWhiteList;
+        return new HashSet<>(this.metaManager.getWhiteIpList());
     }
 
     @Override
     public void setWhiteIPs(Set<String> ipWhiteList) {
-        this.ipWhiteList = ipWhiteList;
+        this.metaManager.setWhiteIpList(new ArrayList<>(ipWhiteList));
     }
 
     @Override
     public boolean getWhiteIpStatus() {
-        return this.ipWhiteListEnabled;
+        return this.metaManager.getWhiteIpStatus();
     }
 
     @Override
     public void enabledWhiteIpList(boolean status) {
-        this.ipWhiteListEnabled = status;
+        this.metaManager.setWhiteIpStatus(status);
     }
 
     @Override

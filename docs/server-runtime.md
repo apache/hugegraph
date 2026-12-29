@@ -673,6 +673,50 @@ admission leave the counter unchanged. The
 `restserver.max_worker_threads` and `restserver.min_free_memory` settings continue
 to control admission rejections with HTTP 503.
 
+## White IP list
+
+With authentication enabled, `white_ip.status=enable` in `rest-server.properties` makes the
+Server check the address of each REST request against the white IP list. An administrator fills
+the list and turns it on or off with the `/whiteiplist` API. While it is on, requests from other
+addresses get HTTP 403, except for `/versions`, `/openapi.json` and `/whiteiplist` itself. The
+last one still needs the administrator login, so the list can be corrected from any address.
+
+- HStore: the list and its status are kept in PD and shared by all Servers. A change applies at
+  once on the Server that receives it and within about 5 seconds on the others. While PD is
+  unreachable, each Server goes on with the last list it read, and changes fail.
+  Several Servers can change the list at the same time. A change waits up to 10 seconds for
+  another one to end, then it fails and the list stays as it is. If a Server stops in the middle
+  of a change, the others can change the list again after at most 30 seconds.
+- Other backends: each Server keeps its list in memory, so a change lasts until it restarts.
+  `white_ip.list=10.0.0.1,10.0.0.2` sets the list a Server starts with and turns it on.
+- `auth.remote_url`: the list of the auth Server applies, whatever the backend. Change it through
+  one Server at a time.
+
+The list holds single IPv4 addresses. Behind a proxy or load balancer the Server sees the address
+of the proxy instead of the client's. The Gremlin Server port and the static `/swagger-ui` pages
+aren't covered.
+
+### Upgrade with HStore
+
+HStore Servers up to 1.7.0 each keep their own list and status in memory. Neither is moved to PD.
+An upgraded Server finds no list in PD and doesn't check addresses until the list is set and turned
+on again, so Servers can apply different rules during the upgrade.
+
+1. Before the upgrade, save the list of every Server with `GET /whiteiplist` and decide on one list
+   for the cluster. The response doesn't say whether the list is on. If it is, a request from an
+   address outside the list gets HTTP 403.
+2. Check that `rest-server.properties` of every Server has the same value for `white_ip.status`. A
+   Server without `white_ip.status=enable` never checks addresses.
+3. Upgrade all Servers.
+4. Add the addresses with `POST /whiteiplist` and the body
+   `{"action": "load", "ips": ["10.0.0.1", "10.0.0.2"]}`. If the list should be on, turn it on with
+   `PUT /whiteiplist?status=true` afterwards. Send each request once, to any Server. The others
+   follow within about 5 seconds.
+
+Step 4 can also come right after the first Server is upgraded, if both requests go directly to that
+Server. Each Server upgraded later then uses the list from its first request on. A Server on the
+older version keeps its own list until it restarts.
+
 ## Cypher HTTP contracts
 
 ### Request forms

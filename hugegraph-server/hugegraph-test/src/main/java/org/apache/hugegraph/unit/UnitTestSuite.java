@@ -73,6 +73,7 @@ import org.apache.hugegraph.unit.api.space.GraphSpaceAPITest;
 import org.apache.hugegraph.unit.api.space.SchemaTemplateAPITest;
 import org.apache.hugegraph.unit.auth.HugeAuthenticatorTest;
 import org.apache.hugegraph.unit.auth.HugeGraphAuthProxyTest;
+import org.apache.hugegraph.unit.auth.WhiteIpListTest;
 import org.apache.hugegraph.unit.cache.CacheManagerTest;
 import org.apache.hugegraph.unit.cache.CacheTest;
 import org.apache.hugegraph.unit.cache.CachedGraphTransactionTest;
@@ -316,6 +317,7 @@ import org.junit.runners.Suite;
         DeleteExpiredJobTest.class,
         HugeAuthenticatorTest.class,
         HugeGraphAuthProxyTest.class,
+        WhiteIpListTest.class,
         SchemaElementTest.class,
         HugeGraphTestInfrastructureTest.class,
         HugeElementViewTest.class,
