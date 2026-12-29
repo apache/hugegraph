@@ -32,6 +32,7 @@ import org.apache.hugegraph.backend.store.BackendStore;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.id.EdgeId;
+import org.apache.hugegraph.query.Condition;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.struct.schema.IndexLabel;
@@ -213,6 +214,84 @@ public class GraphIndexTransactionTest {
                 Assert.assertTrue(expected.getMessage().contains("Expect only 1 property"));
             }
         }
+    }
+
+    @Test
+    public void testStoreSelectedIndexFieldClearsRangeFieldForSecondaryIndex() {
+        FakeObjects objects = new FakeObjects();
+        HugeGraph graph = objects.graph();
+        PropertyKey tag = objects.newPropertyKey(IdGenerator.of(1), "tag", DataType.TEXT);
+        PropertyKey score = objects.newPropertyKey(IdGenerator.of(2), "score", DataType.INT);
+        VertexLabel event = objects.newVertexLabel(IdGenerator.of(3), "event",
+                                                   IdStrategy.CUSTOMIZE_NUMBER, tag.id(), score.id());
+        IndexLabel byScore = objects.newIndexLabel(IdGenerator.of(4), "eventByScore",
+                                                   HugeType.VERTEX_LABEL, event.id(),
+                                                   IndexType.RANGE_INT, score.id());
+        IndexLabel byTag = objects.newIndexLabel(IdGenerator.of(5), "eventByTag",
+                                                 HugeType.VERTEX_LABEL, event.id(),
+                                                 IndexType.SECONDARY, tag.id());
+
+        ConditionQuery origin = new ConditionQuery(HugeType.VERTEX);
+        origin.query(Condition.eq(tag.id(), "hit"));
+        origin.query(Condition.gte(score.id(), 1));
+        ConditionQuery subQuery = origin.copy();
+
+        // Simulate vertex 1 overwritten from score=1 to score=1001, tag="hit".
+        HugeVertex vertex = new HugeVertex(graph, IdGenerator.of(1), event);
+        vertex.addProperty(tag, "hit");
+        vertex.addProperty(score, 1001);
+        origin.recordIndexValue(score.id(), vertex.id(), 1);
+
+        HugeGraphParams params = Mockito.mock(HugeGraphParams.class);
+        BackendStore store = Mockito.mock(BackendStore.class);
+        Mockito.when(params.graph()).thenReturn(graph);
+        Mockito.doReturn(graph.configuration()).when(params).configuration();
+        Mockito.when(params.analyzer()).thenReturn(text -> Set.of(text));
+        GraphIndexTransaction tx = new GraphIndexTransaction(params, store);
+
+        // First peek selects the range index and rejects the overwritten vertex.
+        tx.storeSelectedIndexField(byScore, subQuery);
+        Assert.assertFalse(origin.test(vertex.element()));
+
+        // Fallback selects the secondary index: vertex must pass while keeping stale entry for cleanup.
+        origin.removeElementLeftIndex(vertex.id());
+        origin.recordIndexValue(score.id(), vertex.id(), 1);
+        tx.storeSelectedIndexField(byTag, subQuery);
+        Assert.assertTrue(origin.test(vertex.element()));
+        Assert.assertNotNull(origin.getElementLeftIndex(vertex.id()));
+    }
+
+    @Test
+    public void testStoreSelectedIndexFieldHandlesCompositeSecondaryIndex() {
+        FakeObjects objects = new FakeObjects();
+        HugeGraph graph = objects.graph();
+        PropertyKey tag = objects.newPropertyKey(IdGenerator.of(1), "tag", DataType.TEXT);
+        PropertyKey score = objects.newPropertyKey(IdGenerator.of(2), "score", DataType.INT);
+        VertexLabel event = objects.newVertexLabel(IdGenerator.of(3), "event",
+                                                   IdStrategy.CUSTOMIZE_NUMBER, tag.id(), score.id());
+        IndexLabel byScoreAndTag = objects.newIndexLabel(IdGenerator.of(4), "byScoreAndTag",
+                                                         HugeType.VERTEX_LABEL, event.id(),
+                                                         IndexType.SECONDARY, score.id(), tag.id());
+
+        ConditionQuery origin = new ConditionQuery(HugeType.VERTEX);
+        origin.query(Condition.eq(tag.id(), "hit"));
+        origin.query(Condition.gte(score.id(), 1));
+        ConditionQuery subQuery = origin.copy();
+
+        HugeVertex vertex = new HugeVertex(graph, IdGenerator.of(1), event);
+        vertex.addProperty(tag, "hit");
+        vertex.addProperty(score, 1001);
+        origin.recordIndexValue(score.id(), vertex.id(), 1);
+
+        HugeGraphParams params = Mockito.mock(HugeGraphParams.class);
+        BackendStore store = Mockito.mock(BackendStore.class);
+        Mockito.when(params.graph()).thenReturn(graph);
+        Mockito.doReturn(graph.configuration()).when(params).configuration();
+        Mockito.when(params.analyzer()).thenReturn(text -> Set.of(text));
+        GraphIndexTransaction tx = new GraphIndexTransaction(params, store);
+
+        tx.storeSelectedIndexField(byScoreAndTag, subQuery);
+        Assert.assertTrue(origin.test(vertex.element()));
     }
 
     private static List<Index> captureEngineExpansion(FakeObjects objects, HugeVertex vertex,

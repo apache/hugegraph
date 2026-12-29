@@ -646,18 +646,18 @@ public class GraphIndexTransaction extends AbstractTransaction {
         return QueryBatch.propagate(failure);
     }
 
-    private void storeSelectedIndexField(IndexLabel indexLabel,
-                                         ConditionQuery query) {
-        // Only store range index field
-        if (!indexLabel.indexType().isRange()) {
+    void storeSelectedIndexField(IndexLabel indexLabel,
+                                 ConditionQuery query) {
+        ConditionQuery originConditionQuery = query.originConditionQuery();
+        if (originConditionQuery == null) {
             return;
         }
-
-        ConditionQuery originConditionQuery =
-                query.originConditionQuery();
-        if (originConditionQuery != null) {
-            originConditionQuery.selectedIndexField(indexLabel.indexField());
-        }
+        // Only track the range field when the range index is the selected holder;
+        // switching to a non-range index replaces it with NONE_ID so abandoned
+        // range peeks still record left indexes without rejecting valid elements.
+        Id field = indexLabel.indexType().isRange() ?
+                   indexLabel.indexField() : IndexLabel.NONE_ID;
+        originConditionQuery.selectedIndexField(field);
     }
 
     @Watched(prefix = "index")
