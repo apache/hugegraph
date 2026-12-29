@@ -108,22 +108,32 @@ public class GraphIdUpgradeTest {
 
     private Path createGroup(int id, long start, long end, boolean localRecord, int prefix,
                              byte[] metadataKey) throws Exception {
+        return createGroup(new Voter(this.source, 1, List.of(VOTER), true, LEGACY),
+                           id, start, end, localRecord, prefix, metadataKey);
+    }
+
+    private record Voter(Path root, int id, List<String> peers, boolean registered, byte[] key) {
+    }
+
+    private static Path createGroup(Voter voter, int id, long start, long end, boolean localRecord,
+                                    int prefix, byte[] metadataKey) throws Exception {
         String name = String.format(Locale.ROOT, "%05d", id);
-        Path active = Files.createDirectories(this.source.resolve("db").resolve(name));
-        Path raft = Files.createDirectories(this.source.resolve("raft").resolve(name));
+        Path active = Files.createDirectories(voter.root().resolve("db").resolve(name));
+        Path raft = Files.createDirectories(voter.root().resolve("raft").resolve(name));
         Files.createDirectory(raft.resolve("meta"));
         persistVote(raft, 2);
         Path snapshot = Files.createDirectories(raft.resolve("snapshot/snapshot_12"));
 
         try (Options options = new Options().setCreateIfMissing(true);
-             RocksDB metadata = RocksDB.open(options, this.source.resolve("hgstore-metadata").toString());
+             RocksDB metadata = RocksDB.open(options, voter.root().resolve("hgstore-metadata").toString());
              RocksDB db = RocksDB.open(options, active.toString());
              ColumnFamilyOptions cf = new ColumnFamilyOptions();
              ColumnFamilyHandle table = db.createColumnFamily(
                      new ColumnFamilyDescriptor(new byte[]{'g', '+', 'v'}, cf));
              FlushOptions flush = new FlushOptions().setWaitForFlush(true);
              Checkpoint checkpoint = Checkpoint.create(db)) {
-            var store = Metapb.Store.newBuilder().setDataVersion(1).setId(1).setRaftAddress(VOTER);
+            var store = Metapb.Store.newBuilder().setDataVersion(1).setId(voter.id())
+                              .setRaftAddress(voter.peers().get(voter.id() - 1));
             var data = Metapb.PartitionStore.newBuilder().setStoreLocation("./storage");
             var log = Metapb.PartitionRaft.newBuilder().setRaftLocation("./storage");
             metadata.put(MetadataKeyHelper.getStoreKey(), store.build().toByteArray());
@@ -132,15 +142,17 @@ public class GraphIdUpgradeTest {
             metadata.put(MetadataKeyHelper.getPartitionRaftKey(id),
                          log.setPartitionId(id).build().toByteArray());
             if (localRecord) {
-                db.put(MetadataKeyHelper.getShardGroupKey(id), group(id, 1, 2));
+                db.put(MetadataKeyHelper.getShardGroupKey(id), group(id, 1, 2, voter.peers().size()));
             }
             if (end > 0) {
                 var partition = Metapb.Partition.newBuilder().setId(id).setGraphName(GRAPH)
                                                 .setStartKey(start).setEndKey(end)
                                                 .setState(Metapb.PartitionState.PState_Normal).build();
-                db.put(MetadataKeyHelper.getPartitionKey(GRAPH, id), partition.toByteArray());
-                db.put(metadataKey, VALUE);
-                byte[] row = LEGACY.clone();
+                if (voter.registered()) {
+                    db.put(MetadataKeyHelper.getPartitionKey(GRAPH, id), partition.toByteArray());
+                    db.put(metadataKey, VALUE);
+                }
+                byte[] row = voter.key().clone();
                 if (prefix != GraphIdMigrationPlan.LEGACY_ID) {
                     ByteBuffer.wrap(row).putShort((short) prefix);
                     byte[] mapping = Int64Value.of(prefix).toByteArray();
@@ -156,7 +168,7 @@ public class GraphIdUpgradeTest {
         }
         LocalSnapshotMetaTable files = new LocalSnapshotMetaTable(new RaftOptions());
         files.setMeta(SnapshotMeta.newBuilder().setLastIncludedIndex(12).setLastIncludedTerm(1)
-                                  .addPeers(VOTER).build());
+                                  .addAllPeers(voter.peers()).build());
         try (var paths = Files.list(snapshot.resolve("data"))) {
             for (Path file : paths.toList()) {
                 var meta = LocalFileMeta.newBuilder();
@@ -175,7 +187,7 @@ public class GraphIdUpgradeTest {
                      new ColumnFamilyDescriptor("Configuration".getBytes(StandardCharsets.UTF_8)))) {
             assertArrayEquals("Configuration".getBytes(StandardCharsets.UTF_8), configuration.getName());
         }
-        append(raft, EntryType.ENTRY_TYPE_CONFIGURATION);
+        append(raft, EntryType.ENTRY_TYPE_CONFIGURATION, voter.peers());
         return snapshot;
     }
 
@@ -194,13 +206,13 @@ public class GraphIdUpgradeTest {
         return key;
     }
 
-    private static void append(Path raft, EntryType type) throws Exception {
+    private static void append(Path raft, EntryType type, List<String> peers) throws Exception {
         try (ColumnFamilyOptions options = new ColumnFamilyOptions();
              var log = new GraphIdRewriter.Database(raft.resolve("log"), options, false)) {
             LogEntry entry = new LogEntry(type);
             entry.setId(new LogId(13, 2));
             if (type == EntryType.ENTRY_TYPE_CONFIGURATION) {
-                entry.setPeers(List.of(PeerId.parsePeer(VOTER)));
+                entry.setPeers(peers.stream().map(PeerId::parsePeer).toList());
                 log.db.put(log.families.get("Configuration"), key(13), V2Encoder.INSTANCE.encode(entry));
             } else {
                 log.db.delete(log.families.get("Configuration"), key(13));
@@ -214,9 +226,16 @@ public class GraphIdUpgradeTest {
     }
 
     private static byte[] group(int id, long store, long counter) {
-        return Metapb.ShardGroup.newBuilder().setId(id).setConfVer(counter)
-                     .addShards(Metapb.Shard.newBuilder().setStoreId(store).setRole(Metapb.ShardRole.Leader))
-                     .build().toByteArray();
+        return group(id, store, counter, 1);
+    }
+
+    private static byte[] group(int id, long store, long counter, int count) {
+        var group = Metapb.ShardGroup.newBuilder().setId(id).setConfVer(counter);
+        for (int i = 0; i < count; i++) {
+            group.addShards(Metapb.Shard.newBuilder().setStoreId(store + i)
+                                  .setRole(i == 0 ? Metapb.ShardRole.Leader : Metapb.ShardRole.Follower));
+        }
+        return group.build().toByteArray();
     }
 
     private void replaceGroup(long store, long counter) throws Exception {
@@ -341,6 +360,75 @@ public class GraphIdUpgradeTest {
         assertThrows(IOException.class, () -> new GraphIdPlan("run", GRAPH, List.of(a, unknown, c), pd).verify());
         var wrong = Map.of(0, pd.get(0), 1, new Placement(32768, 65535, peers));
         assertThrows(IOException.class, () -> new GraphIdPlan("run", GRAPH, List.of(a, b, c), wrong).verify());
+    }
+
+    @Test
+    public void stageAllVotersWithoutInventingMissingRegistrations() throws Exception {
+        Assume.assumeTrue(System.getProperty("os.name").equals("Linux"));
+        var peers = List.of(VOTER, "127.0.0.1:8511", "127.0.0.1:8512");
+        var dir = this.tmp.newFolder("cluster").toPath();
+        var pd = dir.resolve("pd");
+        String plan = dir.resolve("plan.json").toString();
+        byte[] low = LEGACY.clone();
+        ByteBuffer.wrap(low).putShort(low.length - Short.BYTES, (short) 1);
+        try (Options options = new Options().setCreateIfMissing(true);
+             RocksDB db = RocksDB.open(options, pd.toString())) {
+            for (int id = 0; id < 2; id++) {
+                var part = Metapb.Partition.newBuilder().setId(id).setGraphName(GRAPH)
+                                 .setStartKey(id * 32768L).setEndKey((id + 1) * 32768L)
+                                 .setState(Metapb.PartitionState.PState_Normal).build();
+                db.put(org.apache.hugegraph.pd.meta.MetadataKeyHelper.getPartitionKey(GRAPH, id), part.toByteArray());
+                db.put(org.apache.hugegraph.pd.meta.MetadataKeyHelper.getShardGroupKey(id), group(id, 1, 2, 3));
+            }
+            for (int i = 1; i <= 3; i++) {
+                var store = Metapb.Store.newBuilder().setId(i).setRaftAddress(peers.get(i - 1)).build();
+                db.put(org.apache.hugegraph.pd.meta.MetadataKeyHelper.getStoreInfoKey(i), store.toByteArray());
+            }
+        }
+
+        String[] reports = new String[3];
+        String[] receipts = new String[3];
+        for (int i = 1; i <= 3; i++) {
+            Path root = dir.resolve("store" + i);
+            createGroup(new Voter(root, i, peers, true, low), 0, 0, 32768, true,
+                        GraphIdMigrationPlan.LEGACY_ID, METADATA);
+            createGroup(new Voter(root, i, peers, i == 1, LEGACY), 1, 32768, 65536, true,
+                        GraphIdMigrationPlan.LEGACY_ID, METADATA);
+            reports[i - 1] = dir.resolve(i + ".json").toString();
+            receipts[i - 1] = dir.resolve(i + ".ready").toString();
+            command("--report", GRAPH, root.toString(), reports[i - 1]);
+        }
+        assertThrows(IOException.class, () -> command("--plan", GRAPH, plan, reports[0], reports[1], reports[2]));
+        assertFalse(Files.exists(Path.of(plan)));
+        command("--plan", GRAPH, plan, reports[0], reports[1], reports[2], "--pd", pd.toString());
+        for (int i = 1; i <= 3; i++) {
+            command("--stage-local", GRAPH, dir.resolve("store" + i).toString(), plan, receipts[i - 1]);
+        }
+        command("--verify", GRAPH, plan, receipts[0], receipts[1], receipts[2]);
+
+        for (int i = 1; i <= 3; i++) {
+            for (String relative : List.of("db/00001", "raft/00001/snapshot/snapshot_12/data")) {
+                Path original = dir.resolve("store" + i).resolve(relative);
+                Path staged = dir.resolve("store" + i + ".graphid-1.8").resolve(relative);
+                verifyVoter(original, false, i == 1);
+                verifyVoter(staged, true, i == 1);
+            }
+        }
+    }
+
+    private static void verifyVoter(Path path, boolean converted, boolean registered) throws Exception {
+        try (ColumnFamilyOptions options = new ColumnFamilyOptions();
+             var db = new GraphIdRewriter.Database(path, options, true)) {
+            assertEquals(registered, db.db.get(MetadataKeyHelper.getPartitionKey(GRAPH, 1)) != null);
+            var table = db.families.get("g+v");
+            byte[] rewritten = LEGACY.clone();
+            rewritten[0] = rewritten[1] = 0;
+            assertArrayEquals(VALUE, db.db.get(table, converted ? rewritten : LEGACY));
+            assertNull(db.db.get(table, converted ? LEGACY : rewritten));
+            byte[] mapping = db.db.get(MetadataKeyHelper.getGraphIDKey(GRAPH));
+            assertArrayEquals(converted ? Int64Value.of(0).toByteArray() : null, mapping);
+            assertArrayEquals(mapping, db.db.get(GraphIdRewriter.slotKey(0)));
+        }
     }
 
     @Test
@@ -792,7 +880,7 @@ public class GraphIdUpgradeTest {
 
     @Test
     public void rejectDataAfterSnapshot() throws Exception {
-        append(this.source.resolve("raft/00000"), EntryType.ENTRY_TYPE_DATA);
+        append(this.source.resolve("raft/00000"), EntryType.ENTRY_TYPE_DATA, List.of(VOTER));
         IOException failure = assertThrows(IOException.class, () -> this.run("--stage"));
         assertTrue(failure.toString(), failure.getMessage().contains("Log tail"));
         assertFalse(Files.exists(this.output));

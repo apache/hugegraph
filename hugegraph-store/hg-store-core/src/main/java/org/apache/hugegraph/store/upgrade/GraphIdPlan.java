@@ -147,6 +147,9 @@ record GraphIdPlan(String attempt, String owner, List<Store> stores, Map<Integer
             System.out.printf("Partition %d already uses GraphID %d. Stop if its 1.7 origin is unproven.%n",
                               id, first.prefix());
         }
+        String range = partition == null ? "empty unregistered group" :
+                       "range [" + partition.getStartKey() + ", " + partition.getEndKey() + ")";
+        System.out.printf("Partition %d placement: %s, voters (Store ID=Raft address) %s%n", id, range, members);
         var target = first.legacy() ? Map.of(this.owner, GraphIdMigrationPlan.TARGET_ID) : Map.of();
         System.out.printf("Partition %d, %d voters, snapshot %d/%d, target %s, " +
                           "%d keys, %d logical bytes per voter, data %s%n", id, voters.size(),

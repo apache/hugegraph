@@ -1,8 +1,16 @@
 # Upgrade HStore 1.7.0 on the same cluster
 
-Use a matching 1.8 distribution containing `bin/upgrade-graph-id.sh` and
-`bin/hugegraph-store-check.sh`. To delegate this work, paste the operator
-prompt shipped as `PROMPT.md` at the top of the Store distribution.
+Use a matching 1.8 Store distribution with both the converter and the
+startup guard. The guard provides `bin/hugegraph-store-check.sh`. A
+converter-only build lacks that checker. Stop before downtime if either
+command is missing. Obtain the integrated target distribution instead of
+copying a script between releases.
+
+```bash
+test -x bin/upgrade-graph-id.sh && test -x bin/hugegraph-store-check.sh
+```
+
+For agent operation, use the `PROMPT.md` at the top of that package.
 
 **Stop after verified staging by default.** The commands never switch paths,
 start a service or open traffic. They build a new directory next to each
@@ -74,10 +82,17 @@ pd=()
 bin/upgrade-graph-id.sh --check "$owner" "${roots[@]}" "${pd[@]}"
 ```
 
-For a single Store use one element in `roots`. Compare the reported voters
-and ranges with the recorded PD inventory. If the check says there are no
-legacy keys, investigate any discrepancy with your baseline and do not
-stage. Otherwise expect a clean check, proven history and enough space.
+For one Store use one element in `roots`. Compare the `placement` lines
+with the recorded PD inventory. Each lists a half-open range and the
+voting Store IDs paired with their Raft addresses. An untouched group
+without a graph range is marked `empty unregistered group`. Stop on any
+discrepancy. With no legacy keys, do not stage. Otherwise require a clean
+check, proven history and enough space.
+
+The partition summary's `data` digest covers business records and must
+agree across voters of that partition. The `Staged` line reports a whole
+database digest including local metadata. Those digests can differ across
+voters. The tool checks each database against its own source.
 
 ```bash
 bin/upgrade-graph-id.sh --stage "$owner" "${roots[@]}" "${pd[@]}"

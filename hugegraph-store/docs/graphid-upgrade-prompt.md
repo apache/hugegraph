@@ -25,7 +25,9 @@ before downtime. Do not infer ownership from keys, current registrations or PD.
 For standalone `backend=rocksdb` skip this HStore procedure. For HStore with
 uncertain history, shared ownership or an earlier 1.8 write, keep all original
 data and stop. A logical copy also requires a trusted complete source.
-If the site is still running, get authorization before stopping anything.
+Before downtime verify that the target Store package includes both
+`bin/upgrade-graph-id.sh` and the guard's `bin/hugegraph-store-check.sh`.
+Stop if either is missing. Get authorization before stopping any service.
 Freeze writes and record the baseline. Complete snapshots on all healthy
 1.7 voters before shutdown. Never boot a stopped copy just to refresh a
 snapshot. A logged addition may already be in the database.
@@ -34,6 +36,9 @@ For an eligible cold site with all Store parents mounted together use
 `--check`, then `--stage` on the same complete list. For separate hosts
 collect each `--report`, create one `--plan`, distribute its exact bytes,
 run `--stage-local` per Store and `--verify` all receipts together.
+Before staging compare the printed partition ranges and voting Store IDs
+and addresses with the PD inventory. Compare business data across voters.
+Whole-database digests include local metadata and can differ.
 If a populated replica lacks a local registration, follow the guide's PD
 comparison rules. Never fill in metadata yourself. Stop that site on
 any failed command, mismatch, unknown owner or missing voter.
