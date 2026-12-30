@@ -76,7 +76,7 @@ public class PartitionManager extends GlobalMetaStore {
     private final PartitionMetaStoreWrapper wrapper = new PartitionMetaStoreWrapper();
 
     // Record all partition information of this machine, consistent with rocksdb storage.
-    private Map<String, Map<Integer, Partition>> partitions;
+    private volatile Map<String, Map<Integer, Partition>> partitions;
     private HgCmdClient cmdClient;
 
     public PartitionManager(PdProvider pdProvider, HgStoreEngineOptions options) {
@@ -395,15 +395,17 @@ public class PartitionManager extends GlobalMetaStore {
             List<Partition> partListFrPD =
                     pdProvider.getPartitionsByStore(storeMetadata.getStore().getId());
 
-            Map<String, Map<Integer, Partition>> graphPtFrpd = new HashMap<>();
-            partListFrPD.forEach(partition -> {
-                if (!graphPtFrpd.containsKey(partition.getGraphName())) {
-                    graphPtFrpd.put(partition.getGraphName(), new HashMap<>());
+            // Keep the concurrent map contract after recovery. An unresolved
+            // assignment must not look like a removal or a successfully empty Store.
+            Map<String, Map<Integer, Partition>> graphPtFrpd = new ConcurrentHashMap<>();
+            for (Partition partition : partListFrPD) {
+                if (!isLocalPartition(partition)) {
+                    throw new PDException(Pdpb.ErrorType.NOT_FOUND_VALUE,
+                                          "Cannot confirm local shard group " + partition.getId());
                 }
-                if (isLocalPartition(partition)) {
-                    graphPtFrpd.get(partition.getGraphName()).put(partition.getId(), partition);
-                }
-            });
+                graphPtFrpd.computeIfAbsent(partition.getGraphName(), k -> new ConcurrentHashMap<>())
+                           .put(partition.getId(), partition);
+            }
 
             // Traverse the local map, delete the local extras, and append the new ones.
             partitions.forEach((graphName, v) -> {

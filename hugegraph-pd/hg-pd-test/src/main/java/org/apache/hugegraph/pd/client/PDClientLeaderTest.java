@@ -292,6 +292,33 @@ public class PDClientLeaderTest {
     }
 
     @Test
+    public void aDeadlineOnAReadyConnectionDoesNotEvictOtherCallers() throws Exception {
+        Server server = ServerBuilder.forPort(0).addService(new PDGrpc.PDImplBase() {
+            @Override
+            public void getMembers(Pdpb.GetMembersRequest request,
+                                   StreamObserver<Pdpb.GetMembersResponse> observer) {
+                observer.onNext(Pdpb.GetMembersResponse.getDefaultInstance());
+                observer.onCompleted();
+            }
+        }).build().start();
+        String address = "127.0.0.1:" + server.getPort();
+        ManagedChannel channel = Channels.getChannel(address);
+        try {
+            var stub = PDGrpc.newBlockingStub(channel);
+            var request = Pdpb.GetMembersRequest.getDefaultInstance();
+            stub.withDeadlineAfter(5, TimeUnit.SECONDS).getMembers(request);
+            var error = Assert.assertThrows(StatusRuntimeException.class,
+                    () -> stub.withDeadlineAfter(0, TimeUnit.SECONDS).getMembers(request));
+            Assert.assertEquals(Status.Code.DEADLINE_EXCEEDED, error.getStatus().getCode());
+            Assert.assertSame(channel, Channels.getChannel(address));
+            stub.withDeadlineAfter(5, TimeUnit.SECONDS).getMembers(request);
+        } finally {
+            channel.shutdownNow();
+            server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     public void transportFailuresRetireOnlyTheFailedGeneration() throws Exception {
         Server server = ServerBuilder.forPort(0).addService(new PDGrpc.PDImplBase() {
             @Override

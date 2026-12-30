@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
 import io.grpc.stub.StreamObserver;
@@ -110,8 +111,17 @@ public class GraphManagerStoresWaitTest extends BaseUnitTest {
             try (var probe = (AutoCloseable) constructor.newInstance(
                     PDConfig.of("127.0.0.1:" + pd.getPort()))) {
                 Assert.assertTrue((boolean) serving.invoke(probe));
+                var field = clazz.getDeclaredField("channels");
+                field.setAccessible(true);
+                var channels = (Map<?, ?>) field.get(probe);
+                var original = Map.copyOf(channels);
+                Assert.assertEquals(2, original.size());
+                Assert.assertTrue((boolean) serving.invoke(probe));
+                Assert.assertEquals(original, channels);
                 store.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
                 Assert.assertFalse((boolean) serving.invoke(probe));
+                Assert.assertTrue(((ManagedChannel) original.get(active.getAddress())).isShutdown());
+                Assert.assertEquals(1, channels.size());
             }
         } finally {
             pd.shutdownNow();

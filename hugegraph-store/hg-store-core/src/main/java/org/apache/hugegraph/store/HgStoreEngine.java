@@ -94,7 +94,9 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
     private BusinessHandler businessHandler;
     private HgMetricService metricService;
     private DataManager dataManager;
-    private volatile boolean partitionsRestored;
+    private enum RestoreState { WAITING, RETRY, READY }
+
+    private volatile RestoreState restoreState = RestoreState.WAITING;
     private final AtomicBoolean closing = new AtomicBoolean(false);
 
     private HgStoreEngine() {
@@ -136,7 +138,7 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
             return true;
         }
 
-        this.partitionsRestored = false;
+        this.restoreState = RestoreState.WAITING;
         this.closing.set(false);
         this.options = opts;
         // Move to the front
@@ -274,7 +276,7 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
     @Override
     public void stateChanged(Store store, Metapb.StoreState oldState, Metapb.StoreState newState) {
         log.info("stateChanged, oldState {}, newState {}", oldState, newState);
-        this.partitionsRestored = false;
+        this.restoreState = RestoreState.WAITING;
         if (newState == Metapb.StoreState.Up) {
             // Status changes to online, record store information
             partitionManager.setStore(store);
@@ -295,8 +297,8 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
      * 1. Need to check the partition saved this time, delete the invalid partitions.
      */
     public void restoreLocalPartitionEngine() {
-        this.partitionsRestored = false;
-        AtomicBoolean failed = new AtomicBoolean();
+        this.restoreState = RestoreState.WAITING;
+        boolean failed = false;
         try {
             if (!options.isFakePD()) {  // FakePD mode does not require synchronization
                 partitionManager.syncPartitionsFromPD(partition -> {
@@ -305,27 +307,32 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
                             "Please delete the redundant data manually,  {}", partition);
                 });
             }
-            partitionManager.getPartitions().forEach((k, g) -> {
-                g.forEach((id, p) -> {
+            for (var group : partitionManager.getPartitions().values()) {
+                for (Partition partition : group.values()) {
                     try {
-                        if (createPartitionEngine(p) == null) {
-                            failed.set(true);
+                        if (createPartitionEngine(partition) == null) {
+                            failed = true;
                         }
                     } catch (Exception e) {
-                        failed.set(true);
-                        log.error("Partition {}-{} restore  exception {}", p.getGraphName(),
-                                  p.getId(), e);
+                        failed = true;
+                        log.error("Failed to restore partition {}-{}", partition.getGraphName(),
+                                  partition.getId(), e);
                     }
-                });
-            });
-            this.partitionsRestored = !failed.get();
-        } catch (PDException e) {
-            log.error("HgStoreEngine restoreLocalPartitionEngine error {}", e);
+                }
+            }
+        } catch (PDException | RuntimeException e) {
+            failed = true;
+            log.error("Failed to sync partitions from PD", e);
         }
+        this.restoreState = failed ? RestoreState.RETRY : RestoreState.READY;
+    }
+
+    boolean needsRestoreRetry() {
+        return this.restoreState == RestoreState.RETRY && !this.closing.get();
     }
 
     public boolean isReady() {
-        if (!this.partitionsRestored || this.closing.get()) {
+        if (this.restoreState != RestoreState.READY || this.closing.get()) {
             return false;
         }
         // An empty registered Store is valid during initial placement.
@@ -339,7 +346,7 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
                 }
             }
         }
-        return this.partitionsRestored && !this.closing.get();
+        return this.restoreState == RestoreState.READY && !this.closing.get();
     }
 
     /**

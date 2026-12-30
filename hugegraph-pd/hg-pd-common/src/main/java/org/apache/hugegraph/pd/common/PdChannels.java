@@ -23,6 +23,7 @@ import io.grpc.CallOptions;
 import io.grpc.Channel;
 import io.grpc.ClientCall;
 import io.grpc.ClientInterceptor;
+import io.grpc.ConnectivityState;
 import io.grpc.ForwardingClientCall;
 import io.grpc.ForwardingClientCallListener;
 import io.grpc.ManagedChannel;
@@ -70,8 +71,10 @@ public final class PdChannels {
                             .SimpleForwardingClientCallListener<R>(listener) {
                         @Override
                         public void onClose(Status status, Metadata trailers) {
+                            // A slow RPC on a ready connection must not disrupt other clients.
                             if (status.getCode() == Status.Code.UNAVAILABLE ||
-                                status.getCode() == Status.Code.DEADLINE_EXCEEDED) {
+                                (status.getCode() == Status.Code.DEADLINE_EXCEEDED &&
+                                 owner.getState(false) != ConnectivityState.READY)) {
                                 owner.shutdown();
                             }
                             super.onClose(status, trailers);

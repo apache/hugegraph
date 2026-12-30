@@ -211,10 +211,16 @@ It does not verify every graph binding. Startup and liveness remain on
 `/v1/health` (Store) and `/versions` (Server). For older images override
 `store.readinessPath=/v1/health` and `server.readinessPath=/versions`.
 
-The three JVMs default to a three-second positive OpenJDK DNS cache via
-`JDK_JAVA_OPTIONS`. When supplying that variable through `extraEnv`, include
-`-Dsun.net.inetaddr.ttl=3` yourself. Explicit Java security policy takes
-precedence. Negative DNS caching and CoreDNS settings are unchanged.
+Upgrade PD first so leader discovery can skip the per-peer Raft queries.
+The three JVMs default to a three-second positive OpenJDK DNS cache. The
+Server startup script also changes the bundled 30-second security property
+to three seconds because it overrides the JDK fallback. Supplying
+`JDK_JAVA_OPTIONS` through a component's `extraEnv` opts out of both defaults
+for that component. Negative DNS caching and CoreDNS settings are unchanged.
+
+The Server reuses probe connections and caches the result for one second.
+A failed Store restore is retried after a successful heartbeat. Readiness
+requests themselves never initiate a restore.
 
 Server waits for storage for `server.storageWaitTimeoutSeconds` (default 300),
 passed as `WAIT_STORAGE_TIMEOUT_S`. An unspecified startup threshold is derived

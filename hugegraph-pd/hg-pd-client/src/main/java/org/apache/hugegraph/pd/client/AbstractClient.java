@@ -267,12 +267,8 @@ public abstract class AbstractClient implements Closeable {
             return resp;
         } catch (Exception e) {
             if (e instanceof StatusRuntimeException) {
-                if (retry < proxy.getHostCount()) {
-                    // Network connection lost. Disconnect from the previous connection and reconnect using a different host.
-                    synchronized (this) {
-                        proxy.setBlockingStub(null);
-                    }
-                    return blockingUnaryCall(method, req, ++retry);
+                if (retry < proxy.getHostCount() && channel != null && channel.isShutdown()) {
+                    return blockingUnaryCall(method, req, retry + 1);
                 }
             } else {
                 log.error(method.getFullMethodName() + " exception, ", e);
