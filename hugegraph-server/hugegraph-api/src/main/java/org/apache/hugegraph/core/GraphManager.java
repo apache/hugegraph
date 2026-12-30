@@ -1772,7 +1772,8 @@ public final class GraphManager {
 
         configs.put(ServerOptions.PD_PEERS.name(), this.pdPeers);
         configs.put(CoreOptions.GRAPH_SPACE.name(), graphSpace);
-        boolean auth = gs.requiresAuthorization(this.requireAuthentication());
+        boolean auth = this.metaManager.graphSpace(graphSpace)
+                                       .requiresAuthorization(this.requireAuthentication());
         configs.put("gremlin.graph", auth ? HugeFactoryAuthProxy.class.getName() :
                                            HugeFactory.class.getName());
 
