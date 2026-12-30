@@ -94,10 +94,61 @@ Start the description with a lowercase verb, keep it under 50 characters, and in
 three to five core change points in the body. For example: `fix(server): handle missing vertices`.
 
 Push your topic branch and open or update a PR against the intended upstream branch.
-Use the [PR template](../.github/PULL_REQUEST_TEMPLATE.md) to explain the problem,
-the resulting behavior, relevant validation, and documentation status. Link the related
-issue when applicable. A short example or diagram is useful when it clarifies the change;
-commit histories and raw test logs are unnecessary.
+Use the [PR template](../.github/PULL_REQUEST_TEMPLATE.md) and link the related issue when applicable.
+
+### Write the PR description
+
+Start with a concrete case. What does the user see today, why does it happen, and what
+will they see after this change? Name the part of the system that makes the decision.
+
+In **Main Changes**, include an inline image that explains how the change works.
+Give each image one question to answer. For a storage change, align the two record
+layouts and highlight the fields that change. For a distributed operation, group
+components by node and draw arrows for the data that crosses the network.
+
+Keep text inside the image to short labels, key values and branch conditions.
+Put explanations, exceptions and test results in the PR text or a table. If the
+reader has to read a paragraph inside a box to follow the flow, redraw that part.
+
+- When using a coding agent, prefer its native image generation if available.
+  Otherwise, draw the diagram in HTML or SVG and render it to a PNG. Check labels,
+  values and arrows against the diff.
+- Attach the image to the PR with descriptive alt text. Keep artwork and rendering
+  files used only for review out of the patch. State the takeaway in one sentence.
+- For a closer look at a branch or record layout, add a compact ASCII diagram in a
+  fenced `text` block. Prefer ASCII to Mermaid when the diagram fits in plain text.
+  Use a small table if support varies by backend, topology or input.
+
+**Example of an offline key conversion.** A lookup by graph ID misses records stored
+under a shared prefix. The converter needs to establish ownership before writing
+a copy. In this example, the destination graph has ID `0x0000`.
+
+```text
+Source key [0xFFFE | suffix] -> value
+               |
+       One verified owner?
+           /         \
+         no           yes
+         |             |
+        stop       Write to a separate directory
+                   [0x0000 | suffix] -> value
+```
+
+Only the prefix changes. The source directory stays untouched.
+
+| Review question | What to check |
+| --- | --- |
+| Can the new reader find the record? | Read the same value from the copy using the new prefix and original suffix. |
+| What if two graphs claim the record? | Check that conversion stops before writing the record. |
+| Is the cluster ready to switch over? | The offline check cannot establish this. Report cluster testing separately. |
+
+In **Verifying these changes**, give the setup, action and observed result for the
+main path and a boundary case. State what remains untested. For performance claims,
+include the baseline, workload, units and any regressions. Summarize results and link
+to detailed logs. Preview the PR on GitHub to check that the image loads and the
+text diagram stays aligned.
+
+### Review the final diff
 
 Before requesting merge, inspect the complete PR diff and changed-file list.
 Remove one-off patch/staging workflows, local logs, generated reports and temporary

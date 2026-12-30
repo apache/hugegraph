@@ -38,6 +38,17 @@ Commons: shared utilities; independent compiler and test settings
   in module files. Keep key relationships, common commands and non-obvious pitfalls inline;
   reference existing sources for versions, configuration details and lengthy procedures.
 
+## PR descriptions
+
+Follow the [PR writing guide](docs/CONTRIBUTING.md#write-the-pr-description) and the
+[template](.github/PULL_REQUEST_TEMPLATE.md). Start with a concrete before/after case.
+Include a diagram of the implementation in the PR body. Prefer native image generation
+when available. Otherwise, render HTML or SVG to PNG. Use alignment, arrows and
+highlights to show what changes. Keep labels short and paragraphs out of the image.
+Check the diagram against the diff, add alt text and keep review-only assets out of the patch.
+Prefer a short ASCII diagram in a `text` block over Mermaid for supporting details.
+Show the decision point, what stays unchanged and which cases you actually tested.
+
 ## Build and validation
 
 Commands run from the repository root. Java 17 and Maven 3.6.3+;
