@@ -60,6 +60,8 @@ docker/conf/hubble/.compose-test.*
 **/docker-compose*.yml
 **/docker-compose*.yaml
 **/*.md
+# Ship the offline Store guide and operator prompt.
+!hugegraph-store/docs/graphid-*.md
 docs/
 # The Store assembly packages this upgrade guide.
 !docs/

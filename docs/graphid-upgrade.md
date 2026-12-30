@@ -14,9 +14,12 @@ GraphIDs does not need its keys converted for this issue.
 
 Keep a complete, matching backup of the 1.7 PD, every Store (data **and** Raft
 paths), Server configuration, and the original input where available. Quiesce
-all writers, take snapshots with 1.7, and stop the Stores before copying their
-files. A stopped process alone does not prove that WAL-disabled writes were
-flushed; retain the Raft logs together with the data and snapshots.
+all writers. While the 1.7 cluster is healthy, complete snapshots on every
+voter, stop all Stores and confirm every JVM has exited before copying files.
+Retain the Raft logs with the data and snapshots. Shutdown alone does not
+prove that WAL-disabled writes reached disk. Never boot a stopped source or
+copy just to refresh a snapshot. Replaying a post-snapshot `MERGE` can apply
+an addition already present in the database a second time.
 
 From the 1.8 Store distribution, point the checker at the stopped Store's
 effective 1.7 configuration and absolute data paths. Keep the roots in their
@@ -144,10 +147,22 @@ graph can silently assign data to the wrong owner.
 | Historical state | Supported action |
 | --- | --- |
 | Valid GraphID mappings and no incompatible rows | No GraphID-specific data conversion |
-| A trusted 1.7 source still returns all expected application data | Validate a logical export and restore it into a **new, empty** 1.8 cluster |
-| New and old prefixes coexist, including after replay, writes or truncate | Preserve the affected cluster. Recover a matching trusted pre-upgrade source or original input first; do not union the prefixes automatically |
+| Untouched 1.7 source, proven single owner, complete voters and matching snapshots without a data tail | Check eligibility for offline staging on the same cluster before considering export |
+| Mixed prefixes in a partition, a prior upgrade attempt or uncertain history | Preserve the affected cluster. Recover a trusted pre-upgrade source or original input. Never combine prefixes |
+| Ineligible for staging, but a trusted source still returns all expected application data for each graph | Validate a logical export and restore it into a **new, empty** 1.8 cluster |
 | Several graphs shared the prefix | Validate each graph's ownership and complete application data against independent input/backups before exporting. Refuse an automatic reassignment when ownership is uncertain |
 | A physical key was overwritten or deleted | No mapping or prefix conversion can recover the lost value without another copy |
+
+For same-cluster staging, follow `docs/graphid-offline-upgrade.md` in the
+1.8 Store distribution. Use `bin/upgrade-graph-id.sh` on all stopped volumes
+together or exchange reports, one plan and receipts across hosts. Keep the
+original roots. Run the stock checker on every staged and installed root
+and verify the counts before startup. The converter never switches paths.
+
+Check each partition separately. A different partition may already have a
+valid ID if 1.7 allocated it before its first write. A partition with legacy
+rows must have no allocation or mapped rows. PD can confirm placement for
+a missing local registration, never historical ownership.
 
 An empty new prefix, or equal values at currently colliding keys, does not prove
 that combining prefixes is safe: an earlier delete or truncate can make a merge
@@ -155,10 +170,12 @@ resurrect data the application already removed. A disk inspection cannot prove
 historical ownership or the absence of those operations.
 
 If 1.8 has already opened the data, do not use JAR rollback as a recovery
-procedure. Bring up a **copy** of the matching 1.7 backup with its original
-configuration in an isolated recovery environment. Verify the source through
-fresh requests, not a Server cache retained across the upgrade. Keep the
-original backup immutable.
+procedure. Keep the original backup immutable. Before starting a backup copy,
+independently verify its snapshot and Raft boundary. Stop if a data tail or
+unknown history could cause replay. Use an isolated environment with no
+access to the original paths or PD and Store endpoints. Pending deletions
+can refer to original paths. Before exporting, compare fresh source reads
+with the independent baseline, including counts, IDs and property values.
 
 ## Logical migration with existing HugeGraph Tools
 
@@ -193,19 +210,37 @@ VERIFY_LOG=/srv/upgrade/verify-log-attempt-1
 bin/hugegraph --url "$SOURCE_URL" --graph "$GRAPH" backup \
   --directory "$BACKUP" --log "$BACKUP_LOG" --huge-types all \
   --format json --compress false --thread-num 1
+```
 
-# Verify the source export and failure logs before continuing (see below).
+**Before setting `RESTORING`**, preserve and inspect the backup logs as
+described below. Compare the files readable by the restore process with the
+entire export inventory. Check vertex and edge counts against independent
+records, including expected zeros. Stop on any discrepancy. A failed restore
+does not roll back committed writes.
+
+After these checks, in the same shell, set the empty target's graph mode.
+Stop if either command fails or restore reports a failed file or task.
+
+```bash
 bin/hugegraph --url "$TARGET_URL" --graph "$GRAPH" graph-mode-set \
-  --graph-mode RESTORING
-
+  --graph-mode RESTORING &&
 bin/hugegraph --url "$TARGET_URL" --graph "$GRAPH" restore \
   --directory "$BACKUP" --log "$RESTORE_LOG" --huge-types all --thread-num 1
+```
 
+Check the restore output even on exit zero. Only then export the target
+for comparison.
+
+```bash
 bin/hugegraph --url "$TARGET_URL" --graph "$GRAPH" backup \
   --directory "$VERIFY_BACKUP" --log "$VERIFY_LOG" --huge-types all \
   --format json --compress false --thread-num 1
+```
 
-# Only after complete comparison, query checks and restart verification:
+Complete the data comparison, application queries and restart verification
+below before returning the graph to normal mode.
+
+```bash
 bin/hugegraph --url "$TARGET_URL" --graph "$GRAPH" graph-mode-set \
   --graph-mode NONE
 ```
@@ -219,8 +254,11 @@ straightforward; it is not a throughput recommendation.
 A zero exit status is necessary but insufficient. The tested Tools version can
 log a failed backup shard and still exit successfully. Check its separate
 vertices/edges `failed_shards`, `timeout_shards` and `limit_exceed_shards` files;
-any nonempty such file means the export is incomplete. Preserve the logs and
-start a new attempt in new directories after resolving the error.
+any nonempty such file means the export is incomplete. Check for
+`Failed to write shard` and `Failed to serialize shards` in backup output
+and `occurs exception` during restore. Preserve and verify the export logs
+before restoring. Use separate empty log directories for each step because
+initialization can clear shard diagnostics. Stop on any error.
 
 Compare the source export with independent expected data, then compare source
 and target exports. Include all four schema types and their IDs; vertex IDs,
