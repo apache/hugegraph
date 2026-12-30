@@ -26,9 +26,12 @@ embed its raw URL here with descriptive alt text. Keep PR-only images and their
 source files out of the PR commits.
 
 Where does the flow branch? What data moves or stays unchanged?
-For supporting detail, prefer a short ASCII diagram in a fenced text block over Mermaid.
+To supplement the image, prefer compact Unicode in a fenced text block over Mermaid.
+Align fields for comparisons. Box only key steps in a flow. Use ASCII if needed for alignment.
 A small table can show supported, conditional and rejected cases.
 -->
+
+- [ ] I explained the before/after behavior and checked that the inline image renders and matches the diff.
 
 ## Verifying these changes
 

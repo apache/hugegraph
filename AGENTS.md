@@ -40,18 +40,17 @@ Commons: shared utilities; independent compiler and test settings
 
 ## PR descriptions
 
-Follow the [PR writing guide](docs/CONTRIBUTING.md#write-the-pr-description) and the
-[template](.github/PULL_REQUEST_TEMPLATE.md). Start with a concrete before/after case.
-Include a diagram of the implementation in the PR body. For flows and state changes,
-prefer a short looping GIF rendered from HTML or SVG. Keep the layout fixed, highlight
-the active step and pause on the outcome. Make the first frame useful on its own.
+Before opening or updating a PR, follow the [writing guide](docs/CONTRIBUTING.md#write-the-pr-description)
+and [template](.github/PULL_REQUEST_TEMPLATE.md). Explain the problem with a concrete
+before/after case. Include an inline image of the implementation under **Main Changes**.
+Keep labels short. For flows, prefer a short looping GIF rendered from HTML or SVG.
 For static diagrams, prefer native image generation or render HTML or SVG to PNG.
-Keep labels short and paragraphs out of the image.
-Check the diagram against the diff. Upload PR-only images to a GitHub Gist and embed
-their raw URLs with descriptive alt text in the PR body. Keep those images and their
-source files out of the PR commits.
-Prefer a short ASCII diagram in a `text` block over Mermaid for supporting details.
-Show the decision point, what stays unchanged and which cases you actually tested.
+Upload it to a GitHub Gist and embed its raw URL with descriptive alt text. Keep
+PR-only images and their sources out of the commits.
+Text diagrams are optional supplements to the image. Prefer compact Unicode in a
+`text` block over Mermaid. Use ASCII if needed for alignment.
+Report what you verified and what remains untested. Before requesting review,
+check that the image loads and that the description and image match the latest diff.
 
 ## Build and validation
 

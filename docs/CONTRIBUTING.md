@@ -93,8 +93,12 @@ Types are `feat`, `fix`, `chore`, `docs`, `refactor`, or `BREAKING CHANGE`.
 Start the description with a lowercase verb, keep it under 50 characters, and include
 three to five core change points in the body. For example: `fix(server): handle missing vertices`.
 
+Prepare the description and inline image using the [PR template](../.github/PULL_REQUEST_TEMPLATE.md).
+If you cannot publish the image to a GitHub Gist, give the contributor the rendered
+file, alt text and draft description so they can publish it and insert the raw URL.
 Push your topic branch and open or update a PR against the intended upstream branch.
-Use the [PR template](../.github/PULL_REQUEST_TEMPLATE.md) and link the related issue when applicable.
+Link the related issue when applicable. Before marking the PR ready for review,
+check that reviewers can see the image and that it matches the latest diff.
 
 ### Write the PR description
 
@@ -117,9 +121,7 @@ reader has to read a paragraph inside a box to follow the flow, redraw that part
 - For a static comparison, prefer native image generation when available.
   Otherwise, render HTML or SVG to PNG.
 - Check labels, values and arrows against the diff. State the takeaway in one sentence.
-- For a closer look at a branch or record layout, add a compact ASCII diagram in a
-  fenced `text` block. Prefer ASCII to Mermaid when the diagram fits in plain text.
-  Use a small table if support varies by backend, topology or input.
+- Use a small table if support varies by backend, topology or input.
 
 **Publishing the image.** Keep images made only for the PR description and their
 source files out of the PR commits. Upload the rendered GIF or PNG to a GitHub Gist.
@@ -128,22 +130,42 @@ the image to the gist's own repository. Copy the image's **Raw** URL for that re
 and embed it in the PR body with descriptive alt text. For example, use
 `![Only the graph ID prefix changes](https://gist.githubusercontent.com/OWNER/GIST_ID/raw/REVISION/flow.gif)`.
 
-**Example of an offline key conversion.** A lookup by graph ID misses records stored
-under a shared prefix. The converter needs to establish ownership before writing
-a copy. In this example, the destination graph has ID `0x0000`.
+**Supporting text diagrams.** To explain a detail of the inline image, prefer a
+compact Unicode diagram in a fenced `text` block over Mermaid. Use ASCII if the
+characters fail to align. Choose the layout that answers the reviewer's question.
+
+- For architecture, outline components as in the [HugeGraph README](../README.md#architecture).
+  For records, draw field boundaries and align matching fields vertically.
+- For flows, keep short sequences on one line (`Check → Convert → Verify`).
+  Reserve rounded boxes for key decisions or endpoints. Use a tree for simple branches.
+
+**Which bytes change?** In this HStore example, a lookup using graph ID `0x0000`
+misses a key stored under `0xFFFE`. The offline converter rewrites the two-byte
+prefix in a separate copy. The suffix and the value stay unchanged.
 
 ```text
-Source key [0xFFFE | suffix] -> value
-               |
-       One verified owner?
-           /         \
-         no           yes
-         |             |
-        stop       Write to a separate directory
-                   [0x0000 | suffix] -> value
+                  Key               Value
+         ┌─────────┬─────────┐
+Source   │ 0xFFFE  │ suffix  │  →   value
+         └────┬────┴────┬────┘        │
+           rewrite    keep          keep
+         ┌────▼────┬────▼────┐        ▼
+Copy     │ 0x0000  │ suffix  │  →   value
+         └─────────┴─────────┘
 ```
 
-Only the prefix changes. The source directory stays untouched.
+**When can the converter write?** Assume the other preflight checks pass.
+Unknown or conflicting historical ownership stops conversion.
+
+```text
+               ╭───────────────────╮
+               │ One proven owner? │
+               ╰─────────┬─────────╯
+            ╭────────────┴────────────╮
+           Yes                       No
+            ▼                         ▼
+Write copy → Verify value    Stop before writing
+```
 
 | Review question | What to check |
 | --- | --- |
