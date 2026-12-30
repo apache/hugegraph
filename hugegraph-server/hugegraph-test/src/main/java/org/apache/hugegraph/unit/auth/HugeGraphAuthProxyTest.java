@@ -1607,10 +1607,28 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
             Object value = call.callRealMethod();
             cache.update(missed, outdated);
             return value;
-        }).when(cache).get(missed);
+        }).when(cache).getOrFetch(Mockito.eq(missed), Mockito.any());
         rejected = proxy.authManager().validateUser(missed.asString());
         Assert.assertEquals("", rejected.username());
         Assert.assertNull(rejected.role());
+    }
+
+    @Test
+    public void testAuthEventDuringTokenLookupDiscardsRoleRefill() {
+        String token = "role-cleared-while-loading";
+        AuthManager auth = Mockito.mock(AuthManager.class);
+        HugeGraphAuthProxy graph = proxyGraph(auth);
+        Cache<Id, UserWithRole> roles = Whitebox.getInternalState(graph, "usersRoleCache");
+        Mockito.when(auth.validateUser(token)).thenAnswer(call -> {
+            roles.clear();
+            return cachedUser("cache_user");
+        }).thenReturn(new UserWithRole(""));
+        Mockito.when(auth.isTokenValid(token)).thenReturn(true);
+
+        Assert.assertNotNull(graph.authManager().validateUser(token).role());
+        Assert.assertNull(graph.authManager().validateUser(token).role());
+        Mockito.verify(auth, Mockito.times(2)).validateUser(token);
+        Mockito.verify(auth, Mockito.never()).isTokenValid(token);
     }
 
     @Test

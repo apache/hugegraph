@@ -19,6 +19,11 @@ package org.apache.hugegraph.auth;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.commons.configuration2.PropertiesConfiguration;
 import org.apache.hugegraph.HugeGraph;
@@ -38,14 +43,20 @@ import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import com.google.common.base.Ticker;
+
 public class StandardAuthManagerV2TokenTest {
 
     private final Map<String, String> store = new HashMap<>();
     private MetaDriver driver;
     private Object originManager;
+    private AtomicBoolean listening;
+    private boolean wasListening;
 
     @Before
     public void setup() throws Exception {
+        this.listening = Whitebox.getInternalState(StandardAuthManagerV2.class, "LISTENING");
+        this.wasListening = this.listening.get();
         this.driver = Mockito.mock(MetaDriver.class);
         Mockito.when(this.driver.get(Mockito.anyString()))
                .thenAnswer(call -> this.store.getOrDefault(call.getArgument(0), ""));
@@ -68,6 +79,7 @@ public class StandardAuthManagerV2TokenTest {
 
     @After
     public void teardown() {
+        this.listening.set(this.wasListening);
         Whitebox.setInternalState(MetaManager.instance(), "authMetaManager", this.originManager);
     }
 
@@ -82,6 +94,104 @@ public class StandardAuthManagerV2TokenTest {
         assertTokenRejected(auth, token);
         // Another Server on the same PD
         assertTokenRejected(authManager(), token);
+    }
+
+    @Test
+    public void testOtherServerRechecksWithoutSlidingTheWindow() throws Exception {
+        AuthManager first = authManager();
+        AuthManager second = authManager();
+        Ticker ticker = Mockito.mock(Ticker.class);
+        AtomicInteger reads = new AtomicInteger();
+        TokenRevocationCache checks = new TokenRevocationCache(10, 600, key -> {
+            reads.incrementAndGet();
+            return MetaManager.instance().tokenRevoked(key);
+        }, ticker);
+        Whitebox.setInternalState(second, "tokenChecks", checks);
+
+        String token = first.loginUser("admin", "pass");
+        Assert.assertTrue(second.isTokenValid(token));
+        first.logoutUser(token);
+        Mockito.when(ticker.read()).thenReturn(TimeUnit.SECONDS.toNanos(29));
+        Assert.assertTrue(second.isTokenValid(token));
+        Assert.assertEquals(1, reads.get());
+        Mockito.when(ticker.read()).thenReturn(TimeUnit.SECONDS.toNanos(30));
+        Assert.assertFalse(second.isTokenValid(token));
+        Assert.assertEquals(2, reads.get());
+    }
+
+    @Test
+    public void testLogoutDuringLookupCannotRefillTheCache() throws Exception {
+        AuthManager auth = authManager();
+        String token = auth.loginUser("admin", "pass");
+        CountDownLatch read = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        TokenRevocationCache checks = new TokenRevocationCache(10, 30, key -> {
+            boolean revoked = MetaManager.instance().tokenRevoked(key);
+            read.countDown();
+            try {
+                Assert.assertTrue(resume.await(5, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+            return revoked;
+        });
+        Whitebox.setInternalState(auth, "tokenChecks", checks);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var pending = executor.submit(() -> auth.isTokenValid(token));
+            Assert.assertTrue(read.await(5, TimeUnit.SECONDS));
+            auth.logoutUser(token);
+            resume.countDown();
+            pending.get(5, TimeUnit.SECONDS);
+            Assert.assertFalse(auth.isTokenValid(token));
+        } finally {
+            resume.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testShortWindowIncludesLookupTime() {
+        Ticker ticker = Mockito.mock(Ticker.class);
+        AtomicInteger reads = new AtomicInteger();
+        TokenRevocationCache checks = new TokenRevocationCache(10, 2, key -> {
+            Mockito.when(ticker.read()).thenReturn(TimeUnit.SECONDS.toNanos(2));
+            return reads.incrementAndGet() > 1;
+        }, ticker);
+        Assert.assertFalse(checks.isRevoked("slow"));
+        Assert.assertTrue(checks.isRevoked("slow"));
+    }
+
+    @Test
+    public void testFailedLookupIsRetriedAndZeroCapacityBypassesCache() {
+        AtomicInteger reads = new AtomicInteger();
+        TokenRevocationCache checks = new TokenRevocationCache(10, 30, key -> {
+            if (reads.incrementAndGet() == 1) {
+                throw new HugeException("Unavailable");
+            }
+            return false;
+        });
+        Assert.assertThrows(HugeException.class, () -> checks.isRevoked("first"));
+        Assert.assertFalse(checks.isRevoked("first"));
+        Assert.assertFalse(checks.isRevoked("first"));
+        Assert.assertEquals(2, reads.get());
+
+        TokenRevocationCache disabled = new TokenRevocationCache(0, 30, key -> {
+            reads.incrementAndGet();
+            return false;
+        });
+        Assert.assertFalse(disabled.isRevoked("second"));
+        Assert.assertFalse(disabled.isRevoked("second"));
+        Assert.assertEquals(4, reads.get());
+
+        TokenRevocationCache noReuse = new TokenRevocationCache(10, 0, key -> {
+            reads.incrementAndGet();
+            return false;
+        });
+        Assert.assertFalse(noReuse.isRevoked("third"));
+        Assert.assertFalse(noReuse.isRevoked("third"));
+        Assert.assertEquals(6, reads.get());
     }
 
     @Test

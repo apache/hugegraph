@@ -73,6 +73,7 @@ public class StandardAuthManager implements AuthManager {
     private final RelationshipManager<HugeAccess> access;
 
     private final RevokedTokens revokedTokens;
+    private final TokenRevocationCache tokenChecks;
     private final TokenGenerator tokenGenerator;
     private final long tokenExpire;
 
@@ -108,6 +109,7 @@ public class StandardAuthManager implements AuthManager {
                                                 HugeAccess::fromEdge);
 
         this.revokedTokens = new RevokedTokens(this.graph);
+        this.tokenChecks = new TokenRevocationCache(capacity, expired, this.revokedTokens::contains);
         this.tokenGenerator = new TokenGenerator(config.get(AuthOptions.AUTH_TOKEN_SECRET));
         LOG.info("Randomly generate a JWT secret key now");
 
@@ -844,8 +846,12 @@ public class StandardAuthManager implements AuthManager {
             LOG.debug("Skip logout of an invalid token", t);
             return;
         }
-        this.revokedTokens.add(TokenGenerator.fingerprint(payload),
-                               payload.getExpiration().getTime());
+        String fingerprint = TokenGenerator.fingerprint(payload);
+        try {
+            this.revokedTokens.add(fingerprint, payload.getExpiration().getTime());
+        } finally {
+            this.tokenChecks.invalidate(fingerprint);
+        }
     }
 
     /**
@@ -893,8 +899,7 @@ public class StandardAuthManager implements AuthManager {
             LOG.error("Failed to verify token", t);
             return null;
         }
-        // Fail the request if the storage is unreachable, don't assume the token is still valid
-        boolean revoked = this.revokedTokens.contains(TokenGenerator.fingerprint(payload));
+        boolean revoked = this.tokenChecks.isRevoked(TokenGenerator.fingerprint(payload));
         return revoked ? null : payload;
     }
 

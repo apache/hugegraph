@@ -84,6 +84,7 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
     private final Cache<Id, HugeUser> usersCache;
     // Cache <hashed passwd, passwd>
     private final Cache<Id, String> pwdCache;
+    private final TokenRevocationCache tokenChecks;
     private final TokenGenerator tokenGenerator;
     private final long tokenExpire;
     private final MetaManager metaManager = MetaManager.instance();
@@ -180,6 +181,7 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
         this.usersCache = this.cache(USERS_CACHE, capacity, expired);
         this.pwdCache = this.cache("users_pwd", capacity, expired);
 
+        this.tokenChecks = new TokenRevocationCache(capacity, expired, this.metaManager::tokenRevoked);
         this.tokenGenerator = new TokenGenerator(config.get(AuthOptions.AUTH_TOKEN_SECRET));
         LOG.info("Randomly generate a JWT secret key now");
 
@@ -1394,8 +1396,12 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
             LOG.debug("Skip logout of an invalid token", t);
             return;
         }
-        this.metaManager.revokeToken(TokenGenerator.fingerprint(payload),
-                                     payload.getExpiration().getTime());
+        String fingerprint = TokenGenerator.fingerprint(payload);
+        try {
+            this.metaManager.revokeToken(fingerprint, payload.getExpiration().getTime());
+        } finally {
+            this.tokenChecks.invalidate(fingerprint);
+        }
     }
 
     @Override
@@ -1436,8 +1442,7 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
             LOG.error("Failed to verify token", t);
             return null;
         }
-        // Fail the request if the storage is unreachable, don't assume the token is still valid
-        boolean revoked = this.metaManager.tokenRevoked(TokenGenerator.fingerprint(payload));
+        boolean revoked = this.tokenChecks.isRevoked(TokenGenerator.fingerprint(payload));
         return revoked ? null : payload;
     }
 

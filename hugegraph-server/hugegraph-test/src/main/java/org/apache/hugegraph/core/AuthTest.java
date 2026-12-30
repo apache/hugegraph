@@ -1716,13 +1716,13 @@ public class AuthTest extends BaseCoreTest {
         authManager.createUser(makeUser("test", StringEncoding.hashPassword("pass")));
         String token = authManager.loginUser("test", "pass");
 
-        // Another manager on the same storage, like a restarted or a second Server
+        Assert.assertNotNull(authManager.validateUser(token).role());
+        authManager.logoutUser(token);
+
+        // A freshly started manager has no cached check from before logout.
         AuthManager other = authManager instanceof StandardAuthManager ?
                             new StandardAuthManager(params()) :
                             new StandardAuthManagerV2(params());
-        Assert.assertNotNull(other.validateUser(token).role());
-
-        authManager.logoutUser(token);
         assertTokenRejected(other, token);
     }
 

@@ -1081,15 +1081,21 @@ rebuild indexes that were created on a cluster with several Servers.
 
 ## Logout across Servers
 
-A logout ends one token. Other tokens of the same user stay valid. The logout is recorded
-at least until the token expires, and every Server that reads the same records refuses the
-token, even after a restart. With HStore the records are in PD, with other backends in the
-auth graph (`auth.graph_store`). A Server that uses `auth.remote_url` asks its auth servers,
-the Servers without `auth.remote_url` that it points to.
+Logout revokes one login. Other logins of the same user remain valid. HStore keeps the
+revocation in PD. Other backends use the auth graph (`auth.graph_store`). A fresh auth
+server checks that shared store on first use, including after a restart.
 
-A Server checks the records on each HTTP request with a token. If it cannot read them, the
-request fails. If the logout request itself fails, send it again. A 401 then means that the
-token is already refused.
+Auth servers still check the signature and expiration on every token validation. After
+a successful lookup they can reuse the result for up to 30 seconds from the start of
+the lookup, or less if `auth.cache_expire` is shorter. Repeated requests do not extend
+the window. Set `auth.cache_capacity` or `auth.cache_expire` to zero to disable this
+reuse. Logout evicts the entry locally. Another server may continue to accept the
+login during the window. Storage lag can add to this delay.
+
+A cached check can remain usable during a storage outage. When a lookup is required,
+a failed read fails the request. If logout fails, retry it. A 401 can mean the login
+was already revoked. With `auth.remote_url`, the client Server still calls the remote
+auth server. Only the shared storage lookup is cached there.
 
 Set the same `auth.token_secret`, at least 32 bytes, on every Server that stores or reads the
 records, in the properties file of the auth graph (`conf/graphs/hugegraph.properties` by
@@ -1114,8 +1120,8 @@ Limits:
 
 - A logout shortly before or during a PD leader change can become visible later on some
   Servers.
-- With `raft.mode=true`, each token check does a Raft read (ReadIndex). The request fails if
-  there is no leader, or if the read takes longer than its timeout, 2 seconds by default.
+- With `raft.mode=true`, a revocation cache miss requires a Raft read (ReadIndex).
+  The request fails if there is no leader or the read times out (2 seconds by default).
 - An open WebSocket connection is checked only when it connects. A logout does not close it.
 
 With HStore, clearing a graph does not change the records. With other backends, take care
@@ -1124,8 +1130,8 @@ when clearing the auth graph:
 - Send the clear to an auth server. A Server that uses `auth.remote_url` does not keep the
   records.
 - The Server that runs the clear reads the records first and writes them back afterwards.
-  Its own requests with a token wait. Other Servers do not see the records in that time, and
-  a logout on them can be lost. Pause the traffic to all other Servers first, including those
+  Local revocation lookups wait during the clear. Other Servers can miss records or lose
+  a logout during this time. Pause traffic to all other Servers first, including those
   that use `auth.remote_url`, and let running requests finish. Resume it when the clear has
   succeeded.
 - If the clear fails, or its Server stops before the clear has finished, records can be
