@@ -94,4 +94,15 @@ log "  server.port=${HG_STORE_REST_PORT}"
 log "  app.data-path=${HG_STORE_DATA_PATH}"
 log "  rocksdb.total_memory_size=${HG_STORE_ROCKSDB_TOTAL_MEMORY_SIZE:-<from config>}"
 
+# Preload the jemalloc of the image: Store may run without internet access.
+# A jemalloc that is already in LD_PRELOAD stays the only one.
+if [[ "${LD_PRELOAD:-}" != *libjemalloc* ]]; then
+    for lib in /usr/lib/*/libjemalloc.so.2; do
+        if [[ -r "$lib" ]]; then
+            export LD_PRELOAD="${lib}${LD_PRELOAD:+:$LD_PRELOAD}"
+            break
+        fi
+    done
+fi
+
 ./bin/start-hugegraph-store.sh -d false -j "${JAVA_OPTS:-}"

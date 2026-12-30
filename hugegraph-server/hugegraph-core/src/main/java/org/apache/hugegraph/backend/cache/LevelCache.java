@@ -49,6 +49,7 @@ public final class LevelCache extends AbstractCache<Id, Object> {
 
     @Override
     public void clear() {
+        this.markCleared();
         for (AbstractCache<Id, Object> cache : this.caches) {
             cache.clear();
         }

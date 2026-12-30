@@ -114,6 +114,7 @@ sed_in_place '/^#*auth\.authenticator=/d' "$REST_SERVER_CONF"
 sed_in_place '/^#*auth\.admin_token=/d' "$REST_SERVER_CONF"
 echo "auth.authenticator=org.apache.hugegraph.auth.StandardAuthenticator" >> $REST_SERVER_CONF
 echo "auth.admin_token=pa" >> $REST_SERVER_CONF
+echo "white_ip.status=enable" >> $REST_SERVER_CONF
 
 # config hugegraph.properties
 sed_in_place 's/gremlin.graph=.*/gremlin.graph=org.apache.hugegraph.auth.HugeFactoryAuthProxy/' "$CONF"
@@ -128,6 +129,9 @@ authentication: {
 
 # start server
 SERVER_STARTED=true
+# The authenticated compatibility suite uses administrative Groovy for
+# backend setup and teardown. Keep the anonymous run on the deployment default.
+SERVER_JAVA_OPTIONS="-Dhugegraph.script.security.mode=legacy${SERVER_JAVA_OPTIONS:+ $SERVER_JAVA_OPTIONS}" \
 $TRAVIS_DIR/start-server.sh $SERVER_DIR $BACKEND $JACOCO_PORT || (cat $SERVER_DIR/logs/hugegraph-server.log && exit 1)
 
 # run api-test

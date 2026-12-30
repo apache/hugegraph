@@ -131,7 +131,7 @@ public class SnapshotHandler {
         }
     }
 
-    private String calculateChecksum(String path) {
+    public static String calculateChecksum(String path) {
         // only calculate .sst and .log(wal file) file
         final String emptyString = "";
         if (path.endsWith(".sst") || path.endsWith(".log")) {

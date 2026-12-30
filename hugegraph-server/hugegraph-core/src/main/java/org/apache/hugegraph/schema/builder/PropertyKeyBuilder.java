@@ -26,7 +26,6 @@ import org.apache.hugegraph.backend.tx.ISchemaTransaction;
 import org.apache.hugegraph.config.CoreOptions;
 import org.apache.hugegraph.exception.ExistedException;
 import org.apache.hugegraph.exception.NotAllowException;
-import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.exception.NotSupportException;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
@@ -180,32 +179,26 @@ public class PropertyKeyBuilder extends AbstractBuilder implements PropertyKey.B
 
     @Override
     public PropertyKey append() {
-        PropertyKey propertyKey = this.propertyKeyOrNull(this.name);
-        if (propertyKey == null) {
-            throw new NotFoundException("Can't update property key '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
-        this.checkStableVars();
-        Userdata.check(this.userdata, Action.APPEND);
+        return this.lockCheckAndUpdateSchema(HugeType.PROPERTY_KEY, this.name,
+                                             this::propertyKeyOrNull, propertyKey -> {
+            this.checkStableVars();
+            Userdata.check(this.userdata, Action.APPEND);
 
-        propertyKey.userdata(this.userdata);
-        this.graph().updatePropertyKey(propertyKey);
-        return propertyKey;
+            propertyKey.userdata(this.userdata);
+            this.graph().updatePropertyKey(propertyKey);
+        });
     }
 
     @Override
     public PropertyKey eliminate() {
-        PropertyKey propertyKey = this.propertyKeyOrNull(this.name);
-        if (propertyKey == null) {
-            throw new NotFoundException("Can't update property key '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
-        this.checkStableVars();
-        Userdata.check(this.userdata, Action.ELIMINATE);
+        return this.lockCheckAndUpdateSchema(HugeType.PROPERTY_KEY, this.name,
+                                             this::propertyKeyOrNull, propertyKey -> {
+            this.checkStableVars();
+            Userdata.check(this.userdata, Action.ELIMINATE);
 
-        propertyKey.removeUserdata(this.userdata);
-        this.graph().updatePropertyKey(propertyKey);
-        return propertyKey;
+            propertyKey.removeUserdata(this.userdata);
+            this.graph().updatePropertyKey(propertyKey);
+        });
     }
 
     @Override

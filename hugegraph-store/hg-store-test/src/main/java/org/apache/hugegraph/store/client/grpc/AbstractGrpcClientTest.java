@@ -25,9 +25,15 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -48,8 +54,11 @@ import org.apache.hugegraph.store.client.HgStoreNode;
 import org.apache.hugegraph.store.client.HgStoreNodeManager;
 import org.apache.hugegraph.store.client.HgStoreNodeSession;
 import org.apache.hugegraph.store.client.HgStoreNotice;
+import org.apache.hugegraph.store.client.query.QueryV2Client;
 import org.apache.hugegraph.store.client.type.HgNodeStatus;
 import org.apache.hugegraph.store.client.type.HgStoreClientException;
+import org.apache.hugegraph.store.grpc.session.BatchReq;
+import org.apache.hugegraph.store.grpc.session.HgStoreSessionGrpc;
 import org.junit.Test;
 
 import io.grpc.CallOptions;
@@ -58,6 +67,7 @@ import io.grpc.ClientCall;
 import io.grpc.ManagedChannel;
 import io.grpc.MethodDescriptor;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.AbstractAsyncStub;
 import io.grpc.stub.AbstractBlockingStub;
 
@@ -235,6 +245,58 @@ public class AbstractGrpcClientTest {
             executor.shutdownNow();
             AbstractGrpcClient.closeChannel(target);
         }
+    }
+
+    @Test
+    public void testUnansweredConnectFailsBeforeRequestTimeout() throws Exception {
+        assertUnansweredConnectFails(new GrpcStoreSessionClient());
+    }
+
+    @Test
+    public void testUnansweredConnectOfQueryClientFailsBeforeRequestTimeout() throws Exception {
+        assertUnansweredConnectFails(new QueryV2Client());
+    }
+
+    /**
+     * A full accept queue drops new connections without an answer, as if the address was gone.
+     */
+    private static void assertUnansweredConnectFails(AbstractGrpcClient client) throws Exception {
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        List<Socket> waiting = new ArrayList<>();
+        try (ServerSocket server = new ServerSocket(0, 1, loopback)) {
+            assumeTrue("the system refuses connections instead of dropping them",
+                       fillAcceptQueue(server, waiting));
+            String target = loopback.getHostAddress() + ":" + server.getLocalPort();
+            try {
+                HgStoreSessionGrpc.newBlockingStub(client.getChannels(target)[0])
+                                  .withDeadlineAfter(10, TimeUnit.SECONDS)
+                                  .batch(BatchReq.getDefaultInstance());
+                fail("a connect that is never answered must be reported");
+            } catch (StatusRuntimeException e) {
+                assertEquals(Status.Code.UNAVAILABLE, e.getStatus().getCode());
+            } finally {
+                AbstractGrpcClient.closeChannel(target);
+            }
+        } finally {
+            for (Socket socket : waiting) {
+                socket.close();
+            }
+        }
+    }
+
+    private static boolean fillAcceptQueue(ServerSocket server, List<Socket> waiting) {
+        for (int i = 0; i < 16; i++) {
+            Socket socket = new Socket();
+            waiting.add(socket);
+            try {
+                socket.connect(server.getLocalSocketAddress(), 500);
+            } catch (SocketTimeoutException e) {
+                return true;
+            } catch (IOException e) {
+                return false;
+            }
+        }
+        return false;
     }
 
     @Test

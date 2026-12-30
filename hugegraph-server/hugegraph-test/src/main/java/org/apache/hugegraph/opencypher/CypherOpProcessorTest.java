@@ -113,15 +113,67 @@ public class CypherOpProcessorTest {
 
     @Test
     public void testRollbackOnTraversalError() throws Exception {
-        assertRollbackOnTraversalError(false);
+        assertRollbackOnTraversalError(null);
     }
 
     @Test
     public void testRollbackFailureIsSuppressedOnTraversalError() throws Exception {
-        assertRollbackOnTraversalError(true);
+        assertRollbackOnTraversalError(new IllegalStateException("rollback failure"));
+        assertRollbackOnTraversalError(new AssertionError("rollback failure"));
     }
 
-    private void assertRollbackOnTraversalError(boolean failRollback) throws Exception {
+    @Test
+    public void testEvalErrorSendsTerminalServerErrorResponse() {
+        Context context = Mockito.mock(Context.class);
+        GraphManager manager = Mockito.mock(GraphManager.class);
+        RequestMessage msg = request("RETURN 1", Collections.emptyMap());
+        Mockito.when(context.getRequestMessage()).thenReturn(msg);
+        Mockito.when(context.getGraphManager()).thenReturn(manager);
+        NoClassDefFoundError failure = new NoClassDefFoundError(
+                "org/apache/tinkerpop/gremlin/process/traversal/step/TraversalOptionParent$Pick");
+        Mockito.when(manager.getGraphNames()).thenThrow(failure);
+
+        AtomicReference<ResponseMessage> response = new AtomicReference<>();
+        Mockito.doAnswer(invocation -> {
+            response.set(invocation.getArgument(0));
+            return null;
+        }).when(context).writeAndFlush(Mockito.any(ResponseMessage.class));
+
+        NoClassDefFoundError thrown = Assert.assertThrows(NoClassDefFoundError.class,
+                () -> this.processor.getEvalOp().accept(context));
+        Assert.assertSame(failure, thrown);
+        Assert.assertNotNull("Fatal errors during evalCypher must send a terminal response",
+                             response.get());
+        Assert.assertEquals(ResponseStatusCode.SERVER_ERROR, response.get().getStatus().getCode());
+        Assert.assertEquals(failure.toString(), response.get().getStatus().getMessage());
+        Assert.assertNull(response.get().getResult().getData());
+    }
+
+    @Test
+    public void testEvalErrorWithNullMessageUsesFallbackStatusMessage() {
+        Context context = Mockito.mock(Context.class);
+        GraphManager manager = Mockito.mock(GraphManager.class);
+        RequestMessage msg = request("RETURN 1", Collections.emptyMap());
+        Mockito.when(context.getRequestMessage()).thenReturn(msg);
+        Mockito.when(context.getGraphManager()).thenReturn(manager);
+        AssertionError failure = new AssertionError();
+        Mockito.when(manager.getGraphNames()).thenThrow(failure);
+
+        AtomicReference<ResponseMessage> response = new AtomicReference<>();
+        Mockito.doAnswer(invocation -> {
+            response.set(invocation.getArgument(0));
+            return null;
+        }).when(context).writeAndFlush(Mockito.any(ResponseMessage.class));
+
+        AssertionError thrown = Assert.assertThrows(AssertionError.class,
+                () -> this.processor.getEvalOp().accept(context));
+        Assert.assertSame(failure, thrown);
+        Assert.assertNotNull(response.get());
+        Assert.assertEquals(ResponseStatusCode.SERVER_ERROR, response.get().getStatus().getCode());
+        Assert.assertEquals(failure.toString(), response.get().getStatus().getMessage());
+    }
+
+    private void assertRollbackOnTraversalError(Throwable rollbackFailure) throws Exception {
         Context context = Mockito.mock(Context.class);
         GraphManager manager = Mockito.mock(GraphManager.class);
         GremlinExecutor gremlinExecutor = Mockito.mock(GremlinExecutor.class);
@@ -149,7 +201,6 @@ public class CypherOpProcessorTest {
         Mockito.when(channelContext.channel()).thenReturn(channel);
 
         AssertionError failure = new AssertionError("fatal traversal failure");
-        IllegalStateException rollbackFailure = new IllegalStateException("rollback failure");
         CountDownLatch responded = new CountDownLatch(1);
         AtomicReference<ResponseMessage> response = new AtomicReference<>();
         Mockito.doAnswer(invocation -> {
@@ -166,7 +217,7 @@ public class CypherOpProcessorTest {
         });
         Mockito.doAnswer(invocation -> {
             rollbackThread.set(Thread.currentThread());
-            if (failRollback) {
+            if (rollbackFailure != null) {
                 throw rollbackFailure;
             }
             return null;
@@ -191,10 +242,10 @@ public class CypherOpProcessorTest {
             Mockito.verify(source).close();
             Mockito.verify(context).writeAndFlush(Mockito.any(ResponseMessage.class));
             Assert.assertEquals(ResponseStatusCode.SERVER_ERROR, response.get().getStatus().getCode());
-            Assert.assertEquals(failure.getMessage(), response.get().getStatus().getMessage());
+            Assert.assertEquals(failure.toString(), response.get().getStatus().getMessage());
             Assert.assertNull(response.get().getResult().getData());
-            Assert.assertEquals(failRollback ? 1 : 0, failure.getSuppressed().length);
-            if (failRollback) {
+            Assert.assertEquals(rollbackFailure != null ? 1 : 0, failure.getSuppressed().length);
+            if (rollbackFailure != null) {
                 Assert.assertSame(rollbackFailure, failure.getSuppressed()[0]);
             }
         } finally {

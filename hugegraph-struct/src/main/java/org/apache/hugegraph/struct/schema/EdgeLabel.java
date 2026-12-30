@@ -46,11 +46,12 @@ public class EdgeLabel extends SchemaLabel {
 
     public static final EdgeLabel NONE = new EdgeLabel(null, NONE_ID, UNDEF);
 
-    private Set<Pair<Id, Id>> links = new HashSet<>();
+    // Replaced on each update, see SchemaElement.userdata
+    private volatile Set<Pair<Id, Id>> links = new HashSet<>();
     private Id sourceLabel = NONE_ID;
     private Id targetLabel = NONE_ID;
     private Frequency frequency;
-    private final List<Id> sortKeys;
+    private volatile List<Id> sortKeys;
 
     private EdgeLabelType edgeLabelType = EdgeLabelType.NORMAL;
     private Id fatherId;
@@ -125,13 +126,15 @@ public class EdgeLabel extends SchemaLabel {
     }
 
     public void linksIds(Id[] ids) {
-        this.links = new HashSet<>(ids.length / 2);
+        Set<Pair<Id, Id>> links = new HashSet<>(ids.length / 2);
         for (int i = 0; i < ids.length; i += 2) {
-            this.links.add(Pair.of(ids[i], ids[i + 1]));
+            links.add(Pair.of(ids[i], ids[i + 1]));
         }
+        this.links = links;
     }
 
     public Id sourceLabel() {
+        Set<Pair<Id, Id>> links = this.links;
         if (links.size() == 1) {
             return links.iterator().next().getLeft();
         }
@@ -143,7 +146,7 @@ public class EdgeLabel extends SchemaLabel {
                         "Not allowed add source label to an edge label which " +
                         "already has links");
         if (this.targetLabel != NONE_ID) {
-            this.links.add(Pair.of(id, this.targetLabel));
+            this.links(Pair.of(id, this.targetLabel));
             this.targetLabel = NONE_ID;
         } else {
             this.sourceLabel = id;
@@ -159,6 +162,7 @@ public class EdgeLabel extends SchemaLabel {
     }
 
     public Id targetLabel() {
+        Set<Pair<Id, Id>> links = this.links;
         if (links.size() == 1) {
             return links.iterator().next().getRight();
         }
@@ -170,7 +174,7 @@ public class EdgeLabel extends SchemaLabel {
                         "Not allowed add target label to an edge label which " +
                         "already has links");
         if (this.sourceLabel != NONE_ID) {
-            this.links.add(Pair.of(this.sourceLabel, id));
+            this.links(Pair.of(this.sourceLabel, id));
             this.sourceLabel = NONE_ID;
         } else {
             this.targetLabel = id;
@@ -210,10 +214,9 @@ public class EdgeLabel extends SchemaLabel {
     }
 
     public void links(Pair<Id, Id> link) {
-        if (this.links == null) {
-            this.links = new HashSet<>();
-        }
-        this.links.add(link);
+        Set<Pair<Id, Id>> copy = new HashSet<>(this.links);
+        copy.add(link);
+        this.links = copy;
     }
 
     public boolean existSortKeys() {
@@ -225,11 +228,13 @@ public class EdgeLabel extends SchemaLabel {
     }
 
     public void sortKey(Id id) {
-        this.sortKeys.add(id);
+        this.sortKeys(id);
     }
 
     public void sortKeys(Id... ids) {
-        this.sortKeys.addAll(Arrays.asList(ids));
+        List<Id> copy = new ArrayList<>(this.sortKeys);
+        copy.addAll(Arrays.asList(ids));
+        this.sortKeys = copy;
     }
 
     public boolean hasSameContent(EdgeLabel other) {
@@ -250,6 +255,8 @@ public class EdgeLabel extends SchemaLabel {
         Id rebuildIndex();
 
         Builder asBase();
+
+        Builder asGeneral();
 
         Builder withBase(String fatherLabel);
 

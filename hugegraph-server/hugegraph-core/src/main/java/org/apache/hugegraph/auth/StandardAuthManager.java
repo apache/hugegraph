@@ -73,6 +73,7 @@ public class StandardAuthManager implements AuthManager {
     private final RelationshipManager<HugeAccess> access;
 
     private final RevokedTokens revokedTokens;
+    private final TokenRevocationCache tokenChecks;
     private final TokenGenerator tokenGenerator;
     private final long tokenExpire;
 
@@ -108,6 +109,7 @@ public class StandardAuthManager implements AuthManager {
                                                 HugeAccess::fromEdge);
 
         this.revokedTokens = new RevokedTokens(this.graph);
+        this.tokenChecks = new TokenRevocationCache(capacity, expired, this.revokedTokens::contains);
         this.tokenGenerator = new TokenGenerator(config.get(AuthOptions.AUTH_TOKEN_SECRET));
         LOG.info("Randomly generate a JWT secret key now");
 
@@ -196,14 +198,14 @@ public class StandardAuthManager implements AuthManager {
         Id username = IdGenerator.of(name);
         HugeUser user = this.usersCache.get(username);
         if (user != null) {
-            return user;
+            return user.copy();
         }
 
         List<HugeUser> users = this.users.query(P.NAME, name, 2L);
         if (!users.isEmpty()) {
             assert users.size() == 1;
             user = users.get(0);
-            this.usersCache.update(username, user);
+            this.usersCache.update(username, user.copy());
         }
         return user;
     }
@@ -762,6 +764,15 @@ public class StandardAuthManager implements AuthManager {
         return this.rolePermission(accesses);
     }
 
+    private RolePermission cachedRole(HugeUser user) {
+        // The role stays with the cached user until a change clears the cache
+        HugeUser cached = this.usersCache.get(IdGenerator.of(user.name()));
+        if (cached == null || !cached.id().equals(user.id())) {
+            return this.rolePermission(user);
+        }
+        return this.rolePermission(cached).copy();
+    }
+
     private RolePermission rolePermission(HugeUser user) {
         if (user.role() != null) {
             // Return cached role (40ms => 10ms)
@@ -835,8 +846,12 @@ public class StandardAuthManager implements AuthManager {
             LOG.debug("Skip logout of an invalid token", t);
             return;
         }
-        this.revokedTokens.add(TokenGenerator.fingerprint(payload),
-                               payload.getExpiration().getTime());
+        String fingerprint = TokenGenerator.fingerprint(payload);
+        try {
+            this.revokedTokens.add(fingerprint, payload.getExpiration().getTime());
+        } finally {
+            this.tokenChecks.invalidate(fingerprint);
+        }
     }
 
     /**
@@ -852,7 +867,7 @@ public class StandardAuthManager implements AuthManager {
         if (user == null) {
             return new UserWithRole(username);
         }
-        return new UserWithRole(user.id, username, this.rolePermission(user));
+        return new UserWithRole(user.id, username, this.cachedRole(user));
     }
 
     @Override
@@ -868,7 +883,7 @@ public class StandardAuthManager implements AuthManager {
             return new UserWithRole(username);
         }
 
-        return new UserWithRole(user.id(), username, this.rolePermission(user));
+        return new UserWithRole(user.id(), username, this.cachedRole(user));
     }
 
     @Override
@@ -884,8 +899,7 @@ public class StandardAuthManager implements AuthManager {
             LOG.error("Failed to verify token", t);
             return null;
         }
-        // Fail the request if the storage is unreachable, don't assume the token is still valid
-        boolean revoked = this.revokedTokens.contains(TokenGenerator.fingerprint(payload));
+        boolean revoked = this.tokenChecks.isRevoked(TokenGenerator.fingerprint(payload));
         return revoked ? null : payload;
     }
 

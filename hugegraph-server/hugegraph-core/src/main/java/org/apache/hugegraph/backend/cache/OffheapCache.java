@@ -90,6 +90,7 @@ public class OffheapCache extends AbstractCache<Id, Object> {
 
     @Override
     public void clear() {
+        this.markCleared();
         this.cache.clear();
     }
 

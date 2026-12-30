@@ -17,11 +17,27 @@
 
 package org.apache.hugegraph.store.node;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+
+import javax.script.ScriptException;
+
+import org.apache.hugegraph.security.script.PolicyScriptEngine;
+import org.apache.hugegraph.security.script.PolicyScriptEngines;
+import org.apache.hugegraph.security.script.ScriptExecutionProfile;
+import org.apache.hugegraph.security.script.ScriptPolicyMonitor;
+import org.apache.hugegraph.security.script.ScriptPolicyRuntime;
 import org.apache.hugegraph.store.node.listener.PdConfigureListener;
+import org.apache.hugegraph.store.upgrade.LegacyGraphIdChecker;
+import org.apache.hugegraph.util.Log;
 import org.apache.hugegraph.util.RocksDBRuntime;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.ApplicationListener;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.event.ContextClosedEvent;
 
 import com.alipay.remoting.util.StringUtils;
 
@@ -32,7 +48,27 @@ import com.alipay.remoting.util.StringUtils;
 public class StoreNodeApplication {
 
     public static void main(String[] args) {
-        start(args);
+        try {
+            start(args);
+        } catch (RuntimeException e) {
+            if (!isGraphIdPreflightFailure(e)) {
+                throw e;
+            }
+            LoggerFactory.getLogger(StoreNodeApplication.class)
+                         .error("GraphID preflight refused Store startup; exiting with status 1", e);
+            // An incomplete Spring bootstrap can leave non-daemon native/Raft executors alive.
+            System.exit(1);
+        }
+    }
+
+    static boolean isGraphIdPreflightFailure(Throwable failure) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable cause = failure; cause != null && visited.add(cause); cause = cause.getCause()) {
+            if (cause instanceof LegacyGraphIdChecker.StartupPreflightException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static void start() {
@@ -40,6 +76,21 @@ public class StoreNodeApplication {
     }
 
     public static void start(String... args) {
+        ScriptPolicyRuntime.validateSecurityManager();
+        if (ScriptPolicyRuntime.enabled()) {
+            try {
+                PolicyScriptEngine engine = PolicyScriptEngines.get(ScriptExecutionProfile.STORE_FILTER);
+                engine.warmUp();
+                PolicyScriptEngines.verifyRejection(engine);
+            } catch (ScriptException e) {
+                throw new IllegalStateException("Store script policy startup check failed", e);
+            }
+            Log.logger(StoreNodeApplication.class).info(
+                    "Store script security mode={}, policy={}, securityManager={}",
+                    ScriptPolicyRuntime.mode().configValue(),
+                    ScriptPolicyMonitor.VERSION,
+                    System.getSecurityManager() == null ? "none" : System.getSecurityManager().getClass().getName());
+        }
         // Set the log location for the slot usage
         String logPath = System.getProperty("logging.path");
         if (StringUtils.isBlank(logPath)) {
@@ -57,6 +108,9 @@ public class StoreNodeApplication {
         SpringApplication application = new SpringApplication(StoreNodeApplication.class);
         PdConfigureListener listener = new PdConfigureListener();
         application.addListeners(listener);
+        application.addListeners((ApplicationListener<
+                ContextClosedEvent>) event ->
+                PolicyScriptEngines.close());
         // PD environment overrides are applied before context initialization.
         application.addInitializers(context -> RocksDBRuntime.verify(
                 context.getEnvironment().getProperty("rocksdb.provider", "rocksdb")));

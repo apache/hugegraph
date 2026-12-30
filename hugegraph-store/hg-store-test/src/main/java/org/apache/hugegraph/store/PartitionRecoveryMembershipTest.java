@@ -20,6 +20,7 @@ package org.apache.hugegraph.store;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -47,6 +48,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -64,9 +66,16 @@ import org.apache.hugegraph.store.meta.ShardGroup;
 import org.apache.hugegraph.store.meta.Store;
 import org.apache.hugegraph.store.meta.StoreMetadata;
 import org.apache.hugegraph.store.options.HgStoreEngineOptions;
+import org.apache.hugegraph.store.options.PartitionEngineOptions;
 import org.apache.hugegraph.store.pd.DefaultPdProvider;
 import org.apache.hugegraph.store.pd.PdProvider;
 import org.apache.hugegraph.store.util.PartitionMetaStoreWrapper;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -74,12 +83,14 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import com.alipay.sofa.jraft.JRaftUtils;
+import com.alipay.sofa.jraft.Node;
 import com.alipay.sofa.jraft.conf.Configuration;
 import com.alipay.sofa.jraft.conf.ConfigurationManager;
 import com.alipay.sofa.jraft.core.NodeImpl;
 import com.alipay.sofa.jraft.entity.EnumOutter.EntryType;
 import com.alipay.sofa.jraft.entity.LogEntry;
 import com.alipay.sofa.jraft.entity.LogId;
+import com.alipay.sofa.jraft.entity.PeerId;
 import com.alipay.sofa.jraft.entity.codec.v2.LogEntryV2CodecFactory;
 import com.alipay.sofa.jraft.option.LogStorageOptions;
 import com.alipay.sofa.jraft.option.RaftOptions;
@@ -205,6 +216,50 @@ public class PartitionRecoveryMembershipTest {
         engines.clear();
         for (Map.Entry<String, Object> field : originalFields.entrySet()) {
             setField(engine, field.getKey(), field.getValue());
+        }
+    }
+
+    @Test
+    public void testPartitionsDoNotShareLeaderNotifications() throws Exception {
+        PartitionEngine first = new PartitionEngine(engine, mock(ShardGroup.class));
+        PartitionEngine second = new PartitionEngine(engine, mock(ShardGroup.class));
+        assertNotSame(leaderChangedEvent(first), leaderChangedEvent(second));
+    }
+
+    @Test
+    public void testFollowerWakesLeaderWaiterWithoutListingPeers() throws Exception {
+        PartitionEngine partition = new PartitionEngine(engine, mock(ShardGroup.class));
+        Node node = mock(Node.class);
+        setField(partition, "raftNode", node);
+        setField(partition, "options", new PartitionEngineOptions());
+        Object event = leaderChangedEvent(partition);
+        var leader = JRaftUtils.getPeerId(OTHER_ADDRESS);
+        var currentLeader = new AtomicReference<PeerId>();
+        CountDownLatch checkedUnderLock = new CountDownLatch(2);
+        when(node.getLeaderId()).thenAnswer(invocation -> {
+            PeerId observed = currentLeader.get();
+            if (Thread.holdsLock(event)) {
+                checkedUnderLock.countDown();
+            }
+            return observed;
+        });
+        when(node.listPeers()).thenThrow(new IllegalStateException("Not leader"));
+
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> partition.waitForLeader(30000));
+            var second = executor.submit(() -> partition.waitForLeader(30000));
+            assertTrue(checkedUnderLock.await(5, TimeUnit.SECONDS));
+            currentLeader.set(leader);
+            partition.onStartFollowing(leader, 1L);
+            assertEquals(leader.getEndpoint(), first.get(5, TimeUnit.SECONDS));
+            assertEquals(leader.getEndpoint(), second.get(5, TimeUnit.SECONDS));
+            verify(node, never()).listPeers();
+            verify(node, never()).listLearners();
+        } finally {
+            currentLeader.set(leader);
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
     }
 
@@ -396,6 +451,36 @@ public class PartitionRecoveryMembershipTest {
     }
 
     @Test
+    public void testBlockedRecoveryLogsItsReasonBeforeStoreExits() {
+        IllegalStateException cause = new IllegalStateException("PD is unavailable");
+        doThrow(cause).when(pd).getShardGroupDirect(GROUP);
+        List<Throwable> errors = new ArrayList<>();
+        AbstractAppender appender = new AbstractAppender("recovery-exit", null, null, true,
+                                                         Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                if (event.getLevel() == Level.ERROR) {
+                    errors.add(event.getThrown());
+                }
+            }
+        };
+        Logger logger = (Logger) LogManager.getLogger(HgStoreEngine.class);
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            engine.stateChanged(metadata.getStore(), Metapb.StoreState.Offline,
+                                Metapb.StoreState.Up);
+        } finally {
+            logger.removeAppender(appender);
+            appender.stop();
+        }
+        verify(heartbeat).requestExit(0);
+        assertEquals(1, errors.size());
+        assertTrue(errors.get(0) instanceof PartitionManager.InvalidShardException);
+        assertSame(cause, errors.get(0).getCause());
+    }
+
+    @Test
     public void testEmptyRaftLogPreservesLearnerRoleWhenStartingNode() throws Exception {
         directGroup = group(1L, SELF).toBuilder().setShards(1, Metapb.Shard.newBuilder()
                 .setStoreId(SELF).setRole(Metapb.ShardRole.Learner)).build();
@@ -452,6 +537,12 @@ public class PartitionRecoveryMembershipTest {
         field.setAccessible(true);
         originalFields.put(name, field.get(engine));
         field.set(engine, value);
+    }
+
+    private static Object leaderChangedEvent(PartitionEngine partition) throws Exception {
+        Field event = PartitionEngine.class.getDeclaredField("leaderChangedEvent");
+        event.setAccessible(true);
+        return event.get(partition);
     }
 
     private static void setField(Object target, String name, Object value) throws Exception {

@@ -78,13 +78,10 @@ body:
       description: |
         > 如果问题与具体的点 / 边数据相关, 请提供完整的`查询语句 + 返回 JSON 结果`
       placeholder: |
-        // Query URL
-        GET http://localhost:8080/gremlin?gremlin=hugegraph.traversal().V('1:tom')
+        POST http://localhost:8080/gremlin
+        Content-Type: application/json
 
-        // JSON of Vertex / Edge
-        {
-          "vertex": { "id": "xxx" }
-        }
+        {"gremlin":"g.V('1:tom')","aliases":{"g":"__g_DEFAULT-hugegraph"}}
       render: javascript
 
   - type: textarea

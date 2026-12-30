@@ -51,6 +51,11 @@
 
     <files>
         <file>
+            <source>${project.basedir}/../../docs/graphid-upgrade.md</source>
+            <outputDirectory>docs</outputDirectory>
+            <fileMode>644</fileMode>
+        </file>
+        <file>
             <source>${project.basedir}/../../hugegraph-server/hugegraph-dist/src/assembly/static/bin/ArthasAttach.java</source>
             <outputDirectory>bin</outputDirectory>
             <fileMode>644</fileMode>
@@ -73,6 +78,17 @@
         <file>
             <source>${project.basedir}/../../hugegraph-server/hugegraph-dist/src/assembly/static/conf/toplingdb.yaml</source>
             <outputDirectory>conf</outputDirectory>
+            <fileMode>644</fileMode>
+        </file>
+        <file>
+            <source>${project.basedir}/../docs/graphid-upgrade-prompt.md</source>
+            <outputDirectory>.</outputDirectory>
+            <destName>PROMPT.md</destName>
+            <fileMode>644</fileMode>
+        </file>
+        <file>
+            <source>${project.basedir}/../docs/graphid-offline-upgrade.md</source>
+            <outputDirectory>docs</outputDirectory>
             <fileMode>644</fileMode>
         </file>
     </files>

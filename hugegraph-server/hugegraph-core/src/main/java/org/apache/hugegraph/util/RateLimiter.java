@@ -32,8 +32,8 @@ public interface RateLimiter {
      * Create a RateLimiter with specified rate, to keep compatible with
      * Guava's RateLimiter (use double now)
      *
-     * @param ratePerSecond the rate of the returned RateLimiter, measured in
-     *                      how many permits become available per second
+     * @param ratePerSecond the maximum permits per second; positive fractional
+     *                      values are rounded up to the next integer
      *                      <p>
      *                      <p>
      *                      <p>
@@ -41,6 +41,6 @@ public interface RateLimiter {
      * TODO: refactor it to make method unchangeable
      */
     static RateLimiter create(double ratePerSecond) {
-        return new FixedTimerWindowRateLimiter((int) ratePerSecond);
+        return new FixedTimerWindowRateLimiter((int) Math.ceil(ratePerSecond));
     }
 }

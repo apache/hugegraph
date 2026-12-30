@@ -36,6 +36,8 @@ pd.peers=127.0.0.1:8686
 task.schedule_period=10
 task.retry=0
 task.wait_timeout=10
+# Asynchronous Gremlin jobs in policy mode, in seconds (1-86400)
+task.gremlin_timeout=300
 
 # search config
 search.text_analyzer=jieba

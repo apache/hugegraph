@@ -27,12 +27,17 @@ import org.apache.hugegraph.store.client.util.HgStoreClientConfig;
 import org.apache.hugegraph.store.term.HgPair;
 
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
+import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
+import io.grpc.netty.shaded.io.netty.channel.ChannelOption;
 import io.grpc.stub.AbstractAsyncStub;
 import io.grpc.stub.AbstractBlockingStub;
 import io.grpc.stub.AbstractStub;
 
 public abstract class AbstractGrpcClient {
+
+    // Nothing refuses a connection to an address that is gone. With Netty's default of 30 s one
+    // retry of a write takes the whole request timeout, and the new leader is never tried.
+    private static final int CONNECT_TIMEOUT_MILLIS = 5000;
 
     protected static Map<String, ManagedChannel[]> channels = new ConcurrentHashMap<>();
     private static final int n = 5;
@@ -212,6 +217,10 @@ public abstract class AbstractGrpcClient {
     }
 
     protected ManagedChannel createChannel(String target) {
-        return ManagedChannelBuilder.forTarget(target).usePlaintext().build();
+        return NettyChannelBuilder.forTarget(target)
+                                  .withOption(ChannelOption.CONNECT_TIMEOUT_MILLIS,
+                                              CONNECT_TIMEOUT_MILLIS)
+                                  .usePlaintext()
+                                  .build();
     }
 }
