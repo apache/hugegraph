@@ -698,10 +698,7 @@ public class ManagerApiTest extends BaseApiTest {
         // Test 5: Space member vertex write permission
         String vertexJson2 = "{\"label\":\"person\",\"properties\":{\"age\":25}}";
         r = memberClient.post(vertexPath, vertexJson2);
-        status = r.getStatus();
-        // Space member typically has read-only or limited write access
-        Assert.assertTrue("Status should be 201 or 403, but was: " + status,
-                          status == 201 || status == 403);
+        assertResponseStatus(403, r);
 
         // Test 6: Outsider cannot create vertex
         String vertexJson3 = "{\"label\":\"person\",\"properties\":{\"age\":20}}";

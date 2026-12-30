@@ -356,10 +356,11 @@ public class AuthenticationFilter implements ContainerRequestFilter, ContainerRe
                 if (ALL_GRAPH_SPACES.equals(graphSpace)) {
                     return true;
                 }
-                E.checkArgumentNotNull(this.manager.graphSpace(graphSpace),
+                var space = this.manager.graphSpace(graphSpace);
+                E.checkArgumentNotNull(space,
                                        "The graph space '%s' does not exist",
                                        graphSpace);
-                return this.manager.graphSpace(graphSpace).auth();
+                return space.requiresAuthorization(this.manager.requireAuthentication());
             } else {
                 return true;
             }

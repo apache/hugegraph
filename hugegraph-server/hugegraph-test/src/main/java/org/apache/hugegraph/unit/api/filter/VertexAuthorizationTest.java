@@ -147,6 +147,13 @@ public class VertexAuthorizationTest {
                 authorize(method, RolePermission.admin(), SPACE, GRAPH);
                 authorize(method, RolePermission.role(SPACE, "*", HugePermission.SPACE), SPACE, GRAPH);
                 authorize(method, member(SPACE, action(method)), SPACE, GRAPH);
+                if (method.isAnnotationPresent(GET.class) && api.getPackage().equals(SchemaAPI.class.getPackage())) {
+                    // Space members can inspect schema only in their own space.
+                    authorize(method, member(SPACE), SPACE, GRAPH);
+                    Assert.assertThrows(ForbiddenException.class,
+                                        () -> authorize(method, member(SPACE), "another_space", GRAPH));
+                    continue;
+                }
                 Assert.assertThrows(ForbiddenException.class,
                                     () -> authorize(method, member(SPACE), SPACE, GRAPH));
                 if (action(method) != HugePermission.READ) {
@@ -193,7 +200,7 @@ public class VertexAuthorizationTest {
     public void testBasicAndBearerMemberRequests() throws Exception {
         GraphManager manager = Mockito.mock(GraphManager.class);
         GraphSpace space = new GraphSpace("DEFAULT");
-        space.auth(true);
+        space.auth(false);
         Mockito.when(manager.graphSpace("DEFAULT")).thenReturn(space);
         Mockito.when(manager.requireAuthentication()).thenReturn(true);
         Mockito.when(manager.authenticate(Mockito.anyMap())).thenAnswer(call -> {
@@ -201,6 +208,7 @@ public class VertexAuthorizationTest {
             String user = credentials.getOrDefault(HugeAuthenticator.KEY_TOKEN,
                                                     credentials.get(HugeAuthenticator.KEY_USERNAME));
             RolePermission role = switch (user) {
+                case "readOnly" -> RolePermission.role("DEFAULT", GRAPH, HugePermission.READ);
                 case "reader" -> member("DEFAULT", HugePermission.READ);
                 case "writer" -> member("DEFAULT", HugePermission.READ, HugePermission.WRITE);
                 default -> throw new AssertionError("Unexpected test user");
@@ -217,16 +225,17 @@ public class VertexAuthorizationTest {
             }
         });
         // Keep Jersey routing, authentication, role checks and response status handling real.
-        for (Class<?> api : List.of(VertexAPI.class, EdgeAPI.class)) {
+        for (Class<?> api : List.of(VertexAPI.class, EdgeAPI.class, PropertyKeyAPI.class)) {
             config.registerInstances(Mockito.mock(api, call -> call.getMethod().getReturnType() == String.class ?
                                                                "{}" : Mockito.RETURNS_DEFAULTS.answer(call)));
         }
         ApplicationHandler app = new ApplicationHandler(config);
-        for (String user : List.of("reader", "writer")) {
+        for (String user : List.of("readOnly", "reader", "writer")) {
             String basic = Base64.getEncoder().encodeToString((user + ":password").getBytes(StandardCharsets.UTF_8));
             for (String auth : List.of("Basic " + basic, "Bearer " + user)) {
+                boolean writer = user.equals("writer");
+                checkRequest(app, auth, "POST", "../schema/propertykeys", writer ? 202 : 403);
                 for (String path : List.of("vertices", "edges")) {
-                    boolean writer = user.equals("writer");
                     checkRequest(app, auth, "GET", path, 200);
                     checkRequest(app, auth, "GET", path + "/1", 200);
                     checkRequest(app, auth, "POST", path, writer ? 201 : 403);
