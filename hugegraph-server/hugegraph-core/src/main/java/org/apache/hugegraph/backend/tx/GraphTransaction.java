@@ -609,6 +609,23 @@ public class GraphTransaction extends IndexableTransaction {
             return new QueryResults<>(IteratorUtils.of(result), q);
         });
 
+        if (queries.total() > 1 && isConditionQuery &&
+            aggregate.func() == AggregateFunc.COUNT &&
+            (query.resultType() == HugeType.VERTEX ||
+             query.resultType() == HugeType.EDGE)) {
+            try {
+                queries.close();
+            } catch (Exception e) {
+                throw QueryBatch.propagate(e);
+            }
+            Query countQuery = query.copy();
+            countQuery.aggregate(null);
+            Iterator<?> elements = countQuery.resultType().isVertex() ?
+                                   this.queryVertices(countQuery) :
+                                   this.queryEdges(countQuery);
+            return countAndClose(elements);
+        }
+
         QueryResults<Number> results = queries.empty() ?
                                        QueryResults.empty() :
                                        queries.fetch(this.pageSize);
@@ -1118,6 +1135,7 @@ public class GraphTransaction extends IndexableTransaction {
             }
             // Each branch is validated when activated, so later branches may fail
             // during iteration after earlier branches have already returned results.
+            Set<Id> seenIndexEdges = new HashSet<>();
             return QueryResults.flatMap(flattened.iterator(), branch -> {
                 if (query.offset() > 0L && branch.conditionsSize() == 1 &&
                     branch.containsCondition(HugeKeys.LABEL)) {
@@ -1127,10 +1145,16 @@ public class GraphTransaction extends IndexableTransaction {
                 } else {
                     branch.copyOffset(query);
                 }
-                return fetcher.apply(branch);
+                return fetcher.apply(branch).filter((context, edge) ->
+                        !isIndexBacked(context) || seenIndexEdges.add(edge.id()));
             });
         }
         return this.queryEdgeBatchesFromBackendInternal(query);
+    }
+
+    private static boolean isIndexBacked(QueryResultContext context) {
+        OptimizedType type = context.optimizedType();
+        return type == OptimizedType.INDEX || type == OptimizedType.INDEX_FILTER;
     }
 
     private Iterator<HugeEdge> queryValidEdgesFromBackend(Query query) {
@@ -1165,8 +1189,13 @@ public class GraphTransaction extends IndexableTransaction {
             return this.processBatches(fetcher.apply(query));
         }
         QueryList<R> queries = this.optimizeQueries(query, fetcher);
-        return this.processBatches(queries.empty() ? QueryResults.empty() :
-                                   queries.fetch(this.pageSize));
+        QueryResults<R> results = this.processBatches(
+                queries.empty() ? QueryResults.empty() : queries.fetch(this.pageSize));
+        if (query.resultType().isVertex() && !query.paging() && queries.total() > 1) {
+            Set<Id> seen = new HashSet<>();
+            results = results.filter((context, element) -> seen.add(element.id()));
+        }
+        return results;
     }
 
     protected QueryResults<HugeEdge> fetchEdgeBatch(Query query) {
@@ -2013,7 +2042,12 @@ public class GraphTransaction extends IndexableTransaction {
             }
         }
 
-        if (!context.conditionFilterRequired() || cq.test(elem.element(), context.resultsFilter())) {
+        Id selectedIndexField = context.selectedIndexField();
+        boolean matched = selectedIndexField == null ?
+                          cq.test(elem.element(), context.resultsFilter()) :
+                          cq.test(elem.element(), context.resultsFilter(),
+                                  selectedIndexField);
+        if (!context.conditionFilterRequired() || matched) {
             if (cq.existLeftIndex(elem.id())) {
                 /*
                  * Both have correct and left index, wo should return true
