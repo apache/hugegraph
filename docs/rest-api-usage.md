@@ -7,6 +7,13 @@ installation lists `/gremlin`, while `http://localhost:8080/hg` lists
 `/hg/gremlin`. Call the listed path on the Server origin, without prepending
 `/apis`. A gateway's additional external prefix may still need to be retained.
 
+## Add to a vertex property in parallel
+
+On one Server, overlapping `PUT /graphspaces/{graphspace}/graphs/{graph}/graph/vertices/batch`
+requests using `SUM` wait for each other on the same vertex IDs through commit or rollback.
+This coordination is local to that endpoint and Server process. It does not cover other
+write paths or requests sent to different Servers.
+
 ## Select a graph for synchronous Gremlin
 
 GraphSpace names and graph names are case-sensitive. In a GraphSpace-enabled

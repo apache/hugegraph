@@ -20,16 +20,21 @@ package org.apache.hugegraph.api.graph;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Set;
+import java.util.concurrent.Callable;
 
+import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.api.API;
 import org.apache.hugegraph.api.filter.CompressInterceptor.Compress;
 import org.apache.hugegraph.api.filter.DecompressInterceptor.Decompress;
 import org.apache.hugegraph.api.filter.StatusFilter.Status;
+import org.apache.hugegraph.concurrent.RowLock;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.SplicingIdGenerator;
 import org.apache.hugegraph.query.ConditionQuery;
@@ -79,6 +84,7 @@ import jakarta.ws.rs.core.Context;
 public class VertexAPI extends BatchAPI {
 
     private static final Logger LOG = Log.logger(VertexAPI.class);
+    private static final RowLock<Pair<String, Id>> SUM_LOCKS = new RowLock<>();
 
     @POST
     @Timed(name = "single-create")
@@ -162,7 +168,8 @@ public class VertexAPI extends BatchAPI {
         HugeGraph g = graph(manager, graphSpace, graph);
         Map<Id, JsonVertex> map = new HashMap<>(req.jsonVertices.size());
 
-        return this.commit(config, g, 0, () -> {
+        Set<Pair<String, Id>> rows = new HashSet<>();
+        Callable<String> update = () -> {
             /*
              * 1.Put all newVertices' properties into map (combine first)
              * - Consider primary-key & user-define ID mode first
@@ -173,6 +180,13 @@ public class VertexAPI extends BatchAPI {
                 this.updateExistElement(oldVertex, newVertex, req.updateStrategies);
                 map.put(newVertexId, newVertex);
             });
+
+            // Lock all overlapping SUM batches in ID order before reading old values.
+            if (req.updateStrategies.containsValue(UpdateStrategy.SUM)) {
+                String graphName = g.spaceGraphName();
+                map.keySet().forEach(id -> rows.add(Pair.of(graphName, id)));
+                SUM_LOCKS.lockAll(rows);
+            }
 
             // 2.Get all oldVertices and update with new vertices
             Object[] ids = map.keySet().toArray();
@@ -190,7 +204,16 @@ public class VertexAPI extends BatchAPI {
 
             // If return ids, the ids.size() maybe different with the origins'
             return manager.serializer().writeVertices(vertices.iterator(), false);
-        });
+        };
+
+        // The transaction commits or rolls back after the callback returns.
+        try {
+            return this.commit(config, g, 0, update);
+        } finally {
+            if (!rows.isEmpty()) {
+                SUM_LOCKS.unlockAll(rows);
+            }
+        }
     }
 
     @PUT
