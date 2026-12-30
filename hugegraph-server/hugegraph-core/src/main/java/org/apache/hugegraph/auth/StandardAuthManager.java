@@ -162,6 +162,17 @@ public class StandardAuthManager implements AuthManager {
         this.rolesCache.clear();
     }
 
+    // Replicated system mutations do not pass through writeAuth() on a peer.
+    public void invalidateReplicatedAuth() {
+        this.usersCache.clear();
+        synchronized (this.pwdCache) {
+            this.pwdCache.clear();
+        }
+        this.tokenCache.clear();
+        // Publish the new version only after clearing its sources.
+        this.rolesCache.clear();
+    }
+
     private <T> T writeAuth(Supplier<T> write) {
         return this.writeAuth(null, write);
     }

@@ -1756,6 +1756,31 @@ public class AuthTest extends BaseCoreTest {
     }
 
     @Test
+    public void testReplicatedAuthInvalidatesLocalCaches() throws AuthenticationException {
+        AuthManager manager = graph().authManager();
+        Assume.assumeTrue(manager instanceof StandardAuthManager);
+        manager.createUser(makeUser("test", StringEncoding.hashPassword("pass")));
+        String token = manager.loginUser("test", "pass", 10080L);
+        Assert.assertNotNull(manager.validateUser(token).role());
+        Cache<Id, ?> users = Whitebox.getInternalState(manager, "usersCache");
+        Cache<Id, ?> passwords = Whitebox.getInternalState(manager, "pwdCache");
+        Cache<Id, ?> tokens = Whitebox.getInternalState(manager, "tokenCache");
+        Cache<Id, ?> roles = Whitebox.getInternalState(manager, "rolesCache");
+        Assert.assertTrue(users.size() > 0L);
+        Assert.assertTrue(passwords.size() > 0L);
+        Assert.assertTrue(tokens.size() > 0L);
+        long version = roles.clearCount();
+
+        params().invalidateAuthCache();
+
+        Assert.assertEquals(0L, users.size());
+        Assert.assertEquals(0L, passwords.size());
+        Assert.assertEquals(0L, tokens.size());
+        Assert.assertTrue(roles.clearCount() > version);
+        Assert.assertNotNull(manager.validateUser(token).role());
+    }
+
+    @Test
     public void testValidateUserByToken() throws AuthenticationException {
         AuthManager authManager = graph().authManager();
 

@@ -66,15 +66,24 @@ connection reuses a successful check while the local role-cache version
 stays the same. Elapsed time alone never triggers a recheck. Scripts,
 Bytecode and session requests follow the same rules.
 
-A local cache clear, including one triggered by a PD notification or a
-watch restart, advances the version. Each connection rechecks its own
-account and permissions on its next request. For example, if Alice loses
+The following changes advance the local role-cache version.
+
+- With local auth, the writing Server clears its caches on auth changes.
+  Each Raft peer also clears the graph's auth caches when it commits
+  replicated auth records or restores a snapshot. Ordinary graph writes
+  and server heartbeats leave the version unchanged.
+- With PD-backed auth, the writing Server clears cached users and roles
+  after changes such as project deletion, even if publishing the event
+  fails. Other Servers clear their caches on notification or watch restart.
+
+Each connection rechecks its own account and permissions on its next
+request after the version changes. For example, if Alice loses
 read access, her next request fails and her connection closes. Bob's next
 request also triggers a check after the shared cache clear. If his account
 version and permissions are unchanged, he keeps his session.
 
-There is no fixed time limit on reuse. If a PD notification is missed,
-a connection may keep its previous permissions until the cache is cleared,
+There is no fixed time limit on reuse. On a Server that misses a PD
+notification, a connection may keep its permissions until the cache is cleared,
 the watch restarts or the client reconnects. Expiring an individual cache
 entry does not advance the version. A remote provider (`auth.remote_url`)
 does not report its version to the local proxy. For this provider and
