@@ -25,9 +25,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 import javax.crypto.SecretKey;
 import javax.security.sasl.AuthenticationException;
@@ -55,7 +52,6 @@ import org.apache.hugegraph.backend.serializer.BinaryBackendEntry;
 import org.apache.hugegraph.backend.store.BackendEntry;
 import org.apache.hugegraph.backend.store.BackendMutation;
 import org.apache.hugegraph.backend.store.BackendStore;
-import org.apache.hugegraph.backend.store.BackendStoreProvider;
 import org.apache.hugegraph.backend.tx.AbstractTransaction;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.exception.HugeException;
@@ -1866,28 +1862,6 @@ public class AuthTest extends BaseCoreTest {
     }
 
     @Test
-    public void testClearGraphKeepsLoggedOutTokens() throws AuthenticationException {
-        AuthManager authManager = graph().authManager();
-        Assume.assumeTrue(authManager instanceof StandardAuthManager);
-        authManager.createUser(makeUser("test", StringEncoding.hashPassword("pass")));
-        String loggedOut = authManager.loginUser("test", "pass");
-        String active = authManager.loginUser("test", "pass");
-        authManager.logoutUser(loggedOut);
-        Object records = Whitebox.getInternalState(authManager, "revokedTokens");
-        addRevokedToken(records, "long-expired", System.currentTimeMillis() - 3600 * 1000L);
-
-        graph().truncateBackend();
-        Assert.assertNull(authManager.findUser("test"));
-        // Like the admin user, which is restored after a clear
-        authManager.createUser(makeUser("test", StringEncoding.hashPassword("pass")));
-
-        assertTokenRejected(authManager, loggedOut);
-        assertTokenRejected(new StandardAuthManager(params()), loggedOut);
-        Assert.assertNotNull(authManager.validateUser(active).role());
-        Assert.assertEquals(ImmutableSet.of(), revokedTokens(records, "long-expired"));
-    }
-
-    @Test
     public void testUnreadableRecordRejectsToken() throws AuthenticationException {
         AuthManager authManager = graph().authManager();
         Assume.assumeTrue(authManager instanceof StandardAuthManager);
@@ -1896,41 +1870,6 @@ public class AuthTest extends BaseCoreTest {
         authManager.logoutUser(token);
 
         corruptRevokedToken(authManager, token);
-        assertTokenRejected(authManager, token);
-
-        // A clear keeps it like any other record
-        graph().truncateBackend();
-        authManager.createUser(makeUser("test", StringEncoding.hashPassword("pass")));
-        assertTokenRejected(authManager, token);
-    }
-
-    @Test
-    public void testLogoutDuringClearGraph() throws Exception {
-        AuthManager authManager = graph().authManager();
-        Assume.assumeTrue(authManager instanceof StandardAuthManager);
-        authManager.createUser(makeUser("test", StringEncoding.hashPassword("pass")));
-        String token = authManager.loginUser("test", "pass");
-
-        BackendStoreProvider provider = Whitebox.getInternalState(graph(), "storeProvider");
-        CompletableFuture<?>[] logout = new CompletableFuture[1];
-        ((StandardAuthManager) authManager).keepRevokedTokens(() -> {
-            logout[0] = CompletableFuture.runAsync(() -> {
-                authManager.logoutUser(token);
-                params().closeTx();
-            });
-            try {
-                // The logout has to wait for the clear
-                Assert.assertThrows(TimeoutException.class,
-                                    () -> logout[0].get(1L, TimeUnit.SECONDS));
-            } finally {
-                provider.truncate();
-            }
-        });
-        logout[0].get(30L, TimeUnit.SECONDS);
-        // Restore the server info that the raw truncate removed
-        graph().truncateBackend();
-
-        authManager.createUser(makeUser("test", StringEncoding.hashPassword("pass")));
         assertTokenRejected(authManager, token);
     }
 

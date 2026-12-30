@@ -1113,31 +1113,18 @@ Upgrade order:
   an upgraded Server while its auth server is on an older version. Even in this order, a
   Server that uses the auth servers and is not upgraded yet can accept a token for up to
   `auth.cache_expire` (10 minutes by default) after its logout.
-- With backends other than HStore, do not clear the auth graph on a Server with an older
-  version, because it drops the records.
 
-Limits:
+Operational limits:
 
-- A logout shortly before or during a PD leader change can become visible later on some
-  Servers.
-- With `raft.mode=true`, a revocation cache miss requires a Raft read (ReadIndex).
-  The request fails if there is no leader or the read times out (2 seconds by default).
-- An open WebSocket connection is checked only when it connects. A logout does not close it.
-
-With HStore, clearing a graph does not change the records. With other backends, take care
-when clearing the auth graph:
-
-- Send the clear to an auth server. A Server that uses `auth.remote_url` does not keep the
-  records.
-- The Server that runs the clear reads the records first and writes them back afterwards.
-  Local revocation lookups wait during the clear. Other Servers can miss records or lose
-  a logout during this time. Pause traffic to all other Servers first, including those
-  that use `auth.remote_url`, and let running requests finish. Resume it when the clear has
-  succeeded.
-- If the clear fails, or its Server stops before the clear has finished, records can be
-  missing. Resuming an older snapshot of the auth graph also brings back only the records of
-  that time. In both cases, set a new secret on every Server and restart them before resuming
-  traffic. All users then have to log in again.
+- PD leader changes and replica lag can delay propagation beyond the cache window.
+  With Raft, logout checks use the existing `raft.safe_read` setting. When it is off,
+  a lagging replica can return stale data. The cache lifetime does not bound that lag.
+- Logout does not close an open WebSocket connection.
+- HStore keeps logout records in PD, separate from graph data. Other backends keep
+  them in the auth graph (`hugegraph` by default). Clearing that graph deletes the
+  records. Restoring an older snapshot can also lose recent logouts. Treat either
+  operation as an authentication reset. Pause traffic, rotate `auth.token_secret`
+  on all Servers and restart them before resuming traffic. All users must log in again.
 
 ## Deleting a graph with local tasks
 
