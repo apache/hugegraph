@@ -1000,6 +1000,15 @@ changed address once the DNS cache of the JVM (30 seconds by default) expires. W
 fails, it keeps the last known addresses. It connects to every address of a name, so give each
 peer a name that resolves only to that Server.
 
+## HStore index lookups
+
+When a Server fetches vertices or edges by IDs returned from an index, it reads
+the batch from HStore. This keeps a stale local value from triggering cleanup
+of a valid shared index entry. A warm index query may therefore read more data
+from Store. Direct ID and adjacency queries still use local caches and can
+return older values after another Server commits. Rebuild affected indexes
+if entries were already lost before the upgrade.
+
 ## Schema caches across HStore Servers
 
 With HStore, each Server keeps the schema of a graph in memory and never expires it.
