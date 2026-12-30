@@ -45,7 +45,7 @@ public class HugeUser extends Entity {
     private String avatar;
     private String description;
     // This field is just for cache
-    private RolePermission role;
+    private volatile RolePermission role;
 
     public HugeUser(String name) {
         this(StringUtils.isNotEmpty(name) ? IdGenerator.of(name) : null, name);
@@ -130,6 +130,11 @@ public class HugeUser extends Entity {
 
     public void role(RolePermission role) {
         this.role = role;
+    }
+
+    boolean matchesVersion(String name, long created, long updated) {
+        return name.equals(this.name()) && this.create().getTime() == created &&
+               this.update().getTime() == updated;
     }
 
     /**

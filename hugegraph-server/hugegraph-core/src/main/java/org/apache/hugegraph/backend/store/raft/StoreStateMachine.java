@@ -30,6 +30,7 @@ import org.apache.hugegraph.backend.store.BackendStore;
 import org.apache.hugegraph.backend.store.raft.RaftBackendStore.IncrCounter;
 import org.apache.hugegraph.backend.store.raft.rpc.RaftRequests.StoreAction;
 import org.apache.hugegraph.backend.store.raft.rpc.RaftRequests.StoreType;
+import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.LZ4Util;
 import org.apache.hugegraph.util.Log;
@@ -151,11 +152,11 @@ public final class StoreStateMachine extends StateMachineAdapter {
             case CLEAR:
                 boolean clearSpace = buffer.read() > 0;
                 store.clear(clearSpace);
-                this.context.clearCache();
+                this.clearCaches(type);
                 break;
             case TRUNCATE:
                 store.truncate();
-                this.context.clearCache();
+                this.clearCaches(type);
                 break;
             case SNAPSHOT:
                 assert store == null;
@@ -173,6 +174,11 @@ public final class StoreStateMachine extends StateMachineAdapter {
                     this.context.updateCacheIfNeeded(mutation, forwarded);
                 }
                 store.commitTx();
+                // Auth entities and relationships live in the system store.
+                // Check once per committed batch, including forwarded writes.
+                if (type == StoreType.SYSTEM && changesAuth(mutations)) {
+                    this.context.invalidateAuthCache();
+                }
                 break;
             case ROLLBACK_TX:
                 store.rollbackTx();
@@ -186,6 +192,25 @@ public final class StoreStateMachine extends StateMachineAdapter {
                 throw new IllegalArgumentException("Invalid action " + action);
         }
         return null;
+    }
+
+    private static boolean changesAuth(List<BackendMutation> mutations) {
+        for (BackendMutation mutation : mutations) {
+            for (HugeType type : mutation.types()) {
+                // isVertex() also includes tasks, variables and server heartbeats.
+                if (type == HugeType.VERTEX || type.isEdge()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void clearCaches(StoreType type) {
+        if (type == StoreType.SYSTEM) {
+            this.context.invalidateAuthCache();
+        }
+        this.context.clearCache();
     }
 
     @Override
@@ -206,7 +231,12 @@ public final class StoreStateMachine extends StateMachineAdapter {
          * in RaftNode so we can't call `this.node().nodeId()`
          */
         LOG.info("The node {} start snapshot loading", this.context.endpoint());
-        return this.snapshotFile.load(reader);
+        boolean loaded = this.snapshotFile.load(reader);
+        if (loaded) {
+            // Restoring a snapshot can skip individual auth log entries.
+            this.context.invalidateAuthCache();
+        }
+        return loaded;
     }
 
     @Override

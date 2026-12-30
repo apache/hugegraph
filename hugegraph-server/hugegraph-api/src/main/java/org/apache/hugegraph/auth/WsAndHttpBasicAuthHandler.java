@@ -74,7 +74,14 @@ public class WsAndHttpBasicAuthHandler extends SaslAuthenticationHandler {
             pipeline.addAfter(AUTHENTICATOR, HTTP_AUTH, authHandler);
             ctx.fireChannelRead(obj);
         } else {
-            super.channelRead(ctx, obj);
+            try {
+                super.channelRead(ctx, obj);
+            } finally {
+                if (ctx.pipeline().get(GremlinConnectionAuth.class) != null) {
+                    // The connection handler scopes each dispatch to its SASL owner.
+                    HugeGraphAuthProxy.resetContext();
+                }
+            }
         }
     }
 

@@ -219,6 +219,10 @@ public final class HugeGraphAuthProxy implements HugeGraph {
     }
 
     public static void runAsAdmin(Runnable runnable) {
+        runWithContext(Context.admin(), runnable);
+    }
+
+    static void runWithContext(Context context, Runnable runnable) {
         String oldAuthContext = AuthContext.getContext();
         Context oldContext = CONTEXTS.get();
         String oldGraphSpace = REQUEST_GRAPH_SPACE.get();
@@ -228,7 +232,11 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             CONTEXTS.remove();
             REQUEST_GRAPH_SPACE.remove();
             TaskManager.resetContext();
-            AuthContext.setContext(User.ADMIN.toJson());
+            if (context == Context.admin()) {
+                AuthContext.setContext(User.ADMIN.toJson());
+            } else {
+                setContext(context);
+            }
             runnable.run();
         } finally {
             if (oldAuthContext == null) {
@@ -1457,8 +1465,13 @@ public final class HugeGraphAuthProxy implements HugeGraph {
 
         public ContextThreadPoolExecutor(int corePoolSize, int maxPoolSize,
                                          ThreadFactory threadFactory) {
+            this(corePoolSize, maxPoolSize, threadFactory, Integer.MAX_VALUE);
+        }
+
+        ContextThreadPoolExecutor(int corePoolSize, int maxPoolSize,
+                                  ThreadFactory threadFactory, int capacity) {
             super(corePoolSize, maxPoolSize, 0L, TimeUnit.MILLISECONDS,
-                  new LinkedBlockingQueue<>(), threadFactory);
+                  new LinkedBlockingQueue<>(capacity), threadFactory);
         }
 
         @Override
@@ -1802,6 +1815,21 @@ public final class HugeGraphAuthProxy implements HugeGraph {
                 verifyUserPermission(HugePermission.READ, user);
             }
             return user;
+        }
+
+        @Override
+        public RolePermission currentRole(String name, long created, long updated) {
+            if (name.equals(this.currentUsername())) {
+                // Only the internal lookup needs access to the auth graph.
+                Context previous = setContext(Context.admin());
+                try {
+                    return this.authManager.currentRole(name, created, updated);
+                } finally {
+                    setContext(previous);
+                }
+            }
+            // Keep both proxy permission checks for a lookup of another user.
+            return AuthManager.super.currentRole(name, created, updated);
         }
 
         @Override
@@ -2664,6 +2692,14 @@ public final class HugeGraphAuthProxy implements HugeGraph {
             // The role in the cache doesn't change with the one of a caller
             return user == null || user.role() == null ? user :
                    new UserWithRole(user.userId(), user.username(), user.role().copy());
+        }
+
+        long roleCacheVersion() {
+            // A remote provider can change independently of this server's login cache.
+            if (!StandardAuthManager.isLocal(this.authManager)) {
+                return StandardAuthenticator.UNVERSIONED;
+            }
+            return HugeGraphAuthProxy.this.usersRoleCache.clearCount();
         }
 
         private void invalidRoleCache() {

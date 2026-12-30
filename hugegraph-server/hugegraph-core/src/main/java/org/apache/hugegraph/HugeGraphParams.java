@@ -73,6 +73,8 @@ public interface HugeGraphParams {
 
     BackendStore loadSystemStore();
 
+    void invalidateAuthCache();
+
     EventHub schemaEventHub();
 
     EventHub graphEventHub();

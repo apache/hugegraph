@@ -117,6 +117,22 @@ public class CypherApiTest extends BaseApiTest {
     }
 
     @Test
+    public void testLoginAfterUserCacheInvalidation() {
+        assumeStandaloneMode();
+        Deque<String[]> created = new ArrayDeque<>();
+        try {
+            // Creating an unrelated user evicts the account cache while
+            // the REST caller's credentials can still be cached.
+            this.createAuth(created, "graphspaces/DEFAULT/auth/users",
+                            JsonUtil.toJson(ImmutableMap.of("user_name", "cypher_cache_probe",
+                                                           "user_password", "fixture-password")));
+            assertColumn(query(QUERY), "name", "marko", "peter");
+        } finally {
+            this.deleteAuth(created);
+        }
+    }
+
+    @Test
     public void testRejectPlainTextPost() {
         Response response = client().post(PATH, Entity.entity(QUERY, MediaType.TEXT_PLAIN_TYPE));
         assertResponseStatus(415, response);

@@ -28,6 +28,7 @@ import org.apache.hugegraph.api.auth.GraphSpaceGroupAPITest;
 import org.apache.hugegraph.api.cypher.CypherClientTest;
 import org.apache.hugegraph.auth.StandardAuthManagerV2CacheTest;
 import org.apache.hugegraph.auth.ContextGremlinServerHttpTest;
+import org.apache.hugegraph.auth.GremlinConnectionAuthTest;
 import org.apache.hugegraph.auth.HttpGremlinRequestHandlerTest;
 import org.apache.hugegraph.auth.EmbeddedGremlinRestExecutorTest;
 import org.apache.hugegraph.auth.ContextTaskTest;
@@ -35,6 +36,7 @@ import org.apache.hugegraph.auth.StandardAuthManagerV2Test;
 import org.apache.hugegraph.auth.StandardAuthManagerV2TokenTest;
 import org.apache.hugegraph.auth.WsAndHttpBasicAuthHandlerTest;
 import org.apache.hugegraph.backend.page.QueryListTest;
+import org.apache.hugegraph.backend.store.raft.StoreStateMachineTest;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBIteratorPoolTest;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBSnapshotRestoreTest;
 import org.apache.hugegraph.backend.tx.GraphIndexTransactionTest;
@@ -212,6 +214,7 @@ import org.junit.runners.Suite;
         CypherGremlinPredicatesTest.class,
         CypherOpProcessorTest.class,
         WsAndHttpBasicAuthHandlerTest.class,
+        GremlinConnectionAuthTest.class,
         HttpGremlinRequestHandlerTest.class,
         EmbeddedGremlinRestExecutorTest.class,
         ContextGremlinServerHttpTest.class,
@@ -343,6 +346,7 @@ import org.junit.runners.Suite;
         BinaryScatterSerializerTest.class,
         HugeGraphSONModuleTest.class,
         StoreSerializerTest.class,
+        StoreStateMachineTest.class,
         TextSerializerTest.class,
 
         /* config */

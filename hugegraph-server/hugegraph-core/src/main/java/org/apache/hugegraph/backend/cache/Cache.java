@@ -45,6 +45,11 @@ public interface Cache<K, V> {
 
     void clear();
 
+    /** Generation of this cache, independent of optional hit/miss metrics. */
+    default long clearCount() {
+        return 0L;
+    }
+
     void expire(long ms);
 
     long expire();

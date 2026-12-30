@@ -23,6 +23,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 
+import org.apache.hugegraph.backend.cache.CachedSchemaTransaction;
 import org.apache.hugegraph.backend.page.PageInfo;
 import org.apache.hugegraph.backend.serializer.AbstractSerializer;
 import org.apache.hugegraph.backend.store.BackendEntry;
@@ -31,12 +32,15 @@ import org.apache.hugegraph.backend.tx.GraphIndexTransaction;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.exception.LimitExceedException;
 import org.apache.hugegraph.exception.NoIndexException;
+import org.apache.hugegraph.exception.NotAllowException;
+import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.exception.NotSupportException;
 import org.apache.hugegraph.job.system.DeleteExpiredJob;
 import org.apache.hugegraph.query.Condition;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.schema.SchemaManager;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.SchemaLabel;
 import org.apache.hugegraph.struct.schema.VertexLabel;
@@ -221,6 +225,29 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
             // Includes the later OR branch whose results were never requested.
             tracker.assertCounts(4, 1);
         }
+    }
+
+    @Test
+    public void testSubEdgeUsesParentIndexAfterRocksDBSchemaReload() {
+        Assume.assumeTrue("rocksdb".equals(graph().backend()));
+        SchemaManager schema = graph().schema();
+        Edge expected = this.addSubEdges().get(1);
+        schema.edgeLabel("unrelatedParent").asBase().create();
+        schema.indexLabel("parentByScore").onE("parentEdge").by("coverageScore").range().create();
+
+        CachedSchemaTransaction tx = (CachedSchemaTransaction) this.params().schemaTransaction();
+        tx.clearCache(false);
+        EdgeLabel parent = schema.getEdgeLabel("parentEdge");
+        EdgeLabel child = schema.getEdgeLabel("subB");
+        Assert.assertTrue(parent.isFather());
+        Assert.assertTrue(child.hasFather());
+        Assert.assertEquals(parent.id(), child.fatherId());
+        Assert.assertEquals(ImmutableList.of(expected), graph().traversal().E()
+                .hasLabel("subB").has("coverageScore", P.gte(1)).toList());
+
+        schema.edgeLabel("unrelatedParent").remove();
+        Assert.assertThrows(NotFoundException.class, () -> schema.getEdgeLabel("unrelatedParent"));
+        Assert.assertThrows(NotAllowException.class, () -> schema.edgeLabel("parentEdge").remove());
     }
 
     @Test

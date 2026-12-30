@@ -221,6 +221,11 @@ public abstract class AbstractCache<K, V> implements Cache<K, V> {
     }
 
     @Override
+    public final long clearCount() {
+        return this.clears.get();
+    }
+
+    @Override
     public final long hits() {
         return this.hits.sum();
     }

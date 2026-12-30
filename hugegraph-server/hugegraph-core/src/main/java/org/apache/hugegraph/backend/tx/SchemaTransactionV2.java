@@ -289,8 +289,7 @@ public class SchemaTransactionV2 implements ISchemaTransaction {
         if (schema.edgeLabelType().parent()) {
             List<EdgeLabel> edgeLabels = this.getEdgeLabels();
             for (EdgeLabel edgeLabel : edgeLabels) {
-                if (edgeLabel.edgeLabelType().sub() &&
-                    edgeLabel.fatherId() == id) {
+                if (edgeLabel.hasFather() && id.equals(edgeLabel.fatherId())) {
                     throw new NotAllowException(
                             "Not allowed to remove a parent edge label: '%s' " +
                             "because the sub edge label '%s' is still existing",
