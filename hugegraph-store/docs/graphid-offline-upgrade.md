@@ -48,8 +48,12 @@ Store IDs, addresses, graph names and topology together.
    request on each Store is `curl -fsS http://127.0.0.1:8520/test/snapshot`.
    It is asynchronous. Check the published snapshot and index on each
    voter and confirm that no temporary snapshot remains. Stop all Stores
-   together, then PD. Preserve a separate complete cold backup of every
-   volume, PD state, configuration and binaries. Keep this backup immutable.
+   together. Verify that every Store JVM has exited before stopping PD
+   and copying data. The 1.7 stop script can time out while the JVM is
+   still shutting down, even after a shutdown message. Check the process
+   and logs and let shutdown finish. Do not force termination.
+   Preserve a separate immutable cold backup of every volume, PD state,
+   configuration and binaries.
 4. Use the Store OS account on Linux, Bash, Java 17 and GNU coreutils.
    Each worker needs the writable parent of its Store directory, on the
    same filesystem. Mount the parent, not the Store directory itself.
@@ -75,7 +79,7 @@ roots. Put only the full set of stopped Store roots in the array. Keep a
 written mapping from each maintenance mount to its original host and path.
 
 ```bash
-set -euo pipefail
+set -eo pipefail
 owner=DEFAULT/hugegraph/g
 roots=(/mnt/a/storage /mnt/b/storage /mnt/c/storage)
 pd=()
@@ -125,7 +129,7 @@ a trusted channel. Do not edit JSON or round Store IDs in a spreadsheet.
    as described below when needed.
 
    ```bash
-   set -euo pipefail
+   set -eo pipefail
    owner=DEFAULT/hugegraph/g
    pd=()
    bin/upgrade-graph-id.sh --plan "$owner" /work/gid/plan.json /work/gid/{a,b,c}.json "${pd[@]}"
@@ -157,6 +161,16 @@ a trusted channel. Do not edit JSON or round Store IDs in a spreadsheet.
    write. Preserve the source and staged roots exclusively until cutover.
    The operator coordinates the whole cluster. There is no distributed
    atomic rename.
+
+## Resolve conflicting registrations first
+
+If the diagnostic reports a partition ID and a record count, stop.
+An absent requested registration with other records can mean the wrong
+graph or partition. A present registration with extra records can mean
+another graph shares the database. Check the original deployment and
+write history. Never remove registrations or use `--pd` to override a
+conflict. The following exception applies only to an empty registration
+list in a populated database.
 
 ## When a populated voter lacks a local registration
 
@@ -191,12 +205,16 @@ A genuinely untouched empty group is different. It receives no mapping.
 
 For each staged root require intact `db`, `raft` and `hgstore-metadata`,
 no `INCOMPLETE` marker, success for the complete attempt and the original
-root still present. Run the stock checker at the actual location with
-the effective Store configuration. For example, on each host run
+root still present. For either route, set `root` to each original root
+at its current mount point and use that Store's effective configuration.
 
 ```bash
-bin/hugegraph-store-check.sh --check --config /srv/hg/conf --data-path "$root.graphid-1.8"
+root=/srv/hg/storage
+bin/hugegraph-store-check.sh --check --config /srv/hg/conf --data-path "${root}.graphid-1.8"
 ```
+
+Require exit zero and match the reported DB and snapshot counts against
+the inventory. An empty directory can pass with zero databases.
 
 A clean checker cannot prove ownership, original completeness or a successful
 switch elsewhere. On a nonzero exit, an unexpected result, an interrupted
@@ -211,8 +229,24 @@ and all reports. Never combine attempts or rely on a missing marker alone.
    each volume rename the original root to a dedicated sibling such as
    `storage.1.7`, then rename the staged sibling to the original path.
    Record each rename and sync each volume. The script never performs
-   these moves. Restore mounts to their original hosts. Run the stock
-   checker against every installed path before any service starts.
+   these moves. With all volumes together, repeat the following check on
+   the complete switched set before unmounting. Require exit zero and
+   `No legacy graph keys found. Nothing staged.`
+
+   ```bash
+   bin/upgrade-graph-id.sh --check "$owner" "${roots[@]}" "${pd[@]}"
+   ```
+
+   For separate hosts retain all verified receipts. Never substitute one
+   voter for the entire cluster. On both routes restore the original mounts.
+   Before starting any service, check every installed root with its own configuration.
+   Require exit zero and the same DB and snapshot counts as above.
+
+   ```bash
+   root=/srv/hg/storage
+   bin/hugegraph-store-check.sh --check --config /srv/hg/conf --data-path "$root"
+   ```
+
 2. Start matched 1.8 PDs, Stores, then Servers with the original identities
    and settings. Do not initialize a new graph. Confirm leaders, replicas,
    partition registration and application reads through every Server.
@@ -220,13 +254,27 @@ and all reports. Never combine attempts or rely on a missing marker alone.
    rehearsal copy check a first write, new snapshots, a complete cold restart,
    and all old and new records. Verify remote snapshot installation separately
    where required. Open traffic only after acceptance.
-3. If a move fails before startup, leave untouched paths alone. Reverse
-   recorded moves only, setting staged roots aside before returning the
-   originals. If any new process has started, restore the complete matching
-   cold backup, including PD and all original Stores, configuration and
-   binaries. Verify the baseline before reopening. After new writes,
-   reconciling those writes is a separate decision. A binary downgrade
-   cannot undo a persisted ID allocation.
+3. On any failure keep traffic fenced. The rollback depends on whether
+   any 1.8 process has started.
+
+   - Before the first rename, leave all originals in place.
+   - After **some or all** renames but before startup, including a failed
+     installed-root check, keep every service stopped. Reverse only this
+     attempt's recorded moves, in reverse order. Move each activated root
+     to a fresh quarantine path before restoring its matching `storage.1.7`
+     to `storage`. Leave untouched volumes alone. If any path or backup is
+     uncertain, restore the complete matching cold backup.
+   - After any 1.8 process starts, stop the new services. Restore the full
+     cold backup including PD, all Stores, configuration and binaries.
+     Reconcile any new writes separately. A binary downgrade cannot undo
+     a persisted ID allocation.
+
+   Verify the complete original inventory and baseline before reopening
+   traffic.
+
 4. When this procedure cannot be used, consider a logical migration only
    if an independently trusted source is complete and ownership is known.
-   An export cannot recreate overwritten or already invisible records.
+   Never boot a copy whose replay could repeat a write. Check the files
+   visible to the restore process against the export inventory before
+   changing the target graph mode. See `docs/graphid-upgrade.md` in the
+   Store distribution. An export cannot recreate lost or invisible records.

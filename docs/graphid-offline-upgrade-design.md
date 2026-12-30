@@ -106,32 +106,33 @@ The command never activates a subset or runs a background coordinator.
 
 ## Verification
 
-Run the native DB and snapshot tests on Linux from the repository root.
+Run the Store tests from the repository root on Linux with Java 17:
 
 ```bash
-mvn test -pl hugegraph-store/hg-store-test -am -Pstore-core-test \
-  -Dtest=GraphIdUpgradeTest -Dsurefire.failIfNoSpecifiedTests=false
+mvn -B -ntp -pl hugegraph-struct,hugegraph-store/hg-store-test -am \
+  -Pstore-core-test -Dtest=GraphIdMigrationPlanTest,GraphIdRewriterTest,GraphIdUpgradeTest test
 ```
 
-Confirm that Surefire reports tests for `GraphIdUpgradeTest`.
-The two standalone probes in `hugegraph-store/hg-store-test/src/test/graphid-rekey`
-exercise the planner and conversion kernel. The separate source workflow
-uses the official 1.7.0 PD, Store and Server images pinned by digest. It
-checks 29 vertices, 63 edges, four index states and 16 query answers. It
-archives the stopped 1.7 source. Upgrade acceptance requires separate tests.
+The tests cover graph keys, file locks, interrupted conversions, registration
+conflicts, snapshots, replica checks and staging receipts. The GraphID
+workflow also builds the Store distribution and exercises the packaged
+converter on a stopped Store from the official 1.7.0 images. The fixture
+creates 29 vertices and 63 edges, waits for four indexes, checks 16 queries
+and takes fresh snapshots before shutdown.
 
-To reproduce the source check on Linux with Docker Compose v2+, Python 3.9+
-and curl, select a fresh output directory and run
+To generate the source separately, use Docker Compose v2 and Python 3.9+
+on Linux. Choose an unused directory for the cold data and logs.
 
 ```bash
 python3 hugegraph-store/hg-store-test/src/test/graphid-rekey/official-17-source.py \
   ./graphid-17-source
 ```
 
-To reproduce the 34-vertex upgrade case, add five custom-ID
-vertices after the initial snapshot and take a second completed snapshot
-before shutdown. Retain the exact 1.7 distributions and candidate hashes with
-the rehearsal results.
+The workflow requires the stock guard to refuse the source for legacy
+records. It stages the complete root, runs both checks on the result and
+verifies that the guard actually inspected two databases and two snapshots.
+Application readback, a first write and a cold restart require a separate
+rehearsal on the deployment topology.
 
 The single-owner rehearsal uses local Server graph registration
 (`usePD=false`) with the HStore backend and a real PD. The Server setting does

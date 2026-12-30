@@ -16,6 +16,14 @@
  */
 package org.apache.hugegraph.store.upgrade;
 
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
@@ -25,7 +33,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +40,10 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.function.ThrowingRunnable;
+import org.junit.rules.TemporaryFolder;
 import org.rocksdb.ColumnFamilyDescriptor;
 import org.rocksdb.ColumnFamilyHandle;
 import org.rocksdb.ColumnFamilyOptions;
@@ -43,33 +54,17 @@ import org.rocksdb.RocksDB;
 
 import com.google.protobuf.Int64Value;
 
-/** Native synthetic fixtures. These are deliberately NOT called 1.7 cluster upgrade tests. */
-public final class GraphIdRewriterProbe {
+/** Exercises physical conversion and file locking on local RocksDB instances. */
+public final class GraphIdRewriterTest {
     private static final String BUSINESS = "DEFAULT/business/g";
     private static final List<String> TABLES = List.of("g+v", "g+ie", "g+oe", "g+index", "g+task");
-    private static int assertions;
 
-    @FunctionalInterface
-    private interface Checked {
-        void run() throws Exception;
-    }
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
 
-    private static void check(boolean value, String message) {
-        assertions++;
-        if (!value) {
-            throw new AssertionError(message);
-        }
-    }
-
-    private static void refused(Checked operation, String message) throws Exception {
-        assertions++;
-        try {
-            operation.run();
-        } catch (Exception expected) {
-            check(expected.toString().contains(message), expected.toString());
-            return;
-        }
-        throw new AssertionError("Expected refusal: " + message);
+    private static void refused(ThrowingRunnable operation, String message) {
+        Exception failure = assertThrows(Exception.class, operation);
+        assertTrue(failure.toString(), failure.toString().contains(message));
     }
 
     private static byte[] key(int id, int row) {
@@ -135,7 +130,7 @@ public final class GraphIdRewriterProbe {
             Process contender = new ProcessBuilder(
                     Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                     "-cp", System.getProperty("java.class.path"),
-                    GraphIdRewriterProbe.class.getName(), "try-lock", source.toString())
+                    GraphIdRewriterTest.class.getName(), "try-lock", source.toString())
                     .redirectErrorStream(true).redirectOutput(log.toFile()).start();
             if (!contender.waitFor(10, TimeUnit.SECONDS)) {
                 contender.destroyForcibly();
@@ -196,6 +191,7 @@ public final class GraphIdRewriterProbe {
         }
     }
 
+    // A different JVM is required to exercise process-scoped file locks.
     public static void main(String[] args) throws Exception {
         RocksDB.loadLibrary();
         if (args.length > 0 && args[0].equals("try-lock")) {
@@ -218,40 +214,41 @@ public final class GraphIdRewriterProbe {
             }
             return;
         }
-        Path root = Path.of(args[0]).toAbsolutePath();
-        Files.createDirectories(root);
+        throw new IllegalArgumentException("Expected hold or try-lock");
+    }
+
+    @Test
+    public void rekeyAcrossTablesWithoutChangingSource() throws Exception {
+        RocksDB.loadLibrary();
+        Path root = this.tmp.getRoot().toPath();
         int rows = 2000;
         Path source = root.resolve("source");
         seed(source, rows);
         Map<String, String> original = physical(source);
         try (ColumnFamilyOptions cf = new ColumnFamilyOptions().setNumLevels(8).setMergeOperatorName("uint64add")) {
             GraphIdMigrationPlan plan = inspect(source, cf);
-            check(original.equals(physical(source)), "Planning changed source files/mtimes");
+            assertEquals("Planning changed source files/mtimes", original, physical(source));
             try (var held = new GraphIdRewriter.SourceLock(source)) {
                 refused(() -> inspect(source, cf), "already locked");
-                check(!canAcquireSourceLock(source, root.resolve("contender.log")),
-                      "Second invocation released the first source lock");
+                assertFalse("Second invocation released the first source lock",
+                            canAcquireSourceLock(source, root.resolve("contender.log")));
             }
-            check(canAcquireSourceLock(source, root.resolve("unlocked.log")), "Source lock leaked");
-            long started = System.nanoTime();
+            assertTrue("Source lock leaked", canAcquireSourceLock(source, root.resolve("unlocked.log")));
             GraphIdRewriter.Result result = GraphIdRewriter.convert(source, root.resolve("converted"), cf, plan);
-            long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
-            check(result.converted() == (long) rows * TABLES.size(), "Converted count");
-            check(original.equals(physical(source)), "Conversion changed source files/mtimes");
+            assertEquals((long) rows * TABLES.size(), result.converted());
+            assertEquals("Conversion changed source files/mtimes", original, physical(source));
             try (OpenDb target = new OpenDb(result.database(), true)) {
                 for (String table : TABLES) {
                     for (int row = 0; row < rows; row++) {
-                        check(Arrays.equals(value(row), target.db.get(target.families.get(table),
-                                                                      key(0, row))), "Value/key mismatch");
-                        check(target.db.get(target.families.get(table), key(65534, row)) == null,
-                              "Legacy key remains");
+                        ColumnFamilyHandle handle = target.families.get(table);
+                        assertArrayEquals(value(row), target.db.get(handle, key(0, row)));
+                        assertNull(target.db.get(handle, key(65534, row)));
                     }
                 }
-                check(Int64Value.parseFrom(target.db.get(GraphIdRewriter.slotKey(0))).getValue() == 0,
-                      "Missing allocator slot 0");
+                assertEquals(0L, Int64Value.parseFrom(target.db.get(GraphIdRewriter.slotKey(0))).getValue());
             }
             GraphIdRewriter.Result retry = GraphIdRewriter.convert(source, root.resolve("retry"), cf, plan);
-            check(result.targetDigest().equals(retry.targetDigest()), "Non-deterministic retry");
+            assertEquals(result.targetDigest(), retry.targetDigest());
             refused(() -> GraphIdRewriter.convert(source, root.resolve("converted"), cf, plan), "Output must be new");
             refused(() -> GraphIdRewriter.convert(source, source.resolve("nested"), cf, plan), "Output must be new");
             refused(() -> GraphIdRewriter.convert(source, root.resolve("interrupted"), cf, plan,
@@ -259,17 +256,48 @@ public final class GraphIdRewriterProbe {
                                                       throw new IllegalStateException("injected after durable batch");
                                                   }),
                     "injected after durable batch");
-            check(Files.exists(root.resolve("interrupted/INCOMPLETE")), "Missing incomplete marker");
-            check(!Files.exists(root.resolve("interrupted/DB_VERIFIED_NOT_CLUSTER_READY")), "False certificate");
-            check(original.equals(physical(source)), "Interrupted conversion changed original");
+            assertTrue("Missing incomplete marker", Files.exists(root.resolve("interrupted/INCOMPLETE")));
+            assertFalse("False certificate", Files.exists(root.resolve("interrupted/DB_VERIFIED_NOT_CLUSTER_READY")));
+            assertEquals("Interrupted conversion changed original", original, physical(source));
             refused(() -> GraphIdRewriter.convert(source, root.resolve("lock-protected"), cf, plan, n -> {
-                check(!canAcquireSourceLock(source, root.resolve("lock-contender.log")),
-                      "Copying the cold DB released the source lock");
+                assertFalse("Copying the cold DB released the source lock",
+                            canAcquireSourceLock(source, root.resolve("lock-contender.log")));
                 throw new IllegalStateException("stop after lock retention check");
             }), "stop after lock retention check");
-            check(Files.exists(root.resolve("lock-protected/INCOMPLETE")),
-                  "Lock test output lost incomplete marker");
+            assertTrue("Lock test output lost incomplete marker",
+                       Files.exists(root.resolve("lock-protected/INCOMPLETE")));
 
+            GraphIdRewriter.convert(source, root.resolve("after-interruption"), cf, plan);
+            assertEquals("Retry changed original", original, physical(source));
+            try (OpenDb changed = new OpenDb(source, false)) {
+                changed.db.put("new-metadata".getBytes(StandardCharsets.UTF_8), new byte[]{9});
+            }
+            refused(() -> GraphIdRewriter.convert(source, root.resolve("stale"), cf, plan), "Stale source");
+            assertFalse("Stale plan created output", Files.exists(root.resolve("stale")));
+            try (OpenDb changed = new OpenDb(source, false)) {
+                changed.db.put(("HUGEGRAPH/GRAPH_ID/" + BUSINESS).getBytes(StandardCharsets.UTF_8),
+                               Int64Value.of(12).toByteArray());
+            }
+            var allocated = inspect(source, cf);
+            refused(() -> GraphIdRewriter.convert(source, root.resolve("mixed"), cf, allocated),
+                    "Prior GraphID allocation");
+            // Adding a mapping alone leaves the physical records under the old prefix.
+            try (OpenDb alias = new OpenDb(source, true)) {
+                assertNull(alias.db.get(alias.families.get("g+v"), key(12, 0)));
+                assertNotNull(alias.db.get(alias.families.get("g+v"), key(65534, 0)));
+            }
+            try (OpenDb mixed = new OpenDb(source, false)) {
+                mixed.db.put(mixed.families.get("g+v"), key(7, 1), value(1));
+            }
+            refused(() -> inspect(source, cf), "Mixed prefixes");
+        }
+    }
+
+    @Test
+    public void refusePriorAllocationAndUnsafeOutput() throws Exception {
+        RocksDB.loadLibrary();
+        Path root = this.tmp.getRoot().toPath();
+        try (ColumnFamilyOptions cf = new ColumnFamilyOptions().setNumLevels(8).setMergeOperatorName("uint64add")) {
             Path metadata = root.resolve("metadata");
             seedExactBatch(metadata, 2);
             try (OpenDb db = new OpenDb(metadata, false)) {
@@ -277,14 +305,14 @@ public final class GraphIdRewriterProbe {
             }
             // Only graph tables participate. A default-CF key may share the same bytes.
             var single = inspect(metadata, cf);
-            check(single.rewrite("g+v", key(65534, 1))[1] == 0, "Whole-table rule missed a key");
+            assertTrue("Whole-table rule missed a key", single.rewrite("g+v", key(65534, 1))[1] == 0);
             try (OpenDb db = new OpenDb(metadata, false)) {
                 db.db.put(GraphIdRewriter.slotKey(65534), Int64Value.of(65534).toByteArray());
             }
             var prior = inspect(metadata, cf);
             refused(() -> GraphIdRewriter.convert(metadata, root.resolve("invalid-slot"), cf, prior),
                     "Prior GraphID allocation");
-            check(!Files.exists(root.resolve("invalid-slot")), "Reserved slot created output");
+            assertFalse("Reserved slot created output", Files.exists(root.resolve("invalid-slot")));
 
             Path exactSource = root.resolve("exact-batch-source");
             seedExactBatch(exactSource, 256);
@@ -294,50 +322,33 @@ public final class GraphIdRewriterProbe {
             var dbPlan = inspect(discovered, cf);
             Path unsafe = discovered.resolveSibling("00000_999");
             refused(() -> GraphIdRewriter.convert(discovered, unsafe, cf, dbPlan), "outside the source Store");
-            check(!Files.exists(unsafe), "Created a higher DB version in Store discovery");
+            assertFalse("Created a higher DB version in Store discovery", Files.exists(unsafe));
             try {
                 GraphIdRewriter.convert(exactSource, root.resolve("exact-batch-interrupted"), cf,
                                         exactPlan, n -> Thread.currentThread().interrupt());
                 throw new AssertionError("Interrupted final batch returned success");
             } catch (InterruptedException expected) {
-                check(expected.getMessage().contains("Conversion interrupted"), expected.toString());
+                assertTrue(expected.toString(), expected.getMessage().contains("Conversion interrupted"));
             } finally {
                 Thread.interrupted();
             }
-            check(Files.exists(root.resolve("exact-batch-interrupted/INCOMPLETE")),
-                  "Final-batch interruption lost incomplete marker");
-            check(!Files.exists(root.resolve(
-                          "exact-batch-interrupted/DB_VERIFIED_NOT_CLUSTER_READY")),
-                  "Final-batch interruption published a false certificate");
+            assertTrue("Final-batch interruption lost incomplete marker",
+                       Files.exists(root.resolve("exact-batch-interrupted/INCOMPLETE")));
+            assertFalse(Files.exists(root.resolve("exact-batch-interrupted/DB_VERIFIED_NOT_CLUSTER_READY")));
 
-            GraphIdRewriter.convert(source, root.resolve("after-interruption"), cf, plan);
-            check(original.equals(physical(source)), "Retry changed original");
-            try (OpenDb changed = new OpenDb(source, false)) {
-                changed.db.put("new-metadata".getBytes(StandardCharsets.UTF_8), new byte[]{9});
-            }
-            refused(() -> GraphIdRewriter.convert(source, root.resolve("stale"), cf, plan), "Stale source");
-            check(!Files.exists(root.resolve("stale")), "Stale plan created output");
-            try (OpenDb changed = new OpenDb(source, false)) {
-                changed.db.put(("HUGEGRAPH/GRAPH_ID/" + BUSINESS).getBytes(StandardCharsets.UTF_8),
-                               Int64Value.of(12).toByteArray());
-            }
-            var allocated = inspect(source, cf);
-            refused(() -> GraphIdRewriter.convert(source, root.resolve("mixed"), cf, allocated),
-                    "Prior GraphID allocation");
-            // This is the actual mapping-only counterexample, not an in-memory simulation.
-            try (OpenDb alias = new OpenDb(source, true)) {
-                check(alias.db.get(alias.families.get("g+v"), key(12, 0)) == null, "Alias unexpectedly moved data");
-                check(alias.db.get(alias.families.get("g+v"), key(65534, 0)) != null, "Legacy source vanished");
-            }
-            try (OpenDb mixed = new OpenDb(source, false)) {
-                mixed.db.put(mixed.families.get("g+v"), key(7, 1), value(1));
-            }
-            refused(() -> inspect(source, cf), "Mixed prefixes");
+        }
+    }
+
+    @Test
+    public void respectNativeLocksAcrossProcesses() throws Exception {
+        RocksDB.loadLibrary();
+        Path root = this.tmp.getRoot().toPath();
+        try (ColumnFamilyOptions cf = new ColumnFamilyOptions().setNumLevels(8).setMergeOperatorName("uint64add")) {
             Path locked = root.resolve("locked");
             seed(locked, 2);
             Path ready = root.resolve("lock-ready");
             Process holder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                    "-cp", System.getProperty("java.class.path"), GraphIdRewriterProbe.class.getName(),
+                    "-cp", System.getProperty("java.class.path"), GraphIdRewriterTest.class.getName(),
                     "hold", locked.toString(), ready.toString()).redirectErrorStream(true)
                     .redirectOutput(root.resolve("holder.log").toFile()).start();
             try {
@@ -345,7 +356,7 @@ public final class GraphIdRewriterProbe {
                 while (!Files.exists(ready) && holder.isAlive() && System.nanoTime() < deadline) {
                     Thread.sleep(10);
                 }
-                check(Files.exists(ready), "Native lock holder did not start");
+                assertTrue("Native lock holder did not start", Files.exists(ready));
                 refused(() -> inspect(locked, cf), "locked");
             } finally {
                 holder.getOutputStream().close();
@@ -355,10 +366,6 @@ public final class GraphIdRewriterProbe {
                 }
             }
             inspect(locked, cf);
-            System.out.printf("PASS: %d native assertions; rekeyed=%d; elapsed_ms=%d; JVM=%s%n",
-                              assertions, result.converted(), millis, System.getProperty("java.version"));
-            System.out.println("NOT TESTED: official 1.7 fixture, ownership inference, Raft, " +
-                               "real snapshots, cluster activation.");
         }
     }
 }

@@ -29,7 +29,8 @@ Before downtime verify that the target Store package includes both
 `bin/upgrade-graph-id.sh` and the guard's `bin/hugegraph-store-check.sh`.
 Stop if either is missing. Get authorization before stopping any service.
 Freeze writes and record the baseline. Complete snapshots on all healthy
-1.7 voters before shutdown. Never boot a stopped copy just to refresh a
+1.7 voters before shutdown. Confirm every Store JVM has exited before
+copying the cold data. Never boot a stopped copy just to refresh a
 snapshot. A logged addition may already be in the database.
 
 For an eligible cold site with all Store parents mounted together use

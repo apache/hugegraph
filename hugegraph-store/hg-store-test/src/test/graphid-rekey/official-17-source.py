@@ -13,7 +13,7 @@
 # limitations under the License.
 """Generate a stopped single-owner 1.7 HStore fixture for upgrade testing."""
 
-import hashlib
+import gzip
 import json
 from pathlib import Path
 import shlex
@@ -21,13 +21,12 @@ import subprocess
 import sys
 import time
 import uuid
+from urllib.request import Request, urlopen
 
-FIXTURE_SHA = "52c52778263e4ba81686a86de8eac2cf4b0df7ae"
-FIXTURE_DIGEST = "1471ef5c7d70b6e51c4c0bc69f8ce956d14131e3675d6e9826e7a52685ebfc9a"
-FIXTURE = (f"https://raw.githubusercontent.com/SebastianGruza/hugegraph-validation/{FIXTURE_SHA}/"
-           "results/upgrade-170-to-master/scripts/hg_data.py")
+GRAPH = "/graphs/hugegraph"
+ALIASES = {"graph": "DEFAULT-hugegraph", "g": "__g_DEFAULT-hugegraph"}
 COMPOSE_FILE = Path(__file__).with_name("compose-17.yml")
-COMPOSE = ["docker", "compose", "-p", f"hg18-graphid-{uuid.uuid4().hex[:12]}", "-f", str(COMPOSE_FILE)]
+COMPOSE = ["docker", "compose", "-p", f"graphid-upgrade-{uuid.uuid4().hex[:12]}", "-f", str(COMPOSE_FILE)]
 
 
 def compose(*args, output=subprocess.PIPE, timeout=60):
@@ -39,8 +38,7 @@ def wait_for_indexes(url):
     expected = {"personByCity", "personByAge", "softwareByDesc", "knowsByWeight"}
     deadline = time.monotonic() + 90
     while True:
-        response = json.loads(subprocess.check_output(["curl", "--compressed", "-fsS", "--max-time", "10",
-                                                       url + "/graphs/hugegraph/schema/indexlabels"]))
+        response = request(url, GRAPH + "/schema/indexlabels")
         labels = response["indexlabels"] if isinstance(response, dict) else response
         states = {item["name"]: item["status"] for item in labels}
         if all(states.get(name) == "CREATED" for name in expected):
@@ -51,29 +49,111 @@ def wait_for_indexes(url):
         time.sleep(1)
 
 
-def check_queries(baseline):
-    checks = [entry for entry in baseline if entry["step"].startswith("gremlin ")]
-    if len(checks) != 16 or len({q["step"] for q in checks}) != 16 or any(q["status"] != 200 for q in checks):
-        raise RuntimeError("Expected 16 distinct successful fixture queries")
-    # The order and constants are fixed by FIXTURE_DIGEST. Keep LIST order and
-    # numeric/boolean types. Only the SET and the values() stream are unordered.
+def request(url, path, payload=None):
+    data = None if payload is None else json.dumps(payload).encode()
+    query = Request(url + path, data=data, headers={"Content-Type": "application/json"})
+    with urlopen(query, timeout=60) as response:
+        body = response.read()
+        # The 1.7 Gremlin endpoint can compress responses unconditionally.
+        if response.headers.get("Content-Encoding", "").lower() == "gzip":
+            body = gzip.decompress(body)
+        return json.loads(body)
+
+
+def create_fixture(url):
+    """Build one graph using the same batch APIs that wrote legacy keys."""
+    schema = GRAPH + "/schema/"
+    properties = {
+        "name": "TEXT", "age": "INT", "city": "TEXT", "score": "DOUBLE",
+        "ratio": "FLOAT", "big": "LONG", "ok": "BOOLEAN", "born": "DATE",
+        "tags": "TEXT", "flags": "INT", "description": "TEXT", "weight": "DOUBLE",
+    }
+    for name, kind in properties.items():
+        cardinality = {"tags": "LIST", "flags": "SET"}.get(name, "SINGLE")
+        request(url, schema + "propertykeys",
+                {"name": name, "data_type": kind, "cardinality": cardinality})
+    people = []
+    for i in range(20):
+        people.append({"name": f"p{i}", "age": 20 + i, "city": "Krakow" if i % 2 else "Paris",
+                       "score": i * 1.5, "ratio": i / 4, "big": 1000000000000 + i,
+                       "ok": i % 3 == 0, "born": f"{1990 + i}-01-{i + 1:02d} 00:00:00.000",
+                       "tags": [f"t{i}", f"u{i}"], "flags": [i, i + 100]})
+    for label, fields in (("person", list(people[0])), ("software", ["name", "description"])):
+        request(url, schema + "vertexlabels", {"name": label, "properties": fields,
+                "id_strategy": "PRIMARY_KEY", "primary_keys": ["name"]})
+    request(url, schema + "vertexlabels",
+            {"name": "custom", "properties": ["name"], "id_strategy": "CUSTOMIZE_STRING"})
+    for label, source, target in (("knows", "person", "person"), ("created", "person", "software"),
+                                  ("uses", "custom", "software")):
+        request(url, schema + "edgelabels", {"name": label, "source_label": source,
+                "target_label": target, "properties": ["weight"], "frequency": "SINGLE"})
+    vertices = [{"label": "person", "properties": p} for p in people]
+    vertices += [{"label": "software", "properties": {"name": f"s{i}", "description": "tool"}}
+                 for i in range(5)]
+    vertices += [{"label": "custom", "id": f"c{i}", "properties": {"name": f"c{i}"}}
+                 for i in range(4)]
+    ids = request(url, GRAPH + "/graph/vertices/batch", vertices)
+    if len(ids) != len(vertices) or len(set(ids)) != len(vertices):
+        raise RuntimeError("Unexpected vertex IDs")
+
+    def edge(label, start, end, weight):
+        return {"label": label, "outV": ids[start], "inV": ids[end],
+                "outVLabel": vertices[start]["label"], "inVLabel": vertices[end]["label"],
+                "properties": {"weight": float(weight)}}
+
+    edges = [edge("knows", i, (i + k + 1) % 20, 2 * i + k) for i in range(20) for k in (0, 1)]
+    edges += [edge("created", i, 20 + i % 5, i) for i in range(20)]
+    edges += [edge("uses", 25 + i, 20 + i, i) for i in range(3)]
+    if len(request(url, GRAPH + "/graph/edges/batch", edges)) != len(edges):
+        raise RuntimeError("Unexpected edge count")
+    for name, label, field, kind in (("personByCity", "person", "city", "SECONDARY"),
+                                      ("personByAge", "person", "age", "RANGE"),
+                                      ("softwareByDesc", "software", "description", "SECONDARY"),
+                                      ("knowsByWeight", "knows", "weight", "RANGE")):
+        request(url, schema + "indexlabels", {"name": name, "base_value": label,
+                "base_type": "EDGE_LABEL" if label == "knows" else "VERTEX_LABEL",
+                "index_type": kind, "fields": [field]})
+
+
+def verify_fixture(url, evidence):
     person = {"id": "1:p7", "label": "person", "name": ["p7"], "age": [27], "city": ["Krakow"],
               "score": [10.5], "ratio": [1.75], "big": [1000000000007], "ok": [False],
               "born": ["1997-01-08 00:00:00.000"], "tags": [["t7", "u7"]], "flags": [[7, 107]]}
     props = [["t3", "u3"], [3, 103], "1993-01-04 00:00:00.000", 1000000000003, True, 0.75, 4.5]
-    expected = [[29], [63], [20], [5], [4], [40], [20], [3], [person], [10], [10], [5], [22], ["p9"], ["s1"], props]
-    for i, (check, wanted) in enumerate(zip(checks, expected)):
-        actual = check["data"]
-        if i == 8:
+    queries = [
+        ("g.V().count()", [29]), ("g.E().count()", [63]),
+        ("g.V().hasLabel('person').count()", [20]), ("g.V().hasLabel('software').count()", [5]),
+        ("g.V().hasLabel('custom').count()", [4]), ("g.E().hasLabel('knows').count()", [40]),
+        ("g.E().hasLabel('created').count()", [20]), ("g.E().hasLabel('uses').count()", [3]),
+        ("g.V('1:p7').valueMap(true)", [person]),
+        ("g.V().has('person','city','Krakow').count()", [10]),
+        ("g.V().has('person','age',gte(30)).count()", [10]),
+        ("g.V().has('software','description','tool').count()", [5]),
+        ("g.E().has('knows','weight',gte(18.0d)).count()", [22]),
+        ("g.V('1:p7').out('knows').values('name').order().tail(1)", ["p9"]),
+        ("g.V('1:p6').out('created').values('name')", ["s1"]),
+        ("g.V('1:p3').values('tags','flags','born','big','ok','ratio','score')", props),
+    ]
+    results = {}
+    for query, expected in queries:
+        reply = request(url, "/gremlin", {"gremlin": query, "aliases": ALIASES,
+                                          "language": "gremlin-groovy", "bindings": {}})
+        if reply["status"]["code"] != 200:
+            raise RuntimeError(f"Gremlin query failed: {query}")
+        actual = reply["result"]["data"]
+        # SET and the values() stream are unordered. Do not sort a LIST.
+        if expected == [person]:
             actual[0]["flags"][0].sort()
-        if i == 15:
+        if expected is props:
             for value in actual:
                 if isinstance(value, list) and all(type(v) is int for v in value):
                     value.sort()
             actual = sorted(actual, key=json.dumps)
-            wanted = sorted(wanted, key=json.dumps)
-        if json.dumps(actual, sort_keys=True) != json.dumps(wanted, sort_keys=True):
-            raise RuntimeError(f"Unexpected result for {check['step']}: {actual!r}, expected {wanted!r}")
+            expected = sorted(expected, key=json.dumps)
+        if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise RuntimeError(f"Unexpected result for {query}: {actual!r}, expected {expected!r}")
+        results[query] = actual
+    (evidence / "fixture-read.json").write_text(json.dumps(results, indent=2))
 
 
 def snapshots():
@@ -158,27 +238,19 @@ def collect(evidence, stopped):
 
 
 def main():
+    if len(sys.argv) != 2:
+        raise SystemExit("Usage: official-17-source.py NEW_OUTPUT_DIRECTORY")
     root = Path(sys.argv[1]).resolve()
     evidence = root / "evidence"
     evidence.mkdir(parents=True, exist_ok=False)
     (evidence / "compose-17.yml").write_bytes(COMPOSE_FILE.read_bytes())
-    fixture = root / "hg_data.py"
-    subprocess.run(["curl", "-fsSL", "--retry", "3", "--max-time", "40", FIXTURE, "-o", str(fixture)],
-                   check=True, timeout=200)
-    if hashlib.sha256(fixture.read_bytes()).hexdigest() != FIXTURE_DIGEST:
-        raise RuntimeError("Unexpected fixture digest")
-
     stopped = set()
     try:
         compose("up", "-d", "--wait", "--wait-timeout", "240", timeout=480)
         url = "http://" + compose("port", "server", "8080").decode().strip()
-        for mode in ("write", "read"):
-            if mode == "read":
-                wait_for_indexes(url)
-            with (evidence / f"fixture-{mode}.log").open("wb") as output:
-                subprocess.run([sys.executable, str(fixture), mode, url, str(evidence / f"fixture-{mode}.json")],
-                               stdout=output, stderr=subprocess.STDOUT, check=True, timeout=180)
-        check_queries(json.loads((evidence / "fixture-read.json").read_text()))
+        create_fixture(url)
+        wait_for_indexes(url)
+        verify_fixture(url, evidence)
         stop("server")
         stopped.add("server")
         published = snapshot(evidence)
@@ -192,7 +264,6 @@ def main():
         raise RuntimeError("Unclean shutdown or incomplete evidence")
 
     (evidence / "SOURCE_GENERATED_NOT_UPGRADED.json").write_text(json.dumps({
-        "fixture_revision": FIXTURE_SHA, "fixture_script_sha256": FIXTURE_DIGEST,
         "vertices": 29, "edges": 63, "gremlin_requests": 16, "snapshots": published,
         "warning": "Source generation only. No conversion or upgrade tested."
     }, indent=2))
