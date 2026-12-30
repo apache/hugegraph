@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentMap;
 import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.backend.cache.CachedBackendStore.QueryId;
 import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.query.ConditionQuery.OptimizedType;
 import org.apache.hugegraph.query.IdQuery;
 import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.backend.query.QueryBatch;
@@ -324,6 +325,14 @@ public final class CachedGraphTransaction extends GraphTransaction {
         return this.edgesCache.capacity() > 0L;
     }
 
+    private boolean bypassIndexCache(QueryResultContext context) {
+        // Other HStore servers cannot invalidate these local caches. A stale
+        // candidate can make index cleanup remove a valid shared entry.
+        OptimizedType type = context.optimizedType();
+        return (type == OptimizedType.INDEX || type == OptimizedType.INDEX_FILTER) &&
+               this.store().provider().isHstore();
+    }
+
     private boolean needCacheVertex(HugeVertex vertex) {
         return vertex.sizeOfSubProperties() <= MAX_CACHE_PROPS_PER_VERTEX;
     }
@@ -331,13 +340,15 @@ public final class CachedGraphTransaction extends GraphTransaction {
     @Override
     @Watched(prefix = "graphcache")
     protected QueryResults<HugeVertex> fetchVertexBatch(Query query) {
-        // Test the leaf: direct paging needs backend metadata, while index paging
-        // takes its cursor from the IdHolder and can cache the ID lookup.
+        // Direct paging needs backend metadata. Index paging gets its cursor from the IdHolder.
         if (!this.enableCacheVertex() || query.paging() ||
             query.idsSize() == 0 || query.conditionsSize() != 0) {
             return super.fetchVertexBatch(query);
         }
         QueryResultContext context = new QueryResultContext(query);
+        if (this.bypassIndexCache(context)) {
+            return super.fetchVertexBatch(query);
+        }
         IdQuery missing = new IdQuery(query.resultType(), query);
         List<HugeVertex> vertices = new ArrayList<>();
         for (Id id : query.ids()) {
@@ -383,7 +394,8 @@ public final class CachedGraphTransaction extends GraphTransaction {
         QueryResultContext context = new QueryResultContext(query);
         List<Query> chain = context.queries();
         Query request = chain.get(chain.size() - 1);
-        if (!this.enableCacheEdge() || request.empty() || request.paging() || request.bigCapacity()) {
+        if (!this.enableCacheEdge() || request.empty() || request.paging() || request.bigCapacity() ||
+            this.bypassIndexCache(context)) {
             return super.fetchEdgeBatch(query);
         }
         Id cacheKey = new QueryId(request);
