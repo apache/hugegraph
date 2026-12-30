@@ -550,6 +550,13 @@ complete index plan and no pending writes to run these queries.
 
 ### Predicate and value compatibility
 
+For a SHARD index on `(city, age)` with an integer `age`,
+`.has("city", "Beijing").has("age", P.gt(9))` returns the same matches
+as a lower bound of `P.gte(10)`. Older versions could skip ages 10 through
+36. Inclusive upper bounds on edges could include extra matches from the
+same range. For a long edge property, `P.lte(9L)` now matches `P.lt(10L)`.
+The correction changes the scan bounds and requires no index rebuild.
+
 Version-specific handling retains negated predicates and filtering barriers where
 pushdown would change their meaning. For UUID IDs, local negated filters such as
 `hasId(P.not(P.neq(uuid)))` retain the same matches as ID equality. This also applies
