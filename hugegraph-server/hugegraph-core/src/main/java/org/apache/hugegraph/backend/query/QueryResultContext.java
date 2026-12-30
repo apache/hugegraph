@@ -27,6 +27,7 @@ import org.apache.hugegraph.query.ConditionQuery.ResultsFilter;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.IdQuery;
 import org.apache.hugegraph.query.Query;
+import org.apache.hugegraph.type.define.HugeKeys;
 
 /** Decisions captured for one batch; queries retain shared index cleanup data. */
 public final class QueryResultContext {
@@ -35,6 +36,8 @@ public final class QueryResultContext {
     private final List<Id> inputIds;
     private final boolean mustSortByInputIds;
     private final ConditionQuery matchQuery;
+    private final Object edgeLabel;
+    private ConditionQuery subLabelQuery;
     private final ResultsFilter resultsFilter;
     private final OptimizedType optimizedType;
     private final boolean showExpired;
@@ -73,6 +76,8 @@ public final class QueryResultContext {
         this.mustSortByInputIds = !inputOrderSatisfied && query instanceof IdQuery idQuery &&
                                  idQuery.mustSortByInput();
         this.matchQuery = match;
+        this.edgeLabel = match != null && match.resultType().isEdge() ?
+                         match.singleConditionValueOrNull(HugeKeys.LABEL) : null;
         this.resultsFilter = filter;
         this.optimizedType = optimized;
         this.showExpired = visibility.showExpired();
@@ -94,6 +99,21 @@ public final class QueryResultContext {
 
     public ConditionQuery matchQuery() {
         return this.matchQuery;
+    }
+
+    public Object edgeLabel() {
+        return this.edgeLabel;
+    }
+
+    // Child edges expose their parent as LABEL. Keep the original query for cleanup.
+    public ConditionQuery subLabelQuery() {
+        if (this.subLabelQuery == null) {
+            ConditionQuery child = this.matchQuery.copy();
+            child.unsetCondition(HugeKeys.LABEL);
+            child.eq(HugeKeys.SUB_LABEL, this.edgeLabel);
+            this.subLabelQuery = child;
+        }
+        return this.subLabelQuery;
     }
 
     public ResultsFilter resultsFilter() {

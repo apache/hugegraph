@@ -1993,27 +1993,17 @@ public class GraphTransaction extends IndexableTransaction {
         if (cq == null || cq.resultType().isVertex() != elem.type().isVertex()) {
             return true;
         }
-        if (cq.singleConditionValueOrNull(HugeKeys.LABEL) != null &&
-            cq.resultType().isEdge()) {
-            if (cq.conditions().size() == 1) {
-                // g.E().hasLabel(xxx)
-                return true;
-            }
-            if (context.optimizedType() == OptimizedType.INDEX) {
-                // g.E().hasLabel(xxx).has(yyy)
-                // consider OptimizedType.INDEX_FILTER occurred in org.apache.hugegraph.core
-                // .EdgeCoreTest.testQueryCount
-                try {
-                    this.indexTx.asyncRemoveIndexLeft(cq, elem);
-                } catch (Throwable e) {
-                    LOG.warn("Failed to remove left index for query '{}', " +
-                             "element '{}'", cq, elem, e);
-                }
-                return true;
-            }
+        if (context.edgeLabel() != null && cq.conditions().size() == 1) {
+            // g.E().hasLabel(xxx)
+            return true;
         }
 
-        if (!context.conditionFilterRequired() || cq.test(elem.element(), context.resultsFilter())) {
+        ConditionQuery predicate = cq;
+        if (context.edgeLabel() != null && elem instanceof HugeEdge edge &&
+            edge.schemaLabel().hasFather() && context.edgeLabel().equals(edge.schemaLabel().id())) {
+            predicate = context.subLabelQuery();
+        }
+        if (!context.conditionFilterRequired() || predicate.test(elem.element(), context.resultsFilter())) {
             if (cq.existLeftIndex(elem.id())) {
                 /*
                  * Both have correct and left index, wo should return true
