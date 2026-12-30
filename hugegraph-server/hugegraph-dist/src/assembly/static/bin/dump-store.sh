@@ -16,6 +16,7 @@
 # limitations under the License.
 #
 abs_path() {
+    local CDPATH=
     SOURCE="${BASH_SOURCE[0]}"
     while [ -h "$SOURCE" ]; do
         DIR="$( cd -P "$( dirname "$SOURCE" )" && pwd )"
@@ -26,7 +27,7 @@ abs_path() {
 }
 
 BIN=`abs_path`
-TOP="$(cd $BIN/../ && pwd)"
+TOP="$(cd "$BIN"/../ && pwd)"
 CONF=$TOP/conf
 LIB=$TOP/lib
 JVM_MODULE_OPTIONS="${BIN}/jvm-module.options"

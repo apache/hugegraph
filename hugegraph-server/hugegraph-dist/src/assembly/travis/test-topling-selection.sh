@@ -149,7 +149,11 @@ for launcher in init-store.sh dump-store.sh; do
      export TOPLINGDB_ROCKSDB_PROVIDER=topling
      export TOPLINGDB_EASY_MIGRATE_CONF=conf/toplingdb.yaml
      export EXPECTED_PROFILE="$TEST_ROOT/ops/conf/toplingdb.yaml"
-     bash "$TEST_ROOT/server/bin/$launcher")
+     bash "$TEST_ROOT/server/bin/$launcher"
+     cd "$TEST_ROOT/server"
+     export CDPATH=.
+     export EXPECTED_PROFILE="$TEST_ROOT/server/conf/toplingdb.yaml"
+     bash "bin/$launcher")
 done
 # A readable directory is not an options file.
 if PATH="$TEST_ROOT/fake-bin:$PATH" TOPLINGDB_ROCKSDB_PROVIDER=topling \
