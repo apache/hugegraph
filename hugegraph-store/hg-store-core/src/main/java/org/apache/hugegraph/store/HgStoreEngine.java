@@ -550,7 +550,9 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
         }
         PartitionEngine ptEngine = partitionEngines.get(groupId);
         if (ptEngine.isAppliedAgain()) {
-            // Only the rows of older entries are back, the graph may have been created again
+            // A checkpoint can already contain the drop while this follower still has the
+            // partition in memory. A graph created again has its own saved partition.
+            partitionManager.forgetDroppedPartition(graphName, groupId);
             businessHandler.deletePartition(graphName, groupId);
             return;
         }

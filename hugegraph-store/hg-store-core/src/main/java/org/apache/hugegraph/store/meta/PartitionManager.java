@@ -822,6 +822,19 @@ public class PartitionManager extends GlobalMetaStore {
         return ShardGroup.from(shardGroup);
     }
 
+    public void forgetDroppedPartition(String graphName, int partId) {
+        Lock writeLock = readWriteLock.writeLock();
+        writeLock.lock();
+        try {
+            if (hasPartition(graphName, partId) &&
+                wrapper.get(partId, MetadataKeyHelper.getPartitionKey(graphName, partId)) == null) {
+                removePartition(graphName, partId);
+            }
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
     public Partition removePartition(String graphName, Integer partId) {
         log.info("partition manager: remove partition : {}-{}", graphName, partId);
         if (partitions.containsKey(graphName)) {

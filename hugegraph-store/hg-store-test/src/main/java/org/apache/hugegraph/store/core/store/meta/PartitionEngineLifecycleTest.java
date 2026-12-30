@@ -107,7 +107,7 @@ public class PartitionEngineLifecycleTest {
 
     @BeforeClass
     public static void startStore() throws IOException {
-        store = IsolatedStoreEngine.start(storage, 19);
+        store = IsolatedStoreEngine.start(storage, 20);
     }
 
     @AfterClass
@@ -774,6 +774,32 @@ public class PartitionEngineLifecycleTest {
              var rows = session.sessionOp().scan(VERTEX_TABLE)) {
             assertFalse(rows.hasNext());
         }
+    }
+
+    @Test(timeout = 20000)
+    public void forgetsAStalePartitionWhenReplayingADrop() throws Exception {
+        int group = 19;
+        String graph = "engine-stale";
+        PartitionManager manager = store.getPartitionManager();
+        useNodeService();
+        PartitionEngine engine = create(graph, group);
+        await(() -> engine.getLeaderTerm() > 0, "no started leader");
+        var partition = engine.getPartition(graph);
+        apply(graph, group, HgStoreNodeService.GRAPH_OP, drop(graph));
+        applyBlank(engine);
+
+        // A follower installed a checkpoint that already contains the drop. Its in-memory
+        // partition still describes the graph from before the snapshot.
+        manager.getPartitions().get(graph).put(group, partition);
+        engine.restartRaftNode();
+        await(() -> engine.getLeaderTerm() > 0, "the log was not applied again");
+        applyBlank(engine);
+        assertFalse(engine.hasPartition(graph));
+        apply(graph, group, HgStoreNodeService.BATCH_OP,
+              write(graph, Math.toIntExact(partition.getStartKey()) + 5));
+        applyBlank(engine);
+        assertEquals(List.of(engine.getPartition(graph).getProtoObj()),
+                     manager.loadPartitionsFromDb(group));
     }
 
     private static void restartAfterAKill(PartitionEngine engine) throws Exception {
