@@ -112,10 +112,16 @@ Keep text inside the image to short labels, key values and branch conditions.
 Put explanations, exceptions and test results in the PR text or a table. If the
 reader has to read a paragraph inside a box to follow the flow, redraw that part.
 
-- For a sequence of events, prefer a short looping GIF rendered from HTML or SVG.
-  Keep the layout fixed. Trace a request along the active path or highlight the
-  field that changes. Pause on the outcome before the loop restarts. Make the
-  first frame understandable on its own.
+- For a sequence of events, prefer a short looping GIF generated programmatically
+  from HTML, SVG or Canvas. Keep the layout fixed and animate only the elements that
+  change, using moving markers, path tracing, progressive highlights or opacity shifts
+  to show data flow and state changes. Keep the first frame understandable on its own
+  and pause briefly on the key outcome before the loop restarts.
+  - As a starting target (not a hard limit), aim for 15–20 FPS, a 6–15 s loop and
+    under 1 MB; enable partial-frame optimization to keep file size small.
+  - Reference example: the [graph ID flow GIF](https://gist.githubusercontent.com/imbajin/4ec4352a83e5ef01fd1237b56f05e4ac/raw/344f397dc950a84647df83c4c1623a4d3eecf739/graph-id-flow.gif)
+    in [PR #3653](https://github.com/apache/hugegraph/pull/3653) (1400×590, 20 FPS,
+    250 frames, 12.5 s, ~490 KB).
 - For a static comparison, prefer native image generation when available.
   Otherwise, render HTML or SVG to PNG.
 - Check labels, values and arrows against the diff. State the takeaway in one sentence.
