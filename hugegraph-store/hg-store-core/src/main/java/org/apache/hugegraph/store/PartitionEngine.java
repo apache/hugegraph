@@ -43,6 +43,7 @@ import org.apache.commons.lang.StringUtils;
 import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.grpc.MetaTask;
 import org.apache.hugegraph.pd.grpc.Metapb;
+import org.apache.hugegraph.pd.grpc.pulse.CleanType;
 import org.apache.hugegraph.pd.raft.RaftReflectionUtil;
 import org.apache.hugegraph.store.business.BusinessHandler;
 import org.apache.hugegraph.store.business.BusinessHandlerImpl;
@@ -52,6 +53,7 @@ import org.apache.hugegraph.store.cmd.request.CleanDataRequest;
 import org.apache.hugegraph.store.cmd.request.DbCompactionRequest;
 import org.apache.hugegraph.store.cmd.request.UpdatePartitionRequest;
 import org.apache.hugegraph.store.listener.PartitionStateListener;
+import org.apache.hugegraph.store.meta.MetadataKeyHelper;
 import org.apache.hugegraph.store.meta.Partition;
 import org.apache.hugegraph.store.meta.PartitionManager;
 import org.apache.hugegraph.store.meta.Shard;
@@ -125,6 +127,13 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
 
     // The saved partitions are at least as new as the log entries up to this one
     private volatile long partitionLogIndex;
+    // JRaft serializes the replay callbacks. Track only graphs touched by a
+    // legacy suffix, without extra PD calls or scanning every graph at startup.
+    private enum ReplayMembership { PRESENT, ABSENT, DROPPED }
+
+    private long startupLogEnd;
+    private long legacyLogEnd;
+    private final Map<String, ReplayMembership> replayMembership = new HashMap<>();
 
     private PartitionEngineOptions options;
     private PartitionStateMachine stateMachine;
@@ -159,12 +168,22 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
         return partitionManager.loadPartitionsFromDb(getGroupId());
     }
 
+    public synchronized List<Metapb.Partition> restoreSnapshotPartitions(long snapshotIndex) {
+        List<Metapb.Partition> restored = partitionManager.restoreSnapshotPartitions(getGroupId());
+        onPartitionsLoaded(snapshotIndex);
+        // An installed snapshot supplies its own boundary and membership.
+        this.startupLogEnd = 0;
+        this.legacyLogEnd = 0;
+        this.replayMembership.clear();
+        return restored;
+    }
+
     /**
      * The saved partitions were replaced by those of a snapshot.
      */
     public void onPartitionsLoaded(long snapshotIndex) {
         Long saved = partitionManager.getPartitionLogIndex(getGroupId());
-        if (saved == null) {
+        if (saved == null || saved > snapshotIndex) {
             saveFirstPartitionLogIndex(snapshotIndex);
         } else {
             this.partitionLogIndex = saved;
@@ -172,6 +191,7 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
     }
 
     public void removePartition(String graphName) {
+        recordReplayedDrop(graphName);
         partitionManager.removePartition(graphName, options.getGroupId());
     }
 
@@ -311,27 +331,50 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
     }
 
     /**
-     * After a restart, JRaft applies the log again from the last snapshot on. The saved partitions
-     * already contain the changes of these entries, and also later ones.
-     *
-     * @param lastLogIndex last entry of the log at the start. Without a saved index, which older
-     *                     versions don't have, all entries up to this one count as applied, also
-     *                     the last ones that such a version may not have applied yet.
+     * An appended log tail does not prove application. With legacy metadata or a marker
+     * beyond a replacement log, let JRaft replay committed entries from its snapshot boundary.
      */
     private void initPartitionLogIndex(long lastLogIndex) {
         Long saved = partitionManager.getPartitionLogIndex(getGroupId());
-        // The index of another log is of no use, for example after the log was deleted
+        boolean unmarked = saved == null || saved == 0 || saved > lastLogIndex;
+        this.startupLogEnd = lastLogIndex;
+        this.legacyLogEnd = unmarked ? lastLogIndex : 0;
+        this.replayMembership.clear();
         if (saved == null || saved > lastLogIndex) {
-            saveFirstPartitionLogIndex(lastLogIndex);
+            saveFirstPartitionLogIndex(0);
         } else {
             this.partitionLogIndex = saved;
         }
     }
 
+    private ReplayMembership recoveredMembership(String graph) {
+        if (legacyLogEnd == 0) {
+            return null;
+        }
+        long index = stateMachine.getApplyingIndex();
+        if (index <= 0 || index > legacyLogEnd) {
+            return null;
+        }
+        return replayMembership.computeIfAbsent(graph, name -> hasPartition(name) ?
+                ReplayMembership.PRESENT : ReplayMembership.ABSENT);
+    }
+
+    private void recordReplayedDrop(String graph) {
+        if (recoveredMembership(graph) == ReplayMembership.ABSENT) {
+            replayMembership.put(graph, ReplayMembership.DROPPED);
+        }
+    }
+
+    private boolean shouldApplyPartition(String graph) {
+        // A first sync can introduce a new member. A range update queued before
+        // a drop can also arrive after it. In that case require a recovered
+        // membership or a registration since the drop before restoring the graph.
+        return recoveredMembership(graph) != ReplayMembership.DROPPED || hasPartition(graph);
+    }
+
     private void saveFirstPartitionLogIndex(long index) {
         partitionManager.savePartitionLogIndex(getGroupId(), index);
-        // This RocksDB has no write log: after a kill, partitions and index go back to the last
-        // flush together, but without any index too many entries would count as applied
+        // This RocksDB has no write log. Flush the checkpoint with its partitions.
         new PartitionMetaStore(storeEngine.getBusinessHandler(), getGroupId()).flush();
         this.partitionLogIndex = index;
     }
@@ -340,14 +383,19 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
      * True if the saved partitions already contain the log entry that is applied now.
      */
     public boolean isAppliedAgain() {
-        return stateMachine.getApplyingIndex() <= this.partitionLogIndex;
+        long index = stateMachine.getApplyingIndex();
+        return index > 0 && index <= this.partitionLogIndex;
     }
 
     /**
      * To be called after the log entry that is applied now has changed the saved partitions.
      */
     void savePartitionLogIndex() {
-        partitionManager.savePartitionLogIndex(getGroupId(), stateMachine.getApplyingIndex());
+        long index = stateMachine.getApplyingIndex();
+        if (index > 0) {
+            partitionManager.savePartitionLogIndex(getGroupId(), index);
+            this.partitionLogIndex = index;
+        }
     }
 
     static LogStorage createLogStorage(String uri, RaftOptions raftOptions,
@@ -945,7 +993,10 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
 
     @Override
     public void onDataCommitted(long index) {
-
+        if (legacyLogEnd > 0 && index >= legacyLogEnd) {
+            legacyLogEnd = 0;
+            replayMembership.clear();
+        }
     }
 
     @Override
@@ -1280,9 +1331,26 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
                 });
     }
 
+    private boolean shouldReplayRowDeletion(CleanDataRequest request) {
+        if (isAppliedAgain()) {
+            return true;
+        }
+        // An earlier batch can restore rows even when no partition sync preceded it.
+        // The startup tail bounds replay, but does not prove metadata was applied.
+        long index = stateMachine.getApplyingIndex();
+        int group = getGroupId();
+        if (index <= 0 || index > startupLogEnd || request.getPartitionId() != group ||
+            request.getCleanType() != CleanType.CLEAN_TYPE_EXCLUDE_RANGE) {
+            return false;
+        }
+        // Recovery can skip a partition while retaining its local record.
+        byte[] key = MetadataKeyHelper.getPartitionKey(request.getGraphName(), group);
+        return partitionManager.getWrapper().get(group, key) == null;
+    }
+
     private void handleCleanOp(CleanDataRequest request) {
-        // Avoid leader drift during data cleanup process
-        boolean isLeader = isLeader();
+        // Only a started leader may report a clean or delete PD metadata.
+        boolean isLeader = isStartedLeader();
         var partition =
                 partitionManager.getPartition(request.getGraphName(), request.getPartitionId());
 
@@ -1298,10 +1366,12 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
         } else {
             log.info("handleCleanOp, partition is null. {}-{}", request.getGraphName(),
                      request.getPartitionId());
-            if (isAppliedAgain()) {
-                // It was removed after this entry, but older entries have written its rows again
-                storeEngine.getBusinessHandler().deletePartition(request.getGraphName(),
-                                                                 request.getPartitionId());
+            if (request.isDeletePartition()) {
+                recordReplayedDrop(request.getGraphName());
+                if (shouldReplayRowDeletion(request)) {
+                    storeEngine.getBusinessHandler().deletePartition(request.getGraphName(),
+                                                                     request.getPartitionId());
+                }
             }
             partition = new Partition() {{
                 setId(request.getPartitionId());
@@ -1526,7 +1596,7 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
                         break;
                     }
                     // A started leader has saved it already
-                    if (!isStartedLeader()) {
+                    if (!isStartedLeader() && shouldApplyPartition(partition.getGraphName())) {
                         partitionManager.applyPartition(partition);
                     }
                     savePartitionLogIndex();
@@ -1548,8 +1618,9 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
                     if (isAppliedAgain()) {
                         break;
                     }
-                    partitionManager.updatePartitionRangeOrState((UpdatePartitionRequest) (req),
-                                                                 isStartedLeader());
+                    // Every peer applies this update. Echoing it as SYNC_PARTITION can
+                    // register the graph again behind an already queued drop.
+                    partitionManager.updatePartitionRangeOrState((UpdatePartitionRequest) req, false);
                     savePartitionLogIndex();
                     break;
                 case RaftOperation.DB_COMPACTION:

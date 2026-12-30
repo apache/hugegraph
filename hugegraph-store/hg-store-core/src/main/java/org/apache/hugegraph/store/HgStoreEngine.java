@@ -545,10 +545,10 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
 
     public void deletePartition(Integer groupId, String graphName, boolean notifyPd) {
         log.info("Partition {}-{} deletePartition", graphName, groupId);
-        if (!partitionEngines.containsKey(groupId)) {
+        PartitionEngine ptEngine = partitionEngines.get(groupId);
+        if (ptEngine == null) {
             return;
         }
-        PartitionEngine ptEngine = partitionEngines.get(groupId);
         if (ptEngine.isAppliedAgain()) {
             // A checkpoint can already contain the drop while this follower still has the
             // partition in memory. A graph created again has its own saved partition.
@@ -802,10 +802,10 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
 
         if (engine != null && engine.isLeader()) {
             Metapb.Partition saved = partition.getProtoObj();
-            engine.keepUntilStart(saved);
             try {
-                engine.addRaftTask(
-                        RaftOperation.create(RaftOperation.SYNC_PARTITION, saved),
+                RaftOperation operation = RaftOperation.create(RaftOperation.SYNC_PARTITION, saved);
+                engine.keepUntilStart(saved);
+                engine.addRaftTask(operation,
                         new RaftClosure() {
                             @Override
                             public void run(Status status) {
@@ -817,6 +817,9 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
                                          partition.getWorkState(), status);
                             }
                         });
+            } catch (RuntimeException e) {
+                engine.forgetUntilStart(saved);
+                throw e;
             } catch (IOException e) {
                 log.error("Partition {}-{} sync partition exception {}", partition.getGraphName(),
                           partition.getId(), e);
