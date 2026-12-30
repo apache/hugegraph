@@ -16,6 +16,8 @@
  */
 package org.apache.hugegraph.store.upgrade;
 
+import static org.apache.hugegraph.store.upgrade.GraphIdPlan.require;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -25,15 +27,16 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
-import org.apache.hugegraph.pd.common.PartitionUtils;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.store.constant.HugeServerTables;
 import org.apache.hugegraph.store.meta.MetadataKeyHelper;
+import org.apache.hugegraph.store.upgrade.GraphIdPlan.Image;
+import org.apache.hugegraph.store.upgrade.GraphIdPlan.Store;
+import org.apache.hugegraph.store.upgrade.GraphIdReports.Receipt;
 import org.apache.hugegraph.store.upgrade.GraphIdRewriter.Database;
 import org.apache.hugegraph.store.upgrade.GraphIdRewriter.SourceLock;
 import org.rocksdb.ColumnFamilyOptions;
@@ -58,8 +61,8 @@ public final class GraphIdUpgrade implements AutoCloseable {
     private final ColumnFamilyOptions options = new ColumnFamilyOptions()
             .setNumLevels(8).setMergeOperatorName("uint64add");
     private final List<SourceLock> locks = new ArrayList<>();
-    private final Map<Path, Metapb.Store> stores = new TreeMap<>();
-    private final Map<Integer, List<Replica>> groups = new TreeMap<>();
+    private final Set<Path> roots = new HashSet<>();
+    private final List<Replica> replicas = new ArrayList<>();
     private final String owner;
 
     private record Replica(Path root, Path active, Path raft, Metapb.Partition partition,
@@ -87,45 +90,111 @@ public final class GraphIdUpgrade implements AutoCloseable {
     }
 
     static void execute(String[] args) throws Exception {
-        if (args.length < 3 || !Set.of("--check", "--stage").contains(args[0]) || args[1].isBlank()) {
-            throw new IllegalArgumentException("Usage: --check|--stage VERIFIED_GRAPH STORE_ROOT [STORE_ROOT ...]");
+        if (args.length < 3 || args[1].isBlank()) {
+            throw new IllegalArgumentException("Expected a command, verified owner and paths. See --help.");
         }
         RocksDB.loadLibrary();
-        try (GraphIdUpgrade tool = new GraphIdUpgrade(args[1])) {
-            for (int i = 2; i < args.length; i++) {
-                Path source = Path.of(args[i]);
-                Path root = source.toRealPath();
-                require(root.equals(source.toAbsolutePath().normalize()), "Use the real Store path " + source);
-                tool.inspectStore(root);
-            }
-            tool.verifyGroups();
-            GraphIdRewriter.checkInterrupted();
-            if (tool.groups.values().stream().noneMatch(g -> g.get(0).plan() != null)) {
-                System.out.println("No legacy graph keys found. Nothing staged.");
-                return;
-            }
-            for (var group : tool.groups.entrySet()) {
-                int id = group.getValue().get(0).allocation().prefix();
-                if (id != GraphIdMigrationPlan.LEGACY_ID) {
-                    System.out.printf("Partition %d already uses GraphID %d. Stop if its 1.7 origin is unproven.%n",
-                                      group.getKey(), id);
+        try (var tool = new GraphIdUpgrade(args[1])) {
+            List<String> paths = Arrays.asList(args).subList(2, args.length);
+            int split = paths.indexOf("--pd");
+            var pd = new ArrayList<Path>();
+            if (split >= 0) {
+                require(Set.of("--check", "--stage", "--plan").contains(args[0]) && split + 1 < paths.size(),
+                        "Use --pd with cold PD metadata directories after all Store roots or reports");
+                for (String path : paths.subList(split + 1, paths.size())) {
+                    pd.add(Path.of(path));
                 }
+                paths = paths.subList(0, split);
             }
-            for (Path source : tool.stores.keySet()) {
-                require(!Files.exists(output(source), LinkOption.NOFOLLOW_LINKS),
-                        "Output exists. Inspect or move it before retrying " + output(source));
-            }
-            if ("--stage".equals(args[0])) {
-                tool.stage();
-            } else {
-                System.out.println("Ready to stage only for an untouched 1.7 source with one proven owner. " +
-                                   "Confirm the history, free space and cold backup first.");
-            }
+            tool.execute(args[0], paths.stream().map(Path::of).toList(), pd);
         }
     }
 
-    private void inspectStore(Path root) throws Exception {
-        require(!this.stores.containsKey(root), "Duplicate root " + root);
+    private void execute(String command, List<Path> paths, List<Path> pd) throws Exception {
+        require(!paths.isEmpty(), "Missing Store or report paths");
+        switch (command) {
+            case "--check", "--stage" -> {
+                List<Store> stores = new ArrayList<>();
+                for (Path source : paths) {
+                    stores.add(this.inspectStore(source, !pd.isEmpty()));
+                }
+                if (this.needsStaging(GraphIdReports.plan(this.owner, stores, pd, this.options))) {
+                    this.checkOutputs();
+                    if ("--stage".equals(command)) {
+                        this.stage();
+                        System.out.println("All roots staged. Sources unchanged. Keep traffic fenced during cutover.");
+                    } else {
+                        System.out.println("Ready to stage only for an untouched 1.7 source with one proven owner. " +
+                                           "Confirm the history, free space and cold backup first.");
+                    }
+                }
+            }
+            case "--report" -> {
+                require(paths.size() == 2, "Usage: --report GRAPH STORE_ROOT REPORT");
+                var report = GraphIdReports.destination(paths.get(1), paths.get(0).toRealPath());
+                Store store = this.inspectStore(paths.get(0), true);
+                GraphIdReports.write(report, store);
+                System.out.println("Local inventory only. Collect every Store report before planning.");
+            }
+            case "--plan" -> {
+                require(paths.size() >= 2, "Usage: --plan GRAPH PLAN REPORT... [--pd PD_DB...]");
+                Path dest = paths.get(0);
+                require(!Files.exists(dest, LinkOption.NOFOLLOW_LINKS), "Plan file already exists: " + dest);
+                for (Path source : pd) {
+                    GraphIdReports.destination(dest, source.toRealPath());
+                }
+                List<Store> stores = new ArrayList<>();
+                for (Path path : paths.subList(1, paths.size())) {
+                    stores.add(GraphIdReports.read(path, Store.class));
+                }
+                var plan = GraphIdReports.plan(this.owner, stores, pd, this.options);
+                if (this.needsStaging(plan)) {
+                    GraphIdReports.write(dest, plan);
+                    System.out.printf("Plan %s for %d Stores. Distribute this exact file.%n",
+                                      plan.attempt(), stores.size());
+                }
+            }
+            case "--stage-local" -> {
+                require(paths.size() == 3, "Usage: --stage-local GRAPH STORE_ROOT PLAN RECEIPT");
+                var checked = GraphIdReports.load(this.owner, paths.get(1));
+                Path receipt = GraphIdReports.destination(paths.get(2), paths.get(0).toRealPath());
+                Store store = this.inspectStore(paths.get(0), !checked.plan().pd().isEmpty());
+                require(checked.plan().stores().contains(store), "Local source differs from plan: " + store.id());
+                this.checkOutputs();
+                this.stage();
+                GraphIdReports.write(receipt, new Receipt(checked.hash(), store.id(), store.metadata()));
+                System.out.println("Local staging only. Do not switch any root before --verify.");
+            }
+            case "--verify" -> {
+                require(paths.size() >= 2, "Usage: --verify GRAPH PLAN RECEIPT...");
+                var checked = GraphIdReports.load(this.owner, paths.get(0));
+                checked.verifyReceipts(paths.subList(1, paths.size()));
+                System.out.println("All Store receipts match the plan. Check staged paths and run Store preflight.");
+            }
+            default -> throw new IllegalArgumentException("Unknown GraphID upgrade command. See --help.");
+        }
+    }
+
+    private boolean needsStaging(GraphIdPlan plan) throws IOException, InterruptedException {
+        boolean legacy = plan.verify();
+        GraphIdRewriter.checkInterrupted();
+        if (!legacy) {
+            System.out.println("No legacy graph keys found. Nothing staged.");
+        }
+        return legacy;
+    }
+
+    private void checkOutputs() throws IOException {
+        for (Path source : this.roots) {
+            require(!Files.exists(output(source), LinkOption.NOFOLLOW_LINKS),
+                    "Output exists. Inspect or move it before retrying " + output(source));
+        }
+    }
+
+    private Store inspectStore(Path source, boolean checkPlacement) throws Exception {
+        Path root = source.toRealPath();
+        require(root.equals(source.toAbsolutePath().normalize()), "Use the real Store path " + source);
+        require(this.roots.add(root), "Duplicate root " + root);
         require(root.getParent() != null && Files.getFileStore(root).equals(Files.getFileStore(root.getParent())),
                 "Mount the parent directory so staging and cutover stay on the Store volume " + root);
         try (var files = Files.walk(root)) {
@@ -150,11 +219,7 @@ public final class GraphIdUpgrade implements AutoCloseable {
             Metapb.Store store = Metapb.Store.parseFrom(identity);
             require(store.getDataVersion() == HSTORE_17_DATA_VERSION, "Unsupported Store format in " + root);
             require(store.getId() != 0 && !store.getRaftAddress().isBlank(), "No Store identity in " + root);
-            for (Metapb.Store other : this.stores.values()) {
-                require(other.getId() != store.getId() &&
-                        !other.getRaftAddress().equals(store.getRaftAddress()), "Duplicate Store " + root);
-            }
-            this.stores.put(root, store);
+            Map<Integer, Image> images = new TreeMap<>();
             System.out.printf("Store %d (%s), %s, usable bytes on staging volume %d%n", store.getId(),
                               store.getRaftAddress(), root, Files.getFileStore(root.getParent()).getUsableSpace());
             // Store startup replays these deletions against the original paths after cutover.
@@ -175,13 +240,20 @@ public final class GraphIdUpgrade implements AutoCloseable {
                 String current = this.location(database, id, root);
                 require(location == null || location.equals(current), "Split Store locations in " + root);
                 location = current;
-                Replica replica = this.inspect(root, name, group, id);
+                Replica replica = this.inspect(root, name, group, id, checkPlacement);
                 if (!name.equals(group)) {
                     require(Long.parseLong(name.substring(group.length() + 1)) <= replica.meta().getLastIncludedIndex(),
                             "DB version ahead of installed snapshot in " + root);
                 }
-                this.groups.computeIfAbsent(id, key -> new ArrayList<>()).add(replica);
+                this.replicas.add(replica);
+                var live = replica.snapshot().live();
+                var image = new Image(name, GraphIdPlan.encode(replica.partition()), GraphIdPlan.encode(replica.meta()),
+                                      live == null ? null : GraphIdPlan.members(id, live), replica.digest(),
+                                      replica.allocation().prefix(), replica.allocation().cursor(), replica.data());
+                images.put(id, image);
             }
+            return new Store(this.owner, store.getId(), store.getRaftAddress(),
+                             GraphIdRewriter.digest(database), images);
         }
     }
 
@@ -201,7 +273,8 @@ public final class GraphIdUpgrade implements AutoCloseable {
         return path;
     }
 
-    private Replica inspect(Path root, String name, String group, int id) throws Exception {
+    private Replica inspect(Path root, String name, String group, int id, boolean checkPlacement)
+            throws Exception {
         Path active = root.resolve("db").resolve(name);
         Path raft = root.resolve("raft").resolve(group);
         require(names(raft).equals(Set.of("log", "meta", "snapshot")) &&
@@ -239,8 +312,16 @@ public final class GraphIdUpgrade implements AutoCloseable {
                 // 1.7 starts all Raft groups eagerly. A snapshot can open an
                 // untouched DB with only the local shard group in its default CF.
                 int local = db.db.get(MetadataKeyHelper.getShardGroupKey(id)) == null ? 0 : 1;
-                require(data.records() == 0 && count(db, new byte[0]) == local,
-                        "Missing owner for a nonempty partition " + active);
+                if (data.records() != 0) {
+                    require(checkPlacement, "Missing owner for a nonempty partition " + active +
+                                            ". Keep the cold backup. Verify PD placement and all voters.");
+                    // A staged image can also carry the two allocation records added by this command.
+                    if (allocation.prefix() == GraphIdMigrationPlan.TARGET_ID && allocation.cursor() == null) {
+                        local += 2;
+                    }
+                    System.out.println("Missing registration in " + active + ". PD comparison required.");
+                }
+                require(count(db, new byte[0]) == local, "Unaccounted metadata without a registration in " + active);
             }
             digest = GraphIdRewriter.digest(db);
             snapshot = GraphIdSnapshot.inspect(raft, this.options, db, digest);
@@ -277,87 +358,9 @@ public final class GraphIdUpgrade implements AutoCloseable {
         return new Allocation((int) id, next);
     }
 
-    private void verifyGroups() throws Exception {
-        Map<Long, Long> ranges = new TreeMap<>();
-        for (var group : this.groups.entrySet()) {
-            Replica first = group.getValue().get(0);
-            Set<String> voters = GraphIdSnapshot.voters(first.meta());
-            Set<String> actual = new HashSet<>();
-            Set<Long> members = new HashSet<>();
-            for (Replica replica : group.getValue()) {
-                Metapb.Store store = this.stores.get(replica.root());
-                actual.add(store.getRaftAddress());
-                members.add(store.getId());
-            }
-            require(voters.equals(actual), "Missing or extra voter in partition " + group.getKey());
-            for (Replica replica : group.getValue()) {
-                require(Objects.equals(first.partition(), replica.partition()),
-                        "Partition mismatch in " + replica.active());
-                require(first.meta().equals(replica.meta()), "Snapshot boundary mismatch in " + replica.raft());
-                require(first.allocation().equals(replica.allocation()),
-                        "GraphID mapping or cursor mismatch in " + replica.active());
-                checkMembers(group.getKey(), replica, members);
-                require(first.data().equals(replica.data()), "Replica data mismatch in " + replica.active());
-                require(targets(first).equals(targets(replica)), "GraphID target mismatch in " + replica.active());
-            }
-            if (first.partition() != null) {
-                require(ranges.put(first.partition().getStartKey(), first.partition().getEndKey()) == null,
-                        "Duplicate partition range");
-            }
-            System.out.printf("Partition %d, %d voters, snapshot %d/%d, target %s, " +
-                              "%d keys, %d logical bytes per voter, data %s%n",
-                              group.getKey(), actual.size(), first.meta().getLastIncludedIndex(),
-                              first.meta().getLastIncludedTerm(), targets(first),
-                              first.data().records(), first.data().bytes(), first.data().hash());
-        }
-        if (ranges.size() < this.groups.size()) {
-            require(!ranges.isEmpty(), "No partition for the verified graph");
-            this.verifySparseLayout();
-            return;
-        }
-        long cursor = 0;
-        for (var range : ranges.entrySet()) {
-            require(cursor < PartitionUtils.MAX_VALUE && range.getKey() == cursor && range.getValue() > cursor,
-                    "Invalid or missing partition range");
-            cursor = range.getValue();
-        }
-        // Codes stop at 65534. The exclusive end is 65535 with three
-        // partitions and rounds up to 65544 with twelve in 1.7 PD.
-        require(cursor >= PartitionUtils.MAX_VALUE, "Incomplete partition key space");
-    }
-
-    private void verifySparseLayout() throws IOException {
-        // Only accept 1.7 PartitionService.newPartition's original layout.
-        // An absent directory, missing voter or mismatched range is never an empty group.
-        int count = this.groups.size();
-        long width = (PartitionUtils.MAX_VALUE + count - 1L) / count;
-        for (var entry : this.groups.entrySet()) {
-            int id = entry.getKey();
-            var partition = entry.getValue().get(0).partition();
-            require(id < count && width * id < PartitionUtils.MAX_VALUE &&
-                    (partition == null || (partition.getStartKey() == width * id &&
-                                           partition.getEndKey() == width * (id + 1))),
-                    "Incomplete or nonstandard sparse layout at partition " + id);
-        }
-    }
-
-    private static void checkMembers(int id, Replica replica, Set<Long> members) throws IOException {
-        var group = replica.snapshot().live();
-        if (group == null) {
-            return; // 1.7 may not have cached a local shard group yet.
-        }
-        Set<Long> actual = new HashSet<>();
-        for (var shard : group.getShardsList()) {
-            require((shard.getRole() == Metapb.ShardRole.Leader || shard.getRole() == Metapb.ShardRole.Follower) &&
-                    actual.add(shard.getStoreId()), "Invalid or duplicate member in " + replica.active());
-        }
-        require(group.getId() == id && actual.equals(members),
-                "Shard group disagrees with voters in " + replica.active());
-    }
-
     private void stage() throws Exception {
         List<String> sync = new ArrayList<>(List.of("sync", "-f", "--"));
-        for (Path source : this.stores.keySet()) {
+        for (Path source : this.roots) {
             GraphIdRewriter.checkInterrupted();
             Path out = GraphIdRewriter.createPrivateDirectory(output(source));
             Files.createFile(out.resolve(INCOMPLETE));
@@ -366,7 +369,7 @@ public final class GraphIdUpgrade implements AutoCloseable {
         // Persist the markers before creating any usable Store files.
         String[] flushVolumes = sync.toArray(String[]::new);
         run(flushVolumes);
-        for (Path source : this.stores.keySet()) {
+        for (Path source : this.roots) {
             Path out = output(source);
             Files.createDirectory(out.resolve("db"));
             Files.createDirectory(out.resolve("raft"));
@@ -379,22 +382,19 @@ public final class GraphIdUpgrade implements AutoCloseable {
                         "Staged Store metadata mismatch in " + to);
             }
         }
-        for (List<Replica> replicas : this.groups.values()) {
-            for (Replica replica : replicas) {
-                GraphIdRewriter.checkInterrupted();
-                this.stageReplica(replica);
-            }
+        for (Replica replica : this.replicas) {
+            GraphIdRewriter.checkInterrupted();
+            this.stageReplica(replica);
         }
         // DB flushes do not cover copied Raft files, snapshot metadata or directory entries.
         // Make every volume durable before clearing the first marker.
         run(flushVolumes);
-        for (Path source : this.stores.keySet()) {
+        for (Path source : this.roots) {
             GraphIdRewriter.checkInterrupted();
             Files.delete(output(source).resolve(INCOMPLETE));
         }
         run(flushVolumes);
         GraphIdRewriter.checkInterrupted();
-        System.out.println("All roots staged. Sources unchanged. Keep traffic fenced during cutover.");
     }
 
     private void stageReplica(Replica replica) throws Exception {
@@ -422,11 +422,6 @@ public final class GraphIdUpgrade implements AutoCloseable {
         Files.delete(scratch.resolve("DB_VERIFIED_NOT_CLUSTER_READY"));
         Files.delete(scratch);
         System.out.printf("Staged %s, converted %d keys, digest %s%n", db, result.converted(), result.targetDigest());
-    }
-
-    private static Map<String, Integer> targets(Replica replica) {
-        return replica.plan() == null ? Map.of() :
-               Map.of(replica.plan().graph(), GraphIdMigrationPlan.TARGET_ID);
     }
 
     private static Set<String> names(Path directory) throws IOException {
@@ -468,12 +463,6 @@ public final class GraphIdUpgrade implements AutoCloseable {
             it.status();
         }
         return n;
-    }
-
-    private static void require(boolean ok, String reason) throws IOException {
-        if (!ok) {
-            throw new IOException(reason);
-        }
     }
 
     @Override
