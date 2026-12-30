@@ -178,9 +178,11 @@ public class RequestCacheLifetimeTest {
         Whitebox.setInternalState(manager, "graphs", Collections.singletonMap(graph.spaceGraphName(), graph));
         Class<?> bodyType = Class.forName(api.getName() + "$" + bodyClass);
         Object body = JsonUtil.fromJson("{\"properties\":{\"added\":\"" + value + "\"}}", bodyType);
-        Method update = api.getMethod("update", GraphManager.class, String.class, String.class,
-                                      String.class, String.class, bodyType);
-        String response = (String) update.invoke(api.getConstructor().newInstance(), manager,
+        Method update = api.getMethod("update", HugeConfig.class, GraphManager.class,
+                                      String.class, String.class, String.class, String.class,
+                                      bodyType);
+        String response = (String) update.invoke(api.getConstructor().newInstance(),
+                                                FakeObjects.newConfig(), manager,
                                                 "DEFAULT", graph.name(), id, "append", body);
         Assert.assertTrue(response.contains(value));
     }

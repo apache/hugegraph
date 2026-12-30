@@ -20,14 +20,18 @@ package org.apache.hugegraph.api.graph;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
+import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.api.API;
+import org.apache.hugegraph.concurrent.RowLock;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.ServerOptions;
 import org.apache.hugegraph.define.Checkable;
 import org.apache.hugegraph.define.UpdateStrategy;
+import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.metrics.MetricsUtil;
 import org.apache.hugegraph.server.RestServer;
 import org.apache.hugegraph.structure.HugeElement;
@@ -41,10 +45,13 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.ws.rs.ServiceUnavailableException;
 
 public class BatchAPI extends API {
 
     private static final Logger LOG = Log.logger(BatchAPI.class);
+
+    private static final RowLock<Pair<String, Id>> ROW_LOCKS = new RowLock<>();
 
     // NOTE: VertexAPI and EdgeAPI should share a counter
     private static final AtomicInteger BATCH_WRITE_THREADS = new AtomicInteger(0);
@@ -152,6 +159,35 @@ public class BatchAPI extends API {
                 // If new property is null & old is present, use old property
                 newElement.properties.put(key, oldElement.value(key));
             }
+        }
+    }
+
+    /**
+     * An update reads the whole element, changes it and writes it back. Let only one
+     * request of this Server do that for the same element, from the read to the commit.
+     */
+    protected static <R> R lockRow(HugeConfig config, HugeGraph g, Id id,
+                                   Supplier<R> update) {
+        Pair<String, Id> row = Pair.of(g.spaceGraphName(), id);
+        // A waiting request keeps its worker thread. Let at most half of the requests that
+        // LoadDetectFilter admits wait here, to leave some for other elements.
+        int maxWaiters = (config.get(ServerOptions.MAX_WORKER_THREADS) - 1) / 2;
+        boolean locked;
+        try {
+            locked = ROW_LOCKS.tryLock(row, maxWaiters);
+        } catch (InterruptedException e) {
+            // restserver.request_timeout interrupts a request that waits too long
+            locked = false;
+        }
+        if (!locked) {
+            throw new ServiceUnavailableException(String.format(
+                    "Other updates of '%s' are still running, nothing was changed, " +
+                    "try again later", id));
+        }
+        try {
+            return update.get();
+        } finally {
+            ROW_LOCKS.unlock(row);
         }
     }
 

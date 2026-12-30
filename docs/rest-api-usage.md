@@ -95,6 +95,38 @@ For traversal requests that accept `sources.properties`, such as
 to select people whose age is below 18 or above 21. Both bounds are excluded.
 This example assumes a range index on the `age` property of `person` vertices.
 
+## Update one vertex or edge in parallel
+
+An update reads the whole vertex or edge, changes it and writes it back.
+`PUT .../graph/vertices/{id}` and `PUT .../graph/edges/{id}` requests for the
+same element run one after the other within one Server, from the read to the
+commit. Updates of other elements do not wait for them.
+
+- A waiting request keeps its worker thread. Fewer than half of
+  `restserver.max_worker_threads` can wait for one element, for example 7 of 16.
+  One more update of it returns HTTP 503 at once.
+- The Server keeps one worker thread free to refuse requests. When all others are
+  busy, it returns HTTP 503 for requests of other elements too. With 2 or 3 worker
+  threads, the updates of one element can cause this. Two elements that many
+  clients change can cause it with any number of threads, because the limit counts
+  for each element. Refused requests that are sent again at once also use threads
+  for a moment. Let fewer clients update such elements at the same time, or set
+  `restserver.max_worker_threads` to at least the number of all these clients
+  plus 2.
+- When `restserver.request_timeout` ends the wait, the request returns HTTP 503.
+  With `-1` the wait has no limit.
+- HTTP 503 from the Server means that this update was not written. Send it again
+  after a short pause, and wait longer each time. A lost connection, HTTP 500, or
+  HTTP 400 with an exception of the storage, such as `BackendException` or
+  `HugeException`, does not tell whether it was written, so read the element
+  first.
+- Many clients that change one element all the time limit each other. Collect
+  the changes in the client and send them as one update, or spread them over
+  several elements. More worker threads do not make these updates faster.
+- All other writes (creates, batch updates, also those with `SUM`, deletes,
+  Gremlin, Cypher and jobs) and requests to other Servers do not take part. Do
+  not change an element through them at the same time.
+
 ## Create another graph
 
 In PD mode, list graph spaces with `GET /graphspaces`. This listing is not

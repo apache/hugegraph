@@ -31,16 +31,31 @@ public class RowLock<K extends Comparable<K>> {
     private final ConcurrentHashMap<K, LockEntry> locks = new ConcurrentHashMap<>();
 
     public void lock(K key) {
-        E.checkArgument(key != null, "Lock key can't be null");
-        // Reserve the entry before waiting, so an unlock cannot remove a waiter's lock.
-        LockEntry entry = this.locks.compute(key, (ignored, current) -> {
-            LockEntry shared = current == null ? new LockEntry() : current;
-            shared.references++;
-            return shared;
-        });
+        LockEntry entry = this.reserveEntry(key, Long.MAX_VALUE);
         try {
             entry.lock.lock();
         } catch (Error e) {
+            this.releaseReference(key);
+            throw e;
+        }
+    }
+
+    /**
+     * Like {@link #lock}, but an interrupt ends the wait, and it returns false at once
+     * if the key is locked and maxWaiters threads wait already. The key isn't locked by
+     * this call in both cases. A repeated call of the holder counts as a waiter.
+     */
+    public boolean tryLock(K key, int maxWaiters) throws InterruptedException {
+        E.checkArgument(maxWaiters >= 0, "Max waiters can't be negative");
+        // One reference more for the thread that holds the lock
+        LockEntry entry = this.reserveEntry(key, maxWaiters + 1L);
+        if (entry == null) {
+            return false;
+        }
+        try {
+            entry.lock.lockInterruptibly();
+            return true;
+        } catch (InterruptedException | Error e) {
             this.releaseReference(key);
             throw e;
         }
@@ -72,6 +87,21 @@ public class RowLock<K extends Comparable<K>> {
         for (K key : keys) {
             this.unlock(key);
         }
+    }
+
+    private LockEntry reserveEntry(K key, long maxReferences) {
+        E.checkArgument(key != null, "Lock key can't be null");
+        boolean[] reserved = {false};
+        // Reserve the entry before waiting, so an unlock cannot remove a waiter's lock.
+        LockEntry entry = this.locks.compute(key, (ignored, current) -> {
+            LockEntry shared = current == null ? new LockEntry() : current;
+            if (shared.references < maxReferences) {
+                shared.references++;
+                reserved[0] = true;
+            }
+            return shared;
+        });
+        return reserved[0] ? entry : null;
     }
 
     private void releaseReference(K key) {
