@@ -66,6 +66,7 @@ public class AuthMetaManager extends AbstractMetaManager {
         E.checkArgument(StringUtils.isEmpty(result),
                         "The user name '%s' has existed", user.name());
         this.metaDriver.put(userKey(user.name()), serialize(user));
+        this.putAuthEvent(new MetaManager.AuthEvent("CREATE", "USER", user.name()));
     }
 
     public HugeUser updateUser(HugeUser user) throws IOException {
@@ -82,6 +83,7 @@ public class AuthMetaManager extends AbstractMetaManager {
         ori.avatar(user.avatar());
         ori.description(user.description());
         this.metaDriver.put(userKey(user.name()), serialize(ori));
+        this.putAuthEvent(new MetaManager.AuthEvent("UPDATE", "USER", user.name()));
         return ori;
     }
 
@@ -893,8 +895,8 @@ public class AuthMetaManager extends AbstractMetaManager {
         return result;
     }
 
-    public <T> void listenAuthEvent(Consumer<T> consumer) {
-        this.listen(this.authEventKey(), consumer);
+    public <T> void listenAuthEvent(Consumer<T> consumer, Runnable onStarted) {
+        this.metaDriver.listen(this.authEventKey(), consumer, onStarted);
     }
 
     public void putAuthEvent(MetaManager.AuthEvent event) {

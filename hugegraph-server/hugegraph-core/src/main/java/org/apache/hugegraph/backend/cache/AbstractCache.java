@@ -18,6 +18,7 @@
 package org.apache.hugegraph.backend.cache;
 
 import java.util.Iterator;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Function;
@@ -45,6 +46,9 @@ public abstract class AbstractCache<K, V> implements Cache<K, V> {
     // NOTE: the count in number of items, not in bytes
     private final long capacity;
 
+    // Number of times this cache was cleared
+    private final AtomicLong clears;
+
     // For user attachment
     private final AtomicReference<Object> attachment;
 
@@ -57,6 +61,7 @@ public abstract class AbstractCache<K, V> implements Cache<K, V> {
             capacity = 0L;
         }
         this.capacity = capacity;
+        this.clears = new AtomicLong();
         this.attachment = new AtomicReference<>();
 
         this.expire = 0L;
@@ -97,8 +102,14 @@ public abstract class AbstractCache<K, V> implements Cache<K, V> {
 
         // Do fetch and update the cache if cache missed
         if (value == null) {
+            long clears = this.clears.get();
             value = fetcher.apply(id);
-            this.update(id, value);
+            synchronized (this.clears) {
+                // If cleared while fetching, the value may be outdated already
+                if (clears == this.clears.get()) {
+                    this.update(id, value);
+                }
+            }
         }
 
         return value;
@@ -235,6 +246,17 @@ public abstract class AbstractCache<K, V> implements Cache<K, V> {
         @SuppressWarnings("unchecked")
         T attachment = (T) this.attachment.get();
         return attachment;
+    }
+
+    /**
+     * Must be called before the items are removed. A value that getOrFetch()
+     * wrote before this call is removed with them. A value whose fetch began
+     * before this call isn't written after it.
+     */
+    protected final void markCleared() {
+        synchronized (this.clears) {
+            this.clears.incrementAndGet();
+        }
     }
 
     protected abstract V access(K id);
