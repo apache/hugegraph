@@ -19,6 +19,8 @@ package org.apache.hugegraph.store.node.controller;
 
 import java.io.Serializable;
 
+import org.apache.hugegraph.store.HgStoreEngine;
+import org.apache.hugegraph.store.grpc.state.NodeStateType;
 import org.apache.hugegraph.store.grpc.state.ScanState;
 import org.apache.hugegraph.store.node.entry.RestResult;
 import org.apache.hugegraph.store.node.grpc.HgStoreNodeState;
@@ -28,6 +30,7 @@ import org.apache.hugegraph.store.node.model.HgNodeStatus;
 import org.apache.hugegraph.store.node.task.TTLCleaner;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -121,6 +124,15 @@ public class HgStoreStatusController {
             result.setMessage(e.getMessage());
             return result;
         }
+    }
+
+    @GetMapping("/v1/ready")
+    public ResponseEntity<Void> ready() {
+        // NodeState defaults to STARTING even after registration. STOPPING is an explicit veto.
+        boolean ready = "STARTED".equals(this.processLifecycle.getState()) &&
+                        HgStoreNodeState.getState() != NodeStateType.STOPPING &&
+                        HgStoreEngine.getInstance().isReady();
+        return ready ? ResponseEntity.ok().build() : ResponseEntity.status(503).build();
     }
 
     @GetMapping(value = "/v1/health", produces = MediaType.TEXT_PLAIN_VALUE)

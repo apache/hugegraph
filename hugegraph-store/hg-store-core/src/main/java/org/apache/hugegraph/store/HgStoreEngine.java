@@ -94,6 +94,7 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
     private BusinessHandler businessHandler;
     private HgMetricService metricService;
     private DataManager dataManager;
+    private volatile boolean partitionsRestored;
     private final AtomicBoolean closing = new AtomicBoolean(false);
 
     private HgStoreEngine() {
@@ -135,6 +136,8 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
             return true;
         }
 
+        this.partitionsRestored = false;
+        this.closing.set(false);
         this.options = opts;
         // Move to the front
         if (uninterruptibleJobs == null) {
@@ -271,6 +274,7 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
     @Override
     public void stateChanged(Store store, Metapb.StoreState oldState, Metapb.StoreState newState) {
         log.info("stateChanged, oldState {}, newState {}", oldState, newState);
+        this.partitionsRestored = false;
         if (newState == Metapb.StoreState.Up) {
             // Status changes to online, record store information
             partitionManager.setStore(store);
@@ -291,12 +295,8 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
      * 1. Need to check the partition saved this time, delete the invalid partitions.
      */
     public void restoreLocalPartitionEngine() {
-        // TODO: surface the outcome of this restore (a per-group ready signal, or a failed state
-        // reported to PD) instead of logging only; a Store is marked Up before this runs and a
-        // failed restore leaves it Up with missing shard groups. Paired with the TODO in
-        // StoreNodeService, which also says why this signal alone does not retire the manual
-        // Store rollout barrier in the Helm chart (helm/hugegraph) cluster preset.
-        // https://github.com/apache/hugegraph/issues/3229
+        this.partitionsRestored = false;
+        AtomicBoolean failed = new AtomicBoolean();
         try {
             if (!options.isFakePD()) {  // FakePD mode does not require synchronization
                 partitionManager.syncPartitionsFromPD(partition -> {
@@ -308,16 +308,38 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
             partitionManager.getPartitions().forEach((k, g) -> {
                 g.forEach((id, p) -> {
                     try {
-                        createPartitionEngine(p);
+                        if (createPartitionEngine(p) == null) {
+                            failed.set(true);
+                        }
                     } catch (Exception e) {
+                        failed.set(true);
                         log.error("Partition {}-{} restore  exception {}", p.getGraphName(),
                                   p.getId(), e);
                     }
                 });
             });
+            this.partitionsRestored = !failed.get();
         } catch (PDException e) {
             log.error("HgStoreEngine restoreLocalPartitionEngine error {}", e);
         }
+    }
+
+    public boolean isReady() {
+        if (!this.partitionsRestored || this.closing.get()) {
+            return false;
+        }
+        // An empty registered Store is valid during initial placement.
+        for (var partitions : this.partitionManager.getPartitions().values()) {
+            for (Integer id : partitions.keySet()) {
+                PartitionEngine engine = this.partitionEngines.get(id);
+                Node node = engine == null ? null : engine.getRaftNode();
+                PeerId leader = node == null ? null : node.getLeaderId();
+                if (leader == null || leader.isEmpty() || !node.getNodeState().isActive()) {
+                    return false;
+                }
+            }
+        }
+        return this.partitionsRestored && !this.closing.get();
     }
 
     /**

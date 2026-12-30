@@ -39,7 +39,7 @@ tests:
           path: spec.template.spec.containers[0].env[?(@.name=="JAVA_OPTS")].value
           pattern: -XX:MaxDirectMemorySize=512m
 
-  - it: holds Store rollouts on OnDelete because readiness is listener-only
+  - it: holds Store rollouts on OnDelete for per-group recovery checks
     template: store-statefulset.yaml
     asserts:
       - equal:

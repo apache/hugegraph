@@ -297,6 +297,8 @@ store:
   persistentVolumeClaimRetentionPolicy:
     whenDeleted: Retain
     whenScaled: Retain
+  # Use /v1/health only with older Store images without a recovery probe.
+  readinessPath: /v1/ready
   probes:
     startup:
       failureThreshold: 40
@@ -336,7 +338,7 @@ server:
   # drops out of the Service instead of answering 500 to every graph request.
   # Keep /versions on Server images that do not serve it. Startup and liveness
   # stay on /versions so a Server that merely lost its storage is not restarted.
-  readinessPath: /versions
+  readinessPath: /readiness
   backend: hstore
   resources: {}
   # Server is stateless and may scale past the node count via HPA, so the

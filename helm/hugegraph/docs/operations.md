@@ -202,7 +202,14 @@ Store's init container waits for a majority of PD peers on `store.waitPath`
 PD readiness requires a Raft leader. Images with the fatal-health fix return
 `503` from `/v1/health` for terminal Raft errors or shutdown, while elections
 and temporary quorum loss remain healthy. Older images only check the listener.
-Store's own readiness does not prove every shard has recovered.
+Store readiness uses `/v1/ready` after application startup, PD registration
+and local restore. Each assigned group needs an active Raft node with a known
+leader. This does not establish replica catch-up. Keep the manual rollout barrier.
+Server `/readiness` returns only 200 or 503. With PD enabled it checks loaded
+graphs, PD cluster state and a read-only gRPC call to at least one active Store.
+It does not verify every graph binding. Startup and liveness remain on
+`/v1/health` (Store) and `/versions` (Server). For older images override
+`store.readinessPath=/v1/health` and `server.readinessPath=/versions`.
 
 The three JVMs default to a three-second positive OpenJDK DNS cache via
 `JDK_JAVA_OPTIONS`. When supplying that variable through `extraEnv`, include

@@ -182,7 +182,7 @@ spec:
             {{- with include "hugegraph.probeTuning" .Values.store.probes.startup }}{{ . | trim | nindent 12 }}{{- end }}
           readinessProbe:
             httpGet:
-              path: /v1/health
+              path: {{ .Values.store.readinessPath | default "/v1/ready" }}
               port: rest
             periodSeconds: {{ .Values.store.probes.readiness.periodSeconds }}
             failureThreshold: {{ .Values.store.probes.readiness.failureThreshold }}

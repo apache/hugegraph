@@ -17,12 +17,12 @@
 
 suite: Server readiness path
 tests:
-  - it: reads all three Server probes from /versions by default
+  - it: checks storage only for Server readiness by default
     template: server-deployment.yaml
     asserts:
       - equal:
           path: spec.template.spec.containers[0].readinessProbe.httpGet.path
-          value: /versions
+          value: /readiness
       - equal:
           path: spec.template.spec.containers[0].startupProbe.httpGet.path
           value: /versions
@@ -30,14 +30,14 @@ tests:
           path: spec.template.spec.containers[0].livenessProbe.httpGet.path
           value: /versions
 
-  - it: moves only the Server readiness probe when server.readinessPath targets /readiness
+  - it: supports older Server images
     template: server-deployment.yaml
     set:
-      server.readinessPath: /readiness
+      server.readinessPath: /versions
     asserts:
       - equal:
           path: spec.template.spec.containers[0].readinessProbe.httpGet.path
-          value: /readiness
+          value: /versions
       - equal:
           path: spec.template.spec.containers[0].startupProbe.httpGet.path
           value: /versions

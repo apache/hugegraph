@@ -102,6 +102,8 @@ import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.pd.grpc.PDGrpc;
 import org.apache.hugegraph.pd.grpc.Pdpb;
+import org.apache.hugegraph.store.grpc.state.HgStoreStateGrpc;
+import org.apache.hugegraph.store.grpc.state.SubStateReq;
 import org.apache.hugegraph.pd.grpc.discovery.NodeInfo;
 import org.apache.hugegraph.pd.grpc.discovery.NodeInfos;
 import org.apache.hugegraph.pd.grpc.discovery.Query;
@@ -210,6 +212,9 @@ public final class GraphManager {
     private final HugeConfig config;
     private K8sDriver.CA ca;
     private final boolean PDExist;
+    private final Object readinessLock = new Object();
+    private long nextProbeNanos = System.nanoTime();
+    private boolean lastReady;
 
     private String pdK8sServiceId;
 
@@ -523,6 +528,36 @@ public final class GraphManager {
         return graph;
     }
 
+    // Bound work on the anonymous endpoint. Do not reuse the startup shortcut
+    // that accepts an existing partition even when all Stores are offline.
+    public boolean storageReady() {
+        synchronized (this.readinessLock) {
+            return checkStorage();
+        }
+    }
+
+    private boolean checkStorage() {
+        if (this.graphs.isEmpty()) {
+            return false;
+        }
+        if (!this.PDExist) {
+            return true;
+        }
+        if (System.nanoTime() - this.nextProbeNanos < 0) {
+            return this.lastReady;
+        }
+        PDConfig config = PDConfig.of(this.pdPeers);
+        config.setAuthority(PdMetaDriver.PDAuthConfig.service(), PdMetaDriver.PDAuthConfig.token());
+        try (PdReadinessProbe probe = new PdReadinessProbe(config)) {
+            this.lastReady = probe.serving();
+        } catch (RuntimeException e) {
+            LOG.debug("Storage readiness check failed", e);
+            this.lastReady = false;
+        }
+        this.nextProbeNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+        return this.lastReady;
+    }
+
     private void waitForActiveStores() {
         int timeout = this.conf.get(ServerOptions.PD_STORES_WAIT_TIMEOUT);
         if (timeout <= 0) {
@@ -645,6 +680,61 @@ public final class GraphManager {
                         this.config.getUserName(), this.config.getAuthority()));
             }
             return stub;
+        }
+
+        private boolean serving() {
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+            for (String peer : this.peers) {
+                long remaining = end - System.nanoTime();
+                if (remaining <= 0) {
+                    break;
+                }
+                try {
+                    PDGrpc.PDBlockingStub pd = this.stub(peer, Math.min(750,
+                            TimeUnit.NANOSECONDS.toMillis(remaining)));
+                    var stats = pd.getClusterStats(Pdpb.GetClusterStatsRequest.newBuilder()
+                            .setHeader(Pdpb.RequestHeader.getDefaultInstance()).build());
+                    var state = stats.getCluster().getState();
+                    if (!stats.hasCluster() || stats.getHeader().getError().getType() !=
+                                               Pdpb.ErrorType.OK ||
+                        (state != Metapb.ClusterState.Cluster_OK &&
+                         state != Metapb.ClusterState.Cluster_Warn)) {
+                        return false;
+                    }
+                    var stores = pd.getAllStores(Pdpb.GetAllStoresRequest.newBuilder()
+                            .setHeader(Pdpb.RequestHeader.getDefaultInstance())
+                            .setExcludeOfflineStores(true).build());
+                    if (stores.getHeader().getError().getType() != Pdpb.ErrorType.OK) {
+                        return false;
+                    }
+                    for (Metapb.Store store : stores.getStoresList()) {
+                        if (store.getState() != Metapb.StoreState.Up || store.getAddress().isBlank()) {
+                            continue;
+                        }
+                        long budget = end - System.nanoTime();
+                        if (budget <= 0) {
+                            return false;
+                        }
+                        ManagedChannel channel = ManagedChannelBuilder.forTarget(store.getAddress())
+                                .usePlaintext().build();
+                        try {
+                            HgStoreStateGrpc.newBlockingStub(channel)
+                                    .withDeadlineAfter(Math.min(budget, TimeUnit.MILLISECONDS.toNanos(500)),
+                                                       TimeUnit.NANOSECONDS)
+                                    .getScanState(SubStateReq.getDefaultInstance());
+                            return true;
+                        } catch (StatusRuntimeException ignored) {
+                            // Another replica can still serve while this Store rolls.
+                        } finally {
+                            channel.shutdownNow();
+                        }
+                    }
+                    return false;
+                } catch (StatusRuntimeException ignored) {
+                    // Try another PD within the same kubelet probe budget.
+                }
+            }
+            return false;
         }
 
         @Override

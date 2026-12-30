@@ -86,6 +86,14 @@ class BootstrapLifecycleTest(unittest.TestCase):
             with self.subTest(component=component):
                 self.assertEqual(self.template(before, component), self.template(after, component))
 
+    def test_storage_aware_readiness_only(self):
+        documents = self.render(stores=3)
+        for component, health, ready in (("store", "/v1/health", "/v1/ready"),
+                                         ("server", "/versions", "/readiness")):
+            template = self.template(documents, component)
+            for probe, path in (("startup", health), ("readiness", ready), ("liveness", health)):
+                self.assertRegex(template, rf"{probe}Probe:\s+httpGet:\s+path: {path}\s")
+
     def test_pd_dns_cache(self):
         documents = self.render(stores=3)
         for component in ("pd", "store", "server"):

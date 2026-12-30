@@ -1001,6 +1001,11 @@
         "waitResources": {
           "$ref": "#/definitions/resources"
         },
+        "readinessPath": {
+          "type": "string",
+          "pattern": "^/",
+          "description": "Store recovery probe (default /v1/ready), or /v1/health for older images"
+        },
         "probes": {
           "$ref": "#/definitions/probes"
         },
@@ -1365,7 +1370,7 @@
         "readinessPath": {
           "type": "string",
           "pattern": "^/",
-          "description": "HTTP path for the Server readinessProbe; /readiness (apache/hugegraph#3212) on Server images that serve it, /versions (default) on older ones"
+          "description": "HTTP path for the Server readinessProbe; /readiness by default, /versions for older images"
         },
         "probes": {
           "$ref": "#/definitions/serverProbes"
