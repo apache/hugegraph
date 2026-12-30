@@ -25,6 +25,10 @@ import org.apache.hugegraph.DistributedTaskAdmissionTest;
 import org.apache.hugegraph.api.arthas.ArthasConfigTest;
 import org.apache.hugegraph.api.auth.GraphSpaceAuthPayloadTest;
 import org.apache.hugegraph.api.auth.GraphSpaceGroupAPITest;
+import org.apache.hugegraph.api.job.TaskResultExceptionsTest;
+import org.apache.hugegraph.api.job.TaskResultGrizzlyIntegrationTest;
+import org.apache.hugegraph.api.job.TaskResultJerseyGrizzlyIntegrationTest;
+import org.apache.hugegraph.api.job.TaskResultStreamingOutputTest;
 import org.apache.hugegraph.api.cypher.CypherClientTest;
 import org.apache.hugegraph.auth.StandardAuthManagerV2CacheTest;
 import org.apache.hugegraph.auth.ContextGremlinServerHttpTest;
@@ -66,6 +70,7 @@ import org.apache.hugegraph.unit.api.filter.LoadDetectFilterTest;
 import org.apache.hugegraph.unit.api.filter.PathFilterTest;
 import org.apache.hugegraph.unit.api.filter.VertexAuthorizationTest;
 import org.apache.hugegraph.unit.api.gremlin.GremlinQueryAPITest;
+import org.apache.hugegraph.unit.api.job.TaskResultPageTokenCodecTest;
 import org.apache.hugegraph.unit.api.job.AlgorithmAPITest;
 import org.apache.hugegraph.unit.api.job.RebuildAPITest;
 import org.apache.hugegraph.unit.api.job.TaskAPITest;
@@ -127,6 +132,8 @@ import org.apache.hugegraph.unit.core.SerialEnumTest;
 import org.apache.hugegraph.unit.core.ServerInfoManagerTest;
 import org.apache.hugegraph.unit.core.StandardHugeGraphClearBackendTest;
 import org.apache.hugegraph.unit.core.SystemSchemaStoreTest;
+import org.apache.hugegraph.unit.core.TaskResultSnapshotTest;
+import org.apache.hugegraph.unit.core.TaskResultStreamerTest;
 import org.apache.hugegraph.unit.core.TaskSchedulerServerInfoTest;
 import org.apache.hugegraph.unit.core.TraversalSourcePredicateTest;
 import org.apache.hugegraph.unit.core.TraversalUtilTest;
@@ -207,6 +214,11 @@ import org.junit.runners.Suite;
 
         /* api gremlin */
         GremlinQueryAPITest.class,
+        TaskResultPageTokenCodecTest.class,
+        TaskResultExceptionsTest.class,
+        TaskResultGrizzlyIntegrationTest.class,
+        TaskResultJerseyGrizzlyIntegrationTest.class,
+        TaskResultStreamingOutputTest.class,
         CypherClientTest.class,
         CypherGremlinPredicatesTest.class,
         CypherOpProcessorTest.class,
@@ -313,6 +325,8 @@ import org.junit.runners.Suite;
         PageStateTest.class,
         SystemSchemaStoreTest.class,
         ServerInfoManagerTest.class,
+        TaskResultSnapshotTest.class,
+        TaskResultStreamerTest.class,
         TaskSchedulerServerInfoTest.class,
         TaskCallableTest.class,
         EphemeralJobBuilderTest.class,

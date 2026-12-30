@@ -25,6 +25,7 @@ import java.util.concurrent.Future;
 
 import org.apache.hugegraph.api.gremlin.GremlinRestExecutor;
 import org.apache.hugegraph.api.gremlin.GremlinRestExecutorFactory;
+import org.apache.hugegraph.api.job.TaskResultPageTokenCodec;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.ServerOptions;
 import org.apache.hugegraph.event.EventHub;
@@ -61,6 +62,13 @@ public class RestServer {
                       GremlinRestExecutor executor) {
         this.conf = conf;
         this.eventHub = hub;
+        TaskResultPageTokenCodec.fromConfig(conf);
+        if (ServerOptions.usingTemporaryTaskResultPageTokenSecret(conf)) {
+            LOG.warn("Use a temporary task result page token key; configure " +
+                     "'restserver.task_result_page_token_secret' " +
+                     "consistently across servers before using result " +
+                     "pagination in a multi-node deployment");
+        }
         this.gremlinRestExecutor = executor;
     }
 
