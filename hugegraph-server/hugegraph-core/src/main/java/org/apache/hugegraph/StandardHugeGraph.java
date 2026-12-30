@@ -77,6 +77,7 @@ import org.apache.hugegraph.masterelection.GlobalMasterInfo;
 import org.apache.hugegraph.memory.MemoryManager;
 import org.apache.hugegraph.memory.util.RoundUtil;
 import org.apache.hugegraph.meta.MetaManager;
+import org.apache.hugegraph.meta.lock.LockResult;
 import org.apache.hugegraph.perf.PerfUtil.Watched;
 import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.rpc.RpcServiceConfig4Client;
@@ -96,6 +97,7 @@ import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.structure.HugeVertexProperty;
 import org.apache.hugegraph.structure.builder.IndexBuilder;
 import org.apache.hugegraph.task.EphemeralJobQueue;
+import org.apache.hugegraph.task.HugeTaskResult;
 import org.apache.hugegraph.task.ServerInfoManager;
 import org.apache.hugegraph.task.TaskManager;
 import org.apache.hugegraph.task.TaskScheduler;
@@ -165,6 +167,13 @@ public class StandardHugeGraph implements HugeGraph {
     );
 
     private static final Logger LOG = Log.logger(StandardHugeGraph.class);
+
+    private static final long SYSTEM_SCHEMA_INTERVAL = 200L;
+    private static final long SYSTEM_SCHEMA_LOG_INTERVAL = 60_000L;
+    // A third of the lease, the rest is left for the write that follows
+    private static final long SYSTEM_SCHEMA_RENEW_INTERVAL =
+            1000L * MetaManager.LOCK_DEFAULT_LEASE / 3L;
+
     private final String name;
     private final StandardHugeGraphParams params;
     private final HugeConfig configuration;
@@ -188,6 +197,8 @@ public class StandardHugeGraph implements HugeGraph {
     private final LoadingMode loadingMode = new LoadingMode(this::spaceGraphName);
     private volatile GraphReadMode readMode;
     private volatile HugeVariables variables;
+    // Not null while this server creates the system schema that servers share
+    private volatile LockResult systemSchemaLock;
     private String graphSpace;
     private AuthManager authManager;
     private String nickname;
@@ -618,12 +629,88 @@ public class StandardHugeGraph implements HugeGraph {
     @Override
     public void initSystemInfo() {
         try {
-            this.taskScheduler().init();
+            this.initSystemSchema(HugeTaskResult.P.TASKRESULT,
+                                  () -> this.taskScheduler().init());
             this.authManager().init();
         } finally {
             this.closeTx();
         }
         LOG.debug("Graph '{}' system info has been initialized", this);
+    }
+
+    /**
+     * The servers of a cluster share the schema of a graph, but each server
+     * takes schema ids from its own block. If two servers create the system
+     * schema at the same time, they overwrite each other's names, and a label
+     * can keep property ids that no name leads to. So one server creates it
+     * while the others wait, and they load it afterwards. If the last renewal
+     * is too old, it renews the lock before it writes, and it stops if the lock
+     * is lost.
+     *
+     * Nothing else renews the lock. So it ends if the server dies or hangs, and
+     * then the next server goes on. That's why the wait has no limit of its own.
+     *
+     * @param lastLabel the vertex label that 'init' creates last
+     * @param init      creates the part of the schema that is missing
+     */
+    private void initSystemSchema(String lastLabel, Runnable init) {
+        if (!this.isHstore()) {
+            init.run();
+            return;
+        }
+
+        MetaManager meta = MetaManager.instance();
+        String key = this.systemSchemaLockKey();
+        long start = System.currentTimeMillis();
+        long nextLog = start;
+        while (!this.existsVertexLabel(lastLabel)) {
+            // PD can't tell two threads of one server apart when the lock has ended
+            LockResult lock = this.systemSchemaLock == null ? meta.tryLock(key) : null;
+            if (lock != null && lock.lockSuccess()) {
+                if (lock.getFuture() != null) {
+                    lock.getFuture().cancel(false);
+                }
+                this.systemSchemaLock = lock;
+                try {
+                    init.run();
+                } finally {
+                    // In this order, else it can unlock a new lock of another thread
+                    this.unlockSystemSchema(key, lock);
+                    if (this.systemSchemaLock == lock) {
+                        this.systemSchemaLock = null;
+                    }
+                }
+                return;
+            }
+
+            long now = System.currentTimeMillis();
+            if (now >= nextLog) {
+                LOG.info("Wait until the system schema of graph '{}' is created, " +
+                         "usually by another server, {}s so far", this.spaceGraphName(),
+                         (now - start) / 1000L);
+                nextLog = now + SYSTEM_SCHEMA_LOG_INTERVAL;
+            }
+            try {
+                Thread.sleep(SYSTEM_SCHEMA_INTERVAL);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new BackendException("Interrupted while waiting for the system " +
+                                           "schema of graph '%s'", e, this.spaceGraphName());
+            }
+        }
+    }
+
+    private String systemSchemaLockKey() {
+        return String.join(MetaManager.META_PATH_DELIMITER, MetaManager.instance().cluster(),
+                           this.spaceGraphName(), "SYSTEM_SCHEMA");
+    }
+
+    private void unlockSystemSchema(String key, LockResult lock) {
+        try {
+            MetaManager.instance().unlock(key, lock);
+        } catch (Throwable e) {
+            LOG.warn("Failed to unlock '{}', it is free when its lease ends", key, e);
+        }
     }
 
     @Override
@@ -1304,7 +1391,8 @@ public class StandardHugeGraph implements HugeGraph {
             this.variables = new HugeVariables(this.params);
         }
         // Ensure variables() work after variables schema was cleared
-        this.variables.initSchemaIfNeeded();
+        this.initSystemSchema(Graph.Hidden.hide(HugeVariables.VARIABLES),
+                              this.variables::initSchemaIfNeeded);
         return this.variables;
     }
 
@@ -1700,6 +1788,15 @@ public class StandardHugeGraph implements HugeGraph {
         @Override
         public ISchemaTransaction schemaTransaction() {
             return StandardHugeGraph.this.schemaTransaction();
+        }
+
+        @Override
+        public void checkSystemSchemaLock() {
+            LockResult lock = StandardHugeGraph.this.systemSchemaLock;
+            if (lock != null) {
+                MetaManager.instance().keepAlive(StandardHugeGraph.this.systemSchemaLockKey(),
+                                                 lock, SYSTEM_SCHEMA_RENEW_INTERVAL);
+            }
         }
 
         @Override

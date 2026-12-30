@@ -80,7 +80,8 @@ public class SchemaTransactionV2 implements ISchemaTransaction {
         this.graphSpace = graphParams.graph().graphSpace();
         this.graph = graphParams.name();
         this.schemaMetaManager =
-                new SchemaMetaManager(metaDriver, cluster, this.graph());
+                new SchemaMetaManager(metaDriver, cluster, this.graph(),
+                                      graphParams::checkSystemSchemaLock);
         this.idCounter = new IdCounter(((PdMetaDriver) metaDriver).pdClient(),
                                        idKeyName(this.graphSpace, this.graph));
     }

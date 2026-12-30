@@ -17,7 +17,6 @@
 
 package org.apache.hugegraph.meta.lock;
 
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -26,19 +25,26 @@ import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.pd.client.KvClient;
 import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.grpc.kv.LockResponse;
+import org.apache.hugegraph.util.Log;
+import org.slf4j.Logger;
 
 public class PdDistributedLock {
 
+    private static final Logger LOG = Log.logger(PdDistributedLock.class);
     private static final int poolSize = 8;
     private final KvClient<?> client;
-    private final ScheduledExecutorService service = new ScheduledThreadPoolExecutor(poolSize, r -> {
-        Thread t = new Thread(r, "keepalive");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ScheduledThreadPoolExecutor service =
+            new ScheduledThreadPoolExecutor(poolSize, r -> {
+                Thread t = new Thread(r, "keepalive");
+                t.setDaemon(true);
+                return t;
+            });
 
     public PdDistributedLock(KvClient<?> client) {
         this.client = client;
+        // A Gremlin thread can take a lock too, but in the legacy script mode
+        // it must not start a thread
+        this.service.prestartAllCoreThreads();
     }
 
     public LockResult lock(String key, long second) {
@@ -54,7 +60,10 @@ public class PdDistributedLock {
                 ScheduledFuture<?> future = service.scheduleAtFixedRate(() -> {
                     // TODO: why synchronized?
                     synchronized (result) {
-                        keepAlive(key);
+                        // It can have been cancelled while it waited for unLock()
+                        if (!result.getFuture().isCancelled()) {
+                            renew(key);
+                        }
                     }
                 }, period, period, TimeUnit.MILLISECONDS);
                 result.setFuture(future);
@@ -66,20 +75,35 @@ public class PdDistributedLock {
     }
 
     public void unLock(String key, LockResult lockResult) {
+        // Stop it first: if the unlock fails, the lock must be able to expire
+        if (lockResult.getFuture() != null) {
+            // TODO: why synchronized?
+            synchronized (lockResult) {
+                lockResult.getFuture().cancel(true);
+            }
+        }
         try {
             LockResponse response = this.client.unlock(key);
             boolean succeed = response.getSucceed();
             if (!succeed) {
                 throw new HugeException("Failed to unlock '%s' to pd", key);
             }
-            if (lockResult.getFuture() != null) {
-                // TODO: why synchronized?
-                synchronized (lockResult) {
-                    lockResult.getFuture().cancel(true);
-                }
-            }
         } catch (PDException e) {
             throw new HugeException("Failed to unlock '%s' to pd", e, key);
+        }
+    }
+
+    private void renew(String key) {
+        boolean alive;
+        try {
+            alive = this.keepAlive(key);
+        } catch (Exception e) {
+            // Don't throw it, that would stop the renewal for good
+            LOG.warn("Failed to renew the lock '{}', try again later", key, e);
+            return;
+        }
+        if (!alive) {
+            LOG.warn("The lock '{}' has ended, another server may have it", key);
         }
     }
 
@@ -88,7 +112,7 @@ public class PdDistributedLock {
             LockResponse alive = this.client.keepAlive(key);
             return alive.getSucceed();
         } catch (PDException e) {
-            throw new HugeException("Failed to keepAlive '%s' to pd", key);
+            throw new HugeException("Failed to keepAlive '%s' to pd", e, key);
         }
     }
 }

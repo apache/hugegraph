@@ -607,6 +607,10 @@ public class MetaManager {
         return this.lockMetaManager.tryLock(key);
     }
 
+    public void keepAlive(String key, LockResult lockResult, long maxMillis) {
+        this.lockMetaManager.keepAlive(key, lockResult, maxMillis);
+    }
+
     public void unlock(LockResult lockResult, String... keys) {
         this.lockMetaManager.unlock(lockResult, keys);
     }
