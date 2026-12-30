@@ -23,8 +23,10 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.hugegraph.pd.common.PDException;
@@ -56,6 +58,7 @@ import org.apache.hugegraph.store.raft.RaftClosure;
 import org.apache.hugegraph.store.raft.RaftOperation;
 import org.apache.hugegraph.store.util.ExecutorUtil;
 import org.apache.hugegraph.store.util.HgRaftError;
+import org.apache.hugegraph.store.util.HgStoreException;
 import org.apache.hugegraph.store.util.Lifecycle;
 
 import com.alipay.sofa.jraft.JRaftUtils;
@@ -68,6 +71,7 @@ import com.alipay.sofa.jraft.option.RpcOptions;
 import com.alipay.sofa.jraft.rpc.RaftRpcServerFactory;
 import com.alipay.sofa.jraft.rpc.RpcServer;
 import com.alipay.sofa.jraft.util.Endpoint;
+import com.alipay.sofa.jraft.util.Utils;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -93,6 +97,9 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
     private HgMetricService metricService;
     private DataManager dataManager;
     private final AtomicBoolean closing = new AtomicBoolean(false);
+    private volatile boolean partitionsRestored;
+    // The shard groups cached from PD can still name this store for them
+    private final Set<Integer> destroyedPartitions = ConcurrentHashMap.newKeySet();
 
     private HgStoreEngine() {
 
@@ -146,7 +153,8 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
         partitionManager = new PartitionManager(pdProvider, opts);
 
         partitionManager.addPartitionChangedListener(this);
-        businessHandler = new BusinessHandlerImpl(partitionManager);
+        partitionsRestored = false;
+        businessHandler = new BusinessHandlerImpl(partitionManager, this::checkReadable);
         BusinessHandlerImpl.setIndexDataSize(
                 this.options.getQueryPushDownOption().getIndexSizeLimitCount());
         // Requires businessHandler to be initialized first
@@ -302,8 +310,34 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
                     }
                 });
             });
+            partitionsRestored = true;
+            Utils.runInThread(() -> partitionEngines.values().forEach(this::createRaftNodeOnPeers));
         } catch (PDException e) {
             log.error("HgStoreEngine restoreLocalPartitionEngine error {}", e);
+        }
+    }
+
+    /**
+     * The nodes of a raft group are created with the first write. A restarted store creates its
+     * own node before that, which can only elect a leader together with the other ones.
+     */
+    private void createRaftNodeOnPeers(PartitionEngine engine) {
+        try {
+            List<Partition> partitions = partitionManager.getPartitionList(engine.getGroupId());
+            if (partitions.isEmpty() || engine.getRaftNode().getLastLogIndex() > 0) {
+                return;
+            }
+            engine.getShardGroup().getShards().forEach(shard -> {
+                Store store = partitionManager.getStore(shard.getStoreId());
+                if (store != null && !partitionManager.isLocalStore(store)) {
+                    hgCmdClient.createRaftNode(store.getRaftAddress(), partitions, status ->
+                            log.info("send to {} createRaftNode {}, {}", store.getRaftAddress(),
+                                     engine.getGroupId(), status));
+                }
+            });
+        } catch (Exception e) {
+            log.error("Failed to create the raft node {} on the other stores",
+                      engine.getGroupId(), e);
         }
     }
 
@@ -432,6 +466,7 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
                     engine.addStateListener(this.heartbeatService);
                     engine.init(ptOpts);
                     partitionEngines.put(ptOpts.getGroupId(), engine);
+                    destroyedPartitions.remove(ptOpts.getGroupId());
                 }
             }
         }
@@ -511,6 +546,10 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
             return;
         }
         PartitionEngine ptEngine = partitionEngines.get(groupId);
+        if (graphNames.containsAll(ptEngine.getPartitions().keySet())) {
+            // Fail the reads before the data goes away
+            destroyedPartitions.add(groupId);
+        }
         graphNames.forEach(graphName -> {
             ptEngine.removePartition(graphName);
             // Delete data
@@ -525,6 +564,7 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
             // delete partition db location information
             getPartitionManager().getStoreMetadata().removePartitionStore(groupId);
         } else {
+            destroyedPartitions.remove(groupId);
             graphNames.forEach(graphName -> {
                 businessHandler.dbCompaction(graphName, groupId);
             });
@@ -712,6 +752,46 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
                     new Status(HgRaftError.NOT_LOCAL.getNumber(), HgRaftError.NOT_LOCAL.getMsg()));
             log.error("Partition {}-{} does not belong to local store.", graphName, partId);
         }
+    }
+
+    /**
+     * Fail a read of the partition unless this store has every write that was acknowledged
+     * before the read. It waits long enough for a new leader or for the replay of the raft log.
+     */
+    void checkReadable(int partitionId) {
+        long timeout = 2L * options.getRaftOptions().getElectionTimeoutMs();
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
+        try {
+            PartitionEngine engine;
+            // The gRPC server of a restarted store answers before its raft groups are restored
+            while ((engine = getPartitionEngine(partitionId)) == null && !partitionsRestored &&
+                   deadline - System.nanoTime() > 0) {
+                Thread.sleep(50L);
+            }
+            boolean readable = engine == null ? isNeverWritten(partitionId) : engine.waitForRead(
+                    TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
+            if (readable && !destroyedPartitions.contains(partitionId)) {
+                return;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        throw new HgStoreException(HgStoreException.EC_PARTITION_NOT_READABLE,
+                                   "Partition %s can't be read from this store now, it is not " +
+                                   "confirmed to have all writes", partitionId);
+    }
+
+    /**
+     * The raft group of a partition is created with its first write.
+     */
+    private boolean isNeverWritten(int partitionId) {
+        if (!partitionsRestored || !partitionManager.getPartitions(partitionId).isEmpty()) {
+            return false;
+        }
+        Metapb.ShardGroup shardGroup = pdProvider.getShardGroup(partitionId);
+        long storeId = partitionManager.getStore().getId();
+        return shardGroup != null && shardGroup.getShardsList().stream()
+                                               .anyMatch(s -> s.getStoreId() == storeId);
     }
 
     public PartitionEngine getPartitionEngine(Integer partitionId) {

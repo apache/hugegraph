@@ -258,6 +258,7 @@ class KvBatchScanner5 {
             @Override
             public void onError(Throwable t) {
                 log.error("received server onError event, Throwable:", t);
+                NotifyingExecutor.handleNotReadable(nodeSession, t);
                 keeper.shout(t);
             }
 

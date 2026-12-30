@@ -30,8 +30,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -80,6 +83,7 @@ import com.alipay.sofa.jraft.Node;
 import com.alipay.sofa.jraft.RaftGroupService;
 import com.alipay.sofa.jraft.ReplicatorGroup;
 import com.alipay.sofa.jraft.Status;
+import com.alipay.sofa.jraft.closure.ReadIndexClosure;
 import com.alipay.sofa.jraft.conf.Configuration;
 import com.alipay.sofa.jraft.core.DefaultJRaftServiceFactory;
 import com.alipay.sofa.jraft.core.NodeMetrics;
@@ -90,9 +94,11 @@ import com.alipay.sofa.jraft.entity.Task;
 import com.alipay.sofa.jraft.error.RaftException;
 import com.alipay.sofa.jraft.option.NodeOptions;
 import com.alipay.sofa.jraft.option.RaftOptions;
+import com.alipay.sofa.jraft.option.ReadOnlyOption;
 import com.alipay.sofa.jraft.storage.LogStorage;
 import com.alipay.sofa.jraft.storage.impl.RocksDBLogStorage;
 import com.alipay.sofa.jraft.storage.log.RocksDBSegmentLogStorage;
+import com.alipay.sofa.jraft.util.BytesUtil;
 import com.alipay.sofa.jraft.util.Endpoint;
 import com.alipay.sofa.jraft.util.ThreadId;
 import com.alipay.sofa.jraft.util.Utils;
@@ -108,6 +114,8 @@ import lombok.extern.slf4j.Slf4j;
 public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftStateListener {
 
     private static final ThreadPoolExecutor raftLogWriteExecutor = null;
+    private static final long READ_INDEX_TIMEOUT_MS = 2000L;
+    private static final long READ_RETRY_INTERVAL_MS = 100L;
     public final String raftPrefix = "hg_";
 
     private final HgStoreEngine storeEngine;
@@ -657,6 +665,71 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
 
     public boolean isLeader() {
         return this.raftNode != null && this.raftNode.isLeader(false);
+    }
+
+    /**
+     * Wait until a read on this store sees every write that was acknowledged before it.
+     * <p>
+     * A leader that a majority of the peers answered within the leader lease has applied all of
+     * them. In every other state the current leader is asked for its commit index, and the read
+     * has to wait until this store has applied it: a follower, a leader that just came back
+     * after it was frozen or cut off, and a store that still replays its raft log after a
+     * restart.
+     *
+     * @return false if that could not be confirmed in time
+     */
+    public boolean waitForRead(long timeoutMs) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (!this.isConfirmedLeader()) {
+            long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (left <= 0) {
+                return false;
+            }
+            // A leader waits for one index, a later one would move away while it applies writes.
+            // A follower asks again, the leader that it asked can be gone.
+            if (this.readIndex(this.isLeader() ? left : Math.min(left, READ_INDEX_TIMEOUT_MS))) {
+                return true;
+            }
+            Thread.sleep(Math.min(left, READ_RETRY_INTERVAL_MS));
+        }
+        return true;
+    }
+
+    private boolean isConfirmedLeader() {
+        // The leader term is set once the state machine has applied the entries of older terms
+        if (!this.isLeader() || this.getLeaderTerm() <= 0) {
+            return false;
+        }
+        Node node = this.raftNode;
+        try {
+            // Writes are acknowledged after they are applied. An entry that is committed but not
+            // applied can still belong to an older term than the leadership of this node.
+            return node.getLastAppliedLogIndex() >= node.getLastCommittedIndex() &&
+                   node.listAlivePeers().size() * 2 > node.listPeers().size();
+        } catch (IllegalStateException e) {
+            // No longer the leader
+            return false;
+        }
+    }
+
+    private boolean readIndex(long timeoutMs) throws InterruptedException {
+        CompletableFuture<Boolean> readable = new CompletableFuture<>();
+        try {
+            this.raftNode.readIndex(ReadOnlyOption.ReadOnlyLeaseBased, BytesUtil.EMPTY_BYTES,
+                                    new ReadIndexClosure(timeoutMs) {
+                                        @Override
+                                        public void run(Status status, long index, byte[] ctx) {
+                                            readable.complete(status.isOk());
+                                        }
+                                    });
+            // The only voter of a group confirms the index before it has replayed its log
+            return readable.get() && (!this.isLeader() || this.getLeaderTerm() > 0);
+        } catch (IllegalStateException e) {
+            // The node is shutting down
+            return false;
+        } catch (ExecutionException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     public Endpoint getLeader() {

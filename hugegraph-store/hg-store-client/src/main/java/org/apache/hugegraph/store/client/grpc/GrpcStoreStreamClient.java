@@ -204,7 +204,7 @@ public class GrpcStoreStreamClient extends AbstractGrpcClient {
                                                               HgScanQuery scanQuery,
                                                               KvCloseableIterator iterator) {
         KvBatchScanner.scan(this.getStub(nodeSession), nodeSession.getGraphName(), scanQuery,
-                            iterator);
+                            iterator, t -> NotifyingExecutor.handleNotReadable(nodeSession, t));
         return iterator;
     }
 

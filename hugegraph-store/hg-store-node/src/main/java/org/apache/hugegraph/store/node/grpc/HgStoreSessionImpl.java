@@ -55,6 +55,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 import com.google.protobuf.ByteString;
 
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import lombok.extern.slf4j.Slf4j;
 
@@ -98,7 +99,13 @@ public class HgStoreSessionImpl extends HgStoreSessionGrpc.HgStoreSessionImplBas
         String table = request.getTk().getTable();
         byte[] key = request.getTk().getKey().toByteArray();
         int code = request.getTk().getCode();
-        byte[] value = getWrapper().doGet(graph, code, table, key);
+        byte[] value;
+        try {
+            value = getWrapper().doGet(graph, code, table, key);
+        } catch (StatusRuntimeException e) {
+            responseObserver.onError(e);
+            return;
+        }
 
         FeedbackRes.Builder builder = FeedbackRes.newBuilder();
 
@@ -172,31 +179,35 @@ public class HgStoreSessionImpl extends HgStoreSessionGrpc.HgStoreSessionImplBas
         int max = keyList.size() - 1;
         AtomicInteger count = new AtomicInteger(-1);
         Kv.Builder kvBuilder = Kv.newBuilder();
-        getWrapper().batchGet(graph, table,
-                              () -> {
-                                  if (count.getAndAdd(1) == max) {
-                                      return null;
-                                  }
-
-                                  Key key = keyList.get(count.get());
-                                  if (log.isDebugEnabled()) {
-                                      log.debug("batch-getMetric: " +
-                                                HgStoreNodeUtil.toStr(
-                                                        key.getKey()
-                                                           .toByteArray()));
-                                  }
-                                  return HgGrpc.toHgPair(key);
-                              },
-                              (
-                                      pair -> {
-                                          if (pair.getValue() == null || pair.getKey() == null) {
-                                              return;
-                                          }
-                                          keyValueBuilder.addKv(HgGrpc.toKv(pair, kvBuilder));
+        try {
+            getWrapper().batchGet(graph, table,
+                                  () -> {
+                                      if (count.getAndAdd(1) == max) {
+                                          return null;
                                       }
-                              )
 
-        );
+                                      Key key = keyList.get(count.get());
+                                      if (log.isDebugEnabled()) {
+                                          log.debug("batch-getMetric: " +
+                                                    HgStoreNodeUtil.toStr(
+                                                            key.getKey()
+                                                               .toByteArray()));
+                                      }
+                                      return HgGrpc.toHgPair(key);
+                                  },
+                                  (
+                                          pair -> {
+                                              if (pair.getValue() == null || pair.getKey() == null) {
+                                                  return;
+                                              }
+                                              keyValueBuilder.addKv(HgGrpc.toKv(pair, kvBuilder));
+                                          }
+                                  )
+            );
+        } catch (StatusRuntimeException e) {
+            responseObserver.onError(e);
+            return;
+        }
 
         builder.setKeyValueResponse(keyValueBuilder.build());
         responseObserver.onNext(builder.build());

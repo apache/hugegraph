@@ -30,7 +30,9 @@ import org.apache.hugegraph.store.grpc.common.GraphMethod;
 import org.apache.hugegraph.store.grpc.common.TableMethod;
 import org.apache.hugegraph.store.grpc.session.BatchEntry;
 import org.apache.hugegraph.store.term.HgPair;
+import org.apache.hugegraph.store.util.HgStoreException;
 
+import io.grpc.Status;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
@@ -42,8 +44,23 @@ public class HgStoreWrapperEx {
         this.handler = handler;
     }
 
+    /**
+     * Tell the client that the partition can't be read here now, the request itself is fine.
+     */
+    private static <T> T read(Supplier<T> reader) {
+        try {
+            return reader.get();
+        } catch (HgStoreException e) {
+            if (e.getCode() != HgStoreException.EC_PARTITION_NOT_READABLE) {
+                throw e;
+            }
+            throw Status.FAILED_PRECONDITION.withDescription(e.getMessage()).withCause(e)
+                                            .asRuntimeException();
+        }
+    }
+
     public byte[] doGet(String graph, int code, String table, byte[] key) {
-        return this.handler.doGet(graph, code, table, key);
+        return read(() -> this.handler.doGet(graph, code, table, key));
     }
 
     public boolean doClean(String graph, int partId) {
@@ -58,8 +75,8 @@ public class HgStoreWrapperEx {
     public ScanIterator scan(String graph, int partId, String table, byte[] start, byte[] end,
                              int scanType,
                              byte[] query) {
-        ScanIterator scanIterator =
-                this.handler.scan(graph, partId, table, start, end, scanType, query);
+        ScanIterator scanIterator = read(
+                () -> this.handler.scan(graph, partId, table, start, end, scanType, query));
         return FilterIterator.of(scanIterator, query, graph);
     }
 
@@ -72,16 +89,19 @@ public class HgStoreWrapperEx {
 
     public void batchGet(String graph, String table, Supplier<HgPair<Integer, byte[]>> s,
                          Consumer<HgPair<byte[], byte[]>> c) {
-        this.handler.batchGet(graph, table, s, (pair -> {
-            c.accept(new HgPair<>(pair.getKey(), pair.getValue()));
-        }));
+        read(() -> {
+            this.handler.batchGet(graph, table, s, (pair -> {
+                c.accept(new HgPair<>(pair.getKey(), pair.getValue()));
+            }));
+            return null;
+        });
     }
 
     public ScanIterator scanPrefix(String graph, int partition, String table, byte[] prefix,
                                    int scanType,
                                    byte[] query) {
-        ScanIterator scanIterator =
-                this.handler.scanPrefix(graph, partition, table, prefix, scanType);
+        ScanIterator scanIterator = read(
+                () -> this.handler.scanPrefix(graph, partition, table, prefix, scanType));
         return FilterIterator.of(scanIterator, query, graph);
     }
 

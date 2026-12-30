@@ -24,6 +24,8 @@ public class HgStoreException extends RuntimeException {
     // data format not support
     public static final int EC_DATAFMT_NOT_SUPPORTED = 1001;
     public static final int EC_CLOSE = 1002;
+    // this store can't confirm that it has every acknowledged write of the partition
+    public static final int EC_PARTITION_NOT_READABLE = 1003;
     public static final int EC_RKDB_CREATE_FAIL = 1201;
     public static final int EC_RKDB_DOPUT_FAIL = 1202;
     public static final int EC_RKDB_DODEL_FAIL = 1203;

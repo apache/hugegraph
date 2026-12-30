@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import javax.annotation.concurrent.NotThreadSafe;
@@ -65,15 +66,28 @@ public class KvBatchScanner implements Closeable {
     private final HgScanQuery scanQuery;
     private final ScanReceiptRequest.Builder responseBuilder = ScanReceiptRequest.newBuilder();
     private final KvBatchReceiver receiver;
+    private final Consumer<Throwable> errorHandler; // Runs before the reader gets the error
     volatile int currentSeqNo = 0;
     private volatile boolean running;
+    private volatile boolean failed;
 
     public KvBatchScanner(
             HgStoreStreamGrpc.HgStoreStreamStub stub,
             String graphName,
             HgScanQuery scanQuery,
             KvCloseableIterator iterator) {
+        this(stub, graphName, scanQuery, iterator, t -> {
+        });
+    }
 
+    KvBatchScanner(
+            HgStoreStreamGrpc.HgStoreStreamStub stub,
+            String graphName,
+            HgScanQuery scanQuery,
+            KvCloseableIterator iterator,
+            Consumer<Throwable> errorHandler) {
+
+        this.errorHandler = errorHandler;
         this.graphName = graphName;
         this.notifier = (KvBatchScannerMerger) iterator;
         this.notifier.registerScanner(this);
@@ -113,6 +127,15 @@ public class KvBatchScanner implements Closeable {
             HgScanQuery scanQuery,
             KvCloseableIterator iterator) {
         new KvBatchScanner(stub, graphName, scanQuery, iterator);
+    }
+
+    static void scan(
+            HgStoreStreamGrpc.HgStoreStreamStub stub,
+            String graphName,
+            HgScanQuery scanQuery,
+            KvCloseableIterator iterator,
+            Consumer<Throwable> errorHandler) {
+        new KvBatchScanner(stub, graphName, scanQuery, iterator, errorHandler);
     }
 
     /**
@@ -165,10 +188,27 @@ public class KvBatchScanner implements Closeable {
     }
 
     /**
+     * The rows that arrived before an error are only a part of the result, so the reader has to
+     * fail when it gets there.
+     */
+    private void fail(Throwable t) {
+        if (!running) {
+            return;
+        }
+        errorHandler.accept(t);
+        failed = true;
+        notifier.fail(t);
+    }
+
+    /**
      * Data reception ended
      */
     public void dataComplete() {
-        close(false);
+        // After an error the scanner stays registered until the reader gets there. Without it the
+        // merger could look at an empty queue, find no scanner any more and end as usual.
+        if (!failed) {
+            close(false);
+        }
     }
 
     // Flow is closed
@@ -344,6 +384,7 @@ public class KvBatchScanner implements Closeable {
 
         @Override
         public void onError(Throwable t) {
+            scanner.fail(t);
             log.error("exception ", t);
             close();
         }

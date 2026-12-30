@@ -30,6 +30,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,6 +50,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
@@ -171,6 +173,8 @@ public class BusinessHandlerImpl implements BusinessHandler {
     private final PdProvider provider;
     private final InnerKeyCreator keyCreator;
     private final Semaphore semaphore = new Semaphore(1);
+    // Fails if this store may miss acknowledged writes of the partition
+    private final IntConsumer readCheck;
 
     /* Bounds how long dbCompaction() waits to acquire compactionRangeLock when a snapshot
      save is holding it. saveSnapshot() is a RocksDB Checkpoint (hard-links existing SST
@@ -200,7 +204,12 @@ public class BusinessHandlerImpl implements BusinessHandler {
             new ScheduledThreadPoolExecutor(1, new DefaultThreadFactory(PoolNames.COMPACT_RETRY));
 
     public BusinessHandlerImpl(PartitionManager partitionManager) {
+        this(partitionManager, partitionId -> { });
+    }
+
+    public BusinessHandlerImpl(PartitionManager partitionManager, IntConsumer readCheck) {
         this.partitionManager = partitionManager;
+        this.readCheck = readCheck;
         this.provider = partitionManager.getPdProvider();
         this.keyCreator = new InnerKeyCreator(this);
 
@@ -349,6 +358,7 @@ public class BusinessHandlerImpl implements BusinessHandler {
     @Override
     public byte[] doGet(String graph, int code, String table, byte[] key) throws HgStoreException {
         int partId = provider.getPartitionByCode(graph, code).getId();
+        this.readCheck.accept(partId);
         if (!partitionManager.hasPartition(graph, partId)) {
             return null;
         }
@@ -390,13 +400,7 @@ public class BusinessHandlerImpl implements BusinessHandler {
     @Override
     public ScanIterator scan(String graph, int code, String table, byte[] start, byte[] end,
                              int scanType) throws HgStoreException {
-        List<Integer> ids;
-        if (code == SCAN_ALL_PARTITIONS_ID) {
-            ids = this.getLeaderPartitionIds(graph);
-        } else {
-            ids = new ArrayList<>();
-            ids.add(partitionManager.getPartitionIdByCode(graph, code));
-        }
+        List<Integer> ids = this.readablePartitions(graph, code);
         BiFunction<Integer, byte[], ScanIterator> function = (id, position) -> {
             byte[] endKey;
             int type;
@@ -527,8 +531,14 @@ public class BusinessHandlerImpl implements BusinessHandler {
     public ScanIterator scan(String graph, String table, int codeFrom, int codeTo) throws
                                                                                    HgStoreException {
 
+        return this.scanCodes(graph, table, partitionManager.getPartitionIdByCode(graph, codeFrom),
+                              codeFrom, codeTo);
+    }
+
+    private ScanIterator scanCodes(String graph, String table, int partId, int codeFrom,
+                                   int codeTo) {
         List<Integer> ids = new ArrayList<>();
-        ids.add(partitionManager.getPartitionIdByCode(graph, codeFrom));
+        ids.add(partId);
         BiFunction<Integer, byte[], ScanIterator> function = (id, position) -> {
             try (RocksDBSession dbSession = getSession(graph, table, id)) {
                 byte[] startKey;
@@ -553,7 +563,11 @@ public class BusinessHandlerImpl implements BusinessHandler {
         if ((scanType & ScanIterator.Trait.SCAN_HASHCODE) == ScanIterator.Trait.SCAN_HASHCODE) {
             int codeFrom = Bits.toInt(start);
             int codeTo = Bits.toInt(end);
-            it = scan(graph, table, codeFrom, codeTo);
+            // Read the partition that was checked, a split can change the one of the code. The
+            // public scan() has no check, a partition split reads the data of its own store with it
+            int partId = partitionManager.getPartitionIdByCode(graph, codeFrom);
+            this.readCheck.accept(partId);
+            it = this.scanCodes(graph, table, partId, codeFrom, codeTo);
         } else {
             it = scan(graph, code, table, start, end, scanType);
         }
@@ -974,13 +988,11 @@ public class BusinessHandlerImpl implements BusinessHandler {
         int endCode = request.getEndCode();
         if (partitionId == SCAN_ALL_PARTITIONS_ID) {
             ids = this.getLeaderPartitionIds(graph);
+        } else if (startCode != 0 || endCode != 0) {
+            ids = this.readablePartitions(graph, startCode);
         } else {
-            ids = new ArrayList<>();
-            if (startCode != 0 || endCode != 0) {
-                ids.add(partitionManager.getPartitionIdByCode(graph, startCode));
-            } else {
-                ids.add(partitionId);
-            }
+            this.readCheck.accept(partitionId);
+            ids = new ArrayList<>(List.of(partitionId));
         }
         String table = request.getTable();
         if (StringUtils.isEmpty(table)) {
@@ -1007,13 +1019,7 @@ public class BusinessHandlerImpl implements BusinessHandler {
     @Override
     public ScanIterator scanPrefix(String graph, int code, String table, byte[] prefix,
                                    int scanType) throws HgStoreException {
-        List<Integer> ids;
-        if (code == SCAN_ALL_PARTITIONS_ID) {
-            ids = this.getLeaderPartitionIds(graph);
-        } else {
-            ids = new ArrayList<>();
-            ids.add(partitionManager.getPartitionIdByCode(graph, code));
-        }
+        List<Integer> ids = this.readablePartitions(graph, code);
         BiFunction<Integer, byte[], ScanIterator> function = (id, position) -> {
             try (RocksDBSession dbSession = getSession(graph, table, id)) {
                 return new InnerKeyFilter(dbSession.sessionOp().scan(table,
@@ -1033,6 +1039,20 @@ public class BusinessHandlerImpl implements BusinessHandler {
                                                                                         HgStoreException {
 
         return scanPrefix(graph, code, table, prefix, 0);
+    }
+
+    /**
+     * The partition of a key code, or all partitions that this store leads.
+     *
+     * @throws HgStoreException if this store may miss acknowledged writes of the partition
+     */
+    private List<Integer> readablePartitions(String graph, int code) throws HgStoreException {
+        if (code == SCAN_ALL_PARTITIONS_ID) {
+            return this.getLeaderPartitionIds(graph);
+        }
+        int id = partitionManager.getPartitionIdByCode(graph, code);
+        this.readCheck.accept(id);
+        return new ArrayList<>(List.of(id));
     }
 
     private byte[] toPosition(byte[] start, byte[] position) {
@@ -1092,6 +1112,7 @@ public class BusinessHandlerImpl implements BusinessHandler {
                          Consumer<HgPair<byte[], byte[]>> c) throws HgStoreException {
 
         int count = 0;
+        Set<Integer> checked = new HashSet<>();
         while (true) {
             // Prevent dead loops
             if (count++ == Integer.MAX_VALUE) {
@@ -1105,6 +1126,9 @@ public class BusinessHandlerImpl implements BusinessHandler {
             byte[] key = duality.getValue();
 
             int partId = provider.getPartitionByCode(graph, code).getId();
+            if (checked.add(partId)) {
+                this.readCheck.accept(partId);
+            }
 
             try (RocksDBSession dbSession = getSession(graph, table, partId)) {
                 byte[] targetKey = keyCreator.getKey(partId, graph, code, key);

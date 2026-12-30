@@ -19,6 +19,7 @@ package org.apache.hugegraph.store.client;
 
 import org.apache.hugegraph.store.client.grpc.AbstractGrpcClientErrorTest;
 import org.apache.hugegraph.store.client.grpc.AbstractGrpcClientTest;
+import org.apache.hugegraph.store.client.grpc.KvBatchScannerTest;
 import org.apache.hugegraph.store.client.grpc.KvPageScannerTest;
 import org.apache.hugegraph.store.client.grpc.NotifyingExecutorTest;
 import org.apache.hugegraph.store.client.query.CommonKvStreamObserverTest;
@@ -36,6 +37,7 @@ import org.junit.runners.Suite;
         AbstractGrpcClientTest.class,
         AbstractGrpcClientErrorTest.class,
         NodeTxExecutorTest.class,
+        KvBatchScannerTest.class,
         KvPageScannerTest.class,
         NotifyingExecutorTest.class,
         NodeTxSessionProxyTest.class,

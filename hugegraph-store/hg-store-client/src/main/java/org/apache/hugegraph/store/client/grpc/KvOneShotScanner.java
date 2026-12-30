@@ -38,6 +38,7 @@ import org.apache.hugegraph.store.grpc.stream.ScanStreamReq;
 
 import com.google.protobuf.ByteString;
 
+import io.grpc.StatusRuntimeException;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -148,7 +149,12 @@ class KvOneShotScanner implements KvCloseableIterator<Kv>, HgPageSize, HgSeekAbl
 
         if (this.iterator == null) {
             this.createReq();
-            this.list = this.stub.scanOneShot(this.req).getDataList();
+            try {
+                this.list = this.stub.scanOneShot(this.req).getDataList();
+            } catch (StatusRuntimeException e) {
+                NotifyingExecutor.handleNotReadable(this.session, e);
+                throw e;
+            }
             this.iterator = this.list.iterator();
         }
 

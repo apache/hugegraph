@@ -25,12 +25,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import org.apache.hugegraph.store.HgKvEntry;
 import org.apache.hugegraph.store.HgKvIterator;
 import org.apache.hugegraph.store.HgKvOrderedIterator;
 import org.apache.hugegraph.store.HgPageSize;
+import org.apache.hugegraph.store.client.type.HgStoreClientException;
 import org.apache.hugegraph.store.client.util.PropertyUtil;
 
 import lombok.extern.slf4j.Slf4j;
@@ -49,6 +51,9 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
     private final KvBatchScanner.TaskSplitter taskSplitter;
     private final List<KvBatchScanner> scanners = new CopyOnWriteArrayList<>();
     private Supplier<HgKvIterator<HgKvEntry>> current = null;
+    // The first error of all streams
+    protected final AtomicReference<Supplier<HgKvIterator<HgKvEntry>>> error =
+            new AtomicReference<>();
 
     public KvBatchScannerMerger(KvBatchScanner.TaskSplitter splitter) {
         this.taskSplitter = splitter;
@@ -148,6 +153,20 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
     }
 
     /**
+     * One stream failed, so the rows of the others are only a part of the result. The reader gets
+     * the first error, whatever it waits for, also if several streams fail together. No lock here:
+     * gRPC may call this while the streams are opened.
+     */
+    void fail(Throwable t) {
+        this.error.compareAndSet(null, () -> {
+            // Runs in the thread of the reader, which needs no other stream any more
+            this.close();
+            throw HgStoreClientException.of(t);
+        });
+        this.queue.add(this.error.get());
+    }
+
+    /**
      * Assemble multiple ordered iterators of a Scanner into one iterator
      */
     static class ScannerDataQueue {
@@ -220,6 +239,13 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
             } else {
                 entry = null;
                 iterator = null;
+            }
+        }
+
+        void fail(Supplier<HgKvIterator<HgKvEntry>> error) {
+            BlockingQueue<Supplier<HgKvIterator<HgKvEntry>>> waiting = queue;
+            if (waiting != null) { // The reader removes it at the end of the stream
+                waiting.add(error);
             }
         }
     }
@@ -303,6 +329,9 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
                 while (itr.hasNext()) {
                     KvBatchScanner key = itr.next();
                     ScannerDataQueue kvItr = scannerQueues.get(key);
+                    if (error.get() != null) { // Also for a stream that was opened after the error
+                        error.get().get();
+                    }
                     if (!kvItr.hasNext()) {
                         scannerQueues.remove(key);
                         continue;
@@ -326,6 +355,13 @@ public class KvBatchScannerMerger implements KvCloseableIterator<HgKvIterator<Hg
         public int unregisterScanner(KvBatchScanner scanner) {
             dataArrived(scanner, KvBatchScanner.NO_DATA);
             return super.unregisterScanner(scanner);
+        }
+
+        @Override
+        void fail(Throwable t) {
+            super.fail(t);
+            // The reader waits for one stream at a time, and that one may never send anything
+            scannerQueues.values().forEach(stream -> stream.fail(error.get()));
         }
 
         @Override

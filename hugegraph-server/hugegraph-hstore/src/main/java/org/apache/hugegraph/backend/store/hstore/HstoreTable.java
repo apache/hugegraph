@@ -223,6 +223,23 @@ public class HstoreTable extends BackendTable<Session, BackendEntry> {
     }
 
     /**
+     * Return the owner of the rows that a prefix or range query reads.
+     * The start and the end of a query for the edges of a vertex are only parts of an edge id,
+     * they don't have an origin id with the owner. Without the owner every store is asked for
+     * the partitions that it leads, although only one partition can have the edges.
+     */
+    private byte[] getQueryOwner(Query query, Id id) {
+        if (query.resultType().isEdge() &&
+            query.originQuery() instanceof ConditionQuery origin) {
+            Id vertex = origin.singleConditionValueOrNull(HugeKeys.OWNER_VERTEX);
+            if (vertex != null) {
+                return this.getOwnerId(vertex);
+            }
+        }
+        return this.ownerByQueryDelegate.apply(query.resultType(), id);
+    }
+
+    /**
      * Return the owner ID of the Id
      *
      * @param id
@@ -498,10 +515,8 @@ public class HstoreTable extends BackendTable<Session, BackendEntry> {
         if (originQuery != null) {
             originQuery = prepareConditionQuery(originQuery);
         }
-        byte[] ownerKeyFrom = this.ownerByQueryDelegate.apply(query.resultType(),
-                                                              query.start());
-        byte[] ownerKeyTo = this.ownerByQueryDelegate.apply(query.resultType(),
-                                                            query.prefix());
+        byte[] ownerKeyFrom = this.getQueryOwner(query, query.start());
+        byte[] ownerKeyTo = this.getQueryOwner(query, query.prefix());
         byte[] keyFrom = query.start().asBytes();
         // In the prefix pagination query, start is the initial position. Because in different partitions, the query starts from the start position.
         if (query.paging()) {
@@ -633,10 +648,8 @@ public class HstoreTable extends BackendTable<Session, BackendEntry> {
         }
         Query origin = query.originQuery();
         byte[] position = null;
-        byte[] ownerStart = this.ownerByQueryDelegate.apply(query.resultType(),
-                                                            query.start());
-        byte[] ownerEnd = this.ownerByQueryDelegate.apply(query.resultType(),
-                                                          query.end());
+        byte[] ownerStart = this.getQueryOwner(query, query.start());
+        byte[] ownerEnd = this.getQueryOwner(query, query.end());
         if (shouldUseOrderedRangeScan(query)) {
             start = rangeIndexScanStart(query, start);
             type = rangeIndexScanType(query, type);

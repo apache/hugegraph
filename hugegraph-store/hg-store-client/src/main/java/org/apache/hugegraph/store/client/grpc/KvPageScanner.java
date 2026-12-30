@@ -339,7 +339,9 @@ class KvPageScanner implements KvCloseableIterator<Kv>, HgPageSize, HgSeekAble {
             // Retire the failed pool before publishing the original iterator error,
             // so immediate retries cannot reuse it. Cancellation or protocol errors
             // must not evict healthy nodes, and stale notices preserve replacements.
-            if (Status.fromThrowable(t).getCode() == Status.Code.UNAVAILABLE) {
+            // A partition that is not readable there needs its leader to be looked up again.
+            Status.Code code = Status.fromThrowable(t).getCode();
+            if (code == Status.Code.UNAVAILABLE || code == Status.Code.FAILED_PRECONDITION) {
                 new NotifyingExecutor(session.getGraphName(),
                                       HgStoreNodeManager.getInstance(), session).handleErr(t);
             }
