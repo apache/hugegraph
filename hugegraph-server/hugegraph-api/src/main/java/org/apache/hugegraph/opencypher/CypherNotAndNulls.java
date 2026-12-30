@@ -208,12 +208,16 @@ public final class CypherNotAndNulls {
     }
 
     private static List<GremlinStep> negateWhereP(List<GremlinStep> steps, WhereP whereP) {
+        List<GremlinStep> prefix = steps.subList(0, steps.size() - 1);
+        if (containsExistenceOrFilterStep(prefix)) {
+            return null;
+        }
         GremlinPredicate inverted = invertPredicate(whereP.predicate());
         if (inverted == null) {
             return null;
         }
         List<GremlinStep> out = new ArrayList<>(steps.size() + 2);
-        out.addAll(steps.subList(0, steps.size() - 1));
+        out.addAll(prefix);
         out.add(new Is(new Neq(RESERVED_NULL_VALUE)));
         Object rhs = predicateValue(whereP.predicate());
         if (rhs instanceof String label) {
@@ -247,7 +251,15 @@ public final class CypherNotAndNulls {
         return step instanceof OutE || step instanceof InE || step instanceof BothE ||
                step instanceof WhereT || step instanceof WhereP ||
                step instanceof Has || step instanceof HasLabel ||
-               step instanceof HasNot || step instanceof HasP || step instanceof HasKey;
+               step instanceof HasNot || step instanceof HasP || step instanceof HasKey ||
+               step instanceof And || step instanceof Or || step instanceof Not ||
+               (step instanceof Is && !isNullGuard(step));
+    }
+
+    private static boolean isNullGuard(GremlinStep step) {
+        return step instanceof Is isStep &&
+               isStep.predicate() instanceof Neq neq &&
+               RESERVED_NULL_VALUE.equals(neq.value());
     }
 
     private static boolean isGuardedNegatablePredicate(GremlinPredicate predicate) {

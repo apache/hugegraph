@@ -194,6 +194,78 @@ public class CypherNotAndNullsTest extends BaseUnitTest {
         Assert.assertEquals(expected, varLeft);
     }
 
+    @Test
+    public void testNotTrueAndComparisonEqualsTrue() {
+        TinkerGraph graph = TinkerGraph.open();
+        Vertex low = graph.addVertex("T");
+        low.property("uid", "low");
+        low.property("k", 1);
+
+        Vertex high = graph.addVertex("T");
+        high.property("uid", "high");
+        high.property("k", 5);
+
+        List<Object> actual = runCypher(graph,
+                                        "MATCH (a:T) WHERE NOT (true AND (a.k > 3) = true) " +
+                                        "RETURN a.uid AS uid ORDER BY uid");
+        List<Object> baseline = runRawCypher(graph,
+                                             "MATCH (a:T) WHERE NOT (true AND (a.k > 3) = true) " +
+                                             "RETURN a.uid AS uid ORDER BY uid");
+        Assert.assertEquals(baseline, actual);
+        Assert.assertTrue(actual.contains(Collections.singletonMap("uid", "low")));
+    }
+
+    @Test
+    public void testNotTrueAndPatternSizeEqualsProperty() {
+        TinkerGraph graph = TinkerGraph.open();
+        Vertex match = graph.addVertex("T");
+        match.property("uid", "match");
+        match.property("degree", 1L);
+
+        Vertex mismatch = graph.addVertex("T");
+        mismatch.property("uid", "mismatch");
+        mismatch.property("degree", 2L);
+
+        Vertex target = graph.addVertex("T");
+        target.property("uid", "target");
+        target.property("degree", 0L);
+
+        match.addEdge("LINK", target);
+        mismatch.addEdge("LINK", target);
+
+        String cypher = "MATCH (a:T) WHERE NOT (true AND size((a)-->()) = a.degree) " +
+                        "RETURN a.uid AS uid ORDER BY uid";
+        List<Object> actual = runCypher(graph, cypher);
+        List<Object> baseline = runRawCypher(graph, cypher);
+        Assert.assertEquals(baseline, actual);
+        Assert.assertTrue(actual.contains(Collections.singletonMap("uid", "mismatch")));
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static List<Object> runRawCypher(TinkerGraph graph, String cypher) {
+        GraphTraversalSource gts = graph.traversal();
+        DefaultGraphTraversal g = new DefaultGraphTraversal(gts.clone());
+        CypherAst ast = CypherAst.parse(cypher, Collections.emptyMap());
+        Translator<String, GroovyPredicate> strTranslator = Translator.builder()
+                                                                      .gremlinGroovy()
+                                                                      .build(TRANSLATOR_DEFINITION);
+        Translator<GraphTraversal, P> traversalTranslator =
+                Translator.builder()
+                          .custom(new TraversalGremlinSteps(g),
+                                  new CypherGremlinPredicates(),
+                                  new TraversalGremlinBindings())
+                          .build(TRANSLATOR_DEFINITION);
+        Seq<GremlinStep> ir = ast.translate(strTranslator.flavor(),
+                                            strTranslator.features(),
+                                            ProcedureContext.empty());
+        GraphTraversal<?, ?> traversal = TranslationWriter.write(ir, traversalTranslator,
+                                                                 Collections.emptyMap());
+        ReturnNormalizer normalizer = ReturnNormalizer.create(ast.getReturnTypes());
+        List<Object> results = new ArrayList<>();
+        normalizer.normalize(traversal).forEachRemaining(results::add);
+        return results;
+    }
+
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static List<Object> runCypher(TinkerGraph graph, String cypher) {
         GraphTraversalSource gts = graph.traversal();
