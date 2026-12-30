@@ -83,6 +83,7 @@ public class RaftStateMachine extends StateMachineAdapter {
     private final Object callbackMonitor = new Object();
     private int callbacks;
     private boolean stoppingCallbacks;
+    private volatile StartupReplay startupReplay;
 
     public RaftStateMachine() {
         this.taskHandlers = new CopyOnWriteArrayList<>();
@@ -123,7 +124,12 @@ public class RaftStateMachine extends StateMachineAdapter {
 
     // Called only before starting a new node, after the previous node has joined.
     void resetForNewNode() {
+        this.resetForNewNode(null);
+    }
+
+    void resetForNewNode(StartupReplay startup) {
         synchronized (this.callbackMonitor) {
+            this.startupReplay = startup;
             this.leaderTerm.set(-1);
             this.probeView = new ProbeView(State.STATE_UNINITIALIZED, false);
             this.stoppingCallbacks = false;
@@ -141,6 +147,8 @@ public class RaftStateMachine extends StateMachineAdapter {
                 } else {
                     kvOp = KVOperation.fromByteArray(iter.getData().array());
                 }
+                kvOp.setIndex(iter.getIndex());
+                kvOp.setTerm(iter.getTerm());
                 for (RaftTaskHandler taskHandler : taskHandlers) {
                     taskHandler.invoke(kvOp, done);
                 }
@@ -384,6 +392,10 @@ public class RaftStateMachine extends StateMachineAdapter {
                           snapshotArchive);
                 return false;
             }
+            StartupReplay startup = this.startupReplay;
+            if (startup != null) {
+                startup.snapshotLoaded(reader);
+            }
             return true;
         } catch (Exception e) {
             log.error("load snapshot with error:", e);
@@ -452,24 +464,26 @@ public class RaftStateMachine extends StateMachineAdapter {
             }
         }
 
+        // A task handler sets the result of an entry here, the waiting caller reads it from
+        // the wrapped closure
         @Override
         public Pdpb.Error getError() {
-            return null;
+            return closure.getError();
         }
 
         @Override
         public void setError(Pdpb.Error error) {
-
+            closure.setError(error);
         }
 
         @Override
         public Object getData() {
-            return null;
+            return closure.getData();
         }
 
         @Override
         public void setData(Object data) {
-
+            closure.setData(data);
         }
     }
 }
