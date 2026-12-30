@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.unit.license;
 
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.SocketException;
@@ -25,21 +26,14 @@ import java.util.Collections;
 import java.util.List;
 import java.util.regex.Pattern;
 
+import org.apache.hugegraph.license.MachineInfo;
+import org.apache.hugegraph.testutil.Assert;
 import org.junit.Assume;
 import org.junit.Test;
 
-import org.apache.hugegraph.license.MachineInfo;
-import org.apache.hugegraph.testutil.Assert;
+import com.google.common.net.InetAddresses;
 
 public class MachineInfoTest {
-
-    private static final Pattern IPV4_PATTERN = Pattern.compile(
-            "^(([01]?\\d\\d?|2[0-4]\\d|25[0-5])\\.){3}" +
-            "([01]?\\d\\d?|2[0-4]\\d|25[0-5])$"
-    );
-    private static final Pattern IPV6_PATTERN = Pattern.compile(
-            "^(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}$"
-    );
 
     private static final Pattern MAC_PATTERN = Pattern.compile(
             "^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$"
@@ -50,11 +44,26 @@ public class MachineInfoTest {
     @Test
     public void testGetIpAddressList() {
         List<String> ipAddressList = machineInfo.getIpAddress();
-        for (String ip : ipAddressList) {
-            Assert.assertTrue(IPV4_PATTERN.matcher(ip).matches() ||
-                              IPV6_PATTERN.matcher(ip).matches());
-        }
+        Assert.assertTrue(ipAddressList.stream().allMatch(InetAddresses::isInetAddress));
         Assert.assertEquals(ipAddressList, machineInfo.getIpAddress());
+    }
+
+    @Test
+    public void testGetIpAddressKeepsScopedIpv6Literals() throws Exception {
+        byte[] ipv6Bytes = InetAddresses.forString("2001:db8::1").getAddress();
+        InetAddress scoped = Inet6Address.getByAddress(null, ipv6Bytes, 3);
+        InetAddress ipv4 = InetAddresses.forString("192.0.2.1");
+        MachineInfo info = new MachineInfo() {
+            @Override
+            public List<InetAddress> getLocalAllInetAddress() {
+                return Arrays.asList(scoped, ipv4, scoped);
+            }
+        };
+
+        List<String> addresses = info.getIpAddress();
+        Assert.assertEquals(Arrays.asList(scoped.getHostAddress(), ipv4.getHostAddress()), addresses);
+        Assert.assertTrue(addresses.stream().allMatch(InetAddresses::isInetAddress));
+        Assert.assertSame(addresses, info.getIpAddress());
     }
 
     @Test
@@ -70,9 +79,10 @@ public class MachineInfoTest {
     public void testGetLocalAllInetAddress() {
         List<InetAddress> addressList = machineInfo.getLocalAllInetAddress();
         for (InetAddress address : addressList) {
-            String ip = address.getHostAddress();
-            Assert.assertTrue(IPV4_PATTERN.matcher(ip).matches() ||
-                              IPV6_PATTERN.matcher(ip).matches());
+            Assert.assertTrue(InetAddresses.isInetAddress(address.getHostAddress()));
+            Assert.assertFalse(address.isLoopbackAddress());
+            Assert.assertFalse(address.isLinkLocalAddress());
+            Assert.assertFalse(address.isMulticastAddress());
         }
     }
 
@@ -161,5 +171,36 @@ public class MachineInfoTest {
         Assert.assertTrue(addresses.isEmpty());
         Assert.assertSame(addresses, info.getMacAddress());
         Assert.assertEquals(2, attempts[0]);
+    }
+
+    @Test
+    public void testGetIpAddressRetriesAfterLookupFailure() {
+        RuntimeException failure = new RuntimeException("Controlled interface enumeration failure");
+        int[] attempts = {0};
+        MachineInfo info = new MachineInfo() {
+            @Override
+            public List<InetAddress> getLocalAllInetAddress() {
+                if (++attempts[0] == 1) {
+                    throw failure;
+                }
+                return Collections.singletonList(InetAddress.getLoopbackAddress());
+            }
+        };
+        Assert.assertSame(failure, Assert.assertThrows(RuntimeException.class, info::getIpAddress));
+        List<String> addresses = info.getIpAddress();
+        Assert.assertEquals(Collections.singletonList(
+                InetAddress.getLoopbackAddress().getHostAddress().toLowerCase()), addresses);
+        Assert.assertSame(addresses, info.getIpAddress());
+        Assert.assertEquals(2, attempts[0]);
+    }
+
+    @Test
+    public void testGetMacByUnboundAddressKeepsCause() throws Exception {
+        // 0.0.0.0 belongs to no interface, so the interface lookup returns null
+        InetAddress address = InetAddress.getByAddress(new byte[]{0, 0, 0, 0});
+        Assume.assumeTrue(NetworkInterface.getByInetAddress(address) == null);
+        Throwable exception = Assert.assertThrows(RuntimeException.class,
+                                                  () -> machineInfo.getMacByInetAddress(address));
+        Assert.assertTrue(exception.getCause() instanceof NullPointerException);
     }
 }

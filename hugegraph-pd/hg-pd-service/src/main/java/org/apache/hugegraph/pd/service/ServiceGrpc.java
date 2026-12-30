@@ -29,9 +29,11 @@ import org.apache.hugegraph.pd.raft.RaftEngine;
 import org.apache.hugegraph.pd.raft.RaftStateListener;
 
 import io.grpc.CallOptions;
+import io.grpc.ClientCall;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.MethodDescriptor;
+import io.grpc.Status;
 
 public interface ServiceGrpc extends RaftStateListener {
 
@@ -62,35 +64,32 @@ public interface ServiceGrpc extends RaftStateListener {
                                                 MethodDescriptor<ReqT, RespT> method,
                                                 ReqT req,
                                                 io.grpc.stub.StreamObserver<RespT> observer) {
+        ClientCall<ReqT, RespT> call;
         try {
             String address = RaftEngine.getInstance().getLeaderGrpcAddress();
             channel = channels.compute(address, (addr, existingChannel) -> {
-
-                if (existingChannel != null && !existingChannel.isTerminated() && !existingChannel.isShutdown()) {
+                if (existingChannel != null && !existingChannel.isShutdown()) {
                     return existingChannel;
                 }
-
-                try {
-                    while(existingChannel != null && existingChannel.isShutdown() && !existingChannel.isTerminated()){
-                        existingChannel.awaitTermination(50, TimeUnit.MILLISECONDS);
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    log.warn("Interrupted while waiting for channel termination", e);
-                }
-
                 return ManagedChannelBuilder.forTarget(addr)
                                             .maxInboundMessageSize(Integer.MAX_VALUE)
                                             .usePlaintext()
                                             .build();
             });
-            CallOptions callOptions =
-                    CallOptions.DEFAULT.withDeadlineAfter(deadline, TimeUnit.SECONDS);
-            io.grpc.stub.ClientCalls.asyncUnaryCall(channel.newCall(method, callOptions), req,
-                                                    observer);
+            call = channel.newCall(method, CallOptions.DEFAULT.withDeadlineAfter(
+                    deadline, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            observer.onError(Status.CANCELLED.withDescription("Interrupted before PD forwarding")
+                                             .asRuntimeException());
+            return;
         } catch (Exception e) {
             log.warn("redirect to leader with error:", e);
+            observer.onError(Status.UNAVAILABLE.withDescription("Unable to forward to PD leader")
+                                               .asRuntimeException());
+            return;
         }
+        io.grpc.stub.ClientCalls.asyncUnaryCall(call, req, observer);
     }
 
     default <ReqT, RespT> void redirectToLeader(MethodDescriptor<ReqT, RespT> method,

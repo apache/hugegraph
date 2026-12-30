@@ -3082,6 +3082,18 @@ public class VertexCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testQueryAllWithRangesSeparatedByBarrier() {
+        HugeGraph graph = graph();
+        this.init10VerticesAndCommit();
+
+        List<Vertex> vertices = graph.traversal().V().range(2, 3).barrier().range(0, 1).toList();
+        Assert.assertEquals(1, vertices.size());
+
+        vertices = graph.traversal().V().range(1, 6).barrier().range(3, 8).toList();
+        Assert.assertEquals(2, vertices.size());
+    }
+
+    @Test
     public void testQueryAllWithIllegalOffsetOrLimit() {
         HugeGraph graph = graph();
         this.init10VerticesAndCommit();
@@ -10345,17 +10357,10 @@ public class VertexCoreTest extends BaseCoreTest {
                              .hasLabel(P.neq("scanExcluded")).id().toList());
         long old = Query.defaultCapacity(1L);
         try {
-            if ("rocksdb".equals(graph.backend())) {
-                // RocksDB's iterator counts candidates, not just final matches.
-                Assert.assertThrows(LimitExceedException.class,
-                                    () -> g.V().has("unindexedProp", "x")
-                                           .hasLabel(P.neq("scanExcluded")).toList());
-            } else if ("memory".equals(graph.backend())) {
-                // The test-only memory backend does not enforce scan capacity.
-                Assert.assertEquals(ImmutableList.of(match.id()),
-                                    g.V().has("unindexedProp", "x")
-                                     .hasLabel(P.neq("scanExcluded")).id().toList());
-            }
+            // Count candidates, including nonmatches, on every backend.
+            Assert.assertThrows(LimitExceedException.class,
+                                () -> g.V().has("unindexedProp", "x")
+                                       .hasLabel(P.neq("scanExcluded")).toList());
         } finally {
             Query.defaultCapacity(old);
         }

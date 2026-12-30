@@ -26,6 +26,7 @@ import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import org.apache.commons.configuration2.FileBasedConfiguration;
@@ -51,7 +52,6 @@ public final class ConfigUtil {
 
     private static final String NODE_GRAPHS = "graphs";
     private static final String CONF_SUFFIX = ".properties";
-    private static final String CHARSET = "UTF-8";
 
     public static void checkGremlinConfig(String conf) {
         Parameters params = new Parameters();
@@ -215,16 +215,21 @@ public final class ConfigUtil {
      * Returns true if the config key looks like it may contain sensitive data.
      * Uses a case-insensitive keyword blacklist.
      */
-    private static boolean isSensitiveKey(String key) {
+    public static boolean isSensitiveKey(String key) {
         if (key == null) {
             return false;
         }
-        String lower = key.toLowerCase();
+        String lower = key.toLowerCase(Locale.ROOT);
         return lower.contains("password") ||
+               lower.contains("passwd")   ||
                lower.contains("secret")   ||
                lower.contains("token")    ||
                lower.contains("credential") ||
                lower.contains("private_key") ||
-               lower.contains("auth.key");
+               lower.contains("auth.key") ||
+               lower.equals("auth.admin_pa") ||
+               lower.endsWith(".client_key") ||
+               lower.endsWith("_client_key") ||
+               lower.endsWith(".kerberos_keytab");
     }
 }

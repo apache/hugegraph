@@ -20,13 +20,10 @@ package org.apache.hugegraph.job.algorithm;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-import org.apache.hugegraph.job.algorithm.cent.BetweennessCentralityAlgorithm;
 import org.apache.hugegraph.job.algorithm.cent.BetweennessCentralityAlgorithmV2;
-import org.apache.hugegraph.job.algorithm.cent.ClosenessCentralityAlgorithm;
 import org.apache.hugegraph.job.algorithm.cent.ClosenessCentralityAlgorithmV2;
 import org.apache.hugegraph.job.algorithm.cent.DegreeCentralityAlgorithm;
 import org.apache.hugegraph.job.algorithm.cent.EigenvectorCentralityAlgorithm;
-import org.apache.hugegraph.job.algorithm.cent.StressCentralityAlgorithm;
 import org.apache.hugegraph.job.algorithm.cent.StressCentralityAlgorithmV2;
 import org.apache.hugegraph.job.algorithm.comm.ClusterCoefficientAlgorithm;
 import org.apache.hugegraph.job.algorithm.comm.KCoreAlgorithm;
@@ -48,9 +45,9 @@ public class AlgorithmPool {
         INSTANCE.register(new CountEdgeAlgorithm());
 
         INSTANCE.register(new DegreeCentralityAlgorithm());
-        INSTANCE.register(new StressCentralityAlgorithm());
-        INSTANCE.register(new BetweennessCentralityAlgorithm());
-        INSTANCE.register(new ClosenessCentralityAlgorithm());
+        INSTANCE.register(new StressCentralityAlgorithmV2());
+        INSTANCE.register(new BetweennessCentralityAlgorithmV2());
+        INSTANCE.register(new ClosenessCentralityAlgorithmV2());
         INSTANCE.register(new EigenvectorCentralityAlgorithm());
 
         INSTANCE.register(new TriangleCountAlgorithm());
@@ -66,10 +63,6 @@ public class AlgorithmPool {
         INSTANCE.register(new PageRankAlgorithm());
 
         INSTANCE.register(new SubgraphStatAlgorithm());
-
-        INSTANCE.register(new StressCentralityAlgorithmV2());
-        INSTANCE.register(new BetweennessCentralityAlgorithmV2());
-        INSTANCE.register(new ClosenessCentralityAlgorithmV2());
     }
 
     private final Map<String, Algorithm> algorithms;

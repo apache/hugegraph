@@ -147,8 +147,7 @@ public final class HugeGraphStep<S, E extends Element>
     private Query makeQuery(HugeGraph graph, HugeType type) {
         Query query;
         if (this.hasContainers.isEmpty()) {
-            // Query all
-            query = new Query(type);
+            query = TraversalUtil.negativeLabelQuery(this, graph, type);
         } else {
             ConditionQuery q = new ConditionQuery(type);
             query = TraversalUtil.fillConditionQuery(q, this.hasContainers, graph);
@@ -200,7 +199,7 @@ public final class HugeGraphStep<S, E extends Element>
 
     @Override
     public boolean equals(Object obj) {
-        if (!(obj instanceof HugeGraphStep)) {
+        if (!(obj instanceof HugeGraphStep<?, ?> other)) {
             return false;
         }
 
@@ -208,7 +207,6 @@ public final class HugeGraphStep<S, E extends Element>
             return false;
         }
 
-        HugeGraphStep other = (HugeGraphStep) obj;
         return this.hasContainers.equals(other.hasContainers) &&
                this.queryInfo.equals(other.queryInfo);
     }

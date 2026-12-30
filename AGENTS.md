@@ -10,7 +10,7 @@ Server (hugegraph-server): graph engine + REST/Gremlin API
   └─ HStore adapter → Store client → Store: partition data + Raft
 
 PD: placement + metadata; consulted by Server and Store
-Struct: shared types/codecs; separate implementations also exist in Server
+Struct: shared IDs, query types and binary codecs for Server and Store
 Commons: shared utilities; independent compiler and test settings
 ```
 
@@ -45,7 +45,7 @@ versions come from [pom.xml](pom.xml), including `${revision}`.
 
 ```bash
 mvn clean install -DskipTests
-mvn clean install -pl hugegraph-server -am -DskipTests
+mvn clean install -pl hugegraph-server/hugegraph-dist -am -DskipTests
 ```
 
 For separate distributed-module builds, install `hugegraph-struct` first,

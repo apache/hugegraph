@@ -87,10 +87,17 @@ public class HgStoreEngineOptions {
 
         /*
          * Rpc connect timeout in milliseconds
-         * The time should be less than electionTimeoutMs, otherwise the election will timeout
+         * A candidate connects to each peer while it holds the lock of the raft node. When the
+         * address of a peer is gone, it waits this long, and the votes of the others wait too.
+         * The time should be much less than maxElectionDelayMs, otherwise the living peers vote
+         * for themselves at the same time and can stay without a leader. It must be longer than
+         * a round trip between two stores, otherwise they never connect.
          */
-        private final int rpcConnectTimeoutMs = 1000;
+        private int rpcConnectTimeoutMs = 500;
         private final int electionTimeoutMs = 3000;
+        // Upper bound of the random time added to electionTimeoutMs, so that the peers don't
+        // start their elections together
+        private final int maxElectionDelayMs = 3000;
 
         // A follower would become a candidate if it doesn't receive any message
         // from the leader in |election_timeout_ms| milliseconds

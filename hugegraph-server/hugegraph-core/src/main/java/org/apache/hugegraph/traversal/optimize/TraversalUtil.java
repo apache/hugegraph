@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -37,6 +38,7 @@ import java.util.regex.Pattern;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.backend.page.PageInfo;
 import org.apache.hugegraph.backend.page.PageState;
+import org.apache.hugegraph.backend.query.NegativeLabelQuery;
 import org.apache.hugegraph.exception.BackendException;
 import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.exception.NotFoundException;
@@ -780,6 +782,93 @@ public final class TraversalUtil {
         return true;
     }
 
+    /**
+     * Only a contiguous root filter can narrow the source. Inspect the live
+     * steps at execution so clones and prepared traversals use current values.
+     * Keep the HasSteps in place for the scan fallback and final filtering.
+     */
+    static Query negativeLabelQuery(HugeGraphStep<?, ?> source, HugeGraph graph, HugeType type) {
+        Step<?, ?> step = source.getNextStep();
+        if (!(step instanceof HasStep) || !source.isStartStep() ||
+            source.getTraversal().getStartStep() != source ||
+            !(source.getTraversal().getParent() instanceof EmptyStep)) {
+            return new Query(type);
+        }
+
+        Set<Object> excluded = new HashSet<>();
+        List<HasContainer> properties = new ArrayList<>();
+        while (step instanceof HasStep<?> filter && step.getClass() == HasStep.class) {
+            for (HasContainer has : filter.getHasContainers()) {
+                if (has instanceof LocalLabelHasContainer) {
+                    if (!collectExcludedLabels(has.getPredicate(), excluded)) {
+                        return new Query(type);
+                    }
+                } else if (has.getClass() == HasContainer.class && has.getKey() != null &&
+                           !isSysProp(has.getKey())) {
+                    properties.add(has);
+                } else {
+                    return new Query(type);
+                }
+            }
+            step = step.getNextStep();
+        }
+        if (excluded.isEmpty() || properties.isEmpty()) {
+            return new Query(type);
+        }
+        // Only use simple conjunctions. An OR, repeated field or collection
+        // can require multiple branches or different local matching semantics.
+        Set<String> keys = new HashSet<>();
+        for (HasContainer has : properties) {
+            PBiPredicate<?, ?> predicate = has.getPredicate().getBiPredicate();
+            if (!(predicate instanceof Compare) || predicate == Compare.neq ||
+                !keys.add(has.getKey()) || !canExtractHasContainer(graph, has)) {
+                return new Query(type);
+            }
+            PropertyKey key = graph.propertyKey(has.getKey());
+            if (!key.cardinality().single() || key.olap() || !key.checkValueType(has.getValue()) ||
+                (predicate != Compare.eq && !key.dataType().isNumber())) {
+                return new Query(type);
+            }
+        }
+        ConditionQuery query = fillConditionQuery(new ConditionQuery(type), properties, graph);
+        return new NegativeLabelQuery(excluded, query);
+    }
+
+    private static boolean collectExcludedLabels(P<?> predicate, Set<Object> excluded) {
+        if (predicate instanceof AndP<?> and) {
+            for (P<?> child : and.getPredicates()) {
+                if (!collectExcludedLabels(child, excluded)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        boolean negated = predicate instanceof NotP;
+        if (negated) {
+            predicate = predicate.negate();
+        }
+        Object value = predicate.getValue();
+        Collection<?> labels;
+        if (predicate.getBiPredicate() == (negated ? Compare.eq : Compare.neq)) {
+            labels = Collections.singleton(value);
+        } else if (predicate.getBiPredicate() == (negated ? Contains.within : Contains.without) &&
+                   value instanceof Collection<?> values) {
+            labels = values;
+        } else {
+            return false;
+        }
+        for (Object label : labels) {
+            if (label instanceof Number number) {
+                label = IdGenerator.of(number.longValue());
+            }
+            if (!(label instanceof String || label instanceof Id)) {
+                return false;
+            }
+            excluded.add(label);
+        }
+        return true;
+    }
+
     private static void prepareLocalHasContainers(
             Step<?, ?> source, Traversal.Admin<?, ?> traversal) {
         QueryHolder query = (QueryHolder) source;
@@ -1132,8 +1221,8 @@ public final class TraversalUtil {
         // Scan the remaining traversal, its children and each ancestor's
         // remaining steps for filters on child output. Arbitrary extension
         // steps don't reliably expose element identity, so stay conservative.
-        // FIXME(#3201): Restore selective pushdown when every candidate schema label
-        // has compatible index coverage for extracted property predicates.
+        // A contiguous negative-label root can still use a complete candidate
+        // index plan at execution without moving or removing these filters.
         // Outside proven root and child suffixes, negative labels can disable
         // property pushdown even across element changes (including ancestors
         // and unknown extension steps), potentially requiring a full scan.
@@ -1390,10 +1479,11 @@ public final class TraversalUtil {
                             traversal, 0, limit);
                     TraversalHelper.replaceStep(range, newRange, traversal);
                 }
+                // Only the first range is in the backend query's coordinates.
+                // Later ranges apply to the already-limited stream, so keep them as local steps.
+                break;
             }
-        } while (step instanceof RangeGlobalStep ||
-                 step instanceof IdentityStep ||
-                 step instanceof NoOpBarrierStep);
+        } while (step instanceof IdentityStep || step instanceof NoOpBarrierStep);
     }
 
     public static void extractCount(Step<?, ?> newStep,
@@ -2265,8 +2355,20 @@ public final class TraversalUtil {
                 params = predicateNumbers(value, 2);
                 v1 = validPropertyValue(params[0], pk);
                 v2 = validPropertyValue(params[1], pk);
-                return Condition.and(Condition.lt(pk.id(), v1),
-                                     Condition.gt(pk.id(), v2));
+                Condition upper;
+                if (Condition.RelationType.GT.test(v1, v2)) {
+                    // Split overlapping ranges at the first bound to avoid duplicate results.
+                    upper = Condition.gte(pk.id(), v1);
+                } else {
+                    upper = Condition.gt(pk.id(), v2);
+                }
+                DataType type = pk.dataType();
+                if (type == DataType.FLOAT || type == DataType.DOUBLE) {
+                    // Limit the upper range to infinity to match Gremlin's exclusion of NaN.
+                    Number infinity = type.valueToNumber(Double.POSITIVE_INFINITY);
+                    upper = Condition.and(upper, Condition.lte(pk.id(), infinity));
+                }
+                return Condition.or(Condition.lt(pk.id(), v1), upper);
             case "within":
                 List<T> values = predicateArgs(value);
                 List<T> validValues = new ArrayList<>(values.size());

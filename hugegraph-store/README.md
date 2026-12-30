@@ -88,6 +88,10 @@ For detailed architecture, Raft consensus mechanisms, and partition management, 
 For lightweight Raft dashboard counters and the detailed metrics contract, see
 [Store monitoring metrics](docs/monitoring.md).
 
+## Upgrading from 1.7
+
+Before starting 1.8 on existing HStore data, follow the [GraphID upgrade checks and recovery guide](../docs/graphid-upgrade.md). The Store distribution includes a read-only `bin/hugegraph-store-check.sh --check` command.
+
 ## Quick Start
 
 ### Prerequisites
@@ -138,11 +142,20 @@ Extract the distribution package and edit `conf/application.yml`:
 | `grpc.host` | `127.0.0.1` | gRPC server bind address (**use actual IP for production**) |
 | `grpc.port` | `8500` | gRPC server port for client connections |
 | `raft.address` | `127.0.0.1:8510` | Raft service address for this Store node |
+| `raft.rpc-connect-timeout` | `500` | Timeout for opening a raft connection to another Store, in milliseconds. Set it to `1000`, the fixed value of earlier versions, when a round trip between two Stores takes more than 250 ms, see [Connect Timeout](docs/distributed-architecture.md#connect-timeout) |
 | `raft.snapshotInterval` | `1800` | Raft snapshot interval in seconds (30 minutes) |
 | `raft.maxSegmentFileSize` | `1073741824` | Maximum bytes per newly allocated segment log file when `raft.useRocksDBSegmentLogStorage=true`; nonempty files retain their size and incompatible blank allocations are isolated on restart |
 | `server.port` | `8520` | REST API port for management and metrics |
 | `app.data-path` | `./storage` | Directory for RocksDB data storage (supports multiple paths for multi-disk setups) |
 | `app.fake-pd` | `false` | Enable built-in PD mode for standalone testing (not for production) |
+
+#### Development REST routes
+
+Store leaves its `/test` routes unregistered by default. To use them in an isolated
+development instance, append `-Dapp.debug-rest.enabled=true` to the Store service's
+local `JDK_JAVA_OPTIONS` and restart Store. Set it in the service environment if
+it should survive restarts. The switch is read from the Store JVM only. Regular
+management, health and metrics routes use their existing settings.
 
 #### Single-Node Development Example (with fake-pd)
 
@@ -258,6 +271,9 @@ bin/start-hugegraph-store.sh [-g GC_TYPE] [-j "JVM_OPTIONS"] [-d DAEMON]
   of direct memory (see the deployment guide's Store Configuration).
 - `-d`: Daemon mode (`true` = daemon, `false` = foreground; default: `true`). Set to `false` when running under Docker or a process supervisor so the container exits if Java dies.
 
+Store applies script policies to scan filters by default. See the
+[migration and rollback guide](../docs/security/groovy-script-policies.md#upgrade-checklist).
+
 The launcher always loads `bin/jvm-module.options`, including with custom `JAVA_OPTIONS` or `-j`.
 Keep this file in the distribution: it grants the Java 17 access required by Hessian Raft serialization;
 startup fails if the file is missing or unreadable. Direct Java launches must include `@bin/jvm-module.options`.
@@ -265,6 +281,9 @@ startup fails if the file is missing or unreadable. Direct Java launches must in
 On supported architectures, startup reuses a checksum-verified jemalloc library or tries to download it.
 The optional download allows 5 seconds to connect and 30 seconds for the complete transfer. If it fails
 or times out, Store continues without adding jemalloc to `LD_PRELOAD`; partial downloads are discarded.
+If `LD_PRELOAD` already contains a jemalloc library, startup uses that one and downloads nothing. The Docker
+image does this with the Ubuntu package `libjemalloc2`, so its Stores do not need internet access for it.
+To use another build in a container, set `LD_PRELOAD` to its path, which must contain `libjemalloc`.
 
 Default JVM memory settings (defined in `start-hugegraph-store.sh`):
 - Max heap: 32GB
@@ -482,7 +501,7 @@ Comprehensive documentation for HugeGraph Store:
 - **Default Partitioning**: Hash-based (configurable in PD)
 - **Partition Count**: Recommended 3-5x the number of Store nodes for balanced distribution
 - **Replica Count**: 3 replicas per partition for production (configurable)
-- **Rebalancing**: Automatic partition rebalancing triggered by PD patrol (default: 30 minutes interval)
+- **Rebalancing**: [Request replica or leader balancing](docs/operations-guide.md#issue-2-partition-imbalance) from the PD leader
 
 ### Network Requirements
 

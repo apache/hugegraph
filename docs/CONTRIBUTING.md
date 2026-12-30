@@ -22,7 +22,7 @@ Run commands from the repository root.
 
 ```bash
 # Build the server and its dependencies without running tests
-mvn clean install -pl hugegraph-server -am -DskipTests
+mvn clean install -pl hugegraph-server/hugegraph-dist -am -DskipTests
 
 # Before pushing code, format and compile
 mvn editorconfig:format
@@ -71,6 +71,20 @@ dependencies inserted by repackaging. Missing distributions fail collection; sou
 inspection alone cannot establish the full shipped inventory. Review all additions and
 removals and their license/NOTICE coverage. The dependency check compares the exact inventory;
 repeat it for release platform/profile variants as needed.
+
+## Prepare release archives
+
+ASF release policy requires source packages and permits optional convenience binaries.
+See the [ASF Release Policy](https://apache.org/legal/release-policy.html#compiled-packages).
+
+Build with `mvn clean package -Dmaven.test.skip=true` before preparing a release.
+The clean phase clears existing component distributions. The aggregate package stages
+the resulting Server, PD, and Store outputs and release documents in a fresh directory.
+The checkout's `apache-hugegraph-<version>/` is for local runs.
+
+[`apache-release.sh`](../install-dist/scripts/apache-release.sh) uses the
+`release-<version>` Git ref and the matching `target/apache-hugegraph-<version>.tar.gz`
+to sign and stage the release candidate in dev SVN.
 
 ## Submit and review
 

@@ -18,9 +18,6 @@
 package org.apache.hugegraph.rest;
 
 import java.util.Date;
-import java.util.Iterator;
-
-import kotlin.Pair;
 
 public class RestHeaders {
 
@@ -44,10 +41,8 @@ public class RestHeaders {
         RestHeaders restHeaders = new RestHeaders();
 
         if (headers != null) {
-            Iterator<Pair<String, String>> iter = headers.iterator();
-            while (iter.hasNext()) {
-                Pair<String, String> pair = iter.next();
-                restHeaders.add(pair.getFirst(), pair.getSecond());
+            for (int i = 0; i < headers.size(); i++) {
+                restHeaders.add(headers.name(i), headers.value(i));
             }
         }
         return restHeaders;

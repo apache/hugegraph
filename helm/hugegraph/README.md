@@ -12,6 +12,10 @@ for Hubble. The chart creates PVCs; it does not create a storage provisioner.
 SeaTunnel and Vermeer are **disabled by default**, including in the single-node
 and cluster presets. Optional components add resources only when enabled.
 
+For **new installations and upgrades**, the [per-Pod Helm test](docs/operations.md#business-query-assertions)
+requires a Server image with `graph.schema().checkAttachedIndexesReady()`.
+Pin a compatible build with `server.image.digest`.
+
 ## Install a published Chart
 
 For a quick trial, install the latest available Chart from GHCR:
@@ -33,6 +37,13 @@ the single-node preset and internal OCI/HTTP repositories. Development Charts ma
 use `latest` images; pin component `image.digest` values when needed.
 The source installation and configuration examples below assume a repository
 checkout and commands run from its root.
+
+The [stable bootstrap configuration](docs/operations.md#stable-bootstrap-topology)
+always records initialization inputs separately from node replicas. Use a PD
+image with separate bootstrap and runtime quorum checks. PD membership changes,
+Store admission and safe retirement remain manual operations. Growing from one
+Store to three does not change existing data from RF=1 to RF=3; replica policy
+is configured independently with `pd.partition.defaultShardCount`.
 
 ## Install from source and open Hubble
 
@@ -182,6 +193,9 @@ Vermeer adds separate Master and Worker data claims: two in standalone mode,
 or one Master claim plus one per Worker in cluster mode. Its storage flags
 inherit `persistence.enabled`; see [Vermeer storage](docs/vermeer.md#storage-and-recovery).
 
+Hubble persists its Text2GQL master key alongside H2. Existing releases may
+need a one-time API-key re-entry; see [Text2GQL credentials](docs/operations.md#hubble-text2gql-credentials).
+
 ### PD metadata namespace
 
 `metadataCluster` defaults to `hg-test`, preserving the namespace used by existing
@@ -328,10 +342,15 @@ with `-f`; see [values.yaml](values.yaml) for all fields and their comments.
 
 ## Upgrade and verify
 
+Set `SERVER_DIGEST` to the `sha256:…` digest of a compatible Server image.
+`--reuse-values` can retain an older image pin. Upgrade the chart and Server
+image together and wait for the rollout to finish before running `helm test`.
+
 ```bash
 helm get values hugegraph -n hugegraph --all
 helm upgrade hugegraph ./helm/hugegraph -n hugegraph --reuse-values \
-  --wait --timeout 15m
+  --set-string server.image.digest="${SERVER_DIGEST:?Set SERVER_DIGEST}" --wait --timeout 15m
+kubectl rollout status deployment/hugegraph-server -n hugegraph --timeout=15m
 helm test hugegraph -n hugegraph --logs --timeout 5m
 ```
 

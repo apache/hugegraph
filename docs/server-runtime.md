@@ -11,6 +11,33 @@ The runtime uses TinkerPop 3.8.1 and Groovy 4.0.25. Build and run every module w
 17. Applications migrating from TinkerPop 3.5.1 must review the full version interval,
 including the configuration changes below.
 
+### Upgrading Gremlin scripts
+
+Server queries, jobs, schema templates and Store scan filters now use
+[Groovy script policies](security/groovy-script-policies.md) by default.
+Test scripts and serializers before upgrading. Use the REST management APIs for
+account and role administration. The Server startup flag `-s` does not select
+the script mode.
+
+### Server example data
+
+Runnable Server examples load `hugegraph-example.properties` from their classpath. Each JVM
+uses a dedicated graph name and a new `hugegraph-example-*` directory under the Java
+temporary directory, with separate `data` and `wal` subdirectories. Reloading without
+a reset reuses that JVM's example data. The default reset clears only the example graph.
+Each new JVM run leaves its own directory for inspection. For repeated runs, set
+`-Djava.io.tmpdir` to a dedicated scratch directory. Inspect or remove the
+`hugegraph-example-*` directories after the JVMs using them have exited.
+
+### Preloading example data
+
+`bin/start-hugegraph.sh -p true` regenerates `conf/gremlin-server-preload.yaml` and
+`scripts/example-preload.groovy` on each start. The source templates can be
+read-only, but both directories must be writable so the launcher can replace
+generated files on subsequent starts.
+If copying or editing either file fails, the launcher exits with a nonzero status
+before starting the server, even if files from an earlier run exist.
+
 ### Required JVM module options
 
 Server, store initialization, store dumping and Gremlin Console always load the
@@ -32,14 +59,16 @@ operation.
 
 ### Gremlin and HStore transport reconnection
 
-The Gremlin security manager permits reads of the gRPC shaded Netty boolean property
+In legacy mode, the Gremlin security manager permits reads of the gRPC shaded Netty property
 `io.grpc.netty.shaded.io.grpc.netty.useCustomAllocator` and the DNS cache setting
 `networkaddress.cache.ttl`. gRPC reads these settings when it builds a DNS resolver or
 rebuilds a transport, including after a PD or Store restart during a Gremlin request.
 Gremlin cannot set or clear these system properties. It also cannot change the separate
 JDK security property `networkaddress.cache.ttl` through `java.security.Security.setProperty`.
 Trusted code outside Gremlin can still configure these settings. Sensitive system
-properties such as `user.home` remain unreadable from Gremlin.
+properties such as `user.home` remain unreadable from Gremlin. The allocator flag is read
+on every allocator invocation. Its whitelist entry permits direct script reads of this
+exact property, but does not permit other gRPC properties or bulk property enumeration.
 
 HStore constructs each target's lazy channel and stub pools on the calling thread so
 initialization retains the caller's Gremlin security context. The client publishes
@@ -353,6 +382,15 @@ paths. Cyclic results and nesting deeper than 32 levels are rejected.
 The default script engine is Gremlin Groovy. Validate application scripts against the
 full TinkerPop 3.5.1 to 3.8.1 upgrade interval before deploying.
 
+## HStore backend metrics
+
+The `GET /metrics/backend` response reports the active HStore node count for
+each HStore graph in the integer `nodes` field. When PD returns an empty store
+list, `nodes` is `0` and there is no `exception` field. If the PD lookup fails,
+`nodes` remains `0` for compatibility and `exception` reports the PD error code
+or gRPC status. Use both response fields to distinguish an empty cluster from a
+failed metrics lookup.
+
 ## YAML configuration safety
 
 Jackson JSON and YAML modules share the root BOM version. Fabric8 kubeconfig extensions
@@ -393,6 +431,19 @@ reported feature flags; do not treat a skipped uniform-list compatibility test a
 validation of HugeGraph's schema list path.
 
 ## Query semantics
+
+### Algorithm job permissions
+
+With authentication enabled, submitting an algorithm job requires read access
+on the target graph and both `WRITE` and `EXECUTE` on its `TASK` resource.
+The Server checks the target graph space and graph before allocating a task
+ID. A `GREMLIN` execution grant alone does not authorize algorithm jobs.
+The task records the authenticated submitter even when the graph uses a
+scheduler without the login proxy. When the Server requires authentication,
+these checks also apply to the default graph space and PD graph spaces with
+`auth=false`. This flag defaults to false and does not grant permission to
+submit a background task. Submission on a Server with authentication disabled
+is unchanged.
 
 ### First query after startup
 
@@ -438,6 +489,56 @@ To fix incomplete coverage, specify an indexed label, for example
 `g.V().hasLabel("person").has("name", "alice")`, or add indexes compatible with the
 query predicates to every candidate label. Explicit-ID lookups and adjacency
 filtering do not introduce a global property-index coverage requirement.
+
+For an indexed edge query with disjoint ranges, `range(low, high)` skips
+`low` matches once across the combined results. For example,
+`g.E().hasLabel("look").has("score", P.outside(20, 60)).range(15, 40)`
+returns up to 25 edges even when the window crosses from one range to the
+other. The same offset applies when a branch filters edges after fetching
+them and the next branch skips entries in an index.
+
+When a multi-label scan splits into label-only branches, the offset
+counts individual edges even when one backend entry stores several.
+For example, `g.E().hasLabel("friend", "look").range(4, 11)` skips four
+matches across both labels and returns up to seven edges. Use an explicit
+order when the result order matters.
+
+### Negative label filters
+
+A root query such as `g.V().hasLabel(P.neq("author")).has("city", "Beijing")`
+can use property indexes on the remaining visible labels that declare `city`.
+The excluded label needs no index. The same rule applies to `g.E()`,
+`P.without(...)` and repeated exclusions. The order of adjacent filters does
+not matter. Gremlin keeps the filters in place and applies the requested
+range or limit after filtering. For paged queries, the backend first limits
+the raw page. Filtering can leave a short or empty page. Follow the returned
+page token until it is absent or empty.
+
+The planner checks the current schema on each execution. If any eligible
+label lacks a compatible index, a non-paged query can use the existing scan
+up to its query capacity. This bound counts candidates before filtering,
+including rows that do not match. A paged query or a query with capacity disabled
+raises `NoIndexException` for incomplete coverage. Paging requires one
+compatible index per candidate label. Intersecting multiple indexes for a
+single label raises `NotSupportException` during paging. For example, a
+query on both `city` and `name` can use a composite secondary index on
+those two properties. A backend failure does not trigger a scan retry.
+
+This optimization covers adjacent equality and numeric range comparisons
+on distinct single-valued properties. Label-only queries, explicit IDs,
+adjacency steps, nested filters and disjunctions retain their existing
+behavior. Child edge labels need their own compatible indexes. Shared
+parent indexes can include excluded siblings. Hidden or deleting labels
+outside the query's visibility do not block paging on other labels.
+
+The capacity bound applies across all index cursors. Each vertex or edge
+returned by the backend counts before the Server filters expired records.
+The planner skips rebuilding indexes. For a SHARD index, range comparisons
+must come last in the matched prefix. For example, an equality on `name`
+and a range on `score` can use `(name, score)`. The reverse order cannot
+cover both conditions. Pending writes or a lack of usable coverage require
+a bounded, non-paged scan. Gremlin jobs with capacity disabled need a
+complete index plan and no pending writes to run these queries.
 
 ### Predicate and value compatibility
 
@@ -546,6 +647,75 @@ configured channelizer is TinkerPop's standard `WsAndHttpChannelizer`; HugeGraph
 its compatibility implementation at startup and retains TinkerPop's WebSocket handling.
 Custom channelizer classes keep their configured behavior. Unknown aliases still require
 the caller to use a graph or traversal-source name exposed by the server.
+
+## REST request metrics
+
+REST counters and histograms use `<route>/<method>/<metric>` keys. The route comes
+from the matched resource templates, with parameter names in place of request
+values. For example, a vertex lookup uses
+`graphspaces/graphspace/graphs/graph/graph/vertices/id/GET/TOTAL_COUNTER` for its
+total counter. Equivalent requests share that key even when a parameter matches
+a fixed path segment. Requests matched to a resource method retain the HTTP
+method, including resource-defined extensions. Requests without a matched
+resource method use `_unmatched`.
+Their `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS` methods
+retain their names. Other methods share `_other`.
+
+Slow-query log entries use the same matched route for the `path` field. If
+no resource method matches, the log keeps the request path for diagnosis.
+
+## REST request admission
+
+The REST worker-load counter increases when a request enters worker-load
+admission. The response filter releases that request's count, including when
+admission rejects it. Requests on the allowlist and requests stopped before
+admission leave the counter unchanged. The
+`restserver.max_worker_threads` and `restserver.min_free_memory` settings continue
+to control admission rejections with HTTP 503.
+
+## White IP list
+
+With authentication enabled, `white_ip.status=enable` in `rest-server.properties` makes the
+Server check the address of each REST request against the white IP list. An administrator fills
+the list and turns it on or off with the `/whiteiplist` API. While it is on, requests from other
+addresses get HTTP 403, except for `/versions`, `/openapi.json` and `/whiteiplist` itself. The
+last one still needs the administrator login, so the list can be corrected from any address.
+
+- HStore: the list and its status are kept in PD and shared by all Servers. A change applies at
+  once on the Server that receives it and within about 5 seconds on the others. While PD is
+  unreachable, each Server goes on with the last list it read, and changes fail.
+  Several Servers can change the list at the same time. A change waits up to 10 seconds for
+  another one to end, then it fails and the list stays as it is. If a Server stops in the middle
+  of a change, the others can change the list again after at most 30 seconds.
+- Other backends: each Server keeps its list in memory, so a change lasts until it restarts.
+  `white_ip.list=10.0.0.1,10.0.0.2` sets the list a Server starts with and turns it on.
+- `auth.remote_url`: the list of the auth Server applies, whatever the backend. Change it through
+  one Server at a time.
+
+The list holds single IPv4 addresses. Behind a proxy or load balancer the Server sees the address
+of the proxy instead of the client's. The Gremlin Server port and the static `/swagger-ui` pages
+aren't covered.
+
+### Upgrade with HStore
+
+HStore Servers up to 1.7.0 each keep their own list and status in memory. Neither is moved to PD.
+An upgraded Server finds no list in PD and doesn't check addresses until the list is set and turned
+on again, so Servers can apply different rules during the upgrade.
+
+1. Before the upgrade, save the list of every Server with `GET /whiteiplist` and decide on one list
+   for the cluster. The response doesn't say whether the list is on. If it is, a request from an
+   address outside the list gets HTTP 403.
+2. Check that `rest-server.properties` of every Server has the same value for `white_ip.status`. A
+   Server without `white_ip.status=enable` never checks addresses.
+3. Upgrade all Servers.
+4. Add the addresses with `POST /whiteiplist` and the body
+   `{"action": "load", "ips": ["10.0.0.1", "10.0.0.2"]}`. If the list should be on, turn it on with
+   `PUT /whiteiplist?status=true` afterwards. Send each request once, to any Server. The others
+   follow within about 5 seconds.
+
+Step 4 can also come right after the first Server is upgraded, if both requests go directly to that
+Server. Each Server upgraded later then uses the list from its first request on. A Server on the
+older version keeps its own list until it restarts.
 
 ## Cypher HTTP contracts
 
@@ -824,6 +994,90 @@ that every remote consumer connection is ready. Notifications are asynchronous, 
 connection or delivery failures are logged. This lifecycle handling does not provide
 acknowledged delivery or a distributed cache consistency protocol. Validate actual DML
 and cache behavior against the deployment's shared backend and topology.
+
+Peer addresses may use host names. Server checks them again every 10 seconds, so it uses a
+changed address once the DNS cache of the JVM (30 seconds by default) expires. When a lookup
+fails, it keeps the last known addresses. It connects to every address of a name, so give each
+peer a name that resolves only to that Server.
+
+## Schema caches across HStore Servers
+
+With HStore, each Server keeps the schema of a graph in memory and never expires it.
+The schema itself is stored in PD. After a Server writes a schema change to PD, it
+queues a clear event for that graph; every other Server drops what it cached when it
+receives the event and reads PD on the next use.
+
+What a deployment can rely on once every Server runs this version:
+
+- Every committed schema change queues a notification after its write: creating, updating and
+  removing property keys, labels and index labels, the status changes made by index and
+  label jobs, and clearing or truncating a graph. A removal is published whatever
+  `task.sync_deletion` is set to.
+- Normal change notifications on the same Server share one scheduled clear per
+  `(graphSpace, graph)`. The first change schedules it after 1 second without an
+  immediate broadcast; later changes do not replace or postpone that callback. They
+  can still join the same clear until its callback removes the window. A shared
+  scheduler or a slow PD call can therefore extend both the effective batching window
+  and propagation latency; retries and watch delivery can add more time. A change
+  after the window is removed, including during publication, schedules another clear.
+  Local cache updates and invalidation still happen immediately. Different Servers
+  batch independently, and one long-running script can span several windows.
+- A schema change that fails after it changed part of what PD stores is published
+  too. The Server that made it drops its own copy of that element, and the caller
+  still gets the error.
+- A Server whose PD watch was down drops all its cached schema when the watch is back,
+  for example after a PD restart or a PD leader change. Events published in between
+  are not replayed, and this is how they are made up for.
+- A value read from PD before a clear is never cached after that clear.
+- A clear event that could not be published does not fail the schema change, because
+  the change is already committed. The Server publishes it again after 1 second, then
+  with a delay that doubles up to 30 seconds, and at once when its PD watch is back.
+  Each Server also publishes once, without batching, when it opens a graph, which
+  covers a Server that stopped between a schema write and its event.
+
+Each event makes the other Servers load the whole schema of that graph again on their
+next read by name. Batching reduces repeated reloads during bursts, at the cost of
+delaying visibility on other Servers, including for an isolated edit. Monitor read
+latency and PD load during large schema changes; a successful schema change does not
+guarantee that other requests stay within their configured timeouts.
+
+What it does not provide:
+
+- Writes during index creation. A Server learns about a new index when it handles the
+  event for the label that owns the index. A vertex or edge write that such a Server
+  prepared before that, and that reaches storage after the index build has read that
+  part of the label, is missing from the index. Normally this is a write in flight for
+  a few milliseconds without batching; the notification window also extends it.
+  It can be longer on a Server whose PD watch is down while the index is created.
+  Batching provides no index-completeness guarantee. For a complete index, stop
+  writes to the label and drain in-flight writes, wait for the create or rebuild
+  task to succeed, then verify on every write-serving Server that the index and its
+  association with the base label are visible before resuming writes. Do not replace
+  that verification with a fixed wait.
+- Two Servers changing the same schema element at the same time. An update writes the
+  whole element, so one of the two changes can be lost. Send schema changes for one
+  element to the same Server, and wait for each to return before sending the next.
+  Pin these requests to that Server: one client behind a load balancer can still reach
+  different Servers before a previous change has propagated. Before moving schema
+  writes to another Server, verify that it reads the previously committed schema.
+- A Server that stops for good between a schema write and its event, including while
+  the event waits for its scheduled clear. The other Servers keep what they cached
+  until the next schema change of that graph or their next watch restart.
+- A Server that cannot reach PD keeps serving its cached schema until it reconnects.
+- A PD watch that dies without an error is noticed only when another PD call from that
+  Server fails.
+- A PD watch that ends with an error the PD client does not retry, such as
+  `UNAUTHENTICATED`, `PERMISSION_DENIED` or `UNIMPLEMENTED`, is not started again. The
+  Server logs the stopped watch at ERROR level and keeps its cached schema until it is
+  restarted. PD does not answer a watch with these codes itself; they come from the
+  gRPC layer, for example from a proxy between Server and PD.
+- With the etcd meta driver the watch does not report restarts. A Server then does
+  not drop its caches after a watch restart, and a failed publish is sent again by the
+  timed retry only.
+
+A Server on an older version publishes nothing on update, so finish upgrading every
+Server before relying on this. Index entries skipped by an older version stay missing:
+rebuild indexes that were created on a cluster with several Servers.
 
 ## Deleting a graph with local tasks
 

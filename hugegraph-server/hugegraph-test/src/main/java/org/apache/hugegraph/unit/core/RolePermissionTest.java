@@ -34,11 +34,53 @@ import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.type.define.IdStrategy;
 import org.apache.hugegraph.unit.FakeObjects;
+import org.apache.tinkerpop.shaded.jackson.databind.ObjectMapper;
 import org.junit.Test;
 
 import com.google.common.collect.ImmutableMap;
 
 public class RolePermissionTest {
+
+    @Test
+    public void testResourceValidationWithFreshMapper() {
+        ObjectMapper mapper = new ObjectMapper();
+        mapper.readerFor(RolePermission.class);
+        String invalid = "{\"type\":\"VERTEX\",\"label\":\"person\"," +
+                         "\"properties\":{\"city\":\"P.(1)\"}}";
+        Assert.assertThrows(HugeException.class, () -> mapper.readValue(invalid, HugeResource.class),
+                            e -> Assert.assertContains("Invalid predicate: P.(1)", e.getMessage()));
+    }
+
+    @Test(timeout = 5000L)
+    public void testRejectMalformedResourceObjects() {
+        Assert.assertThrows(HugeException.class, () -> HugeResource.parseResource("\"x\""));
+        Assert.assertThrows(HugeException.class, () -> HugeResource.parseResources("[\"x\"]"));
+        Assert.assertThrows(HugeException.class, () -> HugeResource.parseResource("[]"));
+        Assert.assertThrows(HugeException.class, () -> HugeResource.parseResource("{\"label\":"));
+        Assert.assertThrows(HugeException.class, () -> HugeResource.parseResource("{\"label\":\"v\""));
+    }
+
+    @Test
+    public void testResourceLabelMustBeScalar() {
+        for (String label : new String[]{"{\"type\":\"ALL\"}", "[]", "[\"person\"]"}) {
+            String json = "{\"type\":\"VERTEX\",\"label\":" + label + ",\"properties\":null}";
+            Assert.assertThrows(HugeException.class, () -> HugeResource.parseResource(json));
+            Assert.assertThrows(HugeException.class, () -> HugeResource.parseResources("[" + json + "]"));
+        }
+        for (String label : new String[]{"42", "false", "null"}) {
+            String json = "{\"label\":" + label + ",\"type\":\"VERTEX\"}";
+            String expected = "null".equals(label) ? null : label;
+            Assert.assertEquals(new HugeResource(ResourceType.VERTEX, expected, null),
+                                HugeResource.parseResource(json));
+        }
+    }
+
+    @Test
+    public void testUnknownResourceFieldDoesNotConsumeSiblingFields() {
+        String json = "{\"extra\":{\"label\":\"nested\"},\"label\":\"person\",\"type\":\"VERTEX\"}";
+        Assert.assertEquals(new HugeResource(ResourceType.VERTEX, "person", null),
+                            HugeResource.parseResource(json));
+    }
 
     @Test
     public void testBuiltinAdmin() {

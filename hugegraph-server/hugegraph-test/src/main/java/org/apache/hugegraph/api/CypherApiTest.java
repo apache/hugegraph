@@ -57,7 +57,8 @@ public class CypherApiTest extends BaseApiTest {
         String schema = URL_PREFIX + "/schema/";
         for (String[] property : new String[][]{{"name", "TEXT"}, {"age", "INT"},
                                                 {"city", "TEXT"}, {"active", "BOOLEAN"},
-                                                {"note", "TEXT"}, {"birthday", "DATE"}}) {
+                                                {"note", "TEXT"}, {"birthday", "DATE"},
+                                                {"score", "INT"}}) {
             createAndAssert(schema + "propertykeys", JsonUtil.toJson(ImmutableMap.of(
                     "name", property[0], "data_type", property[1],
                     "cardinality", "SINGLE")), 202);
@@ -65,7 +66,8 @@ public class CypherApiTest extends BaseApiTest {
         createAndAssert(schema + "vertexlabels", "{\"name\":\"cypher_person\", " +
                         "\"id_strategy\":\"PRIMARY_KEY\",\"primary_keys\":[\"name\"], " +
                         "\"properties\":[\"name\",\"age\",\"city\",\"active\",\"note\"," +
-                        "\"birthday\"],\"nullable_keys\":[\"active\",\"note\",\"birthday\"]}");
+                        "\"birthday\",\"score\"],\"nullable_keys\":[\"active\",\"note\"," +
+                        "\"birthday\",\"score\"]}");
         createAndAssert(schema + "edgelabels", "{\"name\":\"cypher_knows\", " +
                         "\"source_label\":\"cypher_person\",\"target_label\":\"cypher_person\"," +
                         "\"frequency\":\"SINGLE\",\"properties\":[],\"nullable_keys\":[]}");
@@ -97,6 +99,20 @@ public class CypherApiTest extends BaseApiTest {
 
     @Test
     public void testPost() {
+        assertColumn(query(QUERY), "name", "marko", "peter");
+    }
+
+    @Test(timeout = 60000L)
+    public void testUnsupportedQueryEndsAndServerStaysUsable() {
+        // A query that never ends would keep one REST worker thread each time
+        String cypher = "MATCH (n:cypher_person) RETURN CASE n.age WHEN 30 THEN 'a' " +
+                        "ELSE 'b' END AS x";
+        for (int i = 0; i < 20; i++) {
+            String content = assertResponseStatus(200, client().post(PATH, cypher));
+            Map<?, ?> status = assertMapValue(JsonUtil.fromJson(content, Map.class), "status");
+            Assert.assertEquals(content, 400, ((Number) status.get("code")).intValue());
+            assertContains("TraversalOptionParent", String.valueOf(status.get("message")));
+        }
         assertColumn(query(QUERY), "name", "marko", "peter");
     }
 
@@ -233,12 +249,51 @@ public class CypherApiTest extends BaseApiTest {
         Assert.assertEquals("cypher_person", source.get("_label"));
         Assert.assertEquals("marko", source.get("name"));
         Assert.assertEquals("cypher_knows", relation.get("_label"));
+        Assert.assertEquals("relationship", relation.get("_type"));
+        Assert.assertEquals(source.get("_id"), relation.get("_outV"));
+        Assert.assertEquals(target.get("_id"), relation.get("_inV"));
         Assert.assertEquals("node", target.get("_type"));
         Assert.assertEquals("cypher_person", target.get("_label"));
         Assert.assertEquals("peter", target.get("name"));
         assertContains("marko", content);
         assertContains("peter", content);
         assertNoHugeGraphIdLeak(content);
+    }
+
+    @Test
+    public void testAliasedPathKeepsRelationshipDirection() {
+        String cypher = "MATCH p=(n:cypher_person)<-[r:cypher_knows]-(m:cypher_person) " +
+                        "WHERE n.name = 'peter' RETURN p, p AS route, r AS edge";
+        Map<?, ?> row = assertSingleMapRow(query(cypher));
+        List<?> path = assertListValue(row, "route");
+        Map<?, ?> edge = assertMapValue(row, "edge");
+
+        Assert.assertEquals(3, path.size());
+        Assert.assertEquals("peter", assertMapValue(path, 0).get("name"));
+        Assert.assertEquals("marko", assertMapValue(path, 2).get("name"));
+        Assert.assertNotNull(edge.get("_id"));
+        Assert.assertEquals("relationship", edge.get("_type"));
+        Assert.assertEquals(vertexId("marko"), edge.get("_outV"));
+        Assert.assertEquals(vertexId("peter"), edge.get("_inV"));
+        Assert.assertEquals(edge, assertMapValue(path, 1));
+        Assert.assertEquals(assertListValue(row, "p"), path);
+    }
+
+    @Test
+    public void testCollectedPathKeepsBothRelationships() {
+        String cypher = "MATCH p=(:cypher_person)-[:cypher_knows]->(:cypher_person)" +
+                        "-[:cypher_knows]->(:cypher_person) RETURN collect(p) AS routes";
+        List<?> routes = assertListValue(assertSingleMapRow(query(cypher)), "routes");
+        Assert.assertEquals(1, routes.size());
+        Assert.assertInstanceOf(List.class, routes.get(0));
+        List<?> path = (List<?>) routes.get(0);
+        Assert.assertEquals(5, path.size());
+        for (int i : new int[]{1, 3}) {
+            Map<?, ?> edge = assertMapValue(path, i);
+            Assert.assertEquals("relationship", edge.get("_type"));
+            Assert.assertEquals(assertMapValue(path, i - 1).get("_id"), edge.get("_outV"));
+            Assert.assertEquals(assertMapValue(path, i + 1).get("_id"), edge.get("_inV"));
+        }
     }
 
     @Test
@@ -280,6 +335,37 @@ public class CypherApiTest extends BaseApiTest {
         Assert.assertEquals(20L, ((Number) row.get("min")).longValue());
         Assert.assertEquals(40L, ((Number) row.get("max")).longValue());
         Assert.assertEquals(30.0D, ((Number) row.get("avg")).doubleValue(), 0.0D);
+    }
+
+    @Test
+    public void testOrderByNullableIntegerProperty() {
+        // #3500: ordering an INT-or-null property once crashed with a
+        // ClassCastException when the translator null marker met ordered values
+        createAndAssert(URL_PREFIX + "/graph/vertices", JsonUtil.toJson(ImmutableMap.of(
+                "label", "cypher_person",
+                "properties", ImmutableMap.of("name", "scored", "age", 60,
+                                              "city", "Beijing", "score", 5))));
+
+        String cypher = "MATCH (n:cypher_person) " +
+                        "WHERE n.name IN ['marko', 'scored'] " +
+                        "RETURN n.name AS name ORDER BY n.score";
+        assertColumn(query(cypher), "name", "scored", "marko");
+        assertColumn(query(cypher + " DESC"), "name", "marko", "scored");
+
+        query("MATCH (n:cypher_person {name: 'scored'}) DETACH DELETE n");
+        Assert.assertEquals(4, nativeVertices().size());
+    }
+
+    @Test
+    public void testCountStarWithDisconnectedPatterns() {
+        // #3503: the only count(*) projection over two disconnected patterns
+        // returned the projected vertices instead of their cartesian count
+        for (String cypher : Arrays.asList(
+                "MATCH (n:cypher_person) MATCH (a:cypher_person) RETURN count(*) AS n",
+                "MATCH (n:cypher_person), (a:cypher_person) RETURN count(*) AS n")) {
+            Map<?, ?> row = assertSingleMapRow(query(cypher));
+            Assert.assertEquals(cypher, 16L, ((Number) row.get("n")).longValue());
+        }
     }
 
     @Test

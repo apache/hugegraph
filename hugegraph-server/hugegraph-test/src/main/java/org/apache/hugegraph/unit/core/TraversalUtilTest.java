@@ -18,8 +18,12 @@
 package org.apache.hugegraph.unit.core;
 
 import org.apache.hugegraph.exception.HugeException;
+import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.query.Condition;
+import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.traversal.optimize.TraversalUtil;
+import org.apache.hugegraph.type.define.DataType;
 import org.apache.hugegraph.util.DateUtil;
 import org.apache.tinkerpop.gremlin.process.traversal.P;
 import org.junit.Test;
@@ -86,6 +90,22 @@ public class TraversalUtilTest {
         Assert.assertEquals(P.within("abc", "hello", (Object) 123, 3.14),
                             TraversalUtil.parsePredicate(
                                     "P.within(\"abc\", \"hello\", 123, 3.14)"));
+    }
+
+    @Test
+    public void testParseOutsidePredicateForLongProperty() {
+        PropertyKey age = new PropertyKey(null, IdGenerator.of(1L), "age");
+        age.dataType(DataType.LONG);
+
+        Condition condition = TraversalUtil.parsePredicate(age, "P.outside(18, 21)");
+
+        Assert.assertTrue(condition.test(17L));
+        Assert.assertFalse(condition.test(18L));
+        Assert.assertFalse(condition.test(19L));
+        Assert.assertFalse(condition.test(21L));
+        Assert.assertTrue(condition.test(22L));
+        Assert.assertEquals(Condition.or(Condition.lt(age.id(), 18L),
+                                         Condition.gt(age.id(), 21L)), condition);
     }
 
     @Test

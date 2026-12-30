@@ -30,7 +30,9 @@ import java.util.zip.Checksum;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.hugegraph.util.CompressUtil;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import com.alipay.sofa.jraft.util.CRC64;
 import com.google.common.collect.ImmutableList;
@@ -39,50 +41,37 @@ import junit.framework.AssertionFailedError;
 
 public class CompressUtilTest {
 
+    @Rule
+    public final TemporaryFolder directory = TemporaryFolder.builder().assureDeletion().build();
+
     @Test
     public void testZipCompress() throws IOException {
-        String rootDir = "temp";
-        // temp/ss
-        String sourceDir = "ss";
-        String zipFile = "output.zip";
-        String output = "output";
-        try {
-            prepareFiles(Paths.get(rootDir, sourceDir).toString());
+        Path root = this.directory.getRoot().toPath();
+        Path input = root.resolve("input");
+        Path source = input.resolve("ss");
+        Path archive = root.resolve("output.zip");
+        Path output = root.resolve("output");
+        prepareFiles(source.toString());
 
-            Checksum checksum = new CRC64();
-            CompressUtil.compressZip(Paths.get(rootDir, sourceDir).toString(),
-                                     zipFile, checksum);
-
-            CompressUtil.decompressZip(zipFile, output, checksum);
-            assertDirEquals(rootDir, output);
-        } finally {
-            FileUtils.deleteQuietly(new File(rootDir));
-            FileUtils.deleteQuietly(new File(zipFile));
-            FileUtils.deleteQuietly(new File(output));
-        }
+        Checksum checksum = new CRC64();
+        CompressUtil.compressZip(source.toString(), archive.toString(), checksum);
+        CompressUtil.decompressZip(archive.toString(), output.toString(), checksum);
+        assertDirEquals(input, output);
     }
 
     @Test
     public void testTarCompress() throws IOException {
-        String rootDir = "temp";
-        // temp/ss
-        String sourceDir = rootDir + "/ss";
-        String tarFile = "output.tar";
-        String output = "output";
+        Path root = this.directory.getRoot().toPath();
+        Path input = root.resolve("input");
+        Path source = input.resolve("ss");
+        Path archive = root.resolve("output.tar");
+        Path output = root.resolve("output");
+        prepareFiles(source.toString());
 
-        try {
-            prepareFiles(sourceDir);
-
-            Checksum checksum = new CRC64();
-            CompressUtil.compressTar(sourceDir, tarFile, checksum);
-
-            CompressUtil.decompressTar(tarFile, output, checksum);
-            assertDirEquals(rootDir, output);
-        } finally {
-            FileUtils.deleteQuietly(new File(rootDir));
-            FileUtils.deleteQuietly(new File(tarFile));
-            FileUtils.deleteQuietly(new File(output));
-        }
+        Checksum checksum = new CRC64();
+        CompressUtil.compressTar(source.toString(), archive.toString(), checksum);
+        CompressUtil.decompressTar(archive.toString(), output.toString(), checksum);
+        assertDirEquals(input, output);
     }
 
     private static void prepareFiles(String sourceDir) throws IOException {
@@ -106,10 +95,7 @@ public class CompressUtilTest {
         FileUtils.writeLines(file2, ImmutableList.of("s2-aaa", "s2-bbb"));
     }
 
-    private static void assertDirEquals(String expect, String actual)
-            throws IOException {
-        Path expectDir = Paths.get(expect);
-        Path actualDir = Paths.get(actual);
+    private static void assertDirEquals(Path expectDir, Path actualDir) throws IOException {
         Files.walkFileTree(expectDir, new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult visitFile(Path file,

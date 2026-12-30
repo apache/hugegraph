@@ -65,7 +65,7 @@ public class PdMetaDriver implements MetaDriver {
         try {
             this.client.put(key, value);
         } catch (PDException e) {
-            throw new HugeException("Failed to put '%s:%s' to pd", e, key, value);
+            throw new HugeException("Failed to put '%s' to pd", e, key);
         }
     }
 
@@ -111,6 +111,17 @@ public class PdMetaDriver implements MetaDriver {
     public <T> void listen(String key, Consumer<T> consumer) {
         try {
             this.client.listen(key, (Consumer<WatchResponse>) consumer);
+        } catch (PDException e) {
+            throw new HugeException("Failed to listen '%s' to pd", e, key);
+        }
+    }
+
+    @Override
+    public <T> void listen(String key, Consumer<T> consumer,
+                           Runnable onStarted) {
+        try {
+            this.client.listen(key, (Consumer<WatchResponse>) consumer,
+                               throwable -> { }, onStarted);
         } catch (PDException e) {
             throw new HugeException("Failed to listen '%s' to pd", e, key);
         }

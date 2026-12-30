@@ -19,6 +19,7 @@ package org.apache.hugegraph.store.common;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -66,10 +67,12 @@ public class Base58EncoderTest {
 
             String encoded = Base58Encoder.convertToBase58(input);
 
+            assertEquals(encoded, Base58.encode(input));
+            assertEquals(encoded, org.apache.hugegraph.store.node.util.Base58.encode(input));
             assertArrayEquals("encoding must not modify its argument", snapshot, input);
             assertArrayEquals(input, Base58Encoder.convertFromBase58(encoded));
-            // Store-side and client-side encoders must agree on the wire representation
-            assertEquals(Base58.encode(input), encoded);
+            assertArrayEquals(input, Base58.decode(encoded));
+            assertArrayEquals(input, org.apache.hugegraph.store.node.util.Base58.decode(encoded));
         }
     }
 
@@ -78,6 +81,9 @@ public class Base58EncoderTest {
         assertEquals(BigInteger.ZERO, Base58Encoder.convertToBigInt("1"));
         assertEquals(BigInteger.valueOf(57), Base58Encoder.convertToBigInt("z"));
         assertEquals(BigInteger.valueOf(58), Base58Encoder.convertToBigInt("121"));
+        assertEquals(BigInteger.valueOf(255), Base58.decodeToBigInteger("15Q"));
+        assertEquals(BigInteger.valueOf(255),
+                     org.apache.hugegraph.store.node.util.Base58.decodeToBigInteger("15Q"));
     }
 
     @Test
@@ -89,5 +95,58 @@ public class Base58EncoderTest {
             assertTrue(e.getMessage(), e.getMessage().startsWith("Invalid character"));
         }
         assertThrows(IllegalArgumentException.class, () -> Base58Encoder.convertToBigInt("0"));
+    }
+
+    @Test
+    public void testEntryPointsRetainExceptionTypesAndMessages() {
+        assertThrows(NullPointerException.class, () -> Base58Encoder.convertToBase58(null));
+        assertThrows(NullPointerException.class, () -> Base58Encoder.convertFromBase58(null));
+        assertThrows(NullPointerException.class, () -> Base58.encode(null));
+        assertThrows(NullPointerException.class, () -> Base58.decode(null));
+        assertThrows(NullPointerException.class, () -> org.apache.hugegraph.store.node.util.Base58.encode(null));
+        assertThrows(NullPointerException.class, () -> org.apache.hugegraph.store.node.util.Base58.decode(null));
+
+        String invalid = "2é";
+        assertEquals("Invalid character é at 1",
+                     assertThrows(IllegalArgumentException.class,
+                                  () -> Base58Encoder.convertFromBase58(invalid)).getMessage());
+        assertEquals("Illegal character é at 1",
+                     assertThrows(IllegalArgumentException.class, () -> Base58.decode(invalid)).getMessage());
+        assertEquals("Illegal character é at 1",
+                     assertThrows(IllegalArgumentException.class,
+                                  () -> org.apache.hugegraph.store.node.util.Base58.decode(invalid)).getMessage());
+    }
+
+    @Test
+    public void testEachPublicAlphabetAffectsOnlyItsOwnEncoding() {
+        char[] client = Base58.ALPHABET;
+        char[] node = org.apache.hugegraph.store.node.util.Base58.ALPHABET;
+        char[] common = Base58Encoder.CHAR_SET;
+        assertNotSame(client, node);
+        assertNotSame(client, common);
+        assertNotSame(node, common);
+        byte[] bytes = {0, 1};
+        char originalClient = client[1];
+        char originalNode = node[1];
+        char originalCommon = common[1];
+        try {
+            client[1] = '#';
+            assertEquals("1#", Base58.encode(bytes));
+            assertEquals("12", org.apache.hugegraph.store.node.util.Base58.encode(bytes));
+            assertEquals("12", Base58Encoder.convertToBase58(bytes));
+            node[1] = '+';
+            common[1] = '@';
+            assertEquals("1#", Base58.encode(bytes));
+            assertEquals("1+", org.apache.hugegraph.store.node.util.Base58.encode(bytes));
+            assertEquals("1@", Base58Encoder.convertToBase58(bytes));
+
+            assertArrayEquals(bytes, Base58.decode("12"));
+            assertArrayEquals(bytes, org.apache.hugegraph.store.node.util.Base58.decode("12"));
+            assertArrayEquals(bytes, Base58Encoder.convertFromBase58("12"));
+        } finally {
+            client[1] = originalClient;
+            node[1] = originalNode;
+            common[1] = originalCommon;
+        }
     }
 }

@@ -217,10 +217,10 @@
                                 <goal>run</goal>
                             </goals>
                             <configuration>
-                                <target>
+                                <target unless="skip-assembly-hugegraph">
                                     <exec executable="${shell-executable}"
                                           dir="${project.basedir}"
-                                          failonerror="false">
+                                          failonerror="true">
                                         <arg line="./download_swagger_ui.sh"/>
                                     </exec>
                                 </target>
@@ -233,13 +233,13 @@
                                 <goal>run</goal>
                             </goals>
                             <configuration>
-                                <target>
-                                    <exec executable="cp"
+                                <target unless="skip-assembly-hugegraph">
+                                    <exec executable="${shell-executable}"
                                           dir="${project.basedir}"
-                                          failonerror="false">
-                                        <arg value="-r"/>
-                                        <arg value="swagger-ui/dist"/>
-                                        <arg value="../${final.name}/swagger-ui"/>
+                                          failonerror="true">
+                                        <arg value="./download_swagger_ui.sh"/>
+                                        <arg value="--install"/>
+                                        <arg value="../${final.name}"/>
                                     </exec>
                                     <exec executable="rm"
                                           dir="${project.basedir}"

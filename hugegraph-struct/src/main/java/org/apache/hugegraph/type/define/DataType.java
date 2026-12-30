@@ -111,8 +111,9 @@ public enum DataType implements SerialEnum {
     }
 
     public <V> Number valueToNumber(V value) {
-        if (!(this.isNumber() && value instanceof Number) &&
-            !(value instanceof String && SPECIAL_FLOATS.contains(value))) {
+        if (!this.isNumber() ||
+            !(value instanceof Number ||
+              value instanceof String && SPECIAL_FLOATS.contains(value))) {
             return null;
         }
         if (this.clazz.isInstance(value)) {
@@ -178,7 +179,9 @@ public enum DataType implements SerialEnum {
         } else if (value instanceof byte[] bytes) {
             return Blob.wrap(bytes);
         } else if (value instanceof ByteBuffer buffer) {
-            return Blob.wrap(buffer.array());
+            byte[] bytes = new byte[buffer.remaining()];
+            buffer.get(buffer.position(), bytes);
+            return Blob.wrap(bytes);
         } else if (value instanceof BytesBuffer buffer) {
             return Blob.wrap(buffer.bytes());
         } else if (value instanceof String str) {
