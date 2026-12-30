@@ -57,6 +57,79 @@ component files. CI checks positive-test and startup logs for Java module-access
 errors and unsupported JVM options, including errors printed without failing the
 operation.
 
+### Gremlin WebSocket authentication
+
+With the standard HugeGraph channelizer and `StandardAuthenticator`, the first
+Gremlin WebSocket request checks the signed-in account and its permissions.
+For the standard local and PD-backed managers behind the auth proxy, the
+connection reuses a successful check while the local role-cache version
+stays the same. Elapsed time alone never triggers a recheck. Scripts,
+Bytecode and session requests follow the same rules.
+
+The following changes advance the local role-cache version.
+
+- With local auth, the writing Server clears its caches on auth changes.
+  Each Raft peer also clears the graph's auth caches when it commits
+  replicated auth records or restores a snapshot. Ordinary graph writes
+  and server heartbeats leave the version unchanged.
+- With PD-backed auth, the writing Server clears cached users and roles
+  after changes such as project deletion, even if publishing the event
+  fails. Other Servers clear their caches on notification or watch restart.
+
+Each connection rechecks its own account and permissions on its next
+request after the version changes. For example, if Alice loses
+read access, her next request fails and her connection closes. Bob's next
+request also triggers a check after the shared cache clear. If his account
+version and permissions are unchanged, he keeps his session.
+
+There is no fixed time limit on reuse. On a Server that misses a PD
+notification, a connection may keep its permissions until the cache is cleared,
+the watch restarts or the client reconnects. Expiring an individual cache
+entry does not advance the version. A remote provider (`auth.remote_url`)
+does not report its version to the local proxy. For this provider and
+other managers without a local version, every request rechecks the grant.
+
+Every request checks the connection identity. Token logins also call the
+configured token validator on every request. Password logins fail if the
+account changes during credential validation.
+
+Checks run in request order on each connection. For non-admin users,
+`AuthManager.currentRole` checks the account version and reads the role in
+one call. With `auth.remote_url`, upgrade all remote authentication providers
+to support this method before upgrading the servers that call them. Token
+validation can require a separate call.
+Users with access only to a business graph need no grant on the auth graph.
+
+The server uses a dedicated pool of up to `gremlinPool` workers for these
+checks. `maxWorkQueueSize` (minimum one) limits both the pending requests
+per connection, including the active check, and the checks waiting for a
+worker across connections. Only the first pending request on each connection
+competes for a worker.
+
+The effective server `evaluationTimeout` (milliseconds) also bounds the
+time from arrival in this queue through the authentication check. A queued
+request keeps its original deadline. Query execution has its own timeout
+after dispatch. Policy mode applies its normal time limit to nonpositive
+or oversized settings. In legacy mode a nonpositive setting disables the
+authentication deadline.
+
+- `TOO_MANY_REQUESTS` means a queue was full. The rejected request was not
+  dispatched. Back off before retrying it on the same connection. A retry
+  follows the same version and token checks.
+- `SERVER_ERROR_TIMEOUT` means the authentication deadline elapsed. The server
+  closes the connection and ignores late results. An in-flight provider
+  call can continue until its own timeout.
+- `UNAUTHORIZED` means the account, token or permissions no longer match.
+  `SERVER_ERROR` means the server could not complete the check. Both
+  outcomes prevent dispatch and close the connection and its sessions.
+
+An account or permission update alone does not close idle connections or
+cancel work already dispatched. In policy mode, session cleanup can interrupt
+work still running. After a disconnect, reconnect with valid credentials
+and start a new session. Check outstanding transactions before retrying
+writes. HTTP requests continue to use per-request authentication. Custom
+authentication handlers must implement their own revalidation.
+
 ### Gremlin and HStore transport reconnection
 
 In legacy mode, the Gremlin security manager permits reads of the gRPC shaded Netty property

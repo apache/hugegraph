@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 import org.apache.commons.configuration2.PropertiesConfiguration;
@@ -33,6 +34,7 @@ import org.apache.hugegraph.backend.cache.CacheManager;
 import org.apache.hugegraph.backend.cache.RamCache;
 import org.apache.hugegraph.config.AuthOptions;
 import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.meta.MetaDriver;
@@ -62,6 +64,7 @@ public class StandardAuthManagerV2CacheTest {
     private boolean watchLive = true;
     private boolean eventFails;
     private Runnable afterRead;
+    private Runnable beforeDelete;
 
     private AtomicBoolean listening;
     private boolean originListening;
@@ -96,8 +99,24 @@ public class StandardAuthManagerV2CacheTest {
             }
             return null;
         }).when(driver).put(Mockito.anyString(), Mockito.anyString());
-        Mockito.doAnswer(call -> this.store.remove(call.<String>getArgument(0)))
-               .when(driver).delete(Mockito.anyString());
+        Mockito.when(driver.scanWithPrefix(Mockito.anyString())).thenAnswer(call -> {
+            String prefix = call.getArgument(0);
+            Map<String, String> entries = new HashMap<>();
+            this.store.forEach((key, value) -> {
+                if (key.startsWith(prefix)) {
+                    entries.put(key, value);
+                }
+            });
+            return entries;
+        });
+        Mockito.doAnswer(call -> {
+            Runnable action = this.beforeDelete;
+            this.beforeDelete = null;
+            if (action != null) {
+                action.run();
+            }
+            return this.store.remove(call.<String>getArgument(0));
+        }).when(driver).delete(Mockito.anyString());
         Mockito.doAnswer(call -> {
             this.listeners.put(call.getArgument(0), call.getArgument(1));
             this.onStarted = call.getArgument(2);
@@ -132,6 +151,79 @@ public class StandardAuthManagerV2CacheTest {
                                   this.originMetaManager);
         Whitebox.setInternalState(MetaManager.instance(), "spaceMetaManager",
                                   this.originSpaceManager);
+    }
+
+    @Test
+    public void testConnectionObservesRoleCacheInvalidation() {
+        var version = new StandardAuthenticator().roleCacheVersion(this.auth);
+        long initial = version.getAsLong();
+        this.changePassword("new");
+        Assert.assertTrue(version.getAsLong() > initial);
+
+        long afterWrite = version.getAsLong();
+        this.onStarted.run();
+        Assert.assertTrue(version.getAsLong() > afterWrite);
+    }
+
+    @Test
+    public void testLocalRevocationWhileWatchIsDown() {
+        this.checkLocalRevocation(false);
+    }
+
+    @Test
+    public void testLocalRevocationWhenPublishingFails() {
+        this.checkLocalRevocation(true);
+    }
+
+    private void checkLocalRevocation(boolean failEvent) {
+        HugeUser user = new HugeUser("alice");
+        user.creator(NAME);
+        user.password(StringEncoding.hashPassword("pass"));
+        this.auth.createUser(user);
+        this.auth.createAdminManager(user.name());
+        var version = new StandardAuthenticator().roleCacheVersion(this.auth);
+        this.watchLive = false;
+        this.eventFails = failEvent;
+        // A concurrent request can refill the cache after a pre-write clear.
+        AtomicLong duringWrite = new AtomicLong(-1L);
+        this.beforeDelete = () -> {
+            Assert.assertEquals(RolePermission.admin(),
+                                this.auth.rolePermission(this.auth.findUser(user.name())));
+            duringWrite.set(version.getAsLong());
+        };
+        if (failEvent) {
+            Assert.assertThrows(HugeException.class, () -> this.auth.deleteAdminManager(user.name()));
+        } else {
+            this.auth.deleteAdminManager(user.name());
+        }
+        Assert.assertTrue(duringWrite.get() >= 0L);
+        Assert.assertTrue(version.getAsLong() > duringWrite.get());
+        Assert.assertFalse(this.auth.isAdminManager(user.name()));
+        Assert.assertEquals(RolePermission.none(),
+                            this.auth.rolePermission(this.auth.findUser(user.name())));
+    }
+
+    @Test
+    public void testProjectDeletionWithoutWatch() {
+        HugeProject project = new HugeProject("sample", "project");
+        project.creator(NAME);
+        Id id = this.auth.createProject(project);
+        var version = new StandardAuthenticator().roleCacheVersion(this.auth);
+        this.watchLive = false;
+        long initial = version.getAsLong();
+        this.auth.deleteProject(id);
+        Assert.assertTrue(version.getAsLong() > initial);
+    }
+
+    @Test
+    public void testRemoteProviderCannotReuseLocalCacheVersion() {
+        HugeGraphAuthProxy graph = authProxy(AuthOptions.AUTH_CACHE_CAPACITY.defaultValue(), "REMOTE");
+        var version = new StandardAuthenticator().roleCacheVersion(graph.authManager());
+        Assert.assertTrue(version.getAsLong() >= 0L);
+        AuthManager remote = Mockito.mock(AuthManager.class);
+        graph.switchAuthManager(remote);
+        Assert.assertEquals(StandardAuthenticator.UNVERSIONED, version.getAsLong());
+        Mockito.verifyNoInteractions(remote);
     }
 
     @Test
@@ -358,6 +450,7 @@ public class StandardAuthManagerV2CacheTest {
         HugeConfig config = new HugeConfig(options);
         HugeGraph graph = Mockito.mock(HugeGraph.class);
         Mockito.when(graph.graphSpace()).thenReturn(graphSpace);
+        Mockito.when(graph.name()).thenReturn("auth_cache_test");
         Mockito.when(graph.spaceGraphName()).thenReturn(graphSpace + "-auth_cache_test");
         Mockito.when(graph.configuration()).thenReturn(config);
         Mockito.when(graph.taskScheduler()).thenReturn(Mockito.mock(TaskScheduler.class));

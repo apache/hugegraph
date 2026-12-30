@@ -1759,6 +1759,14 @@ public class StandardHugeGraph implements HugeGraph {
         }
 
         @Override
+        public void invalidateAuthCache() {
+            // The graph exposed to requests may be an authorization proxy.
+            if (StandardHugeGraph.this.authManager instanceof StandardAuthManager manager) {
+                manager.invalidateReplicatedAuth();
+            }
+        }
+
+        @Override
         public EventHub schemaEventHub() {
             return StandardHugeGraph.this.schemaEventHub;
         }

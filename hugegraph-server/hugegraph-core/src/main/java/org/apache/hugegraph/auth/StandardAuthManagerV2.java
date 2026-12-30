@@ -199,24 +199,36 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
             return;
         }
         try {
-            this.metaManager.listenAuthEvent(event -> clearUserCaches(),
-                                             StandardAuthManagerV2::clearUserCaches);
+            this.metaManager.listenAuthEvent(event -> clearUserCaches(null),
+                                             () -> clearUserCaches(null));
         } catch (Throwable e) {
             LISTENING.set(false);
             throw e;
         }
     }
 
-    private static void clearUserCaches() {
+    // A local write can commit before PD publishes its event. Clear the
+    // writer's cache even if publication fails or a cascade stops partway.
+    private void invalidateGrants() {
+        clearUserCaches(this.usersCache);
+    }
+
+    private static void clearUserCaches(Cache<Id, ?> writer) {
         Map<String, Cache<Id, Object>> caches = CacheManager.instance().caches();
-        // Clear the users first, the roles are loaded from them
-        for (String prefix : List.of(USERS_CACHE + "-auth", ROLES_CACHE)) {
-            caches.forEach((name, cache) -> {
-                if (name.startsWith(prefix)) {
-                    cache.clear();
-                }
-            });
+        // A watch has no writer. Look up the current shared cache on each event.
+        Cache<Id, ?> shared = caches.get(USERS_CACHE + "-auth");
+        if (writer != null && writer != shared) {
+            writer.clear();
         }
+        if (shared != null) {
+            shared.clear();
+        }
+        // Publish the new versions only after clearing the source of the roles.
+        caches.forEach((name, cache) -> {
+            if (name.startsWith(ROLES_CACHE + "-")) {
+                cache.clear();
+            }
+        });
     }
 
     /**
@@ -333,6 +345,8 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "serialize user", e);
+        } finally {
+            this.invalidateGrants();
         }
 
         return username;
@@ -347,7 +361,7 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
                                     "serialize user", e);
         } finally {
             // Don't rely on the event, sending it may fail after the user is stored
-            clearUserCaches();
+            this.invalidateGrants();
         }
     }
 
@@ -436,7 +450,7 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "deserialize user", e);
         } finally {
-            clearUserCaches();
+            this.invalidateGrants();
         }
     }
 
@@ -508,11 +522,12 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
             this.metaManager.createGroup(group);
             Id result = IdGenerator.of(group.name());
             group.id(result);
-            this.invalidateUserCache();
             return result;
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "serialize group", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -520,12 +535,12 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
     public Id updateGroup(HugeGroup group) {
         try {
             group.create(group.update());
-            HugeGroup result = this.metaManager.updateGroup(group);
-            this.invalidateUserCache();
-            return result.id();
+            return this.metaManager.updateGroup(group).id();
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "serialize group", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -533,15 +548,15 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
     public HugeGroup deleteGroup(Id id) {
         try {
             this.deleteBelongsByUserOrGroup(id);
-            HugeGroup result = this.metaManager.deleteGroup(id);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.deleteGroup(id);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "deserialize group", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "deserialize group", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -551,15 +566,15 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
         checkScopedGroup(graphSpace, group);
         deleteGroupRelations(this, graphSpace, id);
         try {
-            HugeGroup result = this.metaManager.deleteGroup(id);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.deleteGroup(id);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "deserialize group", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "deserialize group", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -617,12 +632,12 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
         try {
             target.create(target.update());
             updateCreator(target);
-            Id result = this.metaManager.createTarget(graphSpace, target);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.createTarget(graphSpace, target);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "serialize target", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -635,12 +650,12 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
     public Id updateTarget(String graphSpace, HugeTarget target) {
         checkGraphSpace(graphSpace, target.graphSpace());
         try {
-            HugeTarget result = this.metaManager.updateTarget(graphSpace, target);
-            this.invalidateUserCache();
-            return result.id();
+            return this.metaManager.updateTarget(graphSpace, target).id();
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "serialize target", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -657,15 +672,15 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
             for (HugeAccess access : accesses) {
                 this.deleteAccess(graphSpace, access.id());
             }
-            HugeTarget target = this.metaManager.deleteTarget(graphSpace, id);
-            this.invalidateUserCache();
-            return target;
+            return this.metaManager.deleteTarget(graphSpace, id);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "deserialize target", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "deserialize target", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -729,7 +744,6 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
         try {
             belong.create(belong.update());
             updateCreator(belong);
-            this.invalidateUserCache();
             return this.metaManager.createBelong(graphSpace, belong);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
@@ -737,6 +751,8 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "create belong", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -749,15 +765,15 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
     public Id updateBelong(String graphSpace, HugeBelong belong) {
         checkGraphSpace(graphSpace, belong.graphSpace());
         try {
-            HugeBelong result = this.metaManager.updateBelong(graphSpace, belong);
-            this.invalidateUserCache();
-            return result.id();
+            return this.metaManager.updateBelong(graphSpace, belong).id();
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "update belong", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "update belong", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -769,15 +785,15 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
     @Override
     public HugeBelong deleteBelong(String graphSpace, Id id) {
         try {
-            HugeBelong result = this.metaManager.deleteBelong(graphSpace, id);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.deleteBelong(graphSpace, id);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "delete belong", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "delete belong", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -881,15 +897,15 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
         try {
             access.create(access.update());
             updateCreator(access);
-            Id result = this.metaManager.createAccess(graphSpace, access);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.createAccess(graphSpace, access);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "create access", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "create access", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -901,17 +917,16 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
     @Override
     public Id updateAccess(String graphSpace, HugeAccess access) {
         checkGraphSpace(graphSpace, access.graphSpace());
-        HugeAccess result = null;
         try {
-            result = this.metaManager.updateAccess(graphSpace, access);
-            this.invalidateUserCache();
-            return result.id();
+            return this.metaManager.updateAccess(graphSpace, access).id();
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "update access", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "update access", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -923,15 +938,15 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
     @Override
     public HugeAccess deleteAccess(String graphSpace, Id id) {
         try {
-            HugeAccess result = this.metaManager.deleteAccess(graphSpace, id);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.deleteAccess(graphSpace, id);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "delete access", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "delete access", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1086,6 +1101,8 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
         } catch (Exception e) {
             LOG.error("Exception occurred when trying to create project", e);
             throw new HugeException("Exception occurs when create project", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1108,16 +1125,19 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
             return project;
         } catch (Exception e) {
             throw new HugeException("Exception occurs when delete project", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
     @Override
     public Id updateProject(HugeProject project) {
         try {
-            HugeProject result = this.metaManager.updateProject(this.graphSpace, project);
-            return result.id();
+            return this.metaManager.updateProject(this.graphSpace, project).id();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when update project", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1135,10 +1155,11 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
                 return id;
             }
             project.graphs(sourceGraphs);
-            HugeProject result = this.metaManager.updateProject(this.graphSpace, project);
-            return result.id();
+            return this.metaManager.updateProject(this.graphSpace, project).id();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when add graphs to project", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1159,10 +1180,11 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
                 return id;
             }
             project.graphs(sourceGraphs);
-            HugeProject result = this.metaManager.updateProject(this.graphSpace, project);
-            return result.id();
+            return this.metaManager.updateProject(this.graphSpace, project).id();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when remove graphs from project", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1489,12 +1511,12 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
             // Set creator from current context
             this.updateCreator(belong);
             belong.create(belong.update());
-            Id result = this.metaManager.createBelong(graphSpace, belong);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.createBelong(graphSpace, belong);
         } catch (Exception e) {
             throw new HugeException("Exception occurs when " +
                                     "create space manager", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1506,10 +1528,11 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
                             user, HugeDefaultRole.SPACE.toString());
             this.metaManager.deleteBelong(graphSpace,
                                           IdGenerator.of(belongId));
-            this.invalidateUserCache();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when " +
                                     "delete space manager", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1593,11 +1616,11 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
             // Set creator from current context
             this.updateCreator(belong);
             belong.create(belong.update());
-            Id result = this.metaManager.createBelong(graphSpace, belong);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.createBelong(graphSpace, belong);
         } catch (Exception e) {
             throw new HugeException("Exception occurs when create space member", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1607,9 +1630,10 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
             String belongId =
                     this.metaManager.belongId(user, HugeDefaultRole.SPACE_MEMBER.toString());
             this.metaManager.deleteBelong(graphSpace, IdGenerator.of(belongId));
-            this.invalidateUserCache();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when delete space member", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1656,12 +1680,12 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
             this.tryInitAdminRole();
             this.updateCreator(belong);
             belong.create(belong.update());
-            Id result = this.metaManager.createBelong(ALL_GRAPH_SPACES, belong);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.createBelong(ALL_GRAPH_SPACES, belong);
         } catch (Exception e) {
             throw new HugeException("Exception occurs when " +
                                     "create space op manager", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1673,10 +1697,11 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
                                               DEFAULT_ADMIN_ROLE_KEY);
             this.metaManager.deleteBelong(ALL_GRAPH_SPACES,
                                           IdGenerator.of(belongId));
-            this.invalidateUserCache();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when " +
                                     "delete space op manager", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1800,10 +1825,11 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
             this.updateCreator(belong);
             belong.create(belong.update());
             this.metaManager.createBelong(graphSpace, belong);
-            this.invalidateUserCache();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when " +
                                     "set default graph", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1819,10 +1845,11 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
         }
         try {
             this.metaManager.deleteBelong(graphSpace, id);
-            this.invalidateUserCache();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when unset default " +
                                     "graph", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1877,12 +1904,12 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
             this.tryInitDefaultRole(graphSpace, roleName, graph);
             this.updateCreator(belong);
             belong.create(belong.update());
-            Id result = this.metaManager.createBelong(graphSpace, belong);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.createBelong(graphSpace, belong);
         } catch (Exception e) {
             throw new HugeException("Exception occurs when " +
                                     "create " + role + ".", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1976,10 +2003,11 @@ public class StandardAuthManagerV2 implements AuthManager, Cloneable {
                 return;
             }
             this.metaManager.deleteBelong(graphSpace, id);
-            this.invalidateUserCache();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when " +
                                     "delete " + role + ".", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 

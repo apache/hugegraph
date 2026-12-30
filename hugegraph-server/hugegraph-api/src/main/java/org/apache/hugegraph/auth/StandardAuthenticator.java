@@ -26,6 +26,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Scanner;
 import java.util.Set;
+import java.util.function.LongSupplier;
 
 import org.apache.commons.lang.StringUtils;
 import org.apache.hugegraph.HugeGraph;
@@ -44,6 +45,8 @@ import org.apache.tinkerpop.gremlin.structure.util.GraphFactory;
 import jakarta.ws.rs.core.SecurityContext;
 
 public class StandardAuthenticator implements HugeAuthenticator {
+
+    static final long UNVERSIONED = -1L;
 
     private static final String INITING_STORE = "initing_store";
 
@@ -220,12 +223,22 @@ public class StandardAuthenticator implements HugeAuthenticator {
         }
     }
 
-    private class TokenSaslAuthenticator implements SaslNegotiator {
+    // Bind once at login. The event loop only reads the local invalidation counter.
+    LongSupplier roleCacheVersion(AuthManager manager) {
+        return manager instanceof HugeGraphAuthProxy.AuthManagerProxy proxy ?
+               proxy::roleCacheVersion : () -> UNVERSIONED;
+    }
+
+    final class TokenSaslAuthenticator implements SaslNegotiator {
 
         private static final byte NUL = 0;
         private String username;
         private String password;
         private String token;
+        private User owner;
+        private LongSupplier version;
+        private long created;
+        private long updated;
 
         @Override
         public byte[] evaluateResponse(final byte[] clientResponse) throws AuthenticationException {
@@ -250,7 +263,93 @@ public class StandardAuthenticator implements HugeAuthenticator {
             credentials.put(KEY_PASSWORD, password);
             credentials.put(KEY_TOKEN, token);
 
-            return authenticate(credentials);
+            try {
+                HugeGraphAuthProxy.resetContext();
+                AuthManager manager = authManager();
+                if (this.token == null) {
+                    this.captureAccountVersion(manager);
+                }
+                User user = authenticate(credentials);
+                HugeUser account = manager.findUser(user.username());
+                if (account == null) {
+                    throw new AuthenticationException("Account unavailable");
+                }
+                if (this.token != null) {
+                    this.created = account.create().getTime();
+                    this.updated = account.update().getTime();
+                } else if (!this.username.equals(user.username()) || !this.sameVersion(account)) {
+                    throw new AuthenticationException("Account changed during authentication");
+                }
+                this.version = roleCacheVersion(manager);
+                this.owner = User.fromJson(user.toJson());
+                return user;
+            } catch (RuntimeException failure) {
+                GremlinConnectionAuth.logStoreFailure("login", failure);
+                throw new AuthenticationException("Account unavailable", failure);
+            } finally {
+                this.password = null;
+                if (this.owner == null) {
+                    this.username = null;
+                    this.token = null;
+                    HugeGraphAuthProxy.resetContext();
+                } else if (this.token != null) {
+                    this.username = this.owner.username();
+                }
+            }
+        }
+
+        private void captureAccountVersion(AuthManager manager) throws AuthenticationException {
+            // A cache miss reads the auth schema before a SASL user exists.
+            // Scope the same temporary context as AuthManagerProxy.validateUser()
+            // to this lookup, and restore it before checking the password.
+            HugeGraphAuthProxy.Context previous = HugeGraphAuthProxy.setContext(HugeGraphAuthProxy.Context.admin());
+            try {
+                HugeUser account = manager.findUser(this.username);
+                if (account == null) {
+                    throw new AuthenticationException("Incorrect username or password");
+                }
+                // The cache can return the same mutable object on both reads.
+                this.created = account.create().getTime();
+                this.updated = account.update().getTime();
+            } finally {
+                HugeGraphAuthProxy.setContext(previous);
+            }
+        }
+
+        private boolean sameVersion(HugeUser account) {
+            return account.create().getTime() == this.created &&
+                   account.update().getTime() == this.updated;
+        }
+
+        boolean owns(User user) {
+            return user.equals(this.owner);
+        }
+
+        boolean hasToken() {
+            return this.token != null;
+        }
+
+        long grantVersion() {
+            return this.version.getAsLong();
+        }
+
+        boolean tokenValid(User user) {
+            if (this.token == null) {
+                return true;
+            }
+            UserWithRole login = authManager().validateUser(this.token);
+            return login != null && user.username().equals(login.username()) &&
+                   login.role() != null && !ROLE_NONE.equals(login.role()) &&
+                   (USER_ADMIN.equals(login.username()) || this.owner.role().equals(login.role()));
+        }
+
+        boolean grantCurrent(User user) {
+            AuthManager manager = authManager();
+            if (USER_ADMIN.equals(user.username())) {
+                HugeUser account = manager.findUser(user.username());
+                return account != null && this.sameVersion(account) && ROLE_ADMIN.equals(this.owner.role());
+            }
+            return this.owner.role().equals(manager.currentRole(user.username(), this.created, this.updated));
         }
 
         /**
@@ -263,6 +362,8 @@ public class StandardAuthenticator implements HugeAuthenticator {
         private void decode(byte[] bytes) throws AuthenticationException {
             this.username = null;
             this.password = null;
+            this.token = null;
+            this.owner = null;
 
             int end = bytes.length;
 
