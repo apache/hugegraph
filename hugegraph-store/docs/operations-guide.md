@@ -464,21 +464,38 @@ by the failed entry.
 
 ### Graph ID repair
 
-Take a [full cold backup of the Store member](#full-store-member-backup)
-and verify that an isolated restore can read known data in the affected
-partition before deleting a graph ID. The delete endpoint accepts graph IDs
-from `0` through `65534`. It returns HTTP `400` for values outside that range
-and HTTP `404` when the partition is not hosted on this Store node, before
-borrowing a Store session. The repair commits changes to existing data tables in one
-batch on the selected local partition. `OK` confirms the local operation completed,
-including when none of those tables exist. The operation bypasses Raft and uses
-RocksDB with its write-ahead log disabled. A successful response carries no
-replica or crash-durability guarantee.
+To delete a graph ID prefix on one Store member, keep writes to the affected
+graph paused. Avoid concurrent per-graph deletion, migration or cleanup on
+the target partition.
 
-Graph ID mapping and next-ID updates also run on the selected Store node.
-All three repair writes return HTTP `404` before borrowing a session if the
-local partition engine is absent or is replaced while the repair waits.
-Once a repair starts, partition removal waits for it to finish.
+1. Take a [full cold backup](#full-store-member-backup). Verify that an
+   isolated restore can read known data in the affected partition.
+2. On the PD leader, use `GET /v1/shardGroups` to check that the target
+   Store ID belongs to the partition's shard group. Verify the numeric
+   graph ID separately. Stop if either is uncertain. An invalid mapping can
+   cause the Store's `GET /v1/partition/{id}` metrics lookup to fail even
+   when the partition is present.
+3. With the target Store running, send
+   `GET /fix/delete_graph_id/{partition}/{graph_id}` to that Store.
+   Use the partition ID for `{partition}` and the numeric graph ID for
+   `{graph_id}`.
+4. Check for `OK` and verify the result against the local data before
+   resuming writes. The partition endpoint cannot verify prefix deletion.
+
+The delete endpoint accepts graph IDs from `0` through `65534`. It returns
+HTTP `400` for values outside that range before checking the partition.
+It deletes the prefix from existing data tables in one batch. `OK` confirms
+the local operation completed, including when none of those tables exist.
+The operation bypasses Raft and uses RocksDB with its write-ahead log
+disabled. A successful response carries no replica or crash-durability
+guarantee.
+
+Graph ID mapping and next-ID updates also run locally on that Store node. All
+three repair writes return HTTP `404` before borrowing a session if the local
+partition engine is absent or replaced while waiting. Once a repair acquires
+the partition maintenance guard, engine destruction and shard-group departure
+for that same partition wait for it. Independent per-graph deletion does not
+use that guard.
 
 ### Backup Strategies
 
