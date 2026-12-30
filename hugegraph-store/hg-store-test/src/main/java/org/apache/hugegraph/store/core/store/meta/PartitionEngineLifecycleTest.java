@@ -107,7 +107,7 @@ public class PartitionEngineLifecycleTest {
 
     @BeforeClass
     public static void startStore() throws IOException {
-        store = IsolatedStoreEngine.start(storage, 20);
+        store = IsolatedStoreEngine.start(storage, 23);
     }
 
     @AfterClass
@@ -177,6 +177,81 @@ public class PartitionEngineLifecycleTest {
     }
 
     @Test(timeout = 20000)
+    public void directDeletionAfterBlankDoesNotMarkTheBlank() throws Exception {
+        int group = 22;
+        String graph = "engine-direct";
+        PartitionEngine engine = create(graph, group);
+        PartitionManager manager = store.getPartitionManager();
+        PdProvider pd = spy(manager.getPdProvider());
+        Whitebox.setInternalState(manager, "pdProvider", pd);
+        applyBlank(engine);
+        long marker = manager.getPartitionLogIndex(group);
+        store.deletePartition(group, graph);
+        assertFalse(engine.hasPartition(graph));
+        verify(pd).delPartition(graph, group);
+        assertEquals(marker, manager.getPartitionLogIndex(group).longValue());
+    }
+
+    @Test(timeout = 20000)
+    public void appliesOneSidedRangesAndStateThroughRaft() throws Exception {
+        int group = 20;
+        String graph = "engine-range";
+        PartitionEngine engine = create(graph, group);
+        PartitionManager manager = store.getPartitionManager();
+        await(engine::isStartedLeader, "no started leader");
+        var original = engine.getPartition(graph).getProtoObj();
+        int start = (int) original.getStartKey();
+        int end = (int) original.getEndKey();
+        var expected = original.toBuilder();
+        for (int[] bounds : new int[][]{{start, end - 1}, {start + 1, end - 1},
+                                        {start + 1, end - 1}, {start, end}, {end, start},
+                                        {end, end}, {0, 0}}) {
+            UpdatePartitionRequest change = new UpdatePartitionRequest();
+            change.setGraphName(graph);
+            change.setPartitionId(group);
+            change.setStartKey(bounds[0]);
+            change.setEndKey(bounds[1]);
+            if (bounds[1] == 0) {
+                change.setWorkState(Metapb.PartitionState.PState_Offline);
+                expected.setState(change.getWorkState());
+            } else if (bounds[1] > bounds[0]) {
+                expected.setStartKey(bounds[0]).setEndKey(bounds[1]);
+            }
+            long before = manager.getPartitionLogIndex(group);
+            assertTrue(propose(graph, group, RaftOperation.create(RaftOperation.RAFT_UPDATE_PARTITION, change))
+                               .get(5, TimeUnit.SECONDS).isOk());
+            assertTrue(manager.getPartitionLogIndex(group) > before);
+            assertEquals(expected.build(), engine.getPartition(graph).getProtoObj());
+            assertEquals(List.of(expected.build()), manager.loadPartitionsFromDb(group));
+        }
+    }
+
+    @Test(timeout = 20000)
+    public void replaysUnmarkedAndReplacementLogSuffixes() throws Exception {
+        int group = 21;
+        String graph = "engine-legacy";
+        PartitionEngine engine = create(graph, group);
+        PartitionManager manager = store.getPartitionManager();
+        await(engine::isStartedLeader, "no started leader");
+        for (int i = 0; i < 2; i++) {
+            var whole = engine.getPartition(graph).getProtoObj();
+            var half = whole.toBuilder().setEndKey(whole.getEndKey() - 1).build();
+            assertTrue(propose(graph, group, RaftOperation.create(RaftOperation.SYNC_PARTITION, half))
+                               .get(5, TimeUnit.SECONDS).isOk());
+            assertEquals(whole, engine.getPartition(graph).getProtoObj());
+            if (i == 0) {
+                manager.getWrapper().delete(group, MetadataKeyHelper.getPartitionLogIndexKey());
+            } else {
+                manager.savePartitionLogIndex(group, engine.getRaftNode().getLastLogIndex() + 100);
+            }
+            engine.restartRaftNode();
+            await(engine::isStartedLeader, "no started leader");
+            assertEquals(half, engine.getPartition(graph).getProtoObj());
+            assertEquals(List.of(half), manager.loadPartitionsFromDb(group));
+        }
+    }
+
+    @Test(timeout = 20000)
     public void removesOneGraphWithoutClosingTheSharedRaftGroup() throws Exception {
         int group = 2;
         String leaving = "engine-leaving";
@@ -195,7 +270,7 @@ public class PartitionEngineLifecycleTest {
         byte[] leavingKey = handler.getKeyCreator().getKey(group, leaving, code, KEY);
         byte[] remainingKey = handler.getKeyCreator().getKey(group, remaining, code, KEY);
 
-        applyBlank(engine);
+        await(engine::isStartedLeader, "no started leader");
         store.deletePartition(group, leaving);
 
         assertFalse(engine.hasPartition(leaving));

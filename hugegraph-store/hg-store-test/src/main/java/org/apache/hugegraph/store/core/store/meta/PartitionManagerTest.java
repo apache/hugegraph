@@ -272,6 +272,9 @@ public class PartitionManagerTest extends StoreEngineTestBase {
         } finally {
             Whitebox.setInternalState(manager, "pdProvider", pd);
         }
+        // The cache failed after the partition write. Both records must remain in the local DB.
+        assertTrue(manager.loadPartitionsFromDb(0).contains(broken.getProtoObj()));
+        assertEquals(broken, manager.getPartition("a-broken", 0));
         assertTrue(manager.loadPartitionsFromDb(0).contains(added.getProtoObj()));
     }
 

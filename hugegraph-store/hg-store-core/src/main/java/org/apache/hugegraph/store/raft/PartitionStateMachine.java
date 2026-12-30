@@ -58,6 +58,8 @@ public class PartitionStateMachine extends StateMachineAdapter {
 
     private final Lock lock = new ReentrantLock();
     private long committedIndex;
+    // JRaft serializes handlers. Direct callers on other threads have no entry.
+    private volatile Thread applyingThread;
     private long applyingIndex;
 
     public PartitionStateMachine(Integer groupId, SnapshotHandler snapshotHandler) {
@@ -84,6 +86,7 @@ public class PartitionStateMachine extends StateMachineAdapter {
         while (iter.hasNext()) {
             final DefaultRaftClosure done = (DefaultRaftClosure) iter.done();
             applyingIndex = iter.getIndex();
+            applyingThread = Thread.currentThread();
             try {
                 for (RaftTaskHandler handler : taskHandlers) {
                     if (done != null) {
@@ -91,6 +94,7 @@ public class PartitionStateMachine extends StateMachineAdapter {
                         RaftOperation operation = done.getOperation();
                         if (handler.invoke(groupId, operation.getOp(), operation.getReq(),
                                            done)) {
+                            applyingThread = null;
                             done.run(Status.OK());
                             break;
                         }
@@ -111,6 +115,8 @@ public class PartitionStateMachine extends StateMachineAdapter {
                 iter.setErrorAndRollback(1, new Status(RaftError.ESTATEMACHINE, "%s", t.getMessage()));
                 // Do not publish the failed entry as applied.
                 return;
+            } finally {
+                applyingThread = null;
             }
             committedIndex = iter.getIndex();
             stateListeners.forEach(listener -> listener.onDataCommitted(committedIndex));
@@ -124,10 +130,10 @@ public class PartitionStateMachine extends StateMachineAdapter {
     }
 
     /**
-     * Index of the log entry that is applied now, only for its handlers.
+     * Index of the current entry for its handlers, or zero outside apply.
      */
     public long getApplyingIndex() {
-        return applyingIndex;
+        return applyingThread == Thread.currentThread() ? applyingIndex : 0;
     }
 
     public long getCommittedIndex() {

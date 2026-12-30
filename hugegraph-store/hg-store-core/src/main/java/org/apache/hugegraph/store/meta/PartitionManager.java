@@ -78,7 +78,7 @@ public class PartitionManager extends GlobalMetaStore {
     private final PartitionMetaStoreWrapper wrapper = new PartitionMetaStoreWrapper();
 
     // Record all partition information of this machine, consistent with rocksdb storage.
-    private Map<String, Map<Integer, Partition>> partitions;
+    private final Map<String, Map<Integer, Partition>> partitions;
     private HgCmdClient cmdClient;
 
     public PartitionManager(PdProvider pdProvider, HgStoreEngineOptions options) {
@@ -298,11 +298,8 @@ public class PartitionManager extends GlobalMetaStore {
                     throw new InvalidShardException("Invalid persisted partition " + graph +
                                                     "-" + partId, null);
                 }
-                Partition pdPartition;
                 try {
-                    pdPartition = pdProvider.getPartitionByIDForRecovery(graph, metaPart.getId());
-                } catch (PDException e) {
-                    if (e.getErrorCode() == Pdpb.ErrorType.NOT_FOUND_VALUE) {
+                    if (!partitionExistsInPD(graph, partId)) {
                         // A graph can be dropped while this Store is offline. Do not serve it or
                         // infer permission to delete its data, Store path or Raft metadata.
                         retainedPartitions.add(partId);
@@ -310,16 +307,9 @@ public class PartitionManager extends GlobalMetaStore {
                                  "retaining local data", graph, partId);
                         continue;
                     }
+                } catch (PDException | RuntimeException e) {
                     throw new InvalidShardException("Cannot read persisted partition " + graph +
                                                     "-" + partId + " from PD", e);
-                } catch (RuntimeException e) {
-                    throw new InvalidShardException("Cannot read persisted partition " + graph +
-                                                    "-" + partId + " from PD", e);
-                }
-                if (pdPartition == null || pdPartition.getId() != partId ||
-                    !graph.equals(pdPartition.getGraphName())) {
-                    throw new InvalidShardException("Cannot verify persisted partition " + graph +
-                                                    "-" + partId + " with PD", null);
                 }
                 recoverableParts.add(metaPart);
             }
@@ -337,7 +327,6 @@ public class PartitionManager extends GlobalMetaStore {
                 var graph = metaPart.getGraphName();
                 partitions.computeIfAbsent(graph, g -> new ConcurrentHashMap<>());
                 Partition partition = new Partition(metaPart);
-                partition.setWorkState(Metapb.PartitionState.PState_Normal);
                 partitions.get(graph).put(partition.getId(), partition);
                 log.info("load partition : {} -{}", partition.getGraphName(), partition.getId());
             }
@@ -385,88 +374,132 @@ public class PartitionManager extends GlobalMetaStore {
     }
 
     /**
-     * Synchronize from PD and delete the extra local partitions.
-     * During the synchronization process, new partitions need to be saved locally, and the
-     * existing partition information is merged with the local data.
+     * Refresh the group whose database has just been replaced by a snapshot.
+     * A drop in the checkpoint need not appear again in the remaining Raft log.
      */
-    public void syncPartitionsFromPD(Consumer<Partition> delCallback) throws PDException {
+    public List<Metapb.Partition> restoreSnapshotPartitions(int groupId) {
         Lock writeLock = readWriteLock.writeLock();
         writeLock.lock();
         try {
-
-            List<Partition> partListFrPD =
-                    pdProvider.getPartitionsByStore(storeMetadata.getStore().getId());
-
-            // After a restart all Raft groups change these maps at the same time
-            Map<String, Map<Integer, Partition>> graphPtFrpd = new ConcurrentHashMap<>();
-            partListFrPD.forEach(partition -> {
-                if (!graphPtFrpd.containsKey(partition.getGraphName())) {
-                    graphPtFrpd.put(partition.getGraphName(), new ConcurrentHashMap<>());
-                }
-                if (isLocalPartition(partition)) {
-                    graphPtFrpd.get(partition.getGraphName()).put(partition.getId(), partition);
-                }
-            });
-
-            // PD can lose the entry of a graph that is dropped and created again, for example with
-            // a 1.7.0 Server. After its next start PD does not list the partitions of this graph,
-            // but it still has each of them.
-            for (Map<Integer, Partition> local : partitions.values()) {
-                for (Partition partition : local.values()) {
-                    String graphName = partition.getGraphName();
-                    Map<Integer, Partition> listed = graphPtFrpd.get(graphName);
-                    if (listed != null && listed.containsKey(partition.getId())) {
-                        continue;
-                    }
-                    Partition unlisted = findPartitionInPD(graphName, partition.getId());
-                    if (unlisted != null && isLocalPartition(unlisted)) {
-                        graphPtFrpd.computeIfAbsent(graphName, k -> new ConcurrentHashMap<>())
-                                   .put(unlisted.getId(), unlisted);
-                    }
+            List<Metapb.Partition> restored = loadPartitionsFromDb(groupId);
+            Set<String> members = new HashSet<>();
+            for (Metapb.Partition part : restored) {
+                String graph = part.getGraphName();
+                if (part.getId() != groupId || graph.isEmpty() || !members.add(graph)) {
+                    throw new InvalidShardException("Invalid snapshot partition " + graph +
+                                                    "-" + part.getId(), null);
                 }
             }
-
-            // Traverse the local map, delete the local extras, and append the new ones.
-            partitions.forEach((graphName, v) -> {
-                Map<Integer, Partition> partitionsFrpd = graphPtFrpd.get(graphName);
-                v.forEach((id, pt) -> {
-                    if (partitionsFrpd == null || !partitionsFrpd.containsKey(id)) {
-                        // Local partition, pd no longer exists, needs to be deleted
-                        delCallback.accept(pt);
-                        removePartition(pt.getGraphName(), pt.getId());
-                    } else {
-                        // Modify shard information
-                        // Partition ptFrpd = partitionsFrpd.get(id);
-                        // pt.setShardsList(ptFrpd.getShardsList());
-                        savePartition(pt, true, true);
-                        // PD may not know the last key range yet
-                        partitionsFrpd.get(id).setStartKey(pt.getStartKey());
-                        partitionsFrpd.get(id).setEndKey(pt.getEndKey());
-                    }
-                });
-            });
-            graphPtFrpd.forEach((graphName, v) -> v.forEach((id, pt) -> {
-                if (!hasPartition(graphName, id)) {
-                    // New partition added
-                    try {
-                        savePartition(pt, true);
-                    } catch (Exception e) {
-                        log.error("Failed to save partition {}-{} of PD", graphName, id, e);
-                    }
+            // Publish only after validating the entire list. These records are
+            // already durable, so do not rewrite them or enqueue another sync.
+            for (Metapb.Partition part : restored) {
+                publishPartition(new Partition(part), true);
+            }
+            partitions.forEach((graph, local) -> {
+                if (local.containsKey(groupId) && !members.contains(graph)) {
+                    forgetDroppedPartition(graph, groupId);
                 }
-            }));
-            partitions = graphPtFrpd;
+            });
+            return restored;
         } finally {
             writeLock.unlock();
         }
     }
 
-    private Partition findPartitionInPD(String graphName, int partId) throws PDException {
+    /**
+     * Synchronize from PD and delete the extra local partitions.
+     * During the synchronization process, new partitions need to be saved locally, and the
+     * existing partition information is merged with the local data.
+     */
+    public void syncPartitionsFromPD(Consumer<Partition> delCallback) throws PDException {
+        // Older callers can change a partition in place or replace it with an equal object.
+        record Omitted(Partition original, Partition snapshot) {
+        }
+        List<Omitted> omitted = new ArrayList<>();
+        Lock writeLock = readWriteLock.writeLock();
+        writeLock.lock();
         try {
-            return pdProvider.getPartitionByIDForRecovery(graphName, partId);
+            Map<String, Set<Integer>> listed = new HashMap<>();
+            for (Partition pt : pdProvider.getPartitionsByStore(getStore().getId())) {
+                String graph = pt.getGraphName();
+                int id = pt.getId();
+                if (!isLocalPartition(pt)) {
+                    continue;
+                }
+                if (!listed.computeIfAbsent(graph, k -> new HashSet<>()).add(id)) {
+                    continue;
+                }
+                Partition local = getPartition(graph, id);
+                // A covered Raft entry will not be applied again. Keep its range, state
+                // and version together in storage, memory and the routing cache.
+                saveRecoveredPartition(local == null ? pt : local, local != null);
+            }
+            partitions.forEach((graph, local) -> {
+                Set<Integer> ids = listed.get(graph);
+                local.forEach((id, pt) -> {
+                    if (ids == null || !ids.contains(id)) {
+                        omitted.add(new Omitted(pt, pt.clone()));
+                    }
+                });
+            });
+        } finally {
+            writeLock.unlock();
+        }
+
+        // PD lists partitions through its graph cache, but a missing graph can still
+        // have partitions by ID. Never hold the manager lock across these point RPCs.
+        for (Omitted entry : omitted) {
+            Partition candidate = entry.original();
+            String graph = entry.snapshot().getGraphName();
+            int id = entry.snapshot().getId();
+            boolean missing;
+            try {
+                missing = !partitionExistsInPD(graph, id);
+            } catch (PDException | RuntimeException e) {
+                log.warn("Cannot recheck partition {}-{} with PD, retaining local metadata",
+                         graph, id, e);
+                continue;
+            }
+            writeLock.lock();
+            try {
+                if (getPartition(graph, id) != candidate || !candidate.equals(entry.snapshot())) {
+                    continue;
+                }
+                if (missing) {
+                    delCallback.accept(candidate);
+                    removePartition(graph, id);
+                    if (partitions.get(graph).isEmpty()) {
+                        partitions.remove(graph);
+                    }
+                } else {
+                    saveRecoveredPartition(candidate, true);
+                }
+            } finally {
+                writeLock.unlock();
+            }
+        }
+    }
+
+    private void saveRecoveredPartition(Partition pt, boolean useLocalRange) {
+        try {
+            savePartition(pt, true, useLocalRange);
+        } catch (RuntimeException e) {
+            log.error("Failed to save partition {}-{} during recovery", pt.getGraphName(), pt.getId(), e);
+        }
+    }
+
+    // Only the direct partition RPC's explicit NOT_FOUND proves absence.
+    private boolean partitionExistsInPD(String graphName, int partId) throws PDException {
+        try {
+            Partition pt = pdProvider.getPartitionByIDForRecovery(graphName, partId);
+            if (pt == null || pt.getId() != partId || !graphName.equals(pt.getGraphName())) {
+                throw new InvalidShardException("Cannot verify persisted partition " + graphName +
+                                                "-" + partId + " with PD", null);
+            }
+            return true;
         } catch (PDException e) {
             if (e.getErrorCode() == Pdpb.ErrorType.NOT_FOUND_VALUE) {
-                return null;
+                return false;
             }
             throw e;
         }
@@ -581,16 +614,19 @@ public class PartitionManager extends GlobalMetaStore {
                 // The graph was dropped after this entry
                 return;
             }
-            if (req.getStartKey() >= 0 && req.getEndKey() > 0
-                && partition.getStartKey() != req.getStartKey() &&
-                partition.getEndKey() != req.getEndKey()) {
-                partition.setStartKey(req.getStartKey());
-                partition.setEndKey(req.getEndKey());
-                savePartition(partition, false, true, notify);
-            }
-            if (req.getWorkState() != null) {
-                partition.setWorkState(req.getWorkState());
-                savePartition(partition, false, false, notify);
+            boolean rangeChanged = req.getStartKey() >= 0 && req.getEndKey() > req.getStartKey() &&
+                                   (partition.getStartKey() != req.getStartKey() ||
+                                    partition.getEndKey() != req.getEndKey());
+            if (rangeChanged || req.getWorkState() != null) {
+                Partition updated = partition.clone();
+                if (rangeChanged) {
+                    updated.setStartKey(req.getStartKey());
+                    updated.setEndKey(req.getEndKey());
+                }
+                if (req.getWorkState() != null) {
+                    updated.setWorkState(req.getWorkState());
+                }
+                savePartition(updated, false, rangeChanged, notify);
             }
         } finally {
             writeLock.unlock();
@@ -753,20 +789,8 @@ public class PartitionManager extends GlobalMetaStore {
             }
         }
 
-        if (!partitions.containsKey(graphName)) {
-            partitions.put(graphName, new ConcurrentHashMap<>());
-        }
-        partitions.get(graphName).put(partition.getId(), partition);
-
-        // put(key, partition.getProtoObj().toByteArray());
         wrapper.put(partId, key, partition.getProtoObj().toByteArray());
-
-        Graph graph = new Graph();
-        graph.setGraphName(partition.getGraphName());
-
-        graphManager.updateGraph(graph);
-        // Update PD cache, subsequent optimization, store does not depend on pdclient cache
-        pdProvider.updatePartitionCache(partition, changeLeader);
+        publishPartition(partition, changeLeader);
 
         if (!notify) {
             return;
@@ -775,6 +799,19 @@ public class PartitionManager extends GlobalMetaStore {
             listener.onChanged(
                     partition); // Notify raft, synchronize partition information synchronization
         });
+    }
+
+    private void publishPartition(Partition partition, boolean changeLeader) {
+        String graphName = partition.getGraphName();
+        int partId = partition.getId();
+        partitions.computeIfAbsent(graphName, k -> new ConcurrentHashMap<>()).put(partId, partition);
+
+        Graph graph = new Graph();
+        graph.setGraphName(partition.getGraphName());
+
+        graphManager.updateGraph(graph);
+        // Update PD cache, subsequent optimization, store does not depend on pdclient cache
+        pdProvider.updatePartitionCache(partition, changeLeader);
     }
 
     /**
@@ -828,29 +865,39 @@ public class PartitionManager extends GlobalMetaStore {
         try {
             if (hasPartition(graphName, partId) &&
                 wrapper.get(partId, MetadataKeyHelper.getPartitionKey(graphName, partId)) == null) {
-                removePartition(graphName, partId);
+                pdProvider.invalidPartitionCache(graphName, partId);
+                forgetLocalMember(graphName, partId);
             }
         } finally {
             writeLock.unlock();
         }
     }
 
-    public Partition removePartition(String graphName, Integer partId) {
-        log.info("partition manager: remove partition : {}-{}", graphName, partId);
-        if (partitions.containsKey(graphName)) {
-            pdProvider.invalidPartitionCache(graphName, partId);
-            removePartitionFromLocalDb(graphName, partId);
-            Partition partition = partitions.get(graphName).remove(partId);
-            log.info("partition manager: remove partition, partition: {}", partition);
-            if (partitions.get(graphName).size() == 0) {
-                log.info("remove graph {}", graphName);
-                graphManager.removeGraph(graphName);
-            }
-            return partition;
+    private Partition forgetLocalMember(String graphName, int partId) {
+        Map<Integer, Partition> local = partitions.get(graphName);
+        if (local == null) {
+            return null;
         }
-        // PD did not know the graph when this Store started, so it is only on the disk
-        removePartitionFromLocalDb(graphName, partId);
-        return null;
+        Partition partition = local.remove(partId);
+        if (partition != null && local.isEmpty()) {
+            graphManager.removeGraph(graphName);
+        }
+        return partition;
+    }
+
+    public Partition removePartition(String graphName, Integer partId) {
+        Lock writeLock = readWriteLock.writeLock();
+        writeLock.lock();
+        try {
+            if (partitions.containsKey(graphName)) {
+                pdProvider.invalidPartitionCache(graphName, partId);
+            }
+            // An unlisted partition can still be on disk.
+            removePartitionFromLocalDb(graphName, partId);
+            return forgetLocalMember(graphName, partId);
+        } finally {
+            writeLock.unlock();
+        }
     }
 
     private void removePartitionFromLocalDb(String graphName, Integer partId) {
@@ -905,8 +952,8 @@ public class PartitionManager extends GlobalMetaStore {
     }
 
     public Partition getPartition(String graphName, int partitionId) {
-        return this.partitions.getOrDefault(graphName, new HashMap<>())
-                              .getOrDefault(partitionId, null);
+        Map<Integer, Partition> local = partitions.get(graphName);
+        return local == null ? null : local.get(partitionId);
     }
 
     public List<Partition> getPartitionList(int partitionId) {

@@ -159,12 +159,18 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
         return partitionManager.loadPartitionsFromDb(getGroupId());
     }
 
+    public synchronized List<Metapb.Partition> restoreSnapshotPartitions(long snapshotIndex) {
+        List<Metapb.Partition> restored = partitionManager.restoreSnapshotPartitions(getGroupId());
+        onPartitionsLoaded(snapshotIndex);
+        return restored;
+    }
+
     /**
      * The saved partitions were replaced by those of a snapshot.
      */
     public void onPartitionsLoaded(long snapshotIndex) {
         Long saved = partitionManager.getPartitionLogIndex(getGroupId());
-        if (saved == null) {
+        if (saved == null || saved > snapshotIndex) {
             saveFirstPartitionLogIndex(snapshotIndex);
         } else {
             this.partitionLogIndex = saved;
@@ -311,18 +317,13 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
     }
 
     /**
-     * After a restart, JRaft applies the log again from the last snapshot on. The saved partitions
-     * already contain the changes of these entries, and also later ones.
-     *
-     * @param lastLogIndex last entry of the log at the start. Without a saved index, which older
-     *                     versions don't have, all entries up to this one count as applied, also
-     *                     the last ones that such a version may not have applied yet.
+     * An appended log tail does not prove application. With legacy metadata or a marker
+     * beyond a replacement log, let JRaft replay committed entries from its snapshot boundary.
      */
     private void initPartitionLogIndex(long lastLogIndex) {
         Long saved = partitionManager.getPartitionLogIndex(getGroupId());
-        // The index of another log is of no use, for example after the log was deleted
         if (saved == null || saved > lastLogIndex) {
-            saveFirstPartitionLogIndex(lastLogIndex);
+            saveFirstPartitionLogIndex(0);
         } else {
             this.partitionLogIndex = saved;
         }
@@ -330,8 +331,7 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
 
     private void saveFirstPartitionLogIndex(long index) {
         partitionManager.savePartitionLogIndex(getGroupId(), index);
-        // This RocksDB has no write log: after a kill, partitions and index go back to the last
-        // flush together, but without any index too many entries would count as applied
+        // This RocksDB has no write log. Flush the checkpoint with its partitions.
         new PartitionMetaStore(storeEngine.getBusinessHandler(), getGroupId()).flush();
         this.partitionLogIndex = index;
     }
@@ -340,14 +340,19 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
      * True if the saved partitions already contain the log entry that is applied now.
      */
     public boolean isAppliedAgain() {
-        return stateMachine.getApplyingIndex() <= this.partitionLogIndex;
+        long index = stateMachine.getApplyingIndex();
+        return index > 0 && index <= this.partitionLogIndex;
     }
 
     /**
      * To be called after the log entry that is applied now has changed the saved partitions.
      */
     void savePartitionLogIndex() {
-        partitionManager.savePartitionLogIndex(getGroupId(), stateMachine.getApplyingIndex());
+        long index = stateMachine.getApplyingIndex();
+        if (index > 0) {
+            partitionManager.savePartitionLogIndex(getGroupId(), index);
+            this.partitionLogIndex = index;
+        }
     }
 
     static LogStorage createLogStorage(String uri, RaftOptions raftOptions,
@@ -1281,8 +1286,8 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
     }
 
     private void handleCleanOp(CleanDataRequest request) {
-        // Avoid leader drift during data cleanup process
-        boolean isLeader = isLeader();
+        // Only a started leader may report a clean or delete PD metadata.
+        boolean isLeader = isStartedLeader();
         var partition =
                 partitionManager.getPartition(request.getGraphName(), request.getPartitionId());
 
@@ -1298,7 +1303,7 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
         } else {
             log.info("handleCleanOp, partition is null. {}-{}", request.getGraphName(),
                      request.getPartitionId());
-            if (isAppliedAgain()) {
+            if (request.isDeletePartition() && isAppliedAgain()) {
                 // It was removed after this entry, but older entries have written its rows again
                 storeEngine.getBusinessHandler().deletePartition(request.getGraphName(),
                                                                  request.getPartitionId());
