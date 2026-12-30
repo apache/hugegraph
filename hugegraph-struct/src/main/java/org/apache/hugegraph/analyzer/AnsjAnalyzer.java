@@ -1,20 +1,18 @@
 /*
- * Copyright 2017 HugeGraph Authors
- *
  * Licensed to the Apache Software Foundation (ASF) under one or more
- * contributor license agreements. See the NOTICE file distributed with this
- * work for additional information regarding copyright ownership. The ASF
- * licenses this file to You under the Apache License, Version 2.0 (the
- * "License"); you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
  * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
- * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
- * License for the specific language governing permissions and limitations
- * under the License.
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
  */
 
 package org.apache.hugegraph.analyzer;
@@ -34,7 +32,7 @@ import org.apache.hugegraph.util.InsertionOrderUtil;
 import com.google.common.collect.ImmutableList;
 
 /**
- * Reference from https://my.oschina.net/apdplat/blog/412921
+ * Reference from https://github.com/NLPchina/ansj_seg/wiki
  */
 public class AnsjAnalyzer implements Analyzer {
 
@@ -45,37 +43,27 @@ public class AnsjAnalyzer implements Analyzer {
             "NlpAnalysis"
     );
 
-    private String analysis;
+    private final String analysis;
 
     public AnsjAnalyzer(String mode) {
         if (!SUPPORT_MODES.contains(mode)) {
             throw new ConfigException(
-                      "Unsupported segment mode '%s' for ansj analyzer, " +
-                      "the available values are %s", mode, SUPPORT_MODES);
+                    "Unsupported segment mode '%s' for ansj analyzer, " +
+                    "the available values are %s", mode, SUPPORT_MODES);
         }
         this.analysis = mode;
     }
 
     @Override
     public Set<String> segment(String text) {
-        Result terms = null;
-        switch (this.analysis) {
-            case "BaseAnalysis":
-                terms = BaseAnalysis.parse(text);
-                break;
-            case "ToAnalysis":
-                terms = ToAnalysis.parse(text);
-                break;
-            case "NlpAnalysis":
-                terms = NlpAnalysis.parse(text);
-                break;
-            case "IndexAnalysis":
-                terms = IndexAnalysis.parse(text);
-                break;
-            default:
-                throw new AssertionError(String.format(
-                          "Unsupported segment mode '%s'", this.analysis));
-        }
+        Result terms = switch (this.analysis) {
+            case "BaseAnalysis" -> BaseAnalysis.parse(text);
+            case "ToAnalysis" -> ToAnalysis.parse(text);
+            case "NlpAnalysis" -> NlpAnalysis.parse(text);
+            case "IndexAnalysis" -> IndexAnalysis.parse(text);
+            default -> throw new AssertionError(String.format(
+                        "Unsupported segment mode '%s'", this.analysis));
+        };
 
         assert terms != null;
         Set<String> result = InsertionOrderUtil.newSet();

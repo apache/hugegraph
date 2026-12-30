@@ -53,6 +53,8 @@ public class HgStoreEngineOptions {
     private QueryPushDownOption queryPushDownOption = new QueryPushDownOption();
     // pd server address
     private String pdAddress;
+    // PD metadata namespace; must match Server cluster/pd.cluster.
+    private String pdCluster = "hg";
     // External service address
     private String grpcAddress;
     // Raft external service address
@@ -85,10 +87,17 @@ public class HgStoreEngineOptions {
 
         /*
          * Rpc connect timeout in milliseconds
-         * The time should be less than electionTimeoutMs, otherwise the election will timeout
+         * A candidate connects to each peer while it holds the lock of the raft node. When the
+         * address of a peer is gone, it waits this long, and the votes of the others wait too.
+         * The time should be much less than maxElectionDelayMs, otherwise the living peers vote
+         * for themselves at the same time and can stay without a leader. It must be longer than
+         * a round trip between two stores, otherwise they never connect.
          */
-        private final int rpcConnectTimeoutMs = 1000;
+        private int rpcConnectTimeoutMs = 500;
         private final int electionTimeoutMs = 3000;
+        // Upper bound of the random time added to electionTimeoutMs, so that the peers don't
+        // start their elections together
+        private final int maxElectionDelayMs = 3000;
 
         // A follower would become a candidate if it doesn't receive any message
         // from the leader in |election_timeout_ms| milliseconds
@@ -151,7 +160,8 @@ public class HgStoreEngineOptions {
          */
         private double aveLogEntrySizeRatio = 0.95;
         private boolean useRocksDBSegmentLogStorage = true;
-        private int maxSegmentFileSize = 64 * 1024 * 1024;
+        private int maxSegmentFileSize = Integer.getInteger("jraft.log_storage.segment.max.size.bytes",
+                                                            1024 * 1024 * 1024);
     }
 
     @Data

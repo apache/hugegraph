@@ -17,24 +17,38 @@
 
 package org.apache.hugegraph.unit.cache;
 
+import java.io.RandomAccessFile;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
+import java.util.List;
+import java.util.UUID;
 
-import org.apache.hugegraph.HugeException;
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
-import org.apache.hugegraph.backend.id.IdGenerator;
 import org.apache.hugegraph.backend.store.ram.RamTable;
-import org.apache.hugegraph.schema.EdgeLabel;
+import org.apache.hugegraph.exception.HugeException;
+import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.query.Condition;
+import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.schema.SchemaManager;
-import org.apache.hugegraph.schema.VertexLabel;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.HugeEdge;
 import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.testutil.Assert;
+import org.apache.hugegraph.testutil.Whitebox;
+import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.Directions;
+import org.apache.hugegraph.type.define.HugeKeys;
 import org.apache.hugegraph.unit.FakeObjects;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+
+import com.google.common.collect.ImmutableList;
 
 public class RamTableTest {
 
@@ -79,6 +93,210 @@ public class RamTableTest {
 
     private HugeGraph graph() {
         return this.graph;
+    }
+
+    @Test
+    public void testSnapshotRestoresActualEdgeCount() throws Exception {
+        int edgeCapacity = 8;
+        int label = (int) this.graph.edgeLabel("el1").id().asLong();
+        for (int edgeCount : List.of(0, 3, edgeCapacity)) {
+            RamTable source = new RamTable(this.graph, 20, edgeCapacity);
+            for (int i = 0; i < edgeCount; i++) {
+                long owner = i < 2 ? 1 : 15;
+                source.addEdge(i == 0 || i == 2, owner, i + 2, Directions.OUT, label);
+            }
+            String name = "ramtable-count-" + UUID.randomUUID() + ".bin";
+            Path path = Path.of(RamTable.EXPORT_PATH, name);
+            try {
+                Assert.assertTrue(Whitebox.invoke(RamTable.class, "exportToFile", source, name));
+                RamTable restored = new RamTable(this.graph, 20, edgeCapacity);
+                restored.reload(true, name);
+                assertSnapshotContents(restored, edgeCount, label);
+
+                // Older writers recorded the allocated length and wrote zero padding.
+                try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "rw")) {
+                    for (int i = 0; i < 2; i++) {
+                        file.skipBytes(file.readInt() * Integer.BYTES);
+                    }
+                    long header = file.getFilePointer();
+                    Assert.assertEquals(edgeCount + 1, file.readInt());
+                    file.seek(header);
+                    file.writeInt(edgeCapacity + 1);
+                    file.setLength(file.length() + (edgeCapacity - edgeCount) * Long.BYTES);
+                }
+                restored.reload(true, name);
+                assertSnapshotContents(restored, edgeCount, label);
+
+                try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "rw")) {
+                    file.setLength(file.length() - 1L);
+                }
+                Assert.assertThrows(HugeException.class, () -> restored.reload(true, name));
+                Assert.assertEquals(0L, restored.edgesSize());
+            } finally {
+                Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    @Test
+    public void testSnapshotRejectsInvalidVertexTableSize() throws Exception {
+        RamTable source = new RamTable(this.graph, 20, 8);
+        int label = (int) this.graph.edgeLabel("el1").id().asLong();
+        source.addEdge(true, 15, 2, Directions.OUT, label);
+        String name = "ramtable-vertex-size-" + UUID.randomUUID() + ".bin";
+        Path path = Path.of(RamTable.EXPORT_PATH, name);
+        try {
+            Assert.assertTrue(Whitebox.invoke(RamTable.class, "exportToFile", source, name));
+            RamTable differentSplit = new RamTable(this.graph, 24, 8);
+            Assert.assertThrows(HugeException.class, () -> differentSplit.reload(true, name));
+            Assert.assertEquals(0L, differentSplit.edgesSize());
+
+            try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "rw")) {
+                file.writeInt(-1);
+            }
+            RamTable sameSplit = new RamTable(this.graph, 20, 8);
+            Assert.assertThrows(HugeException.class, () -> sameSplit.reload(true, name));
+            Assert.assertEquals(0L, sameSplit.edgesSize());
+        } finally {
+            Files.deleteIfExists(path);
+        }
+    }
+
+    private static void assertSnapshotContents(RamTable table, int edgeCount, int label) {
+        Assert.assertEquals(edgeCount, table.edgesSize());
+        for (long owner : List.of(1L, 15L)) {
+            Iterator<HugeEdge> edges = table.query(owner, Directions.OUT, label);
+            int start = owner == 1 ? 0 : 2;
+            int end = owner == 1 ? Math.min(edgeCount, 2) : edgeCount;
+            for (int i = start; i < end; i++) {
+                Assert.assertTrue(edges.hasNext());
+                Assert.assertEquals(IdGenerator.of(i + 2L), edges.next().id().otherVertexId());
+            }
+            Assert.assertFalse(edges.hasNext());
+        }
+    }
+
+    @Test
+    public void testMatchedLabelCandidateContract() {
+        RamTable table = new RamTable(this.graph(), 10, 20);
+        table.addEdge(true, 1, 2, Directions.OUT, 1);
+        ConditionQuery query = new ConditionQuery(HugeType.EDGE);
+        query.eq(HugeKeys.OWNER_VERTEX, IdGenerator.of(1));
+        query.query(Condition.in(HugeKeys.LABEL, ImmutableList.of(IdGenerator.of(1))));
+        Assert.assertTrue(table.matched(query));
+
+        query = new ConditionQuery(HugeType.EDGE);
+        query.eq(HugeKeys.OWNER_VERTEX, IdGenerator.of(1));
+        query.query(Condition.in(HugeKeys.LABEL,
+                                 ImmutableList.of(IdGenerator.of(1), IdGenerator.of(2))));
+        Assert.assertTrue(table.matched(query));
+        query.eq(HugeKeys.LABEL, IdGenerator.of(3));
+        Assert.assertFalse(table.matched(query));
+    }
+
+    @Test
+    public void testQueryBranchRejectsUnresolvedLabels() {
+        RamTable table = new RamTable(this.graph(), 10, 20);
+        table.addEdge(true, 1, 2, Directions.OUT, 1);
+        for (Condition[] labels : new Condition[][]{
+                {Condition.in(HugeKeys.LABEL, ImmutableList.of())},
+                {Condition.eq(HugeKeys.LABEL, IdGenerator.of(1)),
+                 Condition.eq(HugeKeys.LABEL, IdGenerator.of(2))},
+                {Condition.in(HugeKeys.LABEL,
+                              ImmutableList.of(IdGenerator.of(1), IdGenerator.of(2)))}}) {
+            ConditionQuery query = new ConditionQuery(HugeType.EDGE);
+            query.eq(HugeKeys.OWNER_VERTEX, IdGenerator.of(1));
+            for (Condition label : labels) {
+                query.query(label);
+            }
+            // Bypass matched()/flatten(): the branch itself must fail closed,
+            // independently of Java assertions and the caller's invariants.
+            Assert.assertThrows(IllegalStateException.class, () ->
+                    Whitebox.invoke(RamTable.class, "query", table, query));
+        }
+    }
+
+    @Test
+    public void testQueryBranchWildcardAndSingleLabel() {
+        HugeGraph graph = this.graph();
+        int el1 = (int) graph.edgeLabel("el1").id().asLong();
+        int el2 = (int) graph.edgeLabel("el2").id().asLong();
+        RamTable table = new RamTable(graph, 10, 20);
+        table.addEdge(true, 1, 2, Directions.OUT, el1);
+        table.addEdge(false, 1, 3, Directions.OUT, el2);
+        for (boolean wildcard : new boolean[]{true, false}) {
+            ConditionQuery query = new ConditionQuery(HugeType.EDGE);
+            query.eq(HugeKeys.OWNER_VERTEX, IdGenerator.of(1));
+            if (!wildcard) {
+                query.eq(HugeKeys.LABEL, IdGenerator.of(el1));
+            }
+            Iterator<HugeEdge> edges = Whitebox.invoke(RamTable.class, "query", table, query);
+            List<Long> targets = new ArrayList<>();
+            edges.forEachRemaining(edge -> targets.add(edge.id().otherVertexId().asLong()));
+            Collections.sort(targets);
+            Assert.assertEquals(wildcard ? ImmutableList.of(2L, 3L) : ImmutableList.of(2L), targets);
+        }
+    }
+
+    @Test
+    public void testQueryByMultipleLabels() {
+        HugeGraph graph = this.graph();
+        int el1 = (int) graph.edgeLabel("el1").id().asLong();
+        int el2 = (int) graph.edgeLabel("el2").id().asLong();
+        int other = (int) graph.schema().edgeLabel("other")
+                              .sourceLabel("vl1").targetLabel("vl1").create().id().asLong();
+        RamTable table = new RamTable(graph, 10, 20);
+        table.addEdge(true, 1, 2, Directions.OUT, el1);
+        table.addEdge(false, 1, 3, Directions.IN, el2);
+        table.addEdge(false, 1, 4, Directions.OUT, other);
+        for (Directions direction : Directions.values()) {
+            ConditionQuery query = new ConditionQuery(HugeType.EDGE);
+            query.eq(HugeKeys.OWNER_VERTEX, IdGenerator.of(1));
+            if (direction == Directions.BOTH) {
+                query.query(Condition.or(Condition.eq(HugeKeys.DIRECTION, Directions.OUT),
+                                         Condition.eq(HugeKeys.DIRECTION, Directions.IN)));
+            } else {
+                query.eq(HugeKeys.DIRECTION, direction);
+            }
+            query.query(Condition.in(HugeKeys.LABEL, ImmutableList.of(
+                    IdGenerator.of(el1), IdGenerator.of(el2), IdGenerator.of(el1))));
+            Assert.assertTrue(table.matched(query));
+            List<Long> targets = new ArrayList<>();
+            table.query(query).forEachRemaining(edge -> {
+                Assert.assertEquals(1L, edge.id().ownerVertexId().asLong());
+                Assert.assertEquals(edge.direction() == Directions.OUT ? "el1" : "el2",
+                                    edge.label());
+                targets.add(edge.id().otherVertexId().asLong());
+            });
+            Collections.sort(targets);
+            Assert.assertEquals(direction == Directions.BOTH ? ImmutableList.of(2L, 3L) :
+                                ImmutableList.of(direction == Directions.OUT ? 2L : 3L), targets);
+        }
+    }
+
+    @Test
+    public void testMatchedRejectsUnsafeLabelCandidates() {
+        RamTable table = new RamTable(this.graph(), 10, 20);
+        table.addEdge(true, 1, 2, Directions.OUT, 1);
+        for (Condition label : new Condition[]{
+                Condition.in(HugeKeys.LABEL, ImmutableList.of()),
+                Condition.neq(HugeKeys.LABEL, IdGenerator.of(1)),
+                Condition.in(HugeKeys.LABEL, ImmutableList.of("el1", "el2")),
+                Condition.eq(HugeKeys.LABEL, IdGenerator.ZERO),
+                Condition.eq(HugeKeys.LABEL, IdGenerator.of(-1)),
+                Condition.eq(HugeKeys.LABEL, IdGenerator.of(1L << 32))}) {
+            ConditionQuery query = new ConditionQuery(HugeType.EDGE);
+            query.eq(HugeKeys.OWNER_VERTEX, IdGenerator.of(1));
+            query.query(label);
+            Assert.assertFalse(table.matched(query));
+        }
+        ConditionQuery query = new ConditionQuery(HugeType.EDGE);
+        query.eq(HugeKeys.OWNER_VERTEX, IdGenerator.of(1));
+        Assert.assertTrue(table.matched(query));
+        query.query(Condition.in(HugeKeys.LABEL,
+                                 ImmutableList.of(IdGenerator.of(1), IdGenerator.of(2))));
+        query.query(Condition.neq(HugeKeys.LABEL, IdGenerator.of(1)));
+        Assert.assertFalse(table.matched(query));
     }
 
     @Test

@@ -19,13 +19,14 @@ package org.apache.hugegraph.traversal.optimize;
 
 import java.util.Iterator;
 
-import org.apache.hugegraph.backend.query.Aggregate;
-import org.apache.hugegraph.backend.query.Query;
+import org.apache.hugegraph.query.Aggregate;
+import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.iterator.Metadatable;
 import org.apache.tinkerpop.gremlin.process.traversal.Order;
 import org.apache.tinkerpop.gremlin.process.traversal.step.HasContainerHolder;
 
-public interface QueryHolder extends HasContainerHolder, Metadatable {
+public interface QueryHolder<S, E>
+        extends HasContainerHolder<S, E>, Metadatable {
 
     String SYSPROP_PAGE = "~page";
 
@@ -34,8 +35,8 @@ public interface QueryHolder extends HasContainerHolder, Metadatable {
     @Override
     default Object metadata(String meta, Object... args) {
         Iterator<?> results = this.lastTimeResults();
-        if (results instanceof Metadatable) {
-            return ((Metadatable) results).metadata(meta, args);
+        if (results instanceof Metadatable metadatable) {
+            return metadatable.metadata(meta, args);
         }
         throw new IllegalStateException("Original results is not Metadatable");
     }

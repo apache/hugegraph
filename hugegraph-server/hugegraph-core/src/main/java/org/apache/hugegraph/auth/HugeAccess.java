@@ -27,9 +27,9 @@ import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.auth.SchemaDefine.Relationship;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
-import org.apache.hugegraph.schema.EdgeLabel;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.type.define.DataType;
 import org.apache.hugegraph.util.E;
 import org.apache.tinkerpop.gremlin.structure.Edge;
@@ -186,8 +186,8 @@ public class HugeAccess extends Relationship {
                 break;
             case P.PERMISSION:
                 //FIXME: Unified
-                if (value instanceof Byte) {
-                    this.permission = HugePermission.fromCode((Byte) value);
+                if (value instanceof Byte byteValue) {
+                    this.permission = HugePermission.fromCode(byteValue);
                 } else {
                     this.permission = HugePermission.valueOf(value.toString());
                 }

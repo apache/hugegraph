@@ -22,6 +22,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -126,7 +127,7 @@ public class GraphSpaceAPI extends API {
         String graph = jsonRole.graph;
         HugeDefaultRole role;
         try {
-            role = HugeDefaultRole.valueOf(jsonRole.role.toUpperCase());
+            role = HugeDefaultRole.valueOf(jsonRole.role.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             E.checkArgument(false, "Invalid role value '%s'", jsonRole.role);
             role = null; // unreachable, satisfies compiler
@@ -146,10 +147,7 @@ public class GraphSpaceAPI extends API {
             throw new ForbiddenException("Forbidden to set role " + role.toString());
         }
 
-        boolean hasGraph = role.equals(HugeDefaultRole.OBSERVER);
-
-        E.checkArgument(!hasGraph || StringUtils.isNotEmpty(graph),
-                        "Must set a graph for observer");
+        boolean hasGraph = role.equals(HugeDefaultRole.OBSERVER) && StringUtils.isNotEmpty(graph);
         if (hasGraph) {
             validGraph(manager, name, graph);
         }
@@ -189,7 +187,7 @@ public class GraphSpaceAPI extends API {
 
         HugeDefaultRole defaultRole;
         try {
-            defaultRole = HugeDefaultRole.valueOf(role.toUpperCase());
+            defaultRole = HugeDefaultRole.valueOf(role.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             E.checkArgument(false, "Invalid role value '%s'", role);
             defaultRole = null; // unreachable, satisfies compiler
@@ -203,9 +201,8 @@ public class GraphSpaceAPI extends API {
             defaultRole.equals(HugeDefaultRole.SPACE)) {
             throw new ForbiddenException("Forbidden to check role " + role);
         }
-        boolean hasGraph = defaultRole.equals(HugeDefaultRole.OBSERVER);
-        E.checkArgument(!hasGraph || StringUtils.isNotEmpty(graph),
-                        "Must set a graph for observer");
+        boolean hasGraph = defaultRole.equals(HugeDefaultRole.OBSERVER) &&
+                           StringUtils.isNotEmpty(graph);
         if (hasGraph) {
             validGraph(manager, name, graph);
         }
@@ -213,10 +210,10 @@ public class GraphSpaceAPI extends API {
         boolean result;
         if (hasGraph) {
             result = authManager.isDefaultRole(name, graph, user,
-                                               defaultRole);
+                                               defaultRole) ||
+                     authManager.isDefaultRole(name, user, defaultRole);
         } else {
-            result = authManager.isDefaultRole(name, user,
-                                               defaultRole);
+            result = authManager.isDefaultRole(name, user, defaultRole);
         }
         return manager.serializer().writeMap(ImmutableMap.of("check", result));
     }
@@ -254,14 +251,12 @@ public class GraphSpaceAPI extends API {
 
         HugeDefaultRole defaultRole;
         try {
-            defaultRole = HugeDefaultRole.valueOf(role.toUpperCase());
+            defaultRole = HugeDefaultRole.valueOf(role.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             E.checkArgument(false, "Invalid role value '%s'", role);
             defaultRole = null; // unreachable, satisfies compiler
         }
-        boolean hasGraph = defaultRole.equals(HugeDefaultRole.OBSERVER);
-        E.checkArgument(!hasGraph || StringUtils.isNotEmpty(graph),
-                        "Must set a graph for observer");
+        boolean hasGraph = defaultRole.equals(HugeDefaultRole.OBSERVER) && StringUtils.isNotEmpty(graph);
         if (hasGraph) {
             validGraph(manager, name, graph);
         }
@@ -421,15 +416,11 @@ public class GraphSpaceAPI extends API {
                     exist.storageLimit = storageLimit;
                 }
 
-                int computeCpuLimit = (int) graphSpaceMap
-                        .getOrDefault("compute_cpu_limit", 0);
-                if (computeCpuLimit != 0) {
-                    exist.computeCpuLimit(computeCpuLimit);
+                if (graphSpaceMap.containsKey("compute_cpu_limit")) {
+                    exist.computeCpuLimit((int) graphSpaceMap.get("compute_cpu_limit"));
                 }
-                int computeMemoryLimit = (int) graphSpaceMap
-                        .getOrDefault("compute_memory_limit", 0);
-                if (computeMemoryLimit != 0) {
-                    exist.computeMemoryLimit(computeMemoryLimit);
+                if (graphSpaceMap.containsKey("compute_memory_limit")) {
+                    exist.computeMemoryLimit((int) graphSpaceMap.get("compute_memory_limit"));
                 }
 
                 String oltpNamespace =
@@ -534,21 +525,22 @@ public class GraphSpaceAPI extends API {
         public String description;
 
         @JsonProperty("cpu_limit")
-        @Schema(description = "The CPU limit for the graph space", required = true)
-        public int cpuLimit;
+        @Schema(description = "The CPU limit for the graph space")
+        public int cpuLimit = GraphSpace.DEFAULT_CPU_LIMIT;
         @JsonProperty("memory_limit")
-        @Schema(description = "The memory limit for the graph space", required = true)
-        public int memoryLimit;
+        @Schema(description = "The memory limit for the graph space")
+        public int memoryLimit = GraphSpace.DEFAULT_MEMORY_LIMIT;
         @JsonProperty("storage_limit")
-        @Schema(description = "The storage limit for the graph space", required = true)
-        public int storageLimit;
+        @Schema(description = "The storage limit for the graph space")
+        public int storageLimit = GraphSpace.DEFAULT_STORAGE_LIMIT;
 
         @JsonProperty("compute_cpu_limit")
-        @Schema(description = "The compute CPU limit for the graph space")
-        public int computeCpuLimit = 0;
+        @Schema(description = "The compute CPU limit; omitted or zero continuously inherits the current CPU limit")
+        public int computeCpuLimit;
         @JsonProperty("compute_memory_limit")
-        @Schema(description = "The compute memory limit for the graph space")
-        public int computeMemoryLimit = 0;
+        @Schema(description = "The compute memory limit; omitted or zero continuously " +
+                              "inherits the current memory limit")
+        public int computeMemoryLimit;
 
         @JsonProperty("oltp_namespace")
         @Schema(description = "The OLTP namespace for the graph space")
@@ -561,11 +553,11 @@ public class GraphSpaceAPI extends API {
         public String storageNamespace = "";
 
         @JsonProperty("max_graph_number")
-        @Schema(description = "The maximum number of graphs allowed in the space", required = true)
-        public int maxGraphNumber;
+        @Schema(description = "The maximum number of graphs allowed in the space")
+        public int maxGraphNumber = GraphSpace.DEFAULT_MAX_GRAPH_NUMBER;
         @JsonProperty("max_role_number")
         @Schema(description = "The maximum number of roles allowed in the space")
-        public int maxRoleNumber;
+        public int maxRoleNumber = GraphSpace.DEFAULT_MAX_ROLE_NUMBER;
 
         @JsonProperty("dp_username")
         @Schema(description = "The data platform username for the graph space")

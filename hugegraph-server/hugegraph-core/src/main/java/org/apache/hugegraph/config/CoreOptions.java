@@ -17,13 +17,13 @@
 
 package org.apache.hugegraph.config;
 
-import org.apache.hugegraph.backend.query.Query;
-import org.apache.hugegraph.backend.serializer.BytesBuffer;
+import org.apache.hugegraph.query.Query;
+import org.apache.hugegraph.serializer.BytesBuffer;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.type.define.CollectionType;
 import org.apache.hugegraph.util.Bytes;
 
-import static org.apache.hugegraph.backend.query.Query.COMMIT_BATCH;
+import static org.apache.hugegraph.query.Query.COMMIT_BATCH;
 import static org.apache.hugegraph.config.OptionChecker.*;
 
 public class CoreOptions extends OptionHolder {
@@ -291,6 +291,14 @@ public class CoreOptions extends OptionHolder {
                     "backend.",
                     rangeInt(0L, Long.MAX_VALUE),
                     10L
+            );
+    public static final ConfigOption<Long> TASK_GREMLIN_TIMEOUT =
+            new ConfigOption<>(
+                    "task.gremlin_timeout",
+                    "Execution budget in seconds for asynchronous Gremlin " +
+                    "jobs in policy mode.",
+                    rangeInt(1L, 86400L),
+                    300L
             );
     public static final ConfigOption<Long> TASK_INPUT_SIZE_LIMIT =
             new ConfigOption<>(
@@ -651,6 +659,18 @@ public class CoreOptions extends OptionHolder {
             "The addresses of pd nodes, separated with commas.",
             disallowEmpty(),
             "127.0.0.1:8686"
+    );
+    public static final ConfigOption<String> PD_CLUSTER = new ConfigOption<>(
+            "pd.cluster",
+            "The cluster name prefixing the meta keys in PD " +
+            "('HUGEGRAPH/<cluster>/...') when the graph itself connects the " +
+            "MetaManager, i.e. the server runs with usePD=false. The prefix " +
+            "is bound once per process: with usePD=true the server binds its " +
+            "own 'cluster' option first, otherwise the first hstore graph " +
+            "opened wins, and a different value on a later graph is ignored " +
+            "with a warning.",
+            disallowEmpty(),
+            "hg"
     );
     public static final ConfigOption<String> MEMORY_MODE = new ConfigOption<>(
             "memory.mode",

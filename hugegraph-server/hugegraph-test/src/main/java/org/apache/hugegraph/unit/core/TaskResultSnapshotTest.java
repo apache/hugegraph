@@ -25,8 +25,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Base64;
 
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.task.TaskScheduler;
 import org.apache.hugegraph.task.TaskResultSnapshot;
 import org.apache.hugegraph.task.TaskStatus;

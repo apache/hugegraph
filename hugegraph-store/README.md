@@ -3,6 +3,8 @@
 [![License](https://img.shields.io/badge/license-Apache%202-0E78BA.svg)](https://www.apache.org/licenses/LICENSE-2.0.html)
 [![Version](https://img.shields.io/badge/version-1.7.0-blue)](https://github.com/apache/hugegraph)
 
+<!-- TODO: update the version badge and release examples after 1.8.0 is published. -->
+
 > **Note**: From revision 1.5.0, the HugeGraph-Store code has been adapted to this location.
 
 ## Overview
@@ -20,10 +22,10 @@ HugeGraph Store is a distributed storage backend for HugeGraph that provides hig
 
 ### Technology Stack
 
-- **Storage Engine**: RocksDB 7.7.3 (optimized for graph workloads)
+- **Storage Engine**: RocksDB 8.10.2 (see the [upgrade guidance](../docs/storage-lifecycle.md#runtime-compatibility-and-upgrades))
 - **Consensus Protocol**: Apache JRaft (Ant Financial's Raft implementation)
 - **RPC Framework**: gRPC + Protocol Buffers
-- **Deployment**: Java 11+, Docker/Kubernetes support
+- **Deployment**: Java 17 (currently supported release), Docker/Kubernetes support
 
 ### When to Use HugeGraph Store
 
@@ -83,12 +85,19 @@ For detailed architecture, Raft consensus mechanisms, and partition management, 
 
 ---
 
+For lightweight Raft dashboard counters and the detailed metrics contract, see
+[Store monitoring metrics](docs/monitoring.md).
+
+## Upgrading from 1.7
+
+Before starting 1.8 on existing HStore data, follow the [GraphID upgrade checks and recovery guide](../docs/graphid-upgrade.md). The Store distribution includes a read-only `bin/hugegraph-store-check.sh --check` command.
+
 ## Quick Start
 
 ### Prerequisites
 
-- **Java**: 11 or higher
-- **Maven**: 3.5 or higher
+- **Java**: 17 (currently the only supported release)
+- **Maven**: 3.6.3 or higher
 - **HugeGraph PD Cluster**: Store requires a running PD cluster for metadata coordination (see [PD README](../hugegraph-pd/README.md))
 - **Disk Space**: At least 10GB per Store node for data and Raft logs
 - **Network**: Low-latency network (<5ms) between Store nodes for Raft consensus
@@ -112,6 +121,15 @@ The assembled distribution will be available at:
 hugegraph-store/apache-hugegraph-store-<version>/lib/hg-store-node-<version>.jar
 ```
 
+The Node module keeps a regular JAR for development dependencies and attaches its
+Spring Boot executable as `hg-store-node-<version>-exec.jar`. The distribution
+uses the executable JAR with the filename shown above, so the start script is
+unchanged. To run the Store server tests through the package phase:
+
+```bash
+mvn clean package -pl hugegraph-store/hg-store-test -am -Pstore-server-test
+```
+
 ### Configuration
 
 Extract the distribution package and edit `conf/application.yml`:
@@ -124,10 +142,20 @@ Extract the distribution package and edit `conf/application.yml`:
 | `grpc.host` | `127.0.0.1` | gRPC server bind address (**use actual IP for production**) |
 | `grpc.port` | `8500` | gRPC server port for client connections |
 | `raft.address` | `127.0.0.1:8510` | Raft service address for this Store node |
+| `raft.rpc-connect-timeout` | `500` | Timeout for opening a raft connection to another Store, in milliseconds. Set it to `1000`, the fixed value of earlier versions, when a round trip between two Stores takes more than 250 ms, see [Connect Timeout](docs/distributed-architecture.md#connect-timeout) |
 | `raft.snapshotInterval` | `1800` | Raft snapshot interval in seconds (30 minutes) |
+| `raft.maxSegmentFileSize` | `1073741824` | Maximum bytes per newly allocated segment log file when `raft.useRocksDBSegmentLogStorage=true`; nonempty files retain their size and incompatible blank allocations are isolated on restart |
 | `server.port` | `8520` | REST API port for management and metrics |
 | `app.data-path` | `./storage` | Directory for RocksDB data storage (supports multiple paths for multi-disk setups) |
 | `app.fake-pd` | `false` | Enable built-in PD mode for standalone testing (not for production) |
+
+#### Development REST routes
+
+Store leaves its `/test` routes unregistered by default. To use them in an isolated
+development instance, append `-Dapp.debug-rest.enabled=true` to the Store service's
+local `JDK_JAVA_OPTIONS` and restart Store. Set it in the service environment if
+it should survive restarts. The switch is read from the Store JVM only. Regular
+management, health and metrics routes use their existing settings.
 
 #### Single-Node Development Example (with fake-pd)
 
@@ -234,9 +262,28 @@ bin/restart-hugegraph-store.sh
 bin/start-hugegraph-store.sh [-g GC_TYPE] [-j "JVM_OPTIONS"] [-d DAEMON]
 ```
 
-- `-g`: GC type (`g1` or `ZGC`, default: `g1`)
-- `-j`: Custom JVM options (e.g., `-j "-Xmx16g -Xms8g"`)
+- `-g`: Explicit GC selection (`g1`/`G1` or `zgc`/`ZGC`). Without `-g`, JVM defaults or the collector
+  set in `JAVA_OPTIONS` apply. Explicit `-g g1` selects G1 even when JVM ergonomics would choose Serial GC;
+  unknown values are rejected. When using explicit `-g`, do not select another collector in `JAVA_OPTIONS`
+  or `-j`; conflicting selections are rejected by the JVM.
+- `-j`: Custom JVM options (e.g., `-j "-Xmx16g -Xms8g -XX:MaxDirectMemorySize=2g"`). A `-j` heap replaces the
+  launcher's direct-memory cap, so pass one with it; otherwise the RocksDB budget counts a second heap
+  of direct memory (see the deployment guide's Store Configuration).
 - `-d`: Daemon mode (`true` = daemon, `false` = foreground; default: `true`). Set to `false` when running under Docker or a process supervisor so the container exits if Java dies.
+
+Store applies script policies to scan filters by default. See the
+[migration and rollback guide](../docs/security/groovy-script-policies.md#upgrade-checklist).
+
+The launcher always loads `bin/jvm-module.options`, including with custom `JAVA_OPTIONS` or `-j`.
+Keep this file in the distribution: it grants the Java 17 access required by Hessian Raft serialization;
+startup fails if the file is missing or unreadable. Direct Java launches must include `@bin/jvm-module.options`.
+
+On supported architectures, startup reuses a checksum-verified jemalloc library or tries to download it.
+The optional download allows 5 seconds to connect and 30 seconds for the complete transfer. If it fails
+or times out, Store continues without adding jemalloc to `LD_PRELOAD`; partial downloads are discarded.
+If `LD_PRELOAD` already contains a jemalloc library, startup uses that one and downloads nothing. The Docker
+image does this with the Ubuntu package `libjemalloc2`, so its Stores do not need internet access for it.
+To use another build in a container, set `LD_PRELOAD` to its path, which must contain `libjemalloc`.
 
 Default JVM memory settings (defined in `start-hugegraph-store.sh`):
 - Max heap: 32GB
@@ -259,8 +306,8 @@ curl http://localhost:8520/v1/health
 # Check logs
 tail -f logs/hugegraph-store.log
 
-# Verify registration with PD (from PD node)
-curl http://localhost:8620/v1/stores
+# Verify registration with PD (from PD node). PD REST needs HTTP Basic auth: an internal service name (hg, store, hubble, vermeer) and PD's auth.secret-key value. Without it this returns 401, not the store list.
+curl -u hg:"${PD_SECRET}" http://localhost:8620/v1/stores
 ```
 
 For production deployment, see [Deployment Guide](docs/deployment-guide.md) and [Best Practices](docs/best-practices.md).
@@ -355,6 +402,10 @@ docker build -f hugegraph-store/Dockerfile -t hugegraph/store:latest .
 ### Run Container
 
 ```bash
+# The image runs as UID 10001; a host data directory must be writable by it
+# (see docker/README.md, "Container user")
+mkdir -p /path/to/storage && sudo chown 10001:10001 /path/to/storage
+
 docker run -d \
   -p 8520:8520 \
   -p 8500:8500 \
@@ -366,6 +417,10 @@ docker run -d \
   --name hugegraph-store \
   hugegraph/store:latest
 ```
+
+Add `-e HG_STORE_ROCKSDB_TOTAL_MEMORY_SIZE=<bytes>` to pin the off-heap RocksDB budget.
+Without it the Store sizes the budget from the container memory limit; see
+[Store Configuration](docs/deployment-guide.md#store-configuration) in the deployment guide.
 
 **Exposed Ports**:
 - `8520`: REST API (management, metrics)
@@ -386,7 +441,18 @@ For Docker and Kubernetes deployment details, see [Deployment Guide](docs/deploy
 
 ---
 
+## Stopping a Store node
+
+See [Store-wide shutdown](../docs/storage-lifecycle.md#store-node-shutdown) for stop commands,
+timeout handling, diagnostics and resource drain behavior.
+
 ## Documentation
+
+For offline diagnosis of a running node without restarting it, see
+[Arthas diagnostics](../docs/server-runtime.md#arthas-diagnostics).
+
+See the [storage lifecycle guide](../docs/storage-lifecycle.md) for request ownership,
+shutdown, recovery and provider configuration.
 
 Comprehensive documentation for HugeGraph Store:
 
@@ -434,7 +500,7 @@ Comprehensive documentation for HugeGraph Store:
 - **Default Partitioning**: Hash-based (configurable in PD)
 - **Partition Count**: Recommended 3-5x the number of Store nodes for balanced distribution
 - **Replica Count**: 3 replicas per partition for production (configurable)
-- **Rebalancing**: Automatic partition rebalancing triggered by PD patrol (default: 30 minutes interval)
+- **Rebalancing**: [Request replica or leader balancing](docs/operations-guide.md#issue-2-partition-imbalance) from the PD leader
 
 ### Network Requirements
 

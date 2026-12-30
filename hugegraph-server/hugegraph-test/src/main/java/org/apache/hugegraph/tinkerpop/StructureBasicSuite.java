@@ -19,8 +19,6 @@ package org.apache.hugegraph.tinkerpop;
 
 import org.apache.hugegraph.dist.RegisterUtil;
 import org.apache.tinkerpop.gremlin.AbstractGremlinSuite;
-import org.apache.tinkerpop.gremlin.GraphManager;
-import org.apache.tinkerpop.gremlin.GraphProvider;
 import org.apache.tinkerpop.gremlin.algorithm.generator.CommunityGeneratorTest;
 import org.apache.tinkerpop.gremlin.algorithm.generator.DistributionGeneratorTest;
 import org.apache.tinkerpop.gremlin.process.traversal.TraversalEngine;
@@ -30,6 +28,7 @@ import org.apache.tinkerpop.gremlin.structure.GraphConstructionTest;
 import org.apache.tinkerpop.gremlin.structure.GraphTest;
 import org.apache.tinkerpop.gremlin.structure.PropertyTest;
 import org.apache.tinkerpop.gremlin.structure.SerializationTest;
+import org.apache.tinkerpop.gremlin.structure.TransactionMultiThreadedTest;
 import org.apache.tinkerpop.gremlin.structure.TransactionTest;
 import org.apache.tinkerpop.gremlin.structure.VariablesTest;
 import org.apache.tinkerpop.gremlin.structure.VertexPropertyTest;
@@ -64,7 +63,8 @@ public class StructureBasicSuite extends AbstractGremlinSuite {
     /**
      * This list of tests in the suite that will be executed.
      * Gremlin developers should add to this list
-     * as needed to enforce tests upon implementations.
+     * as needed to enforce tests upon implementations. This list is synchronized
+     * with TinkerPop 3.8.1's official StructureStandardSuite.
      */
     private static final Class<?>[] ALL_TESTS = new Class<?>[]{
             CommunityGeneratorTest.class,
@@ -94,6 +94,7 @@ public class StructureBasicSuite extends AbstractGremlinSuite {
             SerializationTest.class,
             StarGraphTest.class,
             TransactionTest.class,
+            TransactionMultiThreadedTest.class,
             VertexTest.class
     };
 
@@ -108,15 +109,6 @@ public class StructureBasicSuite extends AbstractGremlinSuite {
 
     @Override
     protected Statement withAfterClasses(final Statement statement) {
-        Statement wrappedStatement = new Statement() {
-            @Override
-            public void evaluate() throws Throwable {
-                statement.evaluate();
-                GraphProvider gp = GraphManager.setGraphProvider(null);
-                ((TestGraphProvider) gp).clear();
-                GraphManager.setGraphProvider(gp);
-            }
-        };
-        return super.withAfterClasses(wrappedStatement);
+        return super.withAfterClasses(TestGraphProvider.withSuiteCleanup(statement));
     }
 }

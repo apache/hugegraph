@@ -18,8 +18,8 @@ Comprehensive guide for developing, testing, and contributing to HugeGraph Store
 ### Prerequisites
 
 **Required**:
-- Java: 11 or higher (OpenJDK or Oracle JDK)
-- Maven: 3.5 or higher
+- Java: 17 (currently the only supported release; OpenJDK or Oracle JDK)
+- Maven: 3.6.3 or higher
 - Git: Latest version
 - IDE: IntelliJ IDEA (recommended) or Eclipse
 
@@ -148,10 +148,12 @@ hg-store-grpc/
 │   ├── store_stream_meta.proto
 │   ├── healthy.proto
 │   └── store_common.proto
-└── target/generated-sources/  # Generated Java code (git-ignored)
+├── src/main/java/           # Generated messages and gRPC stubs (git-ignored)
+└── src/main/dev/            # Checked-in stream protocol and Java bindings
 ```
 
-**Generated Code**: Excluded from source control and Apache RAT checks
+Maven compiles both Java directories. Keep generated files under `src/main/java/` out of commits.
+See [Build Commands](#build-commands) for the checked-in stream bindings.
 
 #### hg-store-core
 
@@ -247,13 +249,22 @@ mvn clean package -DskipTests
 # Output: hugegraph-store/apache-hugegraph-store-<version>.tar.gz
 ```
 
-**Regenerate gRPC stubs** (after modifying `.proto` files):
-```bash
-cd hugegraph-store/hg-store-grpc
-mvn clean compile
+**Regenerate gRPC stubs** after changing a definition under `src/main/proto/`.
+Run this from the repository root.
 
-# Generated files: target/generated-sources/protobuf/
+```bash
+mvn -pl hugegraph-store/hg-store-grpc -am clean compile
 ```
+
+The [module POM](../hg-store-grpc/pom.xml) writes generated messages and stubs to
+`hugegraph-store/hg-store-grpc/src/main/java/`. Maven removes that directory during
+`clean` and again during `initialize` before generating sources. The build also
+compiles the checked-in `src/main/dev/` directory.
+
+`HgStoreStream` uses a separate [protocol definition](../hg-store-grpc/src/main/dev/org/apache/hugegraph/store/grpc/stream/store_stream.proto)
+and checked-in bindings under `src/main/dev/`. The Maven command above generates stubs only
+from `src/main/proto/`. When changing the stream protocol, update its checked-in bindings
+together and preserve the customized `KvStream.writeTo` implementation.
 
 ### Testing
 
@@ -303,12 +314,12 @@ mvn test -P store-core-test
 
 **Specific test class**:
 ```bash
-mvn test -Dtest=HgStoreEngineTest
+mvn test -pl hg-store-test -am -Dtest=HgStoreEngineTest
 ```
 
 **Specific test method**:
 ```bash
-mvn test -Dtest=HgStoreEngineTest#testPartitionCreation
+mvn test -pl hg-store-test -am -Dtest=HgStoreEngineTest#testPartitionCreation
 ```
 
 **From IntelliJ**:
@@ -452,15 +463,8 @@ message MyResponse {
 
 #### Step 2: Generate Java Stubs
 
-```bash
-cd hg-store-grpc
-mvn clean compile
-
-# Generated classes:
-# - MyServiceGrpc.java (service stub)
-# - MyRequest.java
-# - MyResponse.java
-```
+Use the [regeneration command](#build-commands) from the repository root. Find the
+service stub and message classes under `hugegraph-store/hg-store-grpc/src/main/java/`.
 
 #### Step 3: Implement Service
 
@@ -796,10 +800,16 @@ When adding third-party dependencies:
 5. Update `install-dist/scripts/dependency/known-dependencies.txt`
 
 **Run Dependency Check**:
+
+Run from the repository root after building Server, PD and Store distributions for the current revision:
+
 ```bash
-cd install-dist/scripts/dependency
-./regenerate_known_dependencies.sh
+mvn install -DskipTests -Dmaven.javadoc.skip=true
+bash install-dist/scripts/dependency/regenerate_known_dependencies.sh current-dependencies.txt
+bash install-dist/scripts/dependency/check_dependencies.sh
 ```
+
+This build prepares artifacts without running tests. The collector combines the Maven runtime union with actual distribution libraries, including nested Spring Boot jars; missing current-revision distribution libraries fail. Review both added and removed names against `known-dependencies.txt`, including license/NOTICE changes, before updating the approved list. Comparison is strict, and source-only inspection is insufficient; verify the release platform/profile variants too.
 
 ### Documentation
 

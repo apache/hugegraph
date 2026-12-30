@@ -36,10 +36,9 @@ import javax.annotation.PostConstruct;
 import com.alipay.sofa.jraft.util.OnlyForTest;
 
 import io.grpc.CallOptions;
+import io.grpc.ClientCall;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.MethodDescriptor;
-
-import io.grpc.stub.AbstractBlockingStub;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.hugegraph.pd.ConfigService;
@@ -53,6 +52,7 @@ import org.apache.hugegraph.pd.StoreMonitorDataService;
 import org.apache.hugegraph.pd.StoreNodeService;
 import org.apache.hugegraph.pd.StoreStatusListener;
 import org.apache.hugegraph.pd.TaskScheduleService;
+import org.apache.hugegraph.pd.boot.ShutdownHook;
 import org.apache.hugegraph.pd.common.KVPair;
 import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.config.PDConfig;
@@ -177,12 +177,28 @@ public class PDService extends PDGrpc.PDImplBase implements RaftStateListener {
      */
     @PostConstruct
     public void init() throws PDException {
+        try {
+            initService();
+        } catch (PDException | RuntimeException | Error failure) {
+            // Failed @PostConstruct beans are not registered for destruction.
+            try {
+                ShutdownHook.closeOwners(this);
+            } catch (RuntimeException | Error cleanup) {
+                if (cleanup != failure) {
+                    failure.addSuppressed(cleanup);
+                }
+            }
+            throw failure;
+        }
+    }
+
+    private void initService() throws PDException {
         log.info("PDService init………… {}", pdConfig);
         configService = new ConfigService(pdConfig);
 
         RaftEngine.getInstance().addStateListener(this);
         RaftEngine.getInstance().addStateListener(configService);
-        RaftEngine.getInstance().init(pdConfig.getRaft());
+        RaftStartup.init(pdConfig);
         //pdConfig = configService.loadConfig(); onLeaderChanged
         storeNodeService = new StoreNodeService(pdConfig);
         partitionService = new PartitionService(pdConfig, storeNodeService);
@@ -494,10 +510,11 @@ public class PDService extends PDGrpc.PDImplBase implements RaftStateListener {
                 }
             }
             Metapb.Store store = request.getStore();
+            Set<Integer> submittedGroups = new HashSet<>();
             // Before going offline, check whether the number of active machines is greater than
             // the minimum threshold
             if (state.equals(Metapb.StoreState.Tombstone)) {
-                List<Metapb.Store> activeStores = storeNodeService.getActiveStores();
+                List<Metapb.Store> activeStores = storeNodeService.getPlacementStores();
                 if (lastStore.getState() == Metapb.StoreState.Up
                     && activeStores.size() - 1 < pdConfig.getMinStoreCount()) {
                     throw new PDException(Pdpb.ErrorType.LESS_ACTIVE_STORE_VALUE,
@@ -522,9 +539,16 @@ public class PDService extends PDGrpc.PDImplBase implements RaftStateListener {
                         // to be migrated
                         store = Metapb.Store.newBuilder(lastStore)
                                             .setState(Metapb.StoreState.Exiting).build();
-                        // Perform partition migration operations
-                        taskService.movePartitions((Map<Integer, KVPair<Long, Long>>) resultMap.get(
-                                "movedPartitions"));
+                        // Perform partition migration operations. Preserve the groups whose
+                        // final placement was accepted so updateStore does not immediately
+                        // submit a second independently planned membership change.
+                        Map<Integer, KVPair<Long, Long>> submitted =
+                                taskService.movePartitions(
+                                        (Map<Integer, KVPair<Long, Long>>) resultMap.get(
+                                                "movedPartitions"));
+                        if (submitted != null) {
+                            submittedGroups.addAll(submitted.keySet());
+                        }
                     } else {
                         // If the store is offline, the replica is not migrated
                         // Change the status to Tombstone
@@ -537,7 +561,7 @@ public class PDService extends PDGrpc.PDImplBase implements RaftStateListener {
                 }
             }
             // Replace license using grpc
-            store = storeNodeService.updateStore(store);
+            store = storeNodeService.updateStore(store, submittedGroups);
             response =
                     Pdpb.SetStoreResponse.newBuilder().setHeader(okHeader).setStore(store).build();
         } catch (PDException e) {
@@ -1121,12 +1145,30 @@ public class PDService extends PDGrpc.PDImplBase implements RaftStateListener {
         }
         Pdpb.SetGraphSpaceResponse response = null;
         try {
-            configService.setGraphSpace(request.getGraphSpace());
+            configService.setGraphSpaceLimit(request.getGraphSpace());
             response = Pdpb.SetGraphSpaceResponse.newBuilder().setHeader(okHeader).build();
         } catch (PDException e) {
             response = Pdpb.SetGraphSpaceResponse.newBuilder().setHeader(newErrorHeader(e)).build();
         }
         observer.onNext(response);
+        observer.onCompleted();
+    }
+
+    @Override
+    public void deleteGraphSpace(Pdpb.DeleteGraphSpaceRequest request,
+                                 StreamObserver<Pdpb.DeleteGraphSpaceResponse> observer) {
+        if (!isLeader()) {
+            redirectToLeader(PDGrpc.getDeleteGraphSpaceMethod(), request, observer);
+            return;
+        }
+        Pdpb.DeleteGraphSpaceResponse.Builder response = Pdpb.DeleteGraphSpaceResponse.newBuilder();
+        try {
+            configService.deleteGraphSpace(request.getGraphSpaceName(), partitionService);
+            response.setHeader(okHeader);
+        } catch (PDException e) {
+            response.setHeader(newErrorHeader(e));
+        }
+        observer.onNext(response.build());
         observer.onCompleted();
     }
 
@@ -1270,38 +1312,35 @@ public class PDService extends PDGrpc.PDImplBase implements RaftStateListener {
         return RaftEngine.getInstance().isLeader();
     }
 
-    private <ReqT, RespT, StubT extends AbstractBlockingStub<StubT>> void redirectToLeader(
+    private <ReqT, RespT> void redirectToLeader(
             MethodDescriptor<ReqT, RespT> method, ReqT req,
             io.grpc.stub.StreamObserver<RespT> observer) {
+        ClientCall<ReqT, RespT> call;
         try {
-            var addr = RaftEngine.getInstance().getLeaderGrpcAddress();
-            ManagedChannel channel;
-
-            if ((channel = channelMap.get(addr)) == null || channel.isTerminated() ||
-                channel.isShutdown()) {
-                synchronized (this) {
-                    if ((channel = channelMap.get(addr)) == null || channel.isTerminated() ||
-                        channel.isShutdown()) {
-                        while (channel != null && channel.isShutdown() && !channel.isTerminated()) {
-                            channel.awaitTermination(50, TimeUnit.MILLISECONDS);
-                        }
-
-                        channel = ManagedChannelBuilder
-                                .forTarget(addr).usePlaintext()
-                                .build();
-                        channelMap.put(addr, channel);
-                    }
+            String address = RaftEngine.getInstance().getLeaderGrpcAddress();
+            ManagedChannel channel = this.channelMap.compute(address, (target, existing) -> {
+                if (existing != null && !existing.isShutdown()) {
+                    return existing;
                 }
-                log.info("Grpc get leader address {}",
-                         RaftEngine.getInstance().getLeaderGrpcAddress());
-            }
-
-            io.grpc.stub.ClientCalls.asyncUnaryCall(channel.newCall(method, CallOptions.DEFAULT),
-                                                    req,
-                                                    observer);
+                log.info("Grpc get leader address {}", target);
+                return ManagedChannelBuilder.forTarget(target).usePlaintext().build();
+            });
+            call = channel.newCall(method, CallOptions.DEFAULT.withDeadlineAfter(
+                    ServiceGrpc.deadline, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            observer.onError(io.grpc.Status.CANCELLED
+                                    .withDescription("Interrupted before PD forwarding")
+                                    .asRuntimeException());
+            return;
         } catch (Exception e) {
-            e.printStackTrace();
+            log.warn("redirect to leader with error:", e);
+            observer.onError(io.grpc.Status.UNAVAILABLE
+                                    .withDescription("Unable to forward to PD leader")
+                                    .asRuntimeException());
+            return;
         }
+        io.grpc.stub.ClientCalls.asyncUnaryCall(call, req, observer);
     }
 
     /**

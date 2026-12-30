@@ -27,12 +27,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.auth.SchemaDefine.AuthElement;
 import org.apache.hugegraph.structure.HugeElement;
 import org.apache.hugegraph.traversal.optimize.TraversalUtil;
-import org.apache.hugegraph.type.Nameable;
-import org.apache.hugegraph.type.Typeable;
+import org.apache.hugegraph.type.Namifiable;
+import org.apache.hugegraph.type.Typifiable;
 import org.apache.hugegraph.util.JsonUtil;
 import org.apache.tinkerpop.gremlin.structure.Graph.Hidden;
 import org.apache.tinkerpop.gremlin.structure.Property;
@@ -43,12 +43,16 @@ import org.apache.tinkerpop.shaded.jackson.core.JsonToken;
 import org.apache.tinkerpop.shaded.jackson.core.type.TypeReference;
 import org.apache.tinkerpop.shaded.jackson.databind.DeserializationContext;
 import org.apache.tinkerpop.shaded.jackson.databind.SerializerProvider;
+import org.apache.tinkerpop.shaded.jackson.databind.annotation.JsonDeserialize;
+import org.apache.tinkerpop.shaded.jackson.databind.annotation.JsonSerialize;
 import org.apache.tinkerpop.shaded.jackson.databind.deser.std.StdDeserializer;
-import org.apache.tinkerpop.shaded.jackson.databind.module.SimpleModule;
 import org.apache.tinkerpop.shaded.jackson.databind.ser.std.StdSerializer;
 
 import com.google.common.collect.ImmutableSet;
 
+// A role can cause Jackson to cache this type before its static initializer runs.
+@JsonDeserialize(using = HugeResource.HugeResourceDeser.class)
+@JsonSerialize(using = HugeResource.HugeResourceSer.class)
 public class HugeResource {
 
     public static final String ANY = "*";
@@ -65,15 +69,6 @@ public class HugeResource {
 
     private static final Set<ResourceType> CHECK_NAME_RESS = ImmutableSet.of(
             ResourceType.META);
-
-    static {
-        SimpleModule module = new SimpleModule();
-
-        module.addSerializer(HugeResource.class, new HugeResourceSer());
-        module.addDeserializer(HugeResource.class, new HugeResourceDeser());
-
-        JsonUtil.registerModule(module);
-    }
 
     @JsonProperty("type")
     private ResourceType type = ResourceType.NONE;
@@ -160,7 +155,7 @@ public class HugeResource {
                 return this.filter((AuthElement) resourceObject.operated());
             }
             if (resType.isSchema() || CHECK_NAME_RESS.contains(resType)) {
-                return this.filter((Nameable) resourceObject.operated());
+                return this.filter((Namifiable) resourceObject.operated());
             }
         }
 
@@ -173,15 +168,15 @@ public class HugeResource {
 
     private boolean filter(AuthElement element) {
         assert this.type.match(element.type());
-        if (element instanceof Nameable) {
-            return this.filter((Nameable) element);
+        if (element instanceof Namifiable namifiable) {
+            return this.filter(namifiable);
         }
         return true;
     }
 
-    private boolean filter(Nameable element) {
-        assert !(element instanceof Typeable) || this.type.match(
-                ResourceType.from(((Typeable) element).type()));
+    private boolean filter(Namifiable element) {
+        assert !(element instanceof Typifiable) || this.type.match(
+                ResourceType.from(((Typifiable) element).type()));
 
         return this.matchLabel(element.name());
     }
@@ -266,10 +261,9 @@ public class HugeResource {
 
     @Override
     public boolean equals(Object object) {
-        if (!(object instanceof HugeResource)) {
+        if (!(object instanceof HugeResource other)) {
             return false;
         }
-        HugeResource other = (HugeResource) object;
         return this.type == other.type &&
                Objects.equals(this.label, other.label) &&
                Objects.equals(this.properties, other.properties);
@@ -288,11 +282,20 @@ public class HugeResource {
     public static boolean allowed(ResourceObject<?> resourceObject) {
         // Allowed to access system(hidden) schema by anyone
         if (resourceObject.type().isSchema()) {
-            Nameable schema = (Nameable) resourceObject.operated();
+            Namifiable schema = (Namifiable) resourceObject.operated();
             return Hidden.isHidden(schema.name());
         }
 
         return false;
+    }
+
+    /**
+     * Copy the resource with its properties, so that a caller can edit it
+     */
+    public HugeResource copy() {
+        return this.properties == null ?
+               new HugeResource(this.type, this.label, null) :
+               parseResource(this.toString());
     }
 
     public static HugeResource parseResource(String resource) {
@@ -302,7 +305,7 @@ public class HugeResource {
     public boolean matchProperties(HugeResource other) {
         return matchProperties(other.properties);
     }
-    public static class NameObject implements Nameable {
+    public static class NameObject implements Namifiable {
 
         public static final NameObject ANY = new NameObject("*");
 
@@ -327,7 +330,7 @@ public class HugeResource {
         }
     }
 
-    private static class HugeResourceSer extends StdSerializer<HugeResource> {
+    static final class HugeResourceSer extends StdSerializer<HugeResource> {
 
         private static final long serialVersionUID = -138482122210181714L;
 
@@ -349,7 +352,7 @@ public class HugeResource {
         }
     }
 
-    private static class HugeResourceDeser extends StdDeserializer<HugeResource> {
+    static final class HugeResourceDeser extends StdDeserializer<HugeResource> {
 
         private static final long serialVersionUID = -2499038590503066483L;
 
@@ -361,30 +364,33 @@ public class HugeResource {
         public HugeResource deserialize(JsonParser parser,
                                         DeserializationContext ctxt)
                 throws IOException {
+            if (!parser.isExpectedStartObjectToken()) {
+                return ctxt.reportInputMismatch(HugeResource.class, "Expected a resource object");
+            }
             HugeResource res = new HugeResource();
             while (parser.nextToken() != JsonToken.END_OBJECT) {
-                String key = parser.getCurrentName();
+                if (!parser.hasToken(JsonToken.FIELD_NAME)) {
+                    return ctxt.reportInputMismatch(HugeResource.class, "Expected a resource field");
+                }
+                String key = parser.currentName();
+                JsonToken value = parser.nextToken();
+                if (value == null) {
+                    return ctxt.reportInputMismatch(HugeResource.class, "Missing resource field value");
+                }
                 if ("type".equals(key)) {
-                    if (parser.nextToken() != JsonToken.VALUE_NULL) {
-                        res.type = ctxt.readValue(parser, ResourceType.class);
-                    } else {
-                        res.type = null;
-                    }
+                    res.type = value == JsonToken.VALUE_NULL ? null : ctxt.readValue(parser, ResourceType.class);
                 } else if ("label".equals(key)) {
-                    if (parser.nextToken() != JsonToken.VALUE_NULL) {
-                        res.label = parser.getValueAsString();
-                    } else {
-                        res.label = null;
+                    if (!value.isScalarValue()) {
+                        return ctxt.reportInputMismatch(HugeResource.class, "Expected a scalar resource label");
                     }
+                    res.label = parser.getValueAsString();
                 } else if ("properties".equals(key)) {
-                    if (parser.nextToken() != JsonToken.VALUE_NULL) {
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> prop = ctxt.readValue(parser,
-                                                                  Map.class);
-                        res.properties = prop;
-                    } else {
-                        res.properties = null;
-                    }
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> properties = value == JsonToken.VALUE_NULL ? null :
+                                                     ctxt.readValue(parser, Map.class);
+                    res.properties = properties;
+                } else {
+                    parser.skipChildren();
                 }
             }
             res.checkFormat();

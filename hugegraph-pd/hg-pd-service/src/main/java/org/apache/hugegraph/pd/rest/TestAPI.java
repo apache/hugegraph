@@ -34,6 +34,7 @@ import org.apache.hugegraph.pd.pulse.PDPulseSubject;
 import org.apache.hugegraph.pd.watch.ChangeType;
 import org.apache.hugegraph.pd.watch.PDWatchSubject;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -48,6 +49,7 @@ import com.google.protobuf.Parser;
 import lombok.extern.slf4j.Slf4j;
 
 @RestController
+@ConditionalOnProperty(prefix = "pd.debug-rest", name = "enabled", havingValue = "true")
 @Slf4j
 @RequestMapping("/test")
 public class TestAPI {

@@ -25,21 +25,20 @@ import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiPredicate;
 
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
 import org.apache.hugegraph.backend.tx.ISchemaTransaction;
 import org.apache.hugegraph.config.CoreOptions;
 import org.apache.hugegraph.exception.ExistedException;
 import org.apache.hugegraph.exception.NotAllowException;
-import org.apache.hugegraph.exception.NotFoundException;
-import org.apache.hugegraph.schema.IndexLabel;
-import org.apache.hugegraph.schema.PropertyKey;
-import org.apache.hugegraph.schema.SchemaElement;
-import org.apache.hugegraph.schema.SchemaLabel;
-import org.apache.hugegraph.schema.Userdata;
-import org.apache.hugegraph.schema.VertexLabel;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.struct.schema.IndexLabel;
+import org.apache.hugegraph.struct.schema.PropertyKey;
+import org.apache.hugegraph.struct.schema.SchemaElement;
+import org.apache.hugegraph.struct.schema.SchemaLabel;
+import org.apache.hugegraph.struct.schema.Userdata;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.Action;
 import org.apache.hugegraph.type.define.CollectionType;
@@ -83,8 +82,8 @@ public class IndexLabelBuilder extends AbstractBuilder
                              HugeGraph graph, IndexLabel copy) {
         super(transaction, graph);
         E.checkNotNull(copy, "copy");
-        // Get base element from self graph
-        SchemaLabel schemaLabel = IndexLabel.getBaseLabel(graph,
+        // The copied ID belongs to the source graph, not the target graph.
+        SchemaLabel schemaLabel = IndexLabel.getBaseLabel(copy.graph(),
                                                           copy.baseType(),
                                                           copy.baseValue());
         this.id = null;
@@ -278,31 +277,25 @@ public class IndexLabelBuilder extends AbstractBuilder
 
     @Override
     public IndexLabel append() {
-        IndexLabel indexLabel = this.indexLabelOrNull(this.name);
-        if (indexLabel == null) {
-            throw new NotFoundException("Can't update index label '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
-        this.checkStableVars();
-        Userdata.check(this.userdata, Action.APPEND);
-        indexLabel.userdata(this.userdata);
-        this.graph().updateIndexLabel(indexLabel);
-        return indexLabel;
+        return this.lockCheckAndUpdateSchema(HugeType.INDEX_LABEL, this.name,
+                                             this::indexLabelOrNull, indexLabel -> {
+            this.checkStableVars();
+            Userdata.check(this.userdata, Action.APPEND);
+            indexLabel.userdata(this.userdata);
+            this.graph().updateIndexLabel(indexLabel);
+        });
     }
 
     @Override
     public IndexLabel eliminate() {
-        IndexLabel indexLabel = this.indexLabelOrNull(this.name);
-        if (indexLabel == null) {
-            throw new NotFoundException("Can't update index label '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
-        this.checkStableVars();
-        Userdata.check(this.userdata, Action.ELIMINATE);
+        return this.lockCheckAndUpdateSchema(HugeType.INDEX_LABEL, this.name,
+                                             this::indexLabelOrNull, indexLabel -> {
+            this.checkStableVars();
+            Userdata.check(this.userdata, Action.ELIMINATE);
 
-        indexLabel.removeUserdata(this.userdata);
-        this.graph().updateIndexLabel(indexLabel);
-        return indexLabel;
+            indexLabel.removeUserdata(this.userdata);
+            this.graph().updateIndexLabel(indexLabel);
+        });
     }
 
     @Override
@@ -625,8 +618,7 @@ public class IndexLabelBuilder extends AbstractBuilder
     }
 
     private void checkPrimaryKeyIndex(SchemaLabel schemaLabel) {
-        if (schemaLabel instanceof VertexLabel) {
-            VertexLabel vl = (VertexLabel) schemaLabel;
+        if (schemaLabel instanceof VertexLabel vl) {
             if (vl.idStrategy().isPrimaryKey()) {
                 if (this.indexType.isSecondary() ||
                     this.indexType.isUnique() ||
@@ -717,8 +709,8 @@ public class IndexLabelBuilder extends AbstractBuilder
 
     private boolean allStringIndex(List<?> fields) {
         for (Object field : fields) {
-            PropertyKey pk = field instanceof Id ?
-                             this.graph().propertyKey((Id) field) :
+            PropertyKey pk = field instanceof Id id ?
+                             this.graph().propertyKey(id) :
                              this.graph().propertyKey((String) field);
             DataType dataType = pk.dataType();
             if (dataType.isNumber() || dataType.isDate()) {

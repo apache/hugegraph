@@ -22,12 +22,14 @@ import java.util.List;
 import java.util.Set;
 
 import org.apache.commons.lang3.tuple.Pair;
-import org.apache.hugegraph.backend.query.Query;
+import org.apache.hugegraph.query.Query;
+import org.apache.hugegraph.backend.BackendColumn;
 import org.apache.hugegraph.backend.store.BackendEntry;
 import org.apache.hugegraph.backend.store.BackendEntry.BackendColumnIterator;
 import org.apache.hugegraph.backend.store.BackendSession.AbstractBackendSession;
 import org.apache.hugegraph.backend.store.BackendSessionPool;
 import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.store.HgOwnerKey;
 import org.apache.hugegraph.type.define.GraphMode;
 
@@ -159,6 +161,14 @@ public abstract class HstoreSessions extends BackendSessionPool {
                                                    byte[] query,
                                                    byte[] position);
 
+        public BackendColumnIterator scanOrdered(
+                String table, byte[] ownerKeyFrom, byte[] ownerKeyTo,
+                byte[] keyFrom, byte[] keyTo, int scanType, byte[] query,
+                long limit) {
+            throw new UnsupportedOperationException(
+                    "Ordered scan is not supported");
+        }
+
         public abstract BackendColumnIterator scan(String table,
                                                    int codeFrom,
                                                    int codeTo,
@@ -174,6 +184,12 @@ public abstract class HstoreSessions extends BackendSessionPool {
 
         public abstract BackendColumnIterator getWithBatch(String table,
                                                            List<HgOwnerKey> keys);
+
+        public BackendColumnIterator getWithBatchExact(String table, List<HgOwnerKey> keys) {
+            return BackendColumnIterator.wrap(keys.stream().map(key ->
+                    BackendColumn.of(key.getKey(), this.get(table, key.getOwner(), key.getKey())))
+                    .filter(column -> column.value != null && column.value.length != 0).iterator());
+        }
 
         public abstract void merge(String table, byte[] ownerKey,
                                    byte[] key, byte[] value);
@@ -204,5 +220,9 @@ public abstract class HstoreSessions extends BackendSessionPool {
         public abstract void beginTx();
 
         public abstract int getActiveStoreSize();
+
+        int fetchActiveStoreSize() throws PDException {
+            return this.getActiveStoreSize();
+        }
     }
 }

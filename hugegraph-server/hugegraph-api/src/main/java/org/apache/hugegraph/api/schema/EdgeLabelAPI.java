@@ -26,13 +26,12 @@ import java.util.Set;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.api.API;
-import org.apache.hugegraph.api.filter.RedirectFilter;
 import org.apache.hugegraph.api.filter.StatusFilter.Status;
-import org.apache.hugegraph.backend.id.Id;
+import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.define.Checkable;
-import org.apache.hugegraph.schema.EdgeLabel;
-import org.apache.hugegraph.schema.Userdata;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.Userdata;
 import org.apache.hugegraph.type.define.EdgeLabelType;
 import org.apache.hugegraph.type.define.Frequency;
 import org.apache.hugegraph.type.define.GraphMode;
@@ -75,7 +74,6 @@ public class EdgeLabelAPI extends API {
     @Produces(APPLICATION_JSON_WITH_CHARSET)
     @RolesAllowed({"space_member", "$graphspace=$graphspace $owner=$graph " +
                             "$action=edge_label_write"})
-    @RedirectFilter.RedirectMasterRole
     public String create(@Context GraphManager manager,
                          @Parameter(description = "The graph space name")
                          @PathParam("graphspace") String graphSpace,
@@ -98,7 +96,6 @@ public class EdgeLabelAPI extends API {
     @Produces(APPLICATION_JSON_WITH_CHARSET)
     @RolesAllowed({"space_member", "$graphspace=$graphspace $owner=$graph " +
                             "$action=edge_label_write"})
-    @RedirectFilter.RedirectMasterRole
     public String update(@Context GraphManager manager,
                          @Parameter(description = "The graph space name")
                          @PathParam("graphspace") String graphSpace,
@@ -120,6 +117,14 @@ public class EdgeLabelAPI extends API {
         boolean append = checkAndParseAction(action);
 
         HugeGraph g = graph(manager, graphSpace, graph);
+        // Older Java clients serialize NORMAL even for partial updates with no requested type.
+        // append() and eliminate() always edit the stored label and cannot change its type.
+        if (jsonEdgeLabel.edgeLabelType != null && !jsonEdgeLabel.edgeLabelType.normal()) {
+            EdgeLabelType storedType = g.schema().getEdgeLabel(name).edgeLabelType();
+            E.checkArgument(storedType == jsonEdgeLabel.edgeLabelType,
+                            "The edge label type is %s, but the update specifies %s",
+                            storedType, jsonEdgeLabel.edgeLabelType);
+        }
         EdgeLabel.Builder builder = jsonEdgeLabel.convert2Builder(g);
         EdgeLabel edgeLabel = append ? builder.append() : builder.eliminate();
         return manager.serializer().writeEdgeLabel(edgeLabel);
@@ -185,7 +190,6 @@ public class EdgeLabelAPI extends API {
     @Produces(APPLICATION_JSON_WITH_CHARSET)
     @RolesAllowed({"space_member", "$graphspace=$graphspace $owner=$graph " +
                             "$action=edge_label_delete"})
-    @RedirectFilter.RedirectMasterRole
     public Map<String, Id> delete(@Context GraphManager manager,
                                   @Parameter(description = "The graph space name")
                                   @PathParam("graphspace") String graphSpace,
@@ -215,7 +219,7 @@ public class EdgeLabelAPI extends API {
         @Schema(description = "The edge label name", required = true)
         @JsonProperty("name")
         public String name;
-        @Schema(description = "The edge label type: NORMAL, EDGE, or RELATION")
+        @Schema(description = "The edge label type: NORMAL, GENERAL, PARENT, or SUB")
         @JsonProperty("edgelabel_type")
         public EdgeLabelType edgeLabelType;
         @Schema(description = "The parent edge label name (for inheritance)")
@@ -281,10 +285,8 @@ public class EdgeLabelAPI extends API {
                 builder.asBase();
             } else if (this.edgeLabelType.sub()) {
                 builder.withBase(this.fatherLabel);
-            } else {
-                E.checkArgument(this.edgeLabelType.normal(),
-                                "Please enter a valid edge_label_type value " +
-                                "in [NORMAL, PARENT, SUB]");
+            } else if (this.edgeLabelType.general()) {
+                builder.asGeneral();
             }
             if (this.sourceLabel != null) {
                 builder.sourceLabel(this.sourceLabel);

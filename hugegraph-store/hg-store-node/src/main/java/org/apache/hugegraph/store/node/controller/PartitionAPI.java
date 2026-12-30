@@ -19,6 +19,7 @@ package org.apache.hugegraph.store.node.controller;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,21 +34,22 @@ import org.apache.hugegraph.store.business.BusinessHandler;
 import org.apache.hugegraph.store.business.InnerKeyCreator;
 import org.apache.hugegraph.store.meta.Partition;
 import org.apache.hugegraph.store.metric.HgStoreMetric;
-import org.apache.hugegraph.store.node.AppConfig;
 import org.apache.hugegraph.store.node.grpc.HgStoreNodeService;
 import org.apache.hugegraph.util.Bytes;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.alipay.sofa.jraft.entity.PeerId;
 import com.alipay.sofa.jraft.util.Endpoint;
-import com.taobao.arthas.agent.attach.ArthasAgent;
 
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -59,9 +61,6 @@ public class PartitionAPI {
 
     @Autowired
     HgStoreNodeService nodeService;
-
-    @Autowired
-    AppConfig appConfig;
 
     @GetMapping(value = "/partitions", produces = "application/json")
     public Map<String, Object> getPartitions(
@@ -87,11 +86,7 @@ public class PartitionAPI {
             raft.setGroupId(engine.getGroupId());
             raft.setLeader(engine.getLeader());
             raft.setRole(engine.getRaftNode().getNodeState().name());
-            raft.setConf(engine.getCurrentConf().toString());
-            if (engine.isLeader()) {
-                raft.setPeers(engine.getRaftNode().listPeers());
-                raft.setLearners(engine.getRaftNode().listLearners());
-            }
+            this.readLeaderMembership(engine, raft, true);
             raft.setTerm(engine.getLeaderTerm());
             raft.setLogIndex(engine.getCommittedIndex());
             raft.setPartitionCount(engine.getPartitions().size());
@@ -114,20 +109,18 @@ public class PartitionAPI {
 
     @GetMapping(value = "/partition/{id}", produces = "application/json")
     public Raft getPartition(@PathVariable(value = "id") int id) {
-
         HgStoreEngine storeEngine = nodeService.getStoreEngine();
+        PartitionEngine engine = storeEngine.getPartitionEngine(id);
+        if (engine == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Partition " + id + " not found");
+        }
 
         BusinessHandler businessHandler = storeEngine.getBusinessHandler();
-        PartitionEngine engine = storeEngine.getPartitionEngine(id);
-
         Raft raft = new Raft();
         raft.setGroupId(engine.getGroupId());
         raft.setLeader(engine.getLeader());
         raft.setRole(engine.getRaftNode().getNodeState().name());
-        if (engine.isLeader()) {
-            raft.setPeers(engine.getRaftNode().listPeers());
-            raft.setLearners(engine.getRaftNode().listLearners());
-        }
+        this.readLeaderMembership(engine, raft, false);
         raft.setLogIndex(engine.getCommittedIndex());
         for (Map.Entry<String, Partition> partitionEntry : engine.getPartitions().entrySet()) {
             String graphName = partitionEntry.getKey();
@@ -139,7 +132,25 @@ public class PartitionAPI {
         }
 
         return raft;
-        //return okMap("partition", rafts);
+    }
+
+    private void readLeaderMembership(PartitionEngine engine, Raft raft, boolean includeConf) {
+        if (!engine.isLeader()) {
+            return;
+        }
+        // jraft only lists peers and learners on the leader, which can change between calls.
+        try {
+            String conf = includeConf ? engine.getCurrentConf().toString() : null;
+            var node = engine.getRaftNode();
+            List<PeerId> peers = node.listPeers();
+            List<PeerId> learners = node.listLearners();
+            raft.setConf(conf);
+            raft.setPeers(peers);
+            raft.setLearners(learners);
+        } catch (IllegalStateException e) {
+            log.info("Raft {} is no longer leader, skip its membership: {}",
+                     engine.getGroupId(), e.getMessage());
+        }
     }
 
     /**
@@ -187,18 +198,11 @@ public class PartitionAPI {
     }
 
     @GetMapping(value = "/arthasstart", produces = "application/json")
-    public Map<String, Object> arthasstart(
-            @RequestParam(required = false, defaultValue = "") String flags) {
-        HashMap<String, String> configMap = new HashMap<>();
-        configMap.put("arthas.telnetPort", appConfig.getArthasConfig().getTelnetPort());
-        configMap.put("arthas.httpPort", appConfig.getArthasConfig().getHttpPort());
-        configMap.put("arthas.ip", appConfig.getArthasConfig().getArthasip());
-        configMap.put("arthas.disabledCommands", appConfig.getArthasConfig().getDisCmd());
-        ArthasAgent.attach(configMap);
-//        DashResponse retPose = new DashResponse();
-        List<String> ret = new ArrayList<>();
-        ret.add("Arthas started successfully");
-        return okMap("arthasstart", ret);
+    public ResponseEntity<Map<String, String>> arthasstart() {
+        // Store has no administrator authentication. Reject all HTTP callers,
+        // including loopback proxies, and use OS permissions for local attach.
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Collections.singletonMap(
+                "message", "HTTP Arthas activation is disabled; run bin/arthas.sh on the Store host"));
     }
 
     @PostMapping("/compat")

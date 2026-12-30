@@ -20,15 +20,15 @@ package org.apache.hugegraph.core;
 import java.util.Date;
 import java.util.List;
 
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
-import org.apache.hugegraph.backend.id.IdGenerator;
+import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.exception.ExistedException;
 import org.apache.hugegraph.exception.NoIndexException;
 import org.apache.hugegraph.exception.NotFoundException;
-import org.apache.hugegraph.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.schema.SchemaManager;
-import org.apache.hugegraph.schema.Userdata;
+import org.apache.hugegraph.struct.schema.Userdata;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.type.define.Frequency;
 import org.apache.hugegraph.util.DateUtil;
@@ -69,6 +69,26 @@ public class EdgeLabelCoreTest extends SchemaCoreTest {
         Assert.assertEquals(1, look.sortKeys().size());
         assertContainsPk(look.sortKeys(), "time");
         Assert.assertEquals(Frequency.MULTIPLE, look.frequency());
+    }
+
+    @Test
+    public void testIfNotExistRequiresMatchingEdgeLabelType() {
+        SchemaManager schema = graph().schema();
+        schema.vertexLabel("person").create();
+        EdgeLabel normal = schema.edgeLabel("normal").link("person", "person").create();
+        EdgeLabel general = schema.edgeLabel("general").asGeneral().link("person", "person").create();
+        schema.vertexLabel("software").create();
+
+        Assert.assertThrows(ExistedException.class, () -> schema.edgeLabel("general").asGeneral()
+                .link("person", "person").link("person", "software").ifNotExist().create());
+        Assert.assertEquals(normal.id(),
+                            schema.edgeLabel("normal").link("person", "person").ifNotExist().create().id());
+        Assert.assertEquals(general.id(),
+                            schema.edgeLabel("general").asGeneral().link("person", "person").ifNotExist().create().id());
+        Assert.assertThrows(ExistedException.class,
+                            () -> schema.edgeLabel("normal").asGeneral().link("person", "person").ifNotExist().create());
+        Assert.assertThrows(ExistedException.class,
+                            () -> schema.edgeLabel("general").link("person", "person").ifNotExist().create());
     }
 
     @Test

@@ -1,37 +1,50 @@
 name: "HugeGraph-PD & Store & Hstore CI"
 
 on:
-  push:
-    branches:
-      - master
-      - 'release-*'
-      - 'test-*'
-  pull_request:
+  workflow_call:
+    inputs:
+      run-struct:
+        type: boolean
+        default: true
+      run-pd:
+        type: boolean
+        default: true
+      run-store:
+        type: boolean
+        default: true
+      run-hstore:
+        type: boolean
+        default: true
+permissions:
+  contents: read
 
-# TODO: consider merge to one ci.yml file
 jobs:
+  # Store already builds Struct; only allocate a separate runner without Store.
   struct:
-    runs-on: ubuntu-latest
+    if: inputs.run-struct && !inputs.run-store
+    runs-on: ubuntu-24.04
     env:
       USE_STAGE: 'false'
+      TRAVIS_DIR: hugegraph-server/hugegraph-dist/src/assembly/travis
     steps:
-      - name: Install JDK 11
-        uses: actions/setup-java@v3
-        with:
-          java-version: '11'
-          distribution: 'zulu'
-
-      - name: Cache Maven packages
-        uses: actions/cache@v3
-        with:
-          path: ~/.m2/repository
-          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
-          restore-keys: ${{ runner.os }}-m2
-
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 5
+
+      - name: Install project JDK
+        uses: actions/setup-java@v6
+        with:
+          java-version-file: .github/workflows/.java-version
+          distribution: 'zulu'
+          cache: maven
+          cache-jdk: false
+
+      - name: Verify Store stop failure propagation and PID retention
+        run: bash hugegraph-server/hugegraph-dist/src/assembly/travis/test-stop-hugegraph-store.sh
+
+      - name: Run Java runtime log checker tests
+        run: bash "$TRAVIS_DIR/test-check-java-runtime-logs.sh"
 
       - name: Run JaCoCo report validator tests
         run: hugegraph-server/hugegraph-dist/src/assembly/travis/test-check-jacoco-report.sh
@@ -39,7 +52,11 @@ jobs:
       - name: Run Codecov upload configuration tests
         run: hugegraph-server/hugegraph-dist/src/assembly/travis/test-codecov-upload-config.sh
 
+      - name: Check TinkerPop branch and report gates
+        run: bash hugegraph-server/hugegraph-dist/src/assembly/travis/test-tinkerpop-reports.sh
+
       - name: Use staged maven repo settings
+        if: ${{ env.USE_STAGE == 'true' }}
         run: |
           cp $HOME/.m2/settings.xml /tmp/settings.xml || true
           mv -vf .github/configs/settings.xml $HOME/.m2/settings.xml
@@ -61,11 +78,16 @@ jobs:
       - name: Run hugegraph-struct test
         if: ${{ hashFiles('hugegraph-struct/pom.xml') != '' }}
         run: |
-          mvn -U -ntp -pl hugegraph-struct test
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          mvn -U -ntp -pl hugegraph-struct test 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG"
 
   pd:
-    needs: struct
-    runs-on: ubuntu-latest
+    if: inputs.run-pd
+    # Reserve time for the shared RocksDB compatibility check after PD tests.
+    timeout-minutes: 45
+    runs-on: ubuntu-24.04
     env:
       # TODO: avoid duplicated env setup in pd & store
       USE_STAGE: 'false' # Whether to include the stage repository.
@@ -75,23 +97,18 @@ jobs:
       TEST_REPORT_DIR: hugegraph-pd/hg-pd-test/target/surefire-reports
 
     steps:
-      - name: Install JDK 11
-        uses: actions/setup-java@v3
-        with:
-          java-version: '11'
-          distribution: 'zulu'
-
-      - name: Cache Maven packages
-        uses: actions/cache@v3
-        with:
-          path: ~/.m2/repository
-          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
-          restore-keys: ${{ runner.os }}-m2
-
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 5
+
+      - name: Install project JDK
+        uses: actions/setup-java@v6
+        with:
+          java-version-file: .github/workflows/.java-version
+          distribution: 'zulu'
+          cache: maven
+          cache-jdk: false
 
       - name: use staged maven repo settings
         if: ${{ env.USE_STAGE == 'true' }}
@@ -112,13 +129,65 @@ jobs:
       # clean package so their JaCoCo data survives until the final report.
       - name: Run common test
         run: |
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
           mvn test -pl hugegraph-pd/hg-pd-test -am \
-            -P pd-common-test -Djacoco.sessionId=pd-common-test
+            -P pd-common-test -Djacoco.sessionId=pd-common-test 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG"
 
       - name: Run core test
         run: |
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
           mvn test -pl hugegraph-pd/hg-pd-test -am \
-            -P pd-core-test -Djacoco.sessionId=pd-core-test
+            -P pd-core-test -Djacoco.sessionId=pd-core-test 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG"
+
+      - name: Run PD CLI regression test
+        run: |
+          REPORT="hugegraph-pd/hg-pd-cli/target/surefire-reports/TEST-org.apache.hugegraph.pd.cli.CliTest.xml"
+          rm -f "$REPORT"
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          mvn test -pl hugegraph-pd/hg-pd-cli -am \
+            -Dtest=org.apache.hugegraph.pd.cli.CliTest -ntp 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG"
+          python3 - "$REPORT" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          report = ET.parse(sys.argv[1]).getroot()
+          if report.tag != "testsuite" or int(report.attrib["tests"]) <= int(report.attrib.get("skipped", "0")):
+              sys.exit("Expected executed tests in Surefire report: " + sys.argv[1])
+          PY
+
+      - name: Verify Surefire single-class routing
+        run: |
+          SUREFIRE_DIR=hugegraph-pd/hg-pd-test/target/surefire-reports
+          REPORT="$SUREFIRE_DIR/TEST-org.apache.hugegraph.pd.core.PDConfigTest.xml"
+          rm -f "$REPORT"
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          mvn test -pl hugegraph-pd/hg-pd-test -am \
+            -P pd-core-test -Dtest=PDConfigTest -ntp 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG"
+          test -s "$REPORT" || {
+            echo "::error::PD single-class test produced no report"
+            exit 1
+          }
+          NEGATIVE_LOG=$(mktemp)
+          trap 'rm -f "$NEGATIVE_LOG"' EXIT
+          if mvn test -pl hugegraph-pd/hg-pd-test -am \
+            -P pd-core-test -Dtest=NoSuchJava17ContractTest -ntp \
+            >"$NEGATIVE_LOG" 2>&1; then
+            cat "$NEGATIVE_LOG"
+            echo "::error::Surefire accepted a missing PD test class"
+            exit 1
+          fi
+          cat "$NEGATIVE_LOG"
+          grep -Fq 'No tests matching pattern "NoSuchJava17ContractTest"' \
+            "$NEGATIVE_LOG"
+          grep -Fq '(pd-core-test) @ hg-pd-test' "$NEGATIVE_LOG"
 
       - name: Check startup test prerequisites (PD)
         id: pd-preflight
@@ -129,10 +198,23 @@ jobs:
             if ! command -v "$tool" >/dev/null 2>&1; then
               echo "can_run=false" >> "$GITHUB_OUTPUT"
               echo "skip_reason=missing tool: $tool" >> "$GITHUB_OUTPUT"
-              exit 0
+              exit 1
             fi
           done
           echo "can_run=true" >> "$GITHUB_OUTPUT"
+
+      - name: Check explicit Topling launcher selection
+        run: |
+          bash $TRAVIS_DIR/test-topling-selection.sh
+          bash hugegraph-store/hg-store-dist/src/assembly/travis/test-store-preloads.sh
+
+      - name: Run PD docker entrypoint secret override tests
+        run: |
+          $TRAVIS_DIR/test-pd-docker-entrypoint.sh
+
+      - name: Check every shipped PD config carries the REST hardening
+        run: |
+          $TRAVIS_DIR/test-pd-shipped-config.sh
 
       - name: Run start-hugegraph-pd.sh foreground mode tests
         if: steps.pd-preflight.outputs.can_run == 'true'
@@ -149,16 +231,24 @@ jobs:
       - name: Prepare env and service
         run: |
           $TRAVIS_DIR/start-pd.sh
+          VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
+          echo "PD_DIR=hugegraph-pd/apache-hugegraph-pd-$VERSION" >> "$GITHUB_ENV"
 
       - name: Run client test
         run: |
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
           mvn test -pl hugegraph-pd/hg-pd-test -am \
-            -P pd-client-test -Djacoco.sessionId=pd-client-test
+            -P pd-client-test -Djacoco.sessionId=pd-client-test 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs"
 
       - name: Run rest test
         run: |
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
           mvn test -pl hugegraph-pd/hg-pd-test -am \
-            -P pd-rest-test -Djacoco.sessionId=pd-rest-test
+            -P pd-rest-test -Djacoco.sessionId=pd-rest-test 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs"
 
       - name: Generate aggregate coverage report
         run: |
@@ -186,17 +276,42 @@ jobs:
             "$REPORT_FILE" \
             hg-pd-grpc hg-pd-common hg-pd-client hg-pd-core hg-pd-service hg-pd-dist
 
+      - name: Show PD diagnostics on failure
+        if: failure()
+        run: |
+          VERSION=$(grep -E '^VersionInBash=' \
+            hugegraph-commons/hugegraph-common/src/main/resources/version.properties | cut -d'=' -f2-)
+          [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || {
+            echo "Invalid VersionInBash: $VERSION"
+            exit 1
+          }
+          PD_DIR=hugegraph-pd/apache-hugegraph-pd-$VERSION
+          bash $TRAVIS_DIR/ci-service-utils.sh dump "$PD_DIR" HugeGraphPD || true
+          find . -path '*/surefire-reports/*' -type f \
+            \( -name '*.txt' -o -name '*.xml' \) | sort | while read -r report; do
+            echo "--- tail -n 120 $report ---"
+            tail -n 120 "$report" || true
+          done
+
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ${{ env.REPORT_FILE }}
+          flags: pd
           disable_search: true
           fail_ci_if_error: false
 
+      # The first selected distributed job owns the shared compatibility check.
+      - name: Check RocksDB version compatibility
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/rocksdb-compatibility
+
   store:
-    needs: struct
-    runs-on: ubuntu-latest
+    if: inputs.run-store
+    # Preserve test time while also hosting Struct and compatibility checks.
+    timeout-minutes: 70
+    runs-on: ubuntu-24.04
     env:
       USE_STAGE: 'false' # Whether to include the stage repository.
       # TODO: remove outdated env
@@ -205,23 +320,18 @@ jobs:
       TEST_REPORT_DIR: hugegraph-store/hg-store-test/target/surefire-reports
 
     steps:
-      - name: Install JDK 11
-        uses: actions/setup-java@v3
-        with:
-          java-version: '11'
-          distribution: 'zulu'
-
-      - name: Cache Maven packages
-        uses: actions/cache@v3
-        with:
-          path: ~/.m2/repository
-          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
-          restore-keys: ${{ runner.os }}-m2
-
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 5
+
+      - name: Install project JDK
+        uses: actions/setup-java@v6
+        with:
+          java-version-file: .github/workflows/.java-version
+          distribution: 'zulu'
+          cache: maven
+          cache-jdk: false
 
       - name: use staged maven repo settings
         if: ${{ env.USE_STAGE == 'true' }}
@@ -234,9 +344,64 @@ jobs:
         run: |
           mvn clean package -U -Dmaven.javadoc.skip=true -Dmaven.test.skip=true -ntp --fail-at-end
 
+      - name: Verify Store Arthas local CLI attachment
+        run: |
+          VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
+          STORE_DIR=hugegraph-store/apache-hugegraph-store-$VERSION
+          bash "$TRAVIS_DIR/test-arthas-cli.sh" "$STORE_DIR"
+
+      - name: Run Store scan lifecycle regressions
+        run: |
+          REPORT=hugegraph-store/hg-store-node/target/surefire-reports/TEST-org.apache.hugegraph.store.node.grpc.scan.ScanPolicyFailureTest.xml
+          rm -f "$REPORT"
+          mvn test -pl hugegraph-store/hg-store-node -am \
+            -P store-core-test -Dtest=ScanPolicyFailureTest -ntp
+          python3 - "$REPORT" <<'PYTHON'
+          import sys
+          import xml.etree.ElementTree as ET
+          suite = ET.parse(sys.argv[1]).getroot()
+          assert int(suite.attrib["tests"]) >= 10, suite.attrib
+          assert all(int(suite.attrib[key]) == 0 for key in ("failures", "errors", "skipped")), suite.attrib
+          PYTHON
+
+      - name: Verify Surefire single-class routing
+        run: |
+          SUREFIRE_DIR=hugegraph-store/hg-store-test/target/surefire-reports
+          REPORT="$SUREFIRE_DIR/TEST-org.apache.hugegraph.store.raftcore.ZeroByteStringHelperTest.xml"
+          rm -f "$REPORT"
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          mvn test -pl hugegraph-store/hg-store-test -am \
+            -P store-raftcore-test -Dtest=ZeroByteStringHelperTest -ntp 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG"
+          test -s "$REPORT" || {
+            echo "::error::Store single-class test produced no report"
+            exit 1
+          }
+          NEGATIVE_LOG=$(mktemp)
+          trap 'rm -f "$NEGATIVE_LOG"' EXIT
+          if mvn test -pl hugegraph-store/hg-store-test -am \
+            -P store-raftcore-test -Dtest=NoSuchJava17ContractTest -ntp \
+            >"$NEGATIVE_LOG" 2>&1; then
+            cat "$NEGATIVE_LOG"
+            echo "::error::Surefire accepted a missing Store test class"
+            exit 1
+          fi
+          cat "$NEGATIVE_LOG"
+          grep -Fq 'No tests matching pattern "NoSuchJava17ContractTest"' \
+            "$NEGATIVE_LOG"
+          grep -Fq '(store-raftcore-test) @ hg-store-test' "$NEGATIVE_LOG"
+
       - name: Check source formatting
         run: |
           mvn editorconfig:check -pl hugegraph-store/hg-store-test -am -ntp
+
+      - name: Check Store GraphID checker launcher
+        run: bash hugegraph-store/hg-store-dist/src/assembly/travis/test-store-check-launcher.sh
+
+      - name: Run Store docker entrypoint rocksdb memory tests
+        run: |
+          $TRAVIS_DIR/test-store-docker-entrypoint.sh
 
       - name: Check startup test prerequisites (Store)
         id: store-preflight
@@ -247,14 +412,14 @@ jobs:
             if ! command -v "$tool" >/dev/null 2>&1; then
               echo "can_run=false" >> "$GITHUB_OUTPUT"
               echo "skip_reason=missing tool: $tool" >> "$GITHUB_OUTPUT"
-              exit 0
+              exit 1
             fi
           done
           LIMIT_N=$(ulimit -n)
           if [[ "$LIMIT_N" != "unlimited" ]] && (( LIMIT_N < 1024 )); then
             echo "can_run=false" >> "$GITHUB_OUTPUT"
             echo "skip_reason=ulimit -n is $LIMIT_N (store requires >= 1024)" >> "$GITHUB_OUTPUT"
-            exit 0
+            exit 1
           fi
           echo "can_run=true" >> "$GITHUB_OUTPUT"
 
@@ -274,26 +439,68 @@ jobs:
         run: |
           $TRAVIS_DIR/start-pd.sh
           $TRAVIS_DIR/start-store.sh
+          VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
+          echo "PD_DIR=hugegraph-pd/apache-hugegraph-pd-$VERSION" >> "$GITHUB_ENV"
+          echo "STORE_DIR=hugegraph-store/apache-hugegraph-store-$VERSION" >> "$GITHUB_ENV"
+
+      - name: Run Store node regression tests
+        run: |
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          mvn test -pl hugegraph-store/hg-store-node -am \
+            -Dtest=StoredRowIngressTest,HgTestControllerRegistrationTest,ArthasSecurityTest,HgStoreMetricsControllerTest,PdConfigureListenerLogTest,FixGraphIdControllerTest,PartitionAPITest \
+            -Dsurefire.failIfNoSpecifiedTests=false \
+            -Djacoco.sessionId=store-node-test \
+            -Djacoco.destFile="$PWD/hugegraph-store/hg-store-test/target/store-node-test.exec" 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs" "$STORE_DIR/logs"
 
       - name: Run common test
         run: |
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
           mvn test -pl hugegraph-store/hg-store-test -am \
-            -P store-common-test -Djacoco.sessionId=store-common-test
+            -P store-common-test -Djacoco.sessionId=store-common-test 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs" "$STORE_DIR/logs"
 
       - name: Run client test
         run: |
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
           mvn test -pl hugegraph-store/hg-store-test -am \
-            -P store-client-test -Djacoco.sessionId=store-client-test
+            -P store-client-test -Djacoco.sessionId=store-client-test 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs" "$STORE_DIR/logs"
 
       - name: Run rocksdb test
         run: |
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
           mvn test -pl hugegraph-store/hg-store-test -am \
-            -P store-rocksdb-test -Djacoco.sessionId=store-rocksdb-test
+            -P store-rocksdb-test -Djacoco.sessionId=store-rocksdb-test 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs" "$STORE_DIR/logs"
 
       - name: Run raft-core test
         run: |
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
           mvn test -pl hugegraph-store/hg-store-test -am \
-            -P store-raftcore-test -Djacoco.sessionId=store-raftcore-test
+            -P store-raftcore-test -Djacoco.sessionId=store-raftcore-test 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs" "$STORE_DIR/logs"
+
+      - name: Run core test
+        run: |
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          mvn test -pl hugegraph-store/hg-store-test -am \
+            -P store-core-test -Djacoco.sessionId=store-core-test 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs" "$STORE_DIR/logs"
+
+      - name: Run server lifecycle and shutdown tests
+        run: |
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          mvn test -pl hugegraph-store/hg-store-test -am \
+            -P store-server-test -Djacoco.sessionId=store-server-test 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs" "$STORE_DIR/logs"
 
       - name: Generate aggregate coverage report
         run: |
@@ -301,6 +508,7 @@ jobs:
             -DskipTests -Deditorconfig.skip=true -ntp
 
       - name: Validate aggregate coverage report
+        id: store-coverage
         run: |
           $TRAVIS_DIR/check-jacoco-report.sh \
             --require-test-report \
@@ -311,52 +519,157 @@ jobs:
             "$TEST_REPORT_DIR/TEST-org.apache.hugegraph.store.rocksdb.RocksDbSuiteTest.xml" \
             --require-test-report \
             "$TEST_REPORT_DIR/TEST-org.apache.hugegraph.store.raftcore.RaftSuiteTest.xml" \
+            --require-test-report \
+            "$TEST_REPORT_DIR/TEST-org.apache.hugegraph.store.core.CoreSuiteTest.xml" \
+            --require-test-report \
+            "$TEST_REPORT_DIR/TEST-org.apache.hugegraph.store.service.ServerSuiteTest.xml" \
+            --require-test-report \
+            "$TEST_REPORT_DIR/TEST-org.apache.hugegraph.store.core.store.meta.PartitionEngineLifecycleTest.xml" \
+            --require-test-report \
+            "hugegraph-store/hg-store-node/target/surefire-reports/TEST-org.apache.hugegraph.store.node.listener.PdConfigureListenerLogTest.xml" \
+            --require-test-report \
+            "hugegraph-store/hg-store-node/target/surefire-reports/TEST-org.apache.hugegraph.store.business.StoredRowIngressTest.xml" \
+            --require-test-report \
+            "hugegraph-store/hg-store-node/target/surefire-reports/TEST-org.apache.hugegraph.store.node.controller.PartitionAPITest.xml" \
+            --require-test-report \
+            "hugegraph-store/hg-store-node/target/surefire-reports/TEST-org.apache.hugegraph.store.node.controller.ArthasSecurityTest.xml" \
+            --require-test-report \
+            "hugegraph-store/hg-store-node/target/surefire-reports/TEST-org.apache.hugegraph.store.node.controller.HgTestControllerRegistrationTest.xml" \
+            --require-test-report \
+            "hugegraph-store/hg-store-node/target/surefire-reports/TEST-org.apache.hugegraph.store.node.controller.FixGraphIdControllerTest.xml" \
             --require-covered-group hg-store-common \
             --require-covered-group hg-store-client \
             --require-covered-group hg-store-rocksdb \
+            --require-covered-group hg-store-core \
             --require-session store-common-test \
             --require-session store-client-test \
             --require-session store-rocksdb-test \
             --require-session store-raftcore-test \
+            --require-session store-core-test \
+            --require-session store-server-test \
+            --require-session store-node-test \
             "$REPORT_FILE" \
-            hg-store-grpc hg-store-common hg-store-client hg-store-rocksdb
+            hg-store-grpc hg-store-common hg-store-client hg-store-rocksdb hg-store-core
 
+      - name: Show Store diagnostics on failure
+        if: failure()
+        run: |
+          VERSION=$(grep -E '^VersionInBash=' \
+            hugegraph-commons/hugegraph-common/src/main/resources/version.properties | cut -d'=' -f2-)
+          [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || {
+            echo "Invalid VersionInBash: $VERSION"
+            exit 1
+          }
+          PD_DIR=hugegraph-pd/apache-hugegraph-pd-$VERSION
+          STORE_DIR=hugegraph-store/apache-hugegraph-store-$VERSION
+          bash $TRAVIS_DIR/ci-service-utils.sh dump "$PD_DIR" HugeGraphPD || true
+          bash $TRAVIS_DIR/ci-service-utils.sh dump "$STORE_DIR" HugeGraphStore || true
+          find . -path '*/surefire-reports/*' -type f \
+            \( -name '*.txt' -o -name '*.xml' \) | sort | while read -r report; do
+            echo "--- tail -n 120 $report ---"
+            tail -n 120 "$report" || true
+          done
+
+      - name: Verify Store stop failure propagation and PID retention
+        if: ${{ !cancelled() }}
+        run: bash hugegraph-server/hugegraph-dist/src/assembly/travis/test-stop-hugegraph-store.sh
+
+      - name: Run Java runtime log checker tests
+        if: ${{ !cancelled() }}
+        run: bash "$TRAVIS_DIR/test-check-java-runtime-logs.sh"
+
+      - name: Run JaCoCo report validator tests
+        if: ${{ !cancelled() }}
+        run: hugegraph-server/hugegraph-dist/src/assembly/travis/test-check-jacoco-report.sh
+
+      - name: Run Codecov upload configuration tests
+        if: ${{ !cancelled() }}
+        run: hugegraph-server/hugegraph-dist/src/assembly/travis/test-codecov-upload-config.sh
+
+      - name: Check TinkerPop branch and report gates
+        if: ${{ !cancelled() }}
+        run: bash hugegraph-server/hugegraph-dist/src/assembly/travis/test-tinkerpop-reports.sh
+
+      # Reuse the reactor build; -am also lets Struct run after a Store build failure.
+      - name: Run hugegraph-struct test
+        if: ${{ !cancelled() && hashFiles('hugegraph-struct/pom.xml') != '' }}
+        run: |
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          mvn -U -ntp -pl hugegraph-struct -am test 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG"
+
+      # The first selected distributed job owns the shared compatibility check.
+      - name: Check RocksDB version compatibility
+        if: ${{ !cancelled() && !inputs.run-pd }}
+        uses: ./.github/actions/rocksdb-compatibility
+
+      # Upload last: Codecov downloads unlicensed checksum files into the workspace.
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
+        if: ${{ !cancelled() && steps.store-coverage.outcome == 'success' }}
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ${{ env.REPORT_FILE }}
+          flags: store
           disable_search: true
           fail_ci_if_error: false
 
   hstore:
-    needs: struct
-    runs-on: ubuntu-latest
+    name: HStore tests (${{ matrix.SCRIPT_SECURITY_MODE }})
+    strategy:
+      fail-fast: false
+      matrix:
+        SCRIPT_SECURITY_MODE: >-
+          ${{ fromJSON(
+            (
+              github.event_name == 'schedule' ||
+              startsWith(github.ref_name, 'release-') ||
+              startsWith(github.ref_name, 'test-') ||
+              startsWith(github.ref_name, 'tinkerpop-') ||
+              startsWith(github.head_ref, 'release-') ||
+              startsWith(github.head_ref, 'test-') ||
+              startsWith(github.head_ref, 'tinkerpop-') ||
+              startsWith(github.base_ref, 'release-') ||
+              startsWith(github.base_ref, 'test-') ||
+              startsWith(github.base_ref, 'tinkerpop-')
+            ) && '["policy","legacy"]' || '["policy"]'
+          ) }}
+    if: inputs.run-hstore
+    runs-on: ubuntu-24.04
     env:
       USE_STAGE: 'false' # Whether to include the stage repository.
       TRAVIS_DIR: hugegraph-server/hugegraph-dist/src/assembly/travis
       REPORT_DIR: target/site/jacoco
       BACKEND: hstore
-      RELEASE_BRANCH: ${{ startsWith(github.ref_name, 'release-') || startsWith(github.ref_name, 'test-') || startsWith(github.base_ref, 'release-') }}
+      # Run full compatibility on scheduled builds and validation branches.
+      RUN_TINKERPOP_TESTS: >-
+        ${{
+          github.event_name == 'schedule' ||
+          startsWith(github.ref_name, 'release-') ||
+          startsWith(github.ref_name, 'test-') ||
+          startsWith(github.ref_name, 'tinkerpop-') ||
+          startsWith(github.head_ref, 'release-') ||
+          startsWith(github.head_ref, 'test-') ||
+          startsWith(github.head_ref, 'tinkerpop-') ||
+          startsWith(github.base_ref, 'release-') ||
+          startsWith(github.base_ref, 'test-') ||
+          startsWith(github.base_ref, 'tinkerpop-')
+        }}
 
     steps:
-      - name: Install JDK 11
-        uses: actions/setup-java@v3
-        with:
-          java-version: '11'
-          distribution: 'zulu'
-
-      - name: Cache Maven packages
-        uses: actions/cache@v3
-        with:
-          path: ~/.m2/repository
-          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
-          restore-keys: ${{ runner.os }}-m2
-
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           fetch-depth: 2
+
+      - name: Install project JDK
+        uses: actions/setup-java@v6
+        with:
+          java-version-file: .github/workflows/.java-version
+          distribution: 'zulu'
+          cache: maven
+          cache-jdk: false
 
       - name: use staged maven repo settings
         if: ${{ env.USE_STAGE == 'true' }}
@@ -370,35 +683,326 @@ jobs:
           mvn clean package -U -Dmaven.javadoc.skip=true -Dmaven.test.skip=true -ntp --fail-at-end
 
       - name: Prepare env and service
+        env:
+          JAVA_TOOL_OPTIONS: -Dhugegraph.script.security.mode=${{ matrix.SCRIPT_SECURITY_MODE }}
         run: |
+          VERSION=$(grep -E '^VersionInBash=' \
+            hugegraph-commons/hugegraph-common/src/main/resources/version.properties | cut -d'=' -f2-)
+          [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || {
+            echo "Invalid VersionInBash: $VERSION"
+            exit 1
+          }
+          STORE_CONFIG=hugegraph-store/apache-hugegraph-store-$VERSION/conf/application-pd.yml
+          [[ -f "$STORE_CONFIG" ]] || {
+            echo "Store config not found: $STORE_CONFIG"
+            exit 1
+          }
+          [[ $(grep -Ec '^[[:space:]]*min_write_buffer_number_to_merge:' \
+                       "$STORE_CONFIG") -eq 1 ]] || {
+            echo "Unable to locate RocksDB config insertion point: $STORE_CONFIG"
+            exit 1
+          }
+          # Bound file-handle caching for this CI topology without changing
+          # the released Store default for deployments with different limits.
+          sed -i \
+            -e '/^[[:space:]]*max_open_files:/d' \
+            -e '/^[[:space:]]*min_write_buffer_number_to_merge:/a\  max_open_files: 4096' \
+            "$STORE_CONFIG"
+          grep -n 'max_open_files' "$STORE_CONFIG"
+
+          SOFT_OPEN_FILES=$(ulimit -Sn)
+          echo "[ci] open-file limit before HStore startup:" \
+               "soft=$SOFT_OPEN_FILES, hard=$(ulimit -Hn)"
+          if [[ "$SOFT_OPEN_FILES" != "unlimited" ]] &&
+             (( SOFT_OPEN_FILES < 65535 )); then
+            ulimit -Sn 65535
+          fi
+          echo "[ci] open-file limit for HStore:" \
+               "soft=$(ulimit -Sn), hard=$(ulimit -Hn)"
           $TRAVIS_DIR/install-backend.sh $BACKEND
+          STORE_DIR=hugegraph-store/apache-hugegraph-store-$VERSION
+          jcmd "$(cat "$STORE_DIR/bin/pid")" VM.system_properties |
+            grep -Fx 'hugegraph.script.security.mode=${{ matrix.SCRIPT_SECURITY_MODE }}'
+          echo "PD_DIR=hugegraph-pd/apache-hugegraph-pd-$VERSION" >> "$GITHUB_ENV"
+          echo "STORE_DIR=$STORE_DIR" >> "$GITHUB_ENV"
 
       - name: Run unit test
         run: |
-          $TRAVIS_DIR/run-unit-test.sh $BACKEND
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          $TRAVIS_DIR/run-unit-test.sh $BACKEND 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs" "$STORE_DIR/logs"
 
       - name: Run core test
+        # Bound stuck HStore scans so the diagnostic steps below can run
+        # before the GitHub-hosted job reaches its global execution limit.
+        timeout-minutes: 45
+        env:
+          HUGEGRAPH_TEST_TASK_LOG_LEVEL: WARN
+          SCRIPT_SECURITY_MODE: ${{ matrix.SCRIPT_SECURITY_MODE }}
         run: |
-          $TRAVIS_DIR/run-core-test.sh $BACKEND
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          $TRAVIS_DIR/run-core-test.sh $BACKEND 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs" "$STORE_DIR/logs"
 
       - name: Run api test
         run: |
-          $TRAVIS_DIR/run-api-test.sh $BACKEND $REPORT_DIR
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          $TRAVIS_DIR/run-api-test.sh $BACKEND $REPORT_DIR 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs" "$STORE_DIR/logs"
 
       - name: Run raft test
         if: ${{ env.BACKEND == 'rocksdb' }}
         run: |
-          $TRAVIS_DIR/run-api-test-for-raft.sh $BACKEND $REPORT_DIR
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          $TRAVIS_DIR/run-api-test-for-raft.sh $BACKEND $REPORT_DIR 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs" "$STORE_DIR/logs"
 
-      - name: Run TinkerPop test
-        if: ${{ env.RELEASE_BRANCH == 'true' }}
+      # Include HStore in the upgrade compatibility gate. The dedicated HStore
+      # service setup above makes its structure/process suites exercise the
+      # distributed backend rather than only the memory and RocksDB paths.
+      - name: Run TinkerPop structure test
+        if: ${{ env.RUN_TINKERPOP_TESTS == 'true' }}
+        # The HStore suite needs close to one hour before global cleanup, so
+        # keep enough headroom to finish cleanup and emit Surefire results.
+        timeout-minutes: 120
+        env:
+          HUGEGRAPH_TEST_TASK_LOG_LEVEL: WARN
+          JAVA_TOOL_OPTIONS: -Dhugegraph.script.security.mode=${{ matrix.SCRIPT_SECURITY_MODE }}
         run: |
-          $TRAVIS_DIR/run-tinkerpop-test.sh $BACKEND tinkerpop
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          # Emit lightweight samples during execution: a lost runner cannot
+          # upload the failure-only diagnostics below.
+          python3 - "$TRAVIS_DIR/run-tinkerpop-test.sh" "$BACKEND" structure 2>&1 <<'PYTHON' | tee "$RUNTIME_LOG"
+          import datetime
+          import os
+          import pathlib
+          import subprocess
+          import sys
+
+          with subprocess.Popen(sys.argv[1:]) as test:
+              while test.poll() is None:
+                  try:
+                      print("[hstore-resources] " + datetime.datetime.now(
+                          datetime.timezone.utc).isoformat(), flush=True)
+                      subprocess.run(["free", "-m"], check=False)
+                      processes = subprocess.run(
+                          ["ps", "-eo", "pid,comm,rss,pcpu", "--sort=-rss"],
+                          capture_output=True, text=True, check=False)
+                      print("\n".join(processes.stdout.splitlines()[:12]), flush=True)
+                      for name in ("/proc/pressure/memory", "/sys/fs/cgroup/memory.events"):
+                          path = pathlib.Path(name)
+                          if path.is_file():
+                              try:
+                                  print(f"{name}: {path.read_text().strip()}", flush=True)
+                              except OSError:
+                                  pass
+                      java = subprocess.run(["pgrep", "-x", "java"],
+                                            capture_output=True, text=True, check=False)
+                      for pid in java.stdout.split():
+                          try:
+                              with os.scandir(f"/proc/{pid}/fd") as entries:
+                                  count = sum(1 for _ in entries)
+                              print(f"java pid={pid} open_fds={count}", flush=True)
+                          except OSError:
+                              pass
+                  except (OSError, UnicodeError) as error:
+                      print(f"[hstore-resources] sampling unavailable: {error}", flush=True)
+                  try:
+                      result = test.wait(timeout=60)
+                      sys.exit(result if result >= 0 else 128 - result)
+                  except subprocess.TimeoutExpired:
+                      pass
+              result = test.returncode
+              sys.exit(result if result >= 0 else 128 - result)
+          PYTHON
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs" "$STORE_DIR/logs"
+
+      - name: Run TinkerPop process standard test
+        if: ${{ env.RUN_TINKERPOP_TESTS == 'true' }}
+        timeout-minutes: 120
+        env:
+          JAVA_TOOL_OPTIONS: -Dhugegraph.script.security.mode=${{ matrix.SCRIPT_SECURITY_MODE }}
+        run: |
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          $TRAVIS_DIR/run-tinkerpop-test.sh $BACKEND process-standard 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs" "$STORE_DIR/logs"
+
+      - name: Run TinkerPop process feature test
+        if: ${{ env.RUN_TINKERPOP_TESTS == 'true' }}
+        timeout-minutes: 120
+        env:
+          JAVA_TOOL_OPTIONS: -Dhugegraph.script.security.mode=${{ matrix.SCRIPT_SECURITY_MODE }}
+        run: |
+          set -o pipefail
+          RUNTIME_LOG=$(mktemp "$RUNNER_TEMP/java-runtime.XXXXXX")
+          $TRAVIS_DIR/run-tinkerpop-test.sh $BACKEND process-feature 2>&1 | tee "$RUNTIME_LOG"
+          bash "$TRAVIS_DIR/check-java-runtime-logs.sh" "$RUNTIME_LOG" "$PD_DIR/logs" "$STORE_DIR/logs"
+
+      - name: Upload TinkerPop test reports
+        if: ${{ always() && env.RUN_TINKERPOP_TESTS == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinkerpop-${{ env.BACKEND }}-${{ matrix.SCRIPT_SECURITY_MODE }}
+          path: hugegraph-server/hugegraph-test/target/surefire-reports/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Collect HStore diagnostics on failure or timeout
+        if: ${{ failure() || cancelled() }}
+        timeout-minutes: 10
+        run: |
+          set +e
+          DIAGNOSTICS_DIR=hstore-diagnostics
+          mkdir -p "$DIAGNOSTICS_DIR/threads" \
+                   "$DIAGNOSTICS_DIR/surefire" \
+                   "$DIAGNOSTICS_DIR/services"
+          exec > >(tee -a "$DIAGNOSTICS_DIR/summary.log") 2>&1
+
+          VERSION=$(grep -E '^VersionInBash=' \
+            hugegraph-commons/hugegraph-common/src/main/resources/version.properties | cut -d'=' -f2-)
+          [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || {
+            echo "Invalid VersionInBash: $VERSION"
+            exit 0
+          }
+          PD_DIR=hugegraph-pd/apache-hugegraph-pd-$VERSION
+          STORE_DIR=hugegraph-store/apache-hugegraph-store-$VERSION
+          SERVER_DIR=hugegraph-server/apache-hugegraph-server-$VERSION
+
+          echo "::group::HugeGraphStore file descriptors"
+          STORE_PID_FILE="$STORE_DIR/bin/pid"
+          if [[ -f "$STORE_PID_FILE" ]]; then
+            STORE_PID=$(tr -d '[:space:]' < "$STORE_PID_FILE")
+            if [[ "$STORE_PID" =~ ^[0-9]+$ ]] &&
+               [[ -r "/proc/$STORE_PID/limits" ]] &&
+               [[ -d "/proc/$STORE_PID/fd" ]]; then
+              cat "/proc/$STORE_PID/limits" |
+                tee "$DIAGNOSTICS_DIR/services/store-process-limits.txt" || true
+
+              FD_TARGETS="$DIAGNOSTICS_DIR/services/store-fd-targets.txt"
+              find "/proc/$STORE_PID/fd" -mindepth 1 -maxdepth 1 -type l \
+                -printf '%l\n' >"$FD_TARGETS" \
+                2>"$DIAGNOSTICS_DIR/services/store-fd-errors.txt" || true
+              ls -l "/proc/$STORE_PID/fd" \
+                >"$DIAGNOSTICS_DIR/services/store-fds.txt" 2>&1 || true
+
+              STORE_FD_COUNT=$(wc -l < "$FD_TARGETS" | tr -d '[:space:]')
+              echo "[ci] Store PID $STORE_PID open fd count: $STORE_FD_COUNT" |
+                tee "$DIAGNOSTICS_DIR/services/store-fd-count.txt" || true
+
+              awk '
+                /\.sst/ { types["rocksdb-sst"]++; next }
+                /^socket:/ { types["socket"]++; next }
+                /^pipe:/ { types["pipe"]++; next }
+                /^anon_inode:/ { types["anon-inode"]++; next }
+                /\/storage\// { types["rocksdb-other"]++; next }
+                { types["other"]++ }
+                END {
+                  for (type in types) {
+                    print types[type], type
+                  }
+                }
+              ' "$FD_TARGETS" | sort -nr |
+                tee "$DIAGNOSTICS_DIR/services/store-fd-types.txt" || true
+
+              sort "$FD_TARGETS" | uniq -c | sort -nr \
+                >"$DIAGNOSTICS_DIR/services/store-fd-target-counts.txt" || true
+              echo "[ci] Store top fd targets:"
+              head -n 50 \
+                "$DIAGNOSTICS_DIR/services/store-fd-target-counts.txt" || true
+            else
+              echo "[ci] Store PID is unavailable for fd diagnostics: $STORE_PID"
+            fi
+          else
+            echo "[ci] Store pid file not found: $STORE_PID_FILE"
+          fi
+          echo "::endgroup::"
+
+          echo "::group::Runner process snapshot"
+          ps -eo pid,ppid,stat,etime,%cpu,%mem,args --sort=pid |
+            tee "$DIAGNOSTICS_DIR/processes.txt" || true
+          (ss -ltnp || netstat -ltnp || true) 2>&1 |
+            tee "$DIAGNOSTICS_DIR/listening-ports.txt" || true
+          echo "::endgroup::"
+
+          echo "::group::Java thread dumps"
+          if command -v jcmd >/dev/null 2>&1; then
+            jcmd -l | tee "$DIAGNOSTICS_DIR/jcmd-list.txt" || true
+            while read -r pid _; do
+              [[ "$pid" =~ ^[0-9]+$ ]] || continue
+              kill -0 "$pid" >/dev/null 2>&1 || continue
+              thread_dump="$DIAGNOSTICS_DIR/threads/java-$pid.txt"
+              timeout 30s jcmd "$pid" Thread.print -l >"$thread_dump" 2>&1
+              if [[ $? -ne 0 ]] && command -v jstack >/dev/null 2>&1; then
+                timeout 30s jstack -l "$pid" >"$thread_dump" 2>&1 || true
+              fi
+              echo "[ci] captured Java thread dump: $thread_dump"
+            done < "$DIAGNOSTICS_DIR/jcmd-list.txt"
+          else
+            echo "[ci] jcmd is unavailable"
+          fi
+          echo "::endgroup::"
+
+          bash $TRAVIS_DIR/ci-service-utils.sh dump "$PD_DIR" HugeGraphPD || true
+          bash $TRAVIS_DIR/ci-service-utils.sh dump "$STORE_DIR" HugeGraphStore || true
+          bash $TRAVIS_DIR/ci-service-utils.sh dump \
+            "$SERVER_DIR" HugeGraphServer || true
+
+          for service in \
+            "pd:$PD_DIR/logs" \
+            "store:$STORE_DIR/logs" \
+            "server:$SERVER_DIR/logs"; do
+            service_name="${service%%:*}"
+            log_dir="${service#*:}"
+            if [[ -d "$log_dir" ]]; then
+              mkdir -p "$DIAGNOSTICS_DIR/services/$service_name"
+              # Skip heap dumps (logs/heapdump_*/): they can be gigabytes.
+              tar -C "$log_dir" --exclude='*.hprof*' -cf - . | \
+                tar -C "$DIAGNOSTICS_DIR/services/$service_name" -xf - || true
+            fi
+          done
+
+          echo "::group::Surefire reports"
+          while read -r report; do
+            destination="$DIAGNOSTICS_DIR/surefire/${report#./}"
+            mkdir -p "$(dirname "$destination")"
+            cp "$report" "$destination" || true
+            echo "--- tail -n 200 $report ---"
+            tail -n 200 "$report" || true
+          done < <(
+            find . -path "./$DIAGNOSTICS_DIR" -prune -o \
+              -path '*/surefire-reports/*' -type f \
+              \( -name '*.txt' -o -name '*.xml' -o \
+                 -name '*.dump' -o -name '*.dumpstream' \) \
+              -print | sort
+          )
+          echo "::endgroup::"
+          exit 0
+
+      - name: Upload HStore diagnostics
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hstore-diagnostics-${{ matrix.SCRIPT_SECURITY_MODE }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: hstore-diagnostics
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: ${{ env.REPORT_DIR }}/*.xml
+          files: ${{ env.REPORT_DIR }}/*.xml,hugegraph-server/hugegraph-hstore/target/site/jacoco/jacoco.xml
+          flags: hstore
           disable_search: true
           fail_ci_if_error: false
+
+      # The first selected distributed job owns the shared compatibility check.
+      - name: Check RocksDB version compatibility
+        if: ${{ !cancelled() && !inputs.run-pd && !inputs.run-store }}
+        uses: ./.github/actions/rocksdb-compatibility

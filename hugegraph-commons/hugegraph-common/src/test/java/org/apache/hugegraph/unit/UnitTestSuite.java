@@ -19,11 +19,15 @@ package org.apache.hugegraph.unit;
 
 import org.apache.hugegraph.testutil.AssertTest;
 import org.apache.hugegraph.testutil.WhiteboxTest;
+import org.apache.hugegraph.unit.auth.TokenGeneratorTest;
 import org.apache.hugegraph.unit.config.HugeConfigTest;
+import org.apache.hugegraph.unit.config.HugeConfigValidationTest;
 import org.apache.hugegraph.unit.config.OptionSpaceTest;
+import org.apache.hugegraph.unit.config.TypedOptionTest;
 import org.apache.hugegraph.unit.event.EventHubTest;
 import org.apache.hugegraph.unit.rest.AbstractRestClientTest;
 import org.apache.hugegraph.unit.version.VersionTest;
+import org.apache.hugegraph.unit.util.RocksDBRuntimeTest;
 import org.junit.runner.RunWith;
 import org.junit.runners.Suite;
 
@@ -50,6 +54,7 @@ import org.apache.hugegraph.unit.license.LicenseParamsTest;
 import org.apache.hugegraph.unit.license.MachineInfoTest;
 import org.apache.hugegraph.unit.perf.PerfUtilTest;
 import org.apache.hugegraph.unit.perf.StopwatchTest;
+import org.apache.hugegraph.unit.rest.HostNameVerifierTest;
 import org.apache.hugegraph.unit.rest.RestClientTest;
 import org.apache.hugegraph.unit.rest.RestResultTest;
 import org.apache.hugegraph.unit.util.BytesTest;
@@ -59,6 +64,7 @@ import org.apache.hugegraph.unit.util.EcheckTest;
 import org.apache.hugegraph.unit.util.HashUtilTest;
 import org.apache.hugegraph.unit.util.InsertionOrderUtilTest;
 import org.apache.hugegraph.unit.util.LogTest;
+import org.apache.hugegraph.unit.util.LongEncodingGoldenTest;
 import org.apache.hugegraph.unit.util.LongEncodingTest;
 import org.apache.hugegraph.unit.util.NumericUtilTest;
 import org.apache.hugegraph.unit.util.OrderLimitMapTest;
@@ -70,6 +76,7 @@ import org.apache.hugegraph.unit.util.VersionUtilTest;
 
 @RunWith(Suite.class)
 @Suite.SuiteClasses({
+        RocksDBRuntimeTest.class,
     LockManagerTest.class,
     LockGroupTest.class,
     AtomicLockTest.class,
@@ -77,8 +84,11 @@ import org.apache.hugegraph.unit.util.VersionUtilTest;
     RowLockTest.class,
     PausableScheduledThreadPoolTest.class,
 
+    TokenGeneratorTest.class,
     HugeConfigTest.class,
+    HugeConfigValidationTest.class,
     OptionSpaceTest.class,
+    TypedOptionTest.class,
     SafeDateFormatTest.class,
     BarrierEventTest.class,
     EventHubTest.class,
@@ -86,6 +96,7 @@ import org.apache.hugegraph.unit.util.VersionUtilTest;
     StopwatchTest.class,
     AbstractRestClientTest.class,
     RestClientTest.class,
+    HostNameVerifierTest.class,
     RestResultTest.class,
     VersionTest.class,
 
@@ -110,6 +121,7 @@ import org.apache.hugegraph.unit.util.VersionUtilTest;
     TimeUtilTest.class,
     VersionUtilTest.class,
     LongEncodingTest.class,
+    LongEncodingGoldenTest.class,
     OrderLimitMapTest.class,
     DateUtilTest.class,
     UnitUtilTest.class,

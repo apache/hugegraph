@@ -31,7 +31,7 @@ import io.fabric8.kubernetes.client.ConfigBuilder;
 import io.fabric8.kubernetes.client.dsl.ParameterNamespaceListVisitFromServerGetDeleteRecreateWaitApplicable;
 import io.fabric8.kubernetes.client.dsl.Resource;
 import org.apache.commons.io.FileUtils;
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.space.GraphSpace;
 import org.apache.hugegraph.space.Service;
 import org.apache.hugegraph.util.E;
@@ -709,17 +709,13 @@ public class K8sDriver {
     }
 
     private String image(Service service) {
-        switch (service.type()) {
-            case OLTP:
-                return this.oltpImage;
-            case OLAP:
-                return this.olapImage;
-            case STORAGE:
-                return this.storageImage;
-            default:
-                throw new AssertionError(String.format(
+        return switch (service.type()) {
+            case OLTP -> this.oltpImage;
+            case OLAP -> this.olapImage;
+            case STORAGE -> this.storageImage;
+            default -> throw new AssertionError(String.format(
                         "Invalid service type '%s'", service.type()));
-        }
+        };
     }
 
     public int podsRunning(GraphSpace graphSpace, Service service) {

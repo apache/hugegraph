@@ -20,9 +20,9 @@ package org.apache.hugegraph.ct.node;
 import static org.apache.hugegraph.ct.base.ClusterConstant.CT_PACKAGE_PATH;
 
 import java.io.File;
-import java.io.FileNotFoundException;
-import java.io.FileReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -56,6 +56,8 @@ public abstract class AbstractNodeWrapper implements BaseNodeWrapper {
     protected int index;
     protected List<String> fileNames;
     protected String startLine;
+    // Where in the startup log the running process began to write
+    private long startupLogOffset;
 
     public AbstractNodeWrapper() {
         this.clusterIndex = 1;
@@ -113,7 +115,11 @@ public abstract class AbstractNodeWrapper implements BaseNodeWrapper {
             PathUtils.deleteDirectory(Paths.get(getNodePath()));
         } catch (IOException ex) {
             try {
+                // Retry once, files may still be held by a stopping process
                 TimeUnit.SECONDS.sleep(1);
+                PathUtils.deleteDirectory(Paths.get(getNodePath()));
+            } catch (IOException e) {
+                LOG.warn("Fail to delete node dir {}", getNodePath(), e);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 LOG.error("Fail to delete node file", e);
@@ -147,18 +153,70 @@ public abstract class AbstractNodeWrapper implements BaseNodeWrapper {
 
     @Override
     public boolean isStarted() {
-        try (Scanner sc = new Scanner(new FileReader(getLogPath()))) {
+        if (!isAlive()) {
+            return false;
+        }
+
+        try (InputStream log = Files.newInputStream(Paths.get(getLogPath()))) {
+            // Skip what an earlier run of this node wrote before a restart
+            log.skipNBytes(this.startupLogOffset);
+            Scanner sc = new Scanner(log, StandardCharsets.UTF_8.name());
             while (sc.hasNextLine()) {
                 String line = sc.nextLine();
                 if (line.contains(startLine)) return true;
             }
-        } catch (FileNotFoundException ignored) {
+        } catch (IOException ignored) {
         }
         return false;
     }
 
+    /**
+     * Stop the process and start it again in the same directory, so the node
+     * comes back with its data. {@link #stop()} is for the end of a test: it
+     * also removes the directory.
+     */
+    public void restart() {
+        Process oldProcess = this.instance;
+        if (oldProcess != null && oldProcess.isAlive()) {
+            oldProcess.destroy();
+            try {
+                if (!oldProcess.waitFor(20, TimeUnit.SECONDS)) {
+                    oldProcess.destroyForcibly();
+                    if (!oldProcess.waitFor(10, TimeUnit.SECONDS)) {
+                        throw new AssertionError(getID() + " did not stop after forced termination");
+                    }
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("Interrupted while stopping " + getID(), e);
+            }
+        }
+        try {
+            Path log = Paths.get(getLogPath());
+            this.startupLogOffset = Files.isRegularFile(log) ? Files.size(log) : 0L;
+        } catch (IOException e) {
+            throw new AssertionError("Can't read the startup log of " + getID(), e);
+        }
+        this.start();
+    }
+
+    protected String moduleOptions(Path options) throws IOException {
+        if (!Files.isRegularFile(options) || !Files.isReadable(options)) {
+            throw new IOException("Missing or unreadable JVM module options: " + options);
+        }
+        return "@" + options.toAbsolutePath();
+    }
+
     public void stop() {
         if (this.instance == null) {
+            return;
+        }
+        if (!this.instance.isAlive()) {
+            System.out.printf("[cluster-test] %s stopped unexpectedly: %s%n",
+                              getID(), processStatus());
+            if (dumpRuntimeLogs()) {
+                deleteDir();
+            }
             return;
         }
         this.instance.destroy();
@@ -170,11 +228,70 @@ public abstract class AbstractNodeWrapper implements BaseNodeWrapper {
             Thread.currentThread().interrupt();
             LOG.error("Waiting node to shutdown error.", e);
         }
-        deleteDir();
+        if (dumpRuntimeLogs()) {
+            deleteDir();
+        }
+    }
+
+    private boolean dumpRuntimeLogs() {
+        Path startupLog = Paths.get(getLogPath());
+        try {
+            if (this.instance.isAlive() || !Files.isReadable(startupLog)) {
+                throw new IOException("Node still running or startup log unavailable: " + getID());
+            }
+            // Stream complete text logs into the suite output before deletion.
+            // The suite's existing checker validates them without an archive.
+            try (Stream<Path> logs = Files.walk(startupLog.getParent())) {
+                for (Path log : (Iterable<Path>) logs.filter(Files::isRegularFile)::iterator) {
+                    if (!log.getFileName().toString().matches(".*(\\.log(\\.[0-9]+)?|\\.out|\\.err|\\.txt)")) {
+                        continue;
+                    }
+                    System.out.println("[cluster-test] runtime log: " + log);
+                    try (Stream<String> lines = Files.lines(log, StandardCharsets.UTF_8)) {
+                        lines.forEach(System.out::println);
+                    }
+                }
+            }
+            return true;
+        } catch (IOException | UncheckedIOException e) {
+            // Keep the original files and continue stopping the other nodes.
+            // This explicit marker makes the suite's log checker fail.
+            System.out.println("Unable to inspect cluster runtime logs: " + e.getMessage());
+            return false;
+        }
     }
 
     public boolean isAlive() {
-        return this.instance.isAlive();
+        return this.instance != null && this.instance.isAlive();
+    }
+
+    public String processStatus() {
+        if (this.instance == null) {
+            return "not started";
+        }
+        if (this.instance.isAlive()) {
+            return "alive";
+        }
+        return "exited with code " + this.instance.exitValue();
+    }
+
+    public void dumpLog() {
+        Path logPath = Paths.get(getLogPath());
+        System.out.println("===== " + getID() + " log: " + logPath + " =====");
+        if (!Files.exists(logPath)) {
+            System.out.println("Log file does not exist");
+            return;
+        }
+
+        try {
+            List<String> lines = Files.readAllLines(logPath, StandardCharsets.UTF_8);
+            int start = Math.max(0, lines.size() - 200);
+            for (int i = start; i < lines.size(); i++) {
+                System.out.println(lines.get(i));
+            }
+        } catch (IOException e) {
+            System.out.println("Failed to read log file: " + e.getMessage());
+        }
     }
 
     protected ProcessBuilder runCmd(List<String> startCmd, File stdoutFile) throws IOException {

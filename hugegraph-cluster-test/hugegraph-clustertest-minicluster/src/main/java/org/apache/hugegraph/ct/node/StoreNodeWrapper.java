@@ -17,40 +17,43 @@
 
 package org.apache.hugegraph.ct.node;
 
+import static org.apache.hugegraph.ct.base.ClusterConstant.BIN_DIR;
 import static org.apache.hugegraph.ct.base.ClusterConstant.CONF_DIR;
+import static org.apache.hugegraph.ct.base.ClusterConstant.JVM_MODULE_OPTIONS_FILE;
 import static org.apache.hugegraph.ct.base.ClusterConstant.JAVA_CMD;
 import static org.apache.hugegraph.ct.base.ClusterConstant.LOG4J_FILE;
 import static org.apache.hugegraph.ct.base.ClusterConstant.STORE_JAR_PREFIX;
 import static org.apache.hugegraph.ct.base.ClusterConstant.STORE_LIB_PATH;
 import static org.apache.hugegraph.ct.base.ClusterConstant.STORE_TEMPLATE_PATH;
 import static org.apache.hugegraph.ct.base.ClusterConstant.getFileInDir;
-import static org.apache.hugegraph.ct.base.ClusterConstant.isJava11OrHigher;
+import static org.apache.hugegraph.ct.base.ClusterConstant.isJava17OrHigher;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Paths;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
 public class StoreNodeWrapper extends AbstractNodeWrapper {
 
-    public StoreNodeWrapper() {
-        super();
+    private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(1);
+
+    private final int restPort;
+
+    public StoreNodeWrapper(int clusterId, int index, int restPort) {
+        super(clusterId, index);
+        this.restPort = restPort;
         this.fileNames = new ArrayList<>(List.of(LOG4J_FILE));
         this.workPath = STORE_LIB_PATH;
-        this.startLine = "o.a.h.s.n.StoreNodeApplication - Starting StoreNodeApplication";
         createNodeDir(Paths.get(STORE_TEMPLATE_PATH), getNodePath() + CONF_DIR + File.separator);
         createLogDir();
     }
 
-    public StoreNodeWrapper(int clusterId, int index) {
-        super(clusterId, index);
-        this.fileNames = new ArrayList<>(List.of(LOG4J_FILE));
-        this.workPath = STORE_LIB_PATH;
-        this.startLine = "o.a.h.s.n.StoreNodeApplication - Starting StoreNodeApplication";
-        createNodeDir(Paths.get(STORE_TEMPLATE_PATH), getNodePath() + CONF_DIR + File.separator);
-        createLogDir();
+    @Override
+    public boolean isStarted() {
+        return this.isAlive() && StoreLifecycleProbe.isStarted(this.restPort, PROBE_TIMEOUT);
     }
 
     @Override
@@ -59,10 +62,13 @@ public class StoreNodeWrapper extends AbstractNodeWrapper {
             File stdoutFile = new File(getLogPath());
             List<String> startCmd = new ArrayList<>();
             startCmd.add(JAVA_CMD);
-            if (!isJava11OrHigher()) {
-                LOG.error("Please make sure that the JDK is installed and the version >= 11");
+            if (!isJava17OrHigher()) {
+                LOG.error("Please make sure that the JDK is installed and the version >= 17");
                 return;
             }
+
+            startCmd.add(moduleOptions(Paths.get(workPath).getParent()
+                                           .resolve(BIN_DIR).resolve(JVM_MODULE_OPTIONS_FILE)));
 
             String storeNodeJarPath = getFileInDir(workPath, STORE_JAR_PREFIX);
             startCmd.addAll(Arrays.asList(

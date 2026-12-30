@@ -25,9 +25,9 @@ import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.auth.SchemaDefine.Entity;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
-import org.apache.hugegraph.schema.VertexLabel;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.util.E;
 import org.apache.tinkerpop.gremlin.structure.Graph.Hidden;
 import org.apache.tinkerpop.gremlin.structure.T;
@@ -130,6 +130,23 @@ public class HugeUser extends Entity {
 
     public void role(RolePermission role) {
         this.role = role;
+    }
+
+    /**
+     * Copy the user without the cached role, so that a caller can edit it
+     */
+    public HugeUser copy() {
+        HugeUser user = new HugeUser(this.id, this.name);
+        user.nickname = this.nickname;
+        user.password = this.password;
+        user.phone = this.phone;
+        user.email = this.email;
+        user.avatar = this.avatar;
+        user.description = this.description;
+        user.create(this.create());
+        user.update(this.update());
+        user.creator(this.creator());
+        return user;
     }
 
     @Override

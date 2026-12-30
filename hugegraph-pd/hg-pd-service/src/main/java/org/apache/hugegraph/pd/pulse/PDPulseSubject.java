@@ -89,6 +89,27 @@ public class PDPulseSubject {
                                               TimeUnit.SECONDS);
     }
 
+    /** Stop periodic queue work and wait while Raft can still serve its writes. */
+    public static void stopScheduling() {
+        scheduledExecutor.shutdown();
+        boolean interrupted = Thread.interrupted();
+        try {
+            while (!scheduledExecutor.isTerminated()) {
+                try {
+                    if (!scheduledExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+                        log.warn("Waiting for PD pulse scheduler to stop");
+                    }
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     private static void doSchedule() {
         appendQueue();
         expireQueue();
@@ -385,8 +406,7 @@ public class PDPulseSubject {
             try {
                 subject.handleClientNotice(noticeRequest);
             } catch (Exception e) {
-                if (e instanceof PDException) {
-                    var pde = (PDException) e;
+                if (e instanceof PDException pde) {
                     if (pde.getErrorCode() == NOT_LEADER.getNumber()) {
                         try {
                             log.info("send change leader command to watch, due to ERROR-100", pde);

@@ -26,6 +26,16 @@ HugeGraph PD exposes multiple gRPC services for cluster management and coordinat
 
 **Generated Stubs**: `hugegraph-pd/hg-pd-grpc/src/main/java/org/apache/hugegraph/pd/grpc/`
 
+If a follower cannot set up forwarding to the PD leader, it completes the gRPC
+call with `UNAVAILABLE`. An interrupted setup completes with `CANCELLED`.
+Forwarded unary calls use a 60-second deadline, subject to a shorter caller deadline.
+The REST peer-change handler allows 60 seconds for dispatch and the RPC response
+combined, including synchronous Raft work and follower leader discovery.
+One REST peer change can wait for the current one, within its own 60-second
+budget. Further requests receive a busy error in the existing JSON format.
+A request can time out after dispatch, so check the cluster state before retrying a
+peer change with an unknown outcome.
+
 ## Protocol Buffers Definitions
 
 ### Proto Files Structure
@@ -89,6 +99,26 @@ enum ShardRole {
 #### Store
 
 Represents a Store node in the cluster.
+
+An `Exiting` Store continues renewing its heartbeat lease while draining, but is excluded from
+new replica allocation and migration destinations. Expiry of an old heartbeat does not complete
+retirement. PD keeps the Store `Exiting` until its latest heartbeat reports no local partition
+engines and PD has no shard group referencing its ID. Before deleting its Pod or volume, also
+verify the remaining groups' actual Raft membership, full replicas and fresh heartbeats; a
+management state or a successful state-update response alone is not a complete maintenance check.
+Replica allocation still enforces the configured minimum Store count using eligible destinations.
+If the remaining eligible Stores do not satisfy that minimum, draining remains blocked; expiry of
+the source lease must not be used to force retirement or reduce the configured replica policy.
+If a drain request fails this capacity check, add enough eligible capacity and repeat the same
+`Exiting` management request to resume planning for groups that still reference the source in PD.
+The persisted intent stays `Exiting`; there is no need to toggle it to `Up`. This retry does not
+establish that an already dispatched migration has completed or recover a lost Store-side task.
+`Tombstone` is permanent for that Store identity: management updates cannot return it to an active
+state, just as registration and heartbeat already reject a retired identity.
+Heartbeats, registration and management state changes serialize their Store-state updates.
+Re-registering an `Exiting` Store preserves that state even when its address is in the initial
+Store list. This preserves the drain intent, but does not replace checking restored engines and
+actual Raft configuration after a process restart.
 
 ```protobuf
 message Store {
@@ -756,9 +786,38 @@ for (Map.Entry<String, byte[]> entry : results.entrySet()) {
 }
 ```
 
+### KV watch recovery
+
+`KvClient.listen()` and `listenPrefix()` restore subscriptions after retryable
+stream failures, including repeated reconnect failures and stream completion.
+Recovery resumes future notifications; events emitted while disconnected are
+not replayed. Consumers that require convergence must reconcile against durable
+PD state (see [graph metadata reconciliation #3151](https://github.com/apache/hugegraph/issues/3151)
+and [schema cache discussion #3205](https://github.com/apache/hugegraph/discussions/3205)).
+
+The overloads accepting an `errorConsumer` report permanent subscription failure,
+such as authentication or permission errors. The two-argument overloads log these
+failures. An initial synchronous registration failure still throws `PDException`.
+Returning from `listen()` does not mean the server has acknowledged registration.
+Close the owning `KvClient` to stop its watches and reconnect workers.
+
+Watch discovery uses at most a five-second budget, capped by `grpcTimeOut`; a
+separate five-second timer retries streams that receive no first response. These
+watch limits do not replace the configured timeout for blocking KV or lock calls.
+
 ## REST API
 
 PD exposes a REST API for management and monitoring (default port: 8620).
+
+### Authentication
+
+Every endpoint below except the probes needs HTTP Basic auth: one of the internal service names (`hg`, `store`, `hubble`, `vermeer`) as the user, and the `auth.secret-key` value from PD's `conf/application.yml` as the password. A missing or wrong credential gets HTTP 401. The `curl` examples that follow omit `-u` for readability; add it to every call except `/v1/health`, `/v1/ready`, `/actuator/**` and `/v1/prom/targets/*`, which stay unauthenticated for probes.
+
+```bash
+curl -u hg:<secret> http://localhost:8620/v1/stores
+```
+
+Endpoints under `/v1` mutate the cluster (peer list changes, store removal, partition balancing), so keep port 8620 on a trusted network regardless.
 
 ### Health Check
 
@@ -773,6 +832,45 @@ curl http://localhost:8620/actuator/health
   "groups": ["liveness", "readiness"]
 }
 ```
+
+### Liveness and Readiness
+
+Two unauthenticated endpoints are meant for probes and startup gates:
+
+| Endpoint | Meaning | Status |
+|----------|---------|--------|
+| `GET /v1/health` | Liveness: the REST listener is up and Raft has no terminal error. Empty text body. | `503` for `STATE_ERROR` or `STATE_SHUTDOWN`, `200` otherwise |
+| `GET /v1/ready` | Readiness: the raft node is active and sees a leader, so this PD is inside a quorum. | `200` when ready, `503` otherwise |
+
+The health probe reads Raft state only; it does not verify metadata-store initialization.
+If the metadata store cannot be opened, PD startup fails; while its RocksDB `LOCK` is still
+held, PD first retries for up to 30 seconds (see [PD Core Settings](configuration.md#pd-core-settings)).
+
+```bash
+curl -i http://localhost:8620/v1/ready
+```
+
+**Response** (leader of a healthy cluster):
+```json
+{
+  "ready": true,
+  "state": "STATE_LEADER",
+  "isLeader": true
+}
+```
+
+A follower reports `"state": "STATE_FOLLOWER"` with `"isLeader": false`. When the quorum is lost the PD keeps answering `/v1/health` with `200` but `/v1/ready` turns into `503` with `"ready": false`. Being unauthenticated, the body carries no cluster addresses; the leader's address stays on `/v1/members`.
+
+The answer is served from state the raft callbacks maintain rather than from the raft node, so it stays prompt while an election is running and never waits on the node lock. `state` is therefore the last change raft announced. A PD reports `STATE_UNINITIALIZED` with `"ready": false` from process start until its first raft callback, which is the ordinary startup window before a quorum first forms, and jraft emits no callback for candidacy or leadership transfer, so a candidate reports `STATE_FOLLOWER` with `"ready": false`.
+
+After a fatal snapshot error, `/v1/ready` retains `STATE_ERROR` even after the leader
+steps down, and `/v1/health` returns `503`. Fix the underlying disk or storage
+problem and restart the affected PD: freeing disk space alone does not restart
+JRaft's terminal state machine.
+
+Point Kubernetes readiness probes, `depends_on` healthchecks and any "wait for PD" script at `/v1/ready`; keep liveness probes on `/v1/health` so a PD that merely lost its leader is not restarted.
+
+Match on the body rather than on the status code alone. A PD that predates this endpoint does not reliably answer `404` for it: `RestAuthentication` refuses a request it does not exclude by writing an error envelope, and as of 1.7.0 it does so without setting a status, so an unknown path answers `200` with `{"status":-1,"error":"Unauthorized!"}`. A status-only probe therefore reads such a PD as ready. The body match holds whichever status a refusal carries: a shell gate should use `curl -fsS http://<pd-host>:8620/v1/ready | grep -q '"ready":true'`, and a Kubernetes `httpGet` probe should be paired with a PD image that carries the endpoint.
 
 ### Metrics
 
@@ -795,6 +893,35 @@ pd_store_count{state="Offline"} 0.0
 # TYPE pd_partition_count gauge
 pd_partition_count 36.0
 ```
+
+#### Raft membership gauges
+
+Exported on `/actuator/prometheus` for alerting on quorum loss:
+
+| Gauge | Value |
+|-------|-------|
+| `hg_raft_leader` | `1` on the raft leader, `0` elsewhere |
+| `hg_raft_has_leader` | `1` while this PD sees a leader (is inside a quorum), `0` otherwise |
+| `hg_raft_alive_peers` | Number of alive peers on the leader, itself included; `NaN` elsewhere |
+
+`hg_raft_alive_peers` counts the peers the leader has heard from within the leader lease timeout, which jraft derives as 90% of the election timeout by default.
+
+A cluster has lost its quorum when `sum(hg_raft_leader) == 0` or when `hg_raft_has_leader == 0` on every member. Both are briefly true during a normal election, so alert on them with a `for:` clause longer than the election timeout rather than on the instantaneous value.
+
+Do not aggregate `hg_raft_alive_peers` across instances: it is `NaN` on every node but the leader, and one `NaN` sample turns the result of `sum()` or `avg()` into `NaN` as well. Select the leader's series instead, for example `hg_raft_alive_peers and on(instance) (hg_raft_leader == 1)`.
+
+#### Store state gauges
+
+Exported on `/actuator/prometheus` for each store registered in PD, from the store and shard group metadata PD keeps:
+
+| Gauge | Value |
+|-------|-------|
+| `hg_store_state{store="<id>",state="<state>"}` | `1` for the store's current state, `0` for the others. `state` is one of `Unknown`, `Pending`, `Up`, `Offline`, `Exiting`, `Tombstone` |
+| `hg_store_leader_count{store="<id>"}` | Number of shard groups whose leader is on the store |
+
+A new store's series can take one extra scrape to appear, and they disappear once the store is removed from PD. Every PD member reads the same replicated metadata, so select one instance, such as the leader, before aggregating: `hg_store_leader_count and on(instance) (hg_raft_leader == 1)`.
+
+`hg_store_leader_count` shows where leadership sits during and after a Store recovery: a rebuilt store reports `0` until leaders move back to it, either through `/v1/task/balanceLeaders` or by raft elections.
 
 ### Partition API
 

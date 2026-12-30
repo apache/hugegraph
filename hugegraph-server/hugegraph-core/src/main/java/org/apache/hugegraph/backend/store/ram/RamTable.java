@@ -31,28 +31,30 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 
 import org.apache.commons.io.FileUtils;
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
-import org.apache.hugegraph.backend.query.Condition;
-import org.apache.hugegraph.backend.query.ConditionQuery;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.query.Condition;
+import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.backend.query.ConditionQueryFlatten;
-import org.apache.hugegraph.backend.query.Query;
+import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.iterator.FlatMapperIterator;
 import org.apache.hugegraph.perf.PerfUtil.Watched;
-import org.apache.hugegraph.schema.EdgeLabel;
-import org.apache.hugegraph.schema.VertexLabel;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.HugeEdge;
 import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.Directions;
 import org.apache.hugegraph.type.define.HugeKeys;
 import org.apache.hugegraph.util.Consumers;
+import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.Log;
 import org.apache.tinkerpop.gremlin.structure.Edge;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
@@ -150,11 +152,11 @@ public final class RamTable {
         try (FileInputStream fis = new FileInputStream(file);
              BufferedInputStream bis = new BufferedInputStream(fis);
              DataInputStream input = new DataInputStream(bis)) {
-            // read vertices
-            this.verticesLow.readFrom(input);
-            this.verticesHigh.readFrom(input);
-            // read edges
-            this.edges.readFrom(input);
+            long low = this.verticesLow.readFromAndGetMaxOffset(input);
+            long high = this.verticesHigh.readFromAndGetMaxOffset(input);
+            // Adjacency offsets identify the last edge even in a padded legacy file.
+            int usedSize = Math.toIntExact(Math.max(low, high) + 1L);
+            this.edges.readFrom(input, usedSize);
         }
     }
 
@@ -269,7 +271,17 @@ public final class RamTable {
         int conditionsSize = cq.conditionsSize();
         Object owner = cq.condition(HugeKeys.OWNER_VERTEX);
         Directions direction = cq.condition(HugeKeys.DIRECTION);
-        Id label = cq.condition(HugeKeys.LABEL);
+        // query() expands one nonempty LABEL IN relation into EQ branches.
+        // Do not mistake an empty/conflicting set for the wildcard label zero.
+        Set<Object> labels = cq.conditionValues(HugeKeys.LABEL);
+        for (Object value : labels) {
+            if (!(value instanceof Id label)) {
+                return false;
+            }
+            if (!label.number() || label.asLong() <= 0L || label.asLong() > Integer.MAX_VALUE) {
+                return false;
+            }
+        }
 
         if (direction == null && conditionsSize > 1) {
             for (Condition cond : cq.conditions()) {
@@ -289,7 +301,7 @@ public final class RamTable {
         if (direction != null) {
             matchedConds++;
         }
-        if (label != null) {
+        if (!labels.isEmpty()) {
             matchedConds++;
         }
         return matchedConds == cq.conditionsSize();
@@ -316,9 +328,12 @@ public final class RamTable {
         if (dir == null) {
             dir = Directions.BOTH;
         }
-        Id label = query.condition(HugeKeys.LABEL);
-        if (label == null) {
-            label = IdGenerator.ZERO;
+        Id label = IdGenerator.ZERO;
+        if (query.containsConditionValues(HugeKeys.LABEL)) {
+            // Only an absent EQ/IN label condition means all labels. Each
+            // flattened branch must otherwise resolve to exactly one label.
+            label = query.conditionValue(HugeKeys.LABEL);
+            E.checkState(label != null, "Expect one label value for query: %s", query);
         }
         return this.query(owner.asLong(), dir, (int) label.asLong());
     }

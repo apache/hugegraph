@@ -184,16 +184,43 @@
                     <version>1.8</version>
                     <executions>
                         <execution>
-                            <id>download-swagger-ui</id>
+                            <id>prepare-arthas</id>
                             <phase>prepare-package</phase>
                             <goals>
                                 <goal>run</goal>
                             </goals>
                             <configuration>
                                 <target>
+                                    <unzip src="${com.taobao.arthas:arthas-packaging:jar}"
+                                           dest="${project.build.directory}/arthas-packaging">
+                                        <patternset>
+                                            <include name="arthas-bin.zip"/>
+                                        </patternset>
+                                    </unzip>
+                                    <delete dir="${project.build.directory}/arthas"/>
+                                    <unzip src="${project.build.directory}/arthas-packaging/arthas-bin.zip"
+                                           dest="${project.build.directory}/arthas">
+                                        <patternset>
+                                            <include name="arthas-*.jar"/>
+                                            <include name="logback.xml"/>
+                                            <include name="async-profiler/**"/>
+                                            <include name="lib/**"/>
+                                        </patternset>
+                                    </unzip>
+                                </target>
+                            </configuration>
+                        </execution>
+                        <execution>
+                            <id>download-swagger-ui</id>
+                            <phase>prepare-package</phase>
+                            <goals>
+                                <goal>run</goal>
+                            </goals>
+                            <configuration>
+                                <target unless="skip-assembly-hugegraph">
                                     <exec executable="${shell-executable}"
                                           dir="${project.basedir}"
-                                          failonerror="false">
+                                          failonerror="true">
                                         <arg line="./download_swagger_ui.sh"/>
                                     </exec>
                                 </target>
@@ -206,13 +233,13 @@
                                 <goal>run</goal>
                             </goals>
                             <configuration>
-                                <target>
-                                    <exec executable="cp"
+                                <target unless="skip-assembly-hugegraph">
+                                    <exec executable="${shell-executable}"
                                           dir="${project.basedir}"
-                                          failonerror="false">
-                                        <arg value="-r"/>
-                                        <arg value="swagger-ui/dist"/>
-                                        <arg value="../${final.name}/swagger-ui"/>
+                                          failonerror="true">
+                                        <arg value="./download_swagger_ui.sh"/>
+                                        <arg value="--install"/>
+                                        <arg value="../${final.name}"/>
                                     </exec>
                                     <exec executable="rm"
                                           dir="${project.basedir}"

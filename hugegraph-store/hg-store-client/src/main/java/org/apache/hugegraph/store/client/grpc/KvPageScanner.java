@@ -24,6 +24,7 @@ import java.util.NoSuchElementException;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 
 import javax.annotation.concurrent.NotThreadSafe;
 
@@ -31,6 +32,7 @@ import org.apache.hugegraph.store.HgKvStore;
 import org.apache.hugegraph.store.HgOwnerKey;
 import org.apache.hugegraph.store.HgPageSize;
 import org.apache.hugegraph.store.HgSeekAble;
+import org.apache.hugegraph.store.client.HgStoreNodeManager;
 import org.apache.hugegraph.store.client.HgStoreNodeSession;
 import org.apache.hugegraph.store.client.util.HgBufferProxy;
 import org.apache.hugegraph.store.client.util.HgStoreClientConfig;
@@ -40,13 +42,16 @@ import org.apache.hugegraph.store.client.util.MetricX;
 import org.apache.hugegraph.store.grpc.common.Header;
 import org.apache.hugegraph.store.grpc.common.Kv;
 import org.apache.hugegraph.store.grpc.common.ScanMethod;
+import org.apache.hugegraph.store.grpc.common.ScanOrderType;
 import org.apache.hugegraph.store.grpc.stream.HgStoreStreamGrpc.HgStoreStreamStub;
 import org.apache.hugegraph.store.grpc.stream.KvPageRes;
+import org.apache.hugegraph.store.grpc.stream.ScanStreamVersion;
 import org.apache.hugegraph.store.grpc.stream.ScanStreamReq;
 import org.apache.hugegraph.store.grpc.stream.SelectParam;
 
 import com.google.protobuf.ByteString;
 
+import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import lombok.extern.slf4j.Slf4j;
 
@@ -60,8 +65,12 @@ class KvPageScanner implements KvCloseableIterator<Kv>, HgPageSize, HgSeekAble {
     private static final HgStoreClientConfig clientConfig = HgStoreClientConfig.of();
     private static final int nextTimeout = clientConfig.getNetKvScannerHaveNextTimeout();
     private final HgStoreNodeSession session;
-    private final HgStoreStreamStub stub;
+    private final Function<StreamObserver<KvPageRes>,
+                           StreamObserver<ScanStreamReq>> streamFactory;
+    private final boolean orderedScan;
     private final AtomicBoolean completed = new AtomicBoolean(false);
+    // Buffer publication and channel retirement must stay outside this lock.
+    private final Object requestLock = new Object();
     private final SelectParam.Builder selectBuilder = SelectParam.newBuilder();
     private final BlockingQueue<ScanStreamReq> reqQueue = new LinkedBlockingQueue<>();
     private int pageSize = clientConfig.getNetKvScannerPageSize();
@@ -78,7 +87,8 @@ class KvPageScanner implements KvCloseableIterator<Kv>, HgPageSize, HgSeekAble {
                           int partition,
                           int scanType, byte[] query) {
         this.session = session;
-        this.stub = stub;
+        this.streamFactory = stub::scan;
+        this.orderedScan = false;
         this.pageSize = clientConfig.getNetKvScannerPageSize();
         this.reqBuilder.setHeader(this.getHeader(this.session))
                        .setMethod(scanMethod)
@@ -97,9 +107,20 @@ class KvPageScanner implements KvCloseableIterator<Kv>, HgPageSize, HgSeekAble {
 
     public KvPageScanner(HgStoreNodeSession session, HgStoreStreamStub stub,
                          ScanStreamReq.Builder reqBuilder) {
+        this(session, reqBuilder, stub::scan);
+    }
+
+    KvPageScanner(HgStoreNodeSession session, ScanStreamReq.Builder reqBuilder,
+                  Function<StreamObserver<KvPageRes>,
+                           StreamObserver<ScanStreamReq>> streamFactory) {
         this.session = session;
-        this.stub = stub;
-        reqBuilder.setPageSize(pageSize);
+        this.streamFactory = streamFactory;
+        this.orderedScan = reqBuilder.getOrderType() ==
+                           ScanOrderType.ORDER_BY_KEY;
+        this.pageSize = reqBuilder.getPageSize() > 0 ?
+                        reqBuilder.getPageSize() :
+                        clientConfig.getNetKvScannerPageSize();
+        reqBuilder.setPageSize(this.pageSize);
         reqBuilder.setPosition(toBs(this.nodePosition));
         this.reqBuilder = reqBuilder;
         this.init();
@@ -149,7 +170,7 @@ class KvPageScanner implements KvCloseableIterator<Kv>, HgPageSize, HgSeekAble {
 
     private void init() {
         this.proxy = HgBufferProxy.of(() -> this.serverScan());
-        this.observer = this.stub.scan(new ServeObserverImpl());
+        this.observer = this.streamFactory.apply(new ServeObserverImpl());
 
     }
 
@@ -157,7 +178,7 @@ class KvPageScanner implements KvCloseableIterator<Kv>, HgPageSize, HgSeekAble {
 
     private void serverScan() {
         if (this.completed.get()) {
-            this.proxy.close();
+            // The response callback closes the buffer after publishing its final page or error.
             return;
         }
         if (this.proxy.isClosed()) {
@@ -171,19 +192,38 @@ class KvPageScanner implements KvCloseableIterator<Kv>, HgPageSize, HgSeekAble {
     }
 
     private void send(ScanStreamReq req) {
-        if (!this.completed.get()) {
-            try {
-                this.observer.onNext(req);
-            } catch (IllegalStateException | IllegalArgumentException e) {
+        synchronized (this.requestLock) {
+            if (!this.completed.get()) {
+                try {
+                    this.observer.onNext(req);
+                } catch (IllegalStateException | IllegalArgumentException e) {
 
+                } catch (Exception e) {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private void completeRequest() {
+        synchronized (this.requestLock) {
+            if (!this.completed.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                this.observer.onCompleted();
             } catch (Exception e) {
-                throw e;
+                log.warn("failed to invoke requestObserver.onCompleted(), reason: {}", e.getMessage());
             }
         }
     }
 
     private void clientError(String msg) {
-        this.observer.onError(GrpcUtil.toErr(msg));
+        synchronized (this.requestLock) {
+            if (this.completed.compareAndSet(false, true)) {
+                this.observer.onError(GrpcUtil.toErr(msg));
+            }
+        }
     }
 
     /*** Iterator ***/
@@ -276,9 +316,16 @@ class KvPageScanner implements KvCloseableIterator<Kv>, HgPageSize, HgSeekAble {
 
         @Override
         public void onNext(KvPageRes value) {
+            if (orderedScan && value.getVersion() <
+                               ScanStreamVersion
+                                       .SCAN_STREAM_VERSION_ORDERED_BY_KEY_VALUE) {
+                this.onError(new IllegalStateException(
+                        "Store node doesn't support ordered scan; " +
+                        "upgrade every Store node before using ORDER_BY_KEY"));
+                return;
+            }
             if (value.getOver()) {
-                completed.set(true);
-                observer.onCompleted();
+                completeRequest();
             }
             proxy.send(value.getDataList());
             if (completed.get()) {
@@ -288,20 +335,24 @@ class KvPageScanner implements KvCloseableIterator<Kv>, HgPageSize, HgSeekAble {
 
         @Override
         public void onError(Throwable t) {
-            completed.set(true);
-            try {
-                observer.onCompleted();
-            } catch (Exception e) {
-                log.warn("failed to invoke requestObserver.onCompleted(), reason:", e.getMessage());
+            completeRequest();
+            // Retire the failed pool before publishing the original iterator error,
+            // so immediate retries cannot reuse it. Cancellation or protocol errors
+            // must not evict healthy nodes, and stale notices preserve replacements.
+            if (Status.fromThrowable(t).getCode() == Status.Code.UNAVAILABLE) {
+                new NotifyingExecutor(session.getGraphName(),
+                                      HgStoreNodeManager.getInstance(), session).handleErr(t);
             }
-            proxy.close();
             proxy.setError(t);
+            proxy.close();
             log.error("failed to complete scan of session: " + session, t);
         }
 
         @Override
         public void onCompleted() {
-            completed.set(true);
+            synchronized (requestLock) {
+                completed.set(true);
+            }
             proxy.close();
         }
     }

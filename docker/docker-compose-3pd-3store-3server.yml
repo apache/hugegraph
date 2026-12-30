@@ -17,9 +17,15 @@
 
 name: hugegraph-3x3
 
+# PD and Store join only the internal backend network and publish no host port.
+# Server and Hubble join both: they publish their ports through the frontend
+# network and reach PD and Store through the backend one.
 networks:
-  hg-net:
+  hg-frontend:
     driver: bridge
+  hg-backend:
+    driver: bridge
+    internal: true
 
 volumes:
   hg-pd0-data:
@@ -28,13 +34,18 @@ volumes:
   hg-store0-data:
   hg-store1-data:
   hg-store2-data:
+  hubble-data:
 
 # ── Shared service defaults ──────────────────────────────────────────
+# PD stores this value the first time a cluster starts and ignores the flag
+# afterwards, so it does not change the replica count of existing data.
+x-pd-java-opts: &pd-java-opts "-Dpartition.default-shard-count=3"
+
 x-pd-common: &pd-common
   image: hugegraph/pd:${HUGEGRAPH_VERSION:-latest}
   pull_policy: missing
   restart: unless-stopped
-  networks: [hg-net]
+  networks: [hg-backend]
   healthcheck:
     test: ["CMD-SHELL", "curl -fsS http://localhost:8620/v1/health >/dev/null || exit 1"]
     interval: 15s
@@ -46,7 +57,7 @@ x-store-common: &store-common
   image: hugegraph/store:${HUGEGRAPH_VERSION:-latest}
   pull_policy: missing
   restart: unless-stopped
-  networks: [hg-net]
+  networks: [hg-backend]
   depends_on:
     pd0: { condition: service_healthy }
     pd1: { condition: service_healthy }
@@ -58,21 +69,42 @@ x-store-common: &store-common
     retries: 40
     start_period: 120s
 
+x-server-environment: &server-environment
+  STORE_REST: store0:8520
+  HG_SERVER_BACKEND: hstore
+  HG_SERVER_PD_PEERS: pd0:8686,pd1:8686,pd2:8686
+  HG_SERVER_CLUSTER: hg
+  HG_SERVER_USE_PD: "true"
+  # Listen on both networks. A container on two networks can resolve its own
+  # hostname to either address, so binding to serverN could miss the published
+  # port. Each Server registers its serverN URL in PD through
+  # HG_SERVER_URLS_TO_PD, which the Server reads only when this flag is true.
+  HG_SERVER_REST_URL: http://0.0.0.0:8080
+  HG_SERVER_DEPLOY_IN_K8S: "true"
+  HG_SERVER_MIN_FREE_MEMORY: "0"
+  HG_SERVER_INIT_STORE_ENABLED: "false"
+  HG_SERVER_REQUIRE_AUTH_TOKEN_SECRET: "true"
+  # Unset-only default: ":-" would turn an empty host value into 120
+  # silently, which the entrypoint rejects on purpose.
+  HG_SERVER_STARTUP_TIMEOUT_S: ${HG_SERVER_STARTUP_TIMEOUT_S-120}
+  HG_SERVER_AUTH_TOKEN_SECRET: ${HUGEGRAPH_AUTH_TOKEN_SECRET:-}
+  PASSWORD: ${HUGEGRAPH_ADMIN_PASSWORD:-}
+  # bin/wait-storage.sh polls the PD REST API, so it needs the same secret
+  PD_AUTH_PASSWORD: ${HG_PD_AUTH_SECRET_KEY:?set HG_PD_AUTH_SECRET_KEY in .env; see docker/README.md}
+
 x-server-common: &server-common
   image: hugegraph/server:${HUGEGRAPH_VERSION:-latest}
   pull_policy: missing
   restart: unless-stopped
-  networks: [hg-net]
+  networks: [hg-frontend, hg-backend]
   depends_on:
     store0: { condition: service_healthy }
     store1: { condition: service_healthy }
     store2: { condition: service_healthy }
   environment:
-    STORE_REST: store0:8520
-    HG_SERVER_BACKEND: hstore
-    HG_SERVER_PD_PEERS: pd0:8686,pd1:8686,pd2:8686
+    <<: *server-environment
   healthcheck:
-    test: ["CMD-SHELL", "curl -fsS http://localhost:8080/versions >/dev/null || exit 1"]
+    test: ["CMD-SHELL", "curl -fsS http://$$(hostname):8080/versions >/dev/null"]
     interval: 10s
     timeout: 5s
     retries: 30
@@ -86,7 +118,6 @@ services:
     <<: *pd-common
     container_name: hg-pd0
     hostname: pd0
-    networks: [ hg-net ]
     environment:
       HG_PD_GRPC_HOST: pd0
       HG_PD_GRPC_PORT: "8686"
@@ -96,7 +127,8 @@ services:
       HG_PD_INITIAL_STORE_LIST: store0:8500,store1:8500,store2:8500
       HG_PD_DATA_PATH: /hugegraph-pd/pd_data
       HG_PD_INITIAL_STORE_COUNT: 3
-    ports: ["8620:8620", "8686:8686"]
+      JAVA_OPTS: *pd-java-opts
+      HG_PD_AUTH_SECRET_KEY: ${HG_PD_AUTH_SECRET_KEY:?set HG_PD_AUTH_SECRET_KEY in .env; see docker/README.md}
     volumes:
       - hg-pd0-data:/hugegraph-pd/pd_data
 
@@ -104,7 +136,6 @@ services:
     <<: *pd-common
     container_name: hg-pd1
     hostname: pd1
-    networks: [ hg-net ]
     environment:
       HG_PD_GRPC_HOST: pd1
       HG_PD_GRPC_PORT: "8686"
@@ -114,7 +145,8 @@ services:
       HG_PD_INITIAL_STORE_LIST: store0:8500,store1:8500,store2:8500
       HG_PD_DATA_PATH: /hugegraph-pd/pd_data
       HG_PD_INITIAL_STORE_COUNT: 3
-    ports: ["8621:8620", "8687:8686"]
+      JAVA_OPTS: *pd-java-opts
+      HG_PD_AUTH_SECRET_KEY: ${HG_PD_AUTH_SECRET_KEY:?set HG_PD_AUTH_SECRET_KEY in .env; see docker/README.md}
     volumes:
       - hg-pd1-data:/hugegraph-pd/pd_data
 
@@ -122,7 +154,6 @@ services:
     <<: *pd-common
     container_name: hg-pd2
     hostname: pd2
-    networks: [ hg-net ]
     environment:
       HG_PD_GRPC_HOST: pd2
       HG_PD_GRPC_PORT: "8686"
@@ -132,7 +163,8 @@ services:
       HG_PD_INITIAL_STORE_LIST: store0:8500,store1:8500,store2:8500
       HG_PD_DATA_PATH: /hugegraph-pd/pd_data
       HG_PD_INITIAL_STORE_COUNT: 3
-    ports: ["8622:8620", "8688:8686"]
+      JAVA_OPTS: *pd-java-opts
+      HG_PD_AUTH_SECRET_KEY: ${HG_PD_AUTH_SECRET_KEY:?set HG_PD_AUTH_SECRET_KEY in .env; see docker/README.md}
     volumes:
       - hg-pd2-data:/hugegraph-pd/pd_data
 
@@ -148,7 +180,6 @@ services:
       HG_STORE_REST_PORT: "8520"
       HG_STORE_RAFT_ADDRESS: store0:8510
       HG_STORE_DATA_PATH: /hugegraph-store/storage
-    ports: ["8500:8500", "8510:8510", "8520:8520"]
     volumes:
       - hg-store0-data:/hugegraph-store/storage
 
@@ -163,7 +194,6 @@ services:
       HG_STORE_REST_PORT: "8520"
       HG_STORE_RAFT_ADDRESS: store1:8510
       HG_STORE_DATA_PATH: /hugegraph-store/storage
-    ports: ["8501:8500", "8511:8510", "8521:8520"]
     volumes:
       - hg-store1-data:/hugegraph-store/storage
 
@@ -178,7 +208,6 @@ services:
       HG_STORE_REST_PORT: "8520"
       HG_STORE_RAFT_ADDRESS: store2:8510
       HG_STORE_DATA_PATH: /hugegraph-store/storage
-    ports: ["8502:8500", "8512:8510", "8522:8520"]
     volumes:
       - hg-store2-data:/hugegraph-store/storage
 
@@ -188,15 +217,60 @@ services:
     container_name: hg-server0
     hostname: server0
     ports: ["8080:8080"]
+    environment:
+      <<: *server-environment
+      HG_SERVER_URLS_TO_PD: http://server0:8080
 
   server1:
     <<: *server-common
     container_name: hg-server1
     hostname: server1
     ports: ["8081:8080"]
+    environment:
+      <<: *server-environment
+      HG_SERVER_URLS_TO_PD: http://server1:8080
 
   server2:
     <<: *server-common
     container_name: hg-server2
     hostname: server2
     ports: ["8082:8080"]
+    environment:
+      <<: *server-environment
+      HG_SERVER_URLS_TO_PD: http://server2:8080
+
+  hubble:
+    image: ${HUBBLE_IMAGE:-hugegraph/hubble:latest}
+    pull_policy: ${HUBBLE_PULL_POLICY:-missing}
+    restart: unless-stopped
+    networks: [hg-frontend, hg-backend]
+    depends_on:
+      server0: { condition: service_healthy }
+      server1: { condition: service_healthy }
+      server2: { condition: service_healthy }
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:h2:file:/hubble/data/hubble;DB_CLOSE_ON_EXIT=FALSE
+    ports:
+      - "${HUBBLE_PUBLISH_HOST:-127.0.0.1}:8088:8088"
+    volumes:
+      - hubble-data:/hubble/data
+      - type: bind
+        source: ./conf/hubble/hstore-ha.local.properties
+        target: /hubble/conf/hugegraph-hubble.properties
+        read_only: true
+        bind:
+          # The file is generated by set-hubble-pd-password.sh and is
+          # gitignored. Without this, Docker would create an empty
+          # directory at that path and Hubble would boot unconfigured.
+          create_host_path: false
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          body=$$(curl -fsS http://localhost:8088/about) &&
+          printf '%s' "$$body" | grep -q '"status":200' &&
+          printf '%s' "$$body" | grep -q '"name":"hugegraph-hubble"'
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s

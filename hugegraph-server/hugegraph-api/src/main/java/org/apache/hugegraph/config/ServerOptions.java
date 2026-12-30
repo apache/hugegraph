@@ -48,15 +48,6 @@ public class ServerOptions extends OptionHolder {
                     1
             );
 
-    public static final ConfigOption<Boolean> ENABLE_SERVER_ROLE_ELECTION =
-            new ConfigOption<>(
-                    "server.role_election",
-                    "Whether to enable role election, if enabled, the server " +
-                    "will elect a master node in the cluster.",
-                    disallowEmpty(),
-                    false
-            );
-
     public static final ConfigOption<Integer> MAX_WORKER_THREADS =
             new ConfigOption<>(
                     "restserver.max_worker_threads",
@@ -206,6 +197,16 @@ public class ServerOptions extends OptionHolder {
                     "disable"
             );
 
+    public static final ConfigOption<String> WHITE_IP_LIST =
+            new ConfigOption<>(
+                    "white_ip.list",
+                    "The comma separated white ips that a server without PD starts " +
+                    "with, the list is enabled if there are any. It also needs " +
+                    "white_ip.status=enable. With PD the list is kept there.",
+                    null,
+                    ""
+            );
+
     public static final ConfigOption<Integer> CONN_IDLE_TIMEOUT =
             new ConfigOption<>(
                     "restserver.connection_idle_timeout",
@@ -310,6 +311,17 @@ public class ServerOptions extends OptionHolder {
                     "The pd server peers.",
                     disallowEmpty(),
                     "127.0.0.1:8686"
+            );
+
+    public static final ConfigOption<Integer> PD_STORES_WAIT_TIMEOUT =
+            new ConfigOption<>(
+                    "pd.stores_wait_timeout",
+                    "With usePD=true, how many seconds to wait at startup " +
+                    "for pd.initial-store-count stores to be active in PD " +
+                    "before any hstore graph is opened; 0 means do not wait " +
+                    "(on a cold start the server exits if the stores are late).",
+                    rangeInt(0, Integer.MAX_VALUE),
+                    300
             );
 
     public static final ConfigOption<Boolean> SERVER_USE_K8S =
@@ -543,16 +555,32 @@ public class ServerOptions extends OptionHolder {
 
     public static final ConfigOption<String> ARTHAS_TELNET_PORT =
             new ConfigOption<>(
-                    "arthas.telnetPort",
+                    "arthas.telnet_port",
                     "arthas provides telnet ports to the outside",
+                    disallowEmpty(),
+                    "8562"
+            );
+
+    public static final ConfigOption<String> ARTHAS_TELNET_PORT_LEGACY =
+            new ConfigOption<>(
+                    "arthas.telnetPort",
+                    "Legacy alias: arthas provides telnet ports to the outside",
                     disallowEmpty(),
                     "8562"
             );
 
     public static final ConfigOption<String> ARTHAS_HTTP_PORT =
             new ConfigOption<>(
-                    "arthas.httpPort",
+                    "arthas.http_port",
                     "arthas provides http ports to the outside",
+                    disallowEmpty(),
+                    "8561"
+            );
+
+    public static final ConfigOption<String> ARTHAS_HTTP_PORT_LEGACY =
+            new ConfigOption<>(
+                    "arthas.httpPort",
+                    "Legacy alias: arthas provides http ports to the outside",
                     disallowEmpty(),
                     "8561"
             );
@@ -560,17 +588,25 @@ public class ServerOptions extends OptionHolder {
     public static final ConfigOption<String> ARTHAS_IP =
             new ConfigOption<>(
                     "arthas.ip",
-                    "arthas bound ip",
+                    "Arthas bind address; use loopback unless external access is intended",
                     disallowEmpty(),
-                    "0.0.0.0"
+                    "127.0.0.1"
             );
 
     public static final ConfigOption<String> ARTHAS_DISABLED_COMMANDS =
             new ConfigOption<>(
+                    "arthas.disabled_commands",
+                    "Optional comma-separated Arthas disabled commands, empty by default",
+                    null,
+                    ""
+            );
+
+    public static final ConfigOption<String> ARTHAS_DISABLED_COMMANDS_LEGACY =
+            new ConfigOption<>(
                     "arthas.disabledCommands",
-                    "arthas disabled commands",
-                    disallowEmpty(),
-                    "jad"
+                    "Legacy alias: optional comma-separated Arthas disabled commands",
+                    null,
+                    ""
             );
 
     public static final ConfigOption<Boolean> ALLOW_TRACE =
@@ -590,6 +626,11 @@ public class ServerOptions extends OptionHolder {
                     ""
             );
 
+    // TODO: accept the initial admin password from the environment (or document the properties
+    // contract): read through PropertiesConfiguration, the value is trimmed, backslash-unescaped
+    // and decoded as ISO-8859-1, so the stored password can differ from what the operator set.
+    // The Helm chart (helm/hugegraph) refuses padded, backslash or non-ASCII admin passwords in
+    // its schema and Server wrapper; relax that guard once the credential bypasses the file.
     public static final ConfigOption<String> ADMIN_PA =
             new ConfigOption<>(
                     "auth.admin_pa",
@@ -769,6 +810,17 @@ public class ServerOptions extends OptionHolder {
                     nonNegativeInt(),
                     1000L
             );
+
+    public static final ConfigOption<Integer> SLOW_QUERY_LOG_BODY_LIMIT =
+            new ConfigOption<>(
+                    "log.slow_query_body_limit",
+                    "The max bytes of request body recorded in the slow query log, " +
+                    "the recorded prefix is written as-is and may contain sensitive " +
+                    "literals of gremlin/cypher scripts, 0 means the body is not recorded.",
+                    rangeInt(0, 1024 * 1024),
+                    512
+            );
+
     public static final ConfigOption<Double> JVM_MEMORY_MONITOR_THRESHOLD =
             new ConfigOption<>(
                     "memory_monitor.threshold",

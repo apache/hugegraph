@@ -22,14 +22,14 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
-import org.apache.hugegraph.backend.id.Id;
+import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.backend.tx.ISchemaTransaction;
-import org.apache.hugegraph.schema.EdgeLabel;
-import org.apache.hugegraph.schema.IndexLabel;
-import org.apache.hugegraph.schema.SchemaElement;
-import org.apache.hugegraph.schema.SchemaLabel;
-import org.apache.hugegraph.schema.VertexLabel;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.IndexLabel;
+import org.apache.hugegraph.struct.schema.SchemaElement;
+import org.apache.hugegraph.struct.schema.SchemaLabel;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.HugeElement;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.SchemaStatus;
@@ -176,16 +176,12 @@ public class IndexLabelRebuildJob extends SchemaJob {
     private SchemaElement schemaElement() {
         HugeType type = this.schemaType();
         Id id = this.schemaId();
-        switch (type) {
-            case VERTEX_LABEL:
-                return this.graph().vertexLabel(id);
-            case EDGE_LABEL:
-                return this.graph().edgeLabel(id);
-            case INDEX_LABEL:
-                return this.graph().indexLabel(id);
-            default:
-                throw new AssertionError(String.format(
+        return switch (type) {
+            case VERTEX_LABEL -> this.graph().vertexLabel(id);
+            case EDGE_LABEL -> this.graph().edgeLabel(id);
+            case INDEX_LABEL -> this.graph().indexLabel(id);
+            default -> throw new AssertionError(String.format(
                         "Invalid HugeType '%s' for rebuild", type));
-        }
+        };
     }
 }

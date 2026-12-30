@@ -17,7 +17,7 @@
 
 package org.apache.hugegraph.task;
 
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.util.E;
 
 public final class TaskResultStreamException extends HugeException {

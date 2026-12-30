@@ -28,16 +28,17 @@ import java.util.Set;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hugegraph.HugeGraph;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
+import org.apache.hugegraph.HugeGraphSupplier;
 import org.apache.hugegraph.backend.tx.ISchemaTransaction;
 import org.apache.hugegraph.exception.ExistedException;
 import org.apache.hugegraph.exception.NotAllowException;
 import org.apache.hugegraph.exception.NotFoundException;
-import org.apache.hugegraph.schema.EdgeLabel;
-import org.apache.hugegraph.schema.PropertyKey;
-import org.apache.hugegraph.schema.Userdata;
-import org.apache.hugegraph.schema.VertexLabel;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.PropertyKey;
+import org.apache.hugegraph.struct.schema.Userdata;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.Action;
 import org.apache.hugegraph.type.define.EdgeLabelType;
@@ -91,17 +92,24 @@ public class EdgeLabelBuilder extends AbstractBuilder
                             HugeGraph graph, EdgeLabel copy) {
         super(transaction, graph);
         E.checkNotNull(copy, "copy");
-        HugeGraph origin = copy.graph();
+        HugeGraphSupplier origin = copy.graph();
         this.id = null;
         this.name = copy.name();
-        this.links = mapPairId2Name(origin, copy.links());
+        // Parent links are derived from its children and cannot be set at creation.
+        this.links = copy.edgeLabelType().parent() ? new HashSet<>() :
+                     mapPairId2Name(origin, copy.links());
         this.edgeLabelType = copy.edgeLabelType();
         if (copy.edgeLabelType().sub()) {
             this.fatherLabel = mapElId2Name(origin, copy.fatherId());
         }
         this.frequency = copy.frequency();
         this.properties = mapPkId2Name(origin, copy.properties());
-        this.sortKeys = mapPkId2Name(origin, copy.sortKeys());
+        // A SINGLE parent may acquire sort keys from a MULTIPLE child. They
+        // cannot be supplied while recreating the SINGLE parent; creating the
+        // children will restore those derived keys. MULTIPLE parents have
+        // their own required sort keys, which must be preserved.
+        this.sortKeys = copy.edgeLabelType().parent() && copy.frequency() != Frequency.MULTIPLE ?
+                        new ArrayList<>() : mapPkId2Name(origin, copy.sortKeys());
         this.nullableKeys = mapPkId2Name(origin, copy.nullableKeys());
         this.ttl = copy.ttl();
         this.ttlStartTime = copy.ttlStartTimeName();
@@ -140,9 +148,12 @@ public class EdgeLabelBuilder extends AbstractBuilder
         edgeLabel.userdata(this.userdata);
         if (this.edgeLabelType.sub()) {
             edgeLabel.edgeLabelType(EdgeLabelType.SUB);
-            EdgeLabel fatherEl = graph.edgeLabel(this.fatherLabel);
-            edgeLabel.fatherId(fatherEl.id());
-            registerInfoToFatherEl(fatherEl, edgeLabel);
+            // Through the graph, which also checks the permission to read it
+            this.lockCheckAndUpdateSchema(HugeType.EDGE_LABEL, this.fatherLabel,
+                                          name -> graph.edgeLabel(name), father -> {
+                edgeLabel.fatherId(father.id());
+                registerInfoToFatherEl(father, edgeLabel);
+            });
         } else {
             edgeLabel.edgeLabelType(this.edgeLabelType);
         }
@@ -206,7 +217,6 @@ public class EdgeLabelBuilder extends AbstractBuilder
             this.checkNullableKeys(Action.INSERT);
             Userdata.check(this.userdata, Action.INSERT);
             this.checkTTL();
-            this.checkUserdata(Action.INSERT);
 
             edgeLabel = this.build();
             assert edgeLabel.name().equals(name);
@@ -217,20 +227,39 @@ public class EdgeLabelBuilder extends AbstractBuilder
 
     /**
      * Check whether this has same properties with existedEdgeLabel.
-     * Only sourceId, targetId, frequency, enableLabelIndex, properties, sortKeys,
-     * nullableKeys are checked.
+     * Only the label type, links, base label, frequency, enableLabelIndex, properties,
+     * sortKeys and nullableKeys are checked.
      * The id, ttl, ttlStartTime, userdata are not checked.
      *
      * @param existedEdgeLabel to be compared with
-     * @return true if this has same properties with existedVertexLabel
+     * @return true if this has same properties with existedEdgeLabel
      */
     private boolean hasSameProperties(EdgeLabel existedEdgeLabel) {
         HugeGraph graph = this.graph();
-        for (Pair<Id, Id> link : existedEdgeLabel.links()) {
-            String sourceName = graph.vertexLabel(link.getLeft()).name();
-            String targetName = graph.vertexLabel(link.getRight()).name();
-            if (!this.links.contains(Pair.of(sourceName, targetName))) {
+        if (this.edgeLabelType != existedEdgeLabel.edgeLabelType()) {
+            return false;
+        }
+        if (this.edgeLabelType.sub() &&
+            !graph.edgeLabel(this.fatherLabel).id().equals(existedEdgeLabel.fatherId())) {
+            return false;
+        }
+        boolean parent = this.edgeLabelType.parent();
+        if (parent) {
+            // Parent links are derived from sub-labels and are not supplied
+            // while recreating the parent itself.
+            if (!this.links.isEmpty()) {
                 return false;
+            }
+        } else {
+            if (this.links.size() != existedEdgeLabel.links().size()) {
+                return false;
+            }
+            for (Pair<Id, Id> link : existedEdgeLabel.links()) {
+                String sourceName = graph.vertexLabel(link.getLeft()).name();
+                String targetName = graph.vertexLabel(link.getRight()).name();
+                if (!this.links.contains(Pair.of(sourceName, targetName))) {
+                    return false;
+                }
             }
         }
 
@@ -263,14 +292,21 @@ public class EdgeLabelBuilder extends AbstractBuilder
             }
         }
 
-        List<Id> existedSortKeys = existedEdgeLabel.sortKeys();
-        if (this.sortKeys.size() != existedSortKeys.size()) {
-            return false;
-        }
-        for (String key : this.sortKeys) {
-            PropertyKey propertyKey = graph.propertyKey(key);
-            if (!existedSortKeys.contains(propertyKey.id())) {
+        // A SINGLE parent may acquire sort keys from a MULTIPLE child. The
+        // empty builder value represents those derived keys. MULTIPLE parent
+        // sort keys are explicit and must still match strictly.
+        boolean derivedSortKeys = parent && this.sortKeys.isEmpty() &&
+                                  existedEdgeLabel.frequency() == Frequency.SINGLE;
+        if (!derivedSortKeys) {
+            List<Id> existedSortKeys = existedEdgeLabel.sortKeys();
+            if (this.sortKeys.size() != existedSortKeys.size()) {
                 return false;
+            }
+            for (String key : this.sortKeys) {
+                PropertyKey propertyKey = graph.propertyKey(key);
+                if (!existedSortKeys.contains(propertyKey.id())) {
+                    return false;
+                }
             }
         }
 
@@ -289,47 +325,42 @@ public class EdgeLabelBuilder extends AbstractBuilder
 
     @Override
     public EdgeLabel append() {
-        EdgeLabel edgeLabel = this.edgeLabelOrNull(this.name);
-        if (edgeLabel == null) {
-            throw new NotFoundException("Can't update edge label '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
-        // These methods will check params and fill to member variables
-        this.checkStableVars();
-        this.checkProperties(Action.APPEND);
-        this.checkNullableKeys(Action.APPEND);
-        Userdata.check(this.userdata, Action.APPEND);
+        return this.lockCheckAndUpdateSchema(HugeType.EDGE_LABEL, this.name,
+                                             this::edgeLabelOrNull, edgeLabel -> {
+            // These methods will check params and fill to member variables
+            this.checkStableVars();
+            this.checkProperties(Action.APPEND);
+            this.checkNullableKeys(Action.APPEND);
+            Userdata.check(this.userdata, Action.APPEND);
 
-        for (String key : this.properties) {
-            PropertyKey propertyKey = this.graph().propertyKey(key);
-            edgeLabel.property(propertyKey.id());
-        }
-        for (String key : this.nullableKeys) {
-            PropertyKey propertyKey = this.graph().propertyKey(key);
-            edgeLabel.nullableKey(propertyKey.id());
-        }
-        this.updateTTL(edgeLabel);
-        edgeLabel.userdata(this.userdata);
-        this.graph().updateEdgeLabel(edgeLabel);
-        return edgeLabel;
+            // First, so that no insert finds a new property that isn't nullable
+            for (String key : this.nullableKeys) {
+                PropertyKey propertyKey = this.graph().propertyKey(key);
+                edgeLabel.nullableKey(propertyKey.id());
+            }
+            for (String key : this.properties) {
+                PropertyKey propertyKey = this.graph().propertyKey(key);
+                edgeLabel.property(propertyKey.id());
+            }
+            this.updateTTL(edgeLabel);
+            edgeLabel.userdata(this.userdata);
+            this.graph().updateEdgeLabel(edgeLabel);
+        });
     }
 
     @Override
     public EdgeLabel eliminate() {
-        EdgeLabel edgeLabel = this.edgeLabelOrNull(this.name);
-        if (edgeLabel == null) {
-            throw new NotFoundException("Can't update edge label '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
-        // Only allowed to eliminate user data
-        this.checkStableVars();
-        this.checkProperties(Action.ELIMINATE);
-        this.checkNullableKeys(Action.ELIMINATE);
-        Userdata.check(this.userdata, Action.ELIMINATE);
+        return this.lockCheckAndUpdateSchema(HugeType.EDGE_LABEL, this.name,
+                                             this::edgeLabelOrNull, edgeLabel -> {
+            // Only allowed to eliminate user data
+            this.checkStableVars();
+            this.checkProperties(Action.ELIMINATE);
+            this.checkNullableKeys(Action.ELIMINATE);
+            Userdata.check(this.userdata, Action.ELIMINATE);
 
-        edgeLabel.removeUserdata(this.userdata);
-        this.graph().updateEdgeLabel(edgeLabel);
-        return edgeLabel;
+            edgeLabel.removeUserdata(this.userdata);
+            this.graph().updateEdgeLabel(edgeLabel);
+        });
     }
 
     @Override
@@ -353,6 +384,12 @@ public class EdgeLabelBuilder extends AbstractBuilder
     @Override
     public EdgeLabel.Builder asBase() {
         this.edgeLabelType = EdgeLabelType.PARENT;
+        return this;
+    }
+
+    @Override
+    public EdgeLabel.Builder asGeneral() {
+        this.edgeLabelType = EdgeLabelType.GENERAL;
         return this;
     }
 
@@ -731,42 +768,26 @@ public class EdgeLabelBuilder extends AbstractBuilder
                         "but got '%s(%s)'", this.ttlStartTime, pkey.dataType());
     }
 
-    private void checkUserdata(Action action) {
-        switch (action) {
-            case INSERT:
-            case APPEND:
-                for (Map.Entry<String, Object> e : this.userdata.entrySet()) {
-                    if (e.getValue() == null) {
-                        throw new NotAllowException(
-                                "Not allowed pass null userdata value when " +
-                                "create or append edge label");
-                    }
-                }
-                break;
-            case ELIMINATE:
-            case DELETE:
-                // pass
-                break;
-            default:
-                throw new AssertionError(String.format(
-                        "Unknown schema action '%s'", action));
-        }
-    }
 
-    private static Set<String> mapPkId2Name(HugeGraph graph, Set<Id> ids) {
+    private static Set<String> mapPkId2Name(HugeGraphSupplier graph, Set<Id> ids) {
         return new HashSet<>(graph.mapPkId2Name(ids));
     }
 
-    private static List<String> mapPkId2Name(HugeGraph graph, List<Id> ids) {
+    private static List<String> mapPkId2Name(HugeGraphSupplier graph, List<Id> ids) {
         return graph.mapPkId2Name(ids);
     }
 
-    private static String mapElId2Name(HugeGraph graph, Id fatherId) {
-        return graph.mapElId2Name(ImmutableList.of(fatherId)).get(0);
+    private static String mapElId2Name(HugeGraphSupplier graph, Id fatherId) {
+        return graph.edgeLabel(fatherId).name();
     }
 
-    private static Set<Pair<String, String>> mapPairId2Name(HugeGraph graph,
+    private static Set<Pair<String, String>> mapPairId2Name(HugeGraphSupplier graph,
                                                             Set<Pair<Id, Id>> pairs) {
-        return graph.mapPairId2Name(pairs);
+        Set<Pair<String, String>> names = new HashSet<>();
+        for (Pair<Id, Id> pair : pairs) {
+            names.add(Pair.of(graph.vertexLabel(pair.getLeft()).name(),
+                              graph.vertexLabel(pair.getRight()).name()));
+        }
+        return names;
     }
 }

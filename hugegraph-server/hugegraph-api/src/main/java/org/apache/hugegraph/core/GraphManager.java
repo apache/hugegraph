@@ -24,26 +24,37 @@ import static org.apache.hugegraph.space.GraphSpace.DEFAULT_GRAPH_SPACE_SERVICE_
 import java.io.IOException;
 import java.io.StringWriter;
 import java.text.ParseException;
+import java.util.AbstractMap;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
+
+import io.grpc.ManagedChannel;
+import io.grpc.ManagedChannelBuilder;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 
 import org.apache.commons.configuration2.Configuration;
 import org.apache.commons.configuration2.MapConfiguration;
 import org.apache.commons.configuration2.PropertiesConfiguration;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.StandardHugeGraph;
@@ -54,7 +65,7 @@ import org.apache.hugegraph.auth.HugeFactoryAuthProxy;
 import org.apache.hugegraph.auth.HugeGraphAuthProxy;
 import org.apache.hugegraph.auth.HugeUser;
 import org.apache.hugegraph.auth.StandardAuthenticator;
-import org.apache.hugegraph.backend.BackendException;
+import org.apache.hugegraph.exception.BackendException;
 import org.apache.hugegraph.backend.cache.Cache;
 import org.apache.hugegraph.backend.cache.CacheManager;
 import org.apache.hugegraph.backend.store.AbstractBackendStoreProvider;
@@ -77,9 +88,6 @@ import org.apache.hugegraph.k8s.K8sRegister;
 import org.apache.hugegraph.kvstore.KvStore;
 import org.apache.hugegraph.kvstore.KvStoreImpl;
 import org.apache.hugegraph.masterelection.GlobalMasterInfo;
-import org.apache.hugegraph.masterelection.RoleElectionOptions;
-import org.apache.hugegraph.masterelection.RoleElectionStateMachine;
-import org.apache.hugegraph.masterelection.StandardRoleListener;
 import org.apache.hugegraph.meta.MetaDriver;
 import org.apache.hugegraph.meta.MetaManager;
 import org.apache.hugegraph.meta.PdMetaDriver;
@@ -89,8 +97,10 @@ import org.apache.hugegraph.metrics.ServerReporter;
 import org.apache.hugegraph.pd.client.DiscoveryClientImpl;
 import org.apache.hugegraph.pd.client.PDClient;
 import org.apache.hugegraph.pd.client.PDConfig;
+import org.apache.hugegraph.pd.client.interceptor.Authentication;
 import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.grpc.Metapb;
+import org.apache.hugegraph.pd.grpc.PDGrpc;
 import org.apache.hugegraph.pd.grpc.Pdpb;
 import org.apache.hugegraph.pd.grpc.discovery.NodeInfo;
 import org.apache.hugegraph.pd.grpc.discovery.NodeInfos;
@@ -100,8 +110,11 @@ import org.apache.hugegraph.rpc.RpcClientProvider;
 import org.apache.hugegraph.rpc.RpcConsumerConfig;
 import org.apache.hugegraph.rpc.RpcProviderConfig;
 import org.apache.hugegraph.rpc.RpcServer;
+import org.apache.hugegraph.security.script.ScriptExecutionProfile;
 import org.apache.hugegraph.serializer.JsonSerializer;
 import org.apache.hugegraph.serializer.Serializer;
+import org.apache.hugegraph.schema.SchemaManager;
+import org.apache.hugegraph.struct.schema.SchemaElement;
 import org.apache.hugegraph.server.RestServer;
 import org.apache.hugegraph.space.GraphSpace;
 import org.apache.hugegraph.space.SchemaTemplate;
@@ -110,6 +123,7 @@ import org.apache.hugegraph.space.register.RegisterConfig;
 import org.apache.hugegraph.space.register.dto.ServiceDTO;
 import org.apache.hugegraph.space.register.registerImpl.PdRegister;
 import org.apache.hugegraph.task.TaskManager;
+import org.apache.hugegraph.task.TaskScheduler;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.traversal.optimize.HugeScriptTraversal;
 import org.apache.hugegraph.type.define.CollectionType;
@@ -130,6 +144,8 @@ import org.apache.tinkerpop.gremlin.structure.Transaction;
 import org.apache.tinkerpop.gremlin.structure.util.GraphFactory;
 import org.slf4j.Logger;
 
+import com.alipay.sofa.jraft.NodeManager;
+import com.alipay.sofa.jraft.util.Endpoint;
 import com.alipay.sofa.rpc.config.ServerConfig;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableMap;
@@ -159,14 +175,22 @@ public final class GraphManager {
     private final Boolean graphLoadFromLocalConfig;
     private final Boolean k8sApiEnabled;
     private final Map<String, GraphSpace> graphSpaces;
+    // Guarded by the graphSpaces monitor; advances even when PUT mutates the same cached object.
+    private long graphSpaceCacheVersion;
     private final Map<String, Service> services;
     //FIXME: add one class like graphKey as key,which contains graphSpace and graphName
     private final Map<String, Graph> graphs;
     private final Set<String> localGraphs;
     private final Set<String> removingGraphs;
+    // Guarded by this manager monitor; placement-event tokens are consumed independently.
+    private final Set<HugeGraph> rpcRemovingOwners;
+    private final Set<String> pendingGraphAdds;
+    private final Set<HugeGraph> failedPeerRemovals;
+    private final Map<String, HugeGraph> clearedGraphs;
     private final Set<String> creatingGraphs;
     private final HugeAuthenticator authenticator;
     private final AuthManager authManager;
+    private final WhiteIpChecker whiteIpChecker;
     private final MetaManager metaManager = MetaManager.instance();
     private final K8sManager k8sManager = K8sManager.instance();
     private final String serviceGraphSpace;
@@ -175,6 +199,8 @@ public final class GraphManager {
 
     private final RpcServer rpcServer;
     private final RpcClientProvider rpcClient;
+    private boolean rpcInitialized;
+    private volatile Endpoint raftRpcEndpoint;
     private final GlobalMasterInfo globalNodeRoleInfo;
     private final HugeConfig conf;
     private final EventHub eventHub;
@@ -182,7 +208,6 @@ public final class GraphManager {
     private final Set<String> serverUrlsToPd;
     private final Boolean serverDeployInK8s;
     private final HugeConfig config;
-    private RoleElectionStateMachine roleStateMachine;
     private K8sDriver.CA ca;
     private final boolean PDExist;
 
@@ -211,6 +236,10 @@ public final class GraphManager {
         // key is graphSpaceName + "-" + graphName
         this.graphs = new ConcurrentHashMap<>();
         this.removingGraphs = ConcurrentHashMap.newKeySet();
+        this.rpcRemovingOwners = Collections.newSetFromMap(new IdentityHashMap<>());
+        this.pendingGraphAdds = new HashSet<>();
+        this.failedPeerRemovals = Collections.newSetFromMap(new IdentityHashMap<>());
+        this.clearedGraphs = new ConcurrentHashMap<>();
         this.creatingGraphs = ConcurrentHashMap.newKeySet();
         this.authenticator = HugeAuthenticator.loadAuthenticator(conf);
         this.serviceGraphSpace = conf.get(ServerOptions.SERVICE_GRAPH_SPACE);
@@ -219,7 +248,6 @@ public final class GraphManager {
         this.rpcClient = new RpcClientProvider(conf);
         this.pdPeers = conf.get(ServerOptions.PD_PEERS);
 
-        this.roleStateMachine = null;
         this.globalNodeRoleInfo = new GlobalMasterInfo();
 
         this.eventHub = hub;
@@ -233,6 +261,21 @@ public final class GraphManager {
             this.authManager = this.authenticator.authManager();
         } else {
             this.authManager = null;
+        }
+        this.whiteIpChecker = new WhiteIpChecker(this.authManager);
+
+        /*
+         * With PD, opening the first hstore graph on a cold start (a local
+         * conf/graphs one here, the system graph in loadMetaFromPD()) needs
+         * PD to have pd.initial-store-count active stores, and the store
+         * client gives up after a fixed 10 retries (about 38 s). Stores
+         * usually register later than that and the server exits 1, so wait
+         * for PD to report the cluster ready first (issue #3203). A cluster
+         * that already has partitions is not waited for at all.
+         */
+        PDExist = conf.get(ServerOptions.USE_PD);
+        if (PDExist) {
+            this.waitForActiveStores();
         }
 
         // load graphs
@@ -248,7 +291,6 @@ public final class GraphManager {
             this.localGraphs = ImmutableSet.of();
         }
 
-        PDExist = conf.get(ServerOptions.USE_PD);
         if (PDExist) {
             try {
                 loadMetaFromPD();
@@ -426,15 +468,14 @@ public final class GraphManager {
         Map<String, Object> bindings = ImmutableMap.of(
                 "graph", graph,
                 "schema", graph.schema());
-        HugeScriptTraversal<?, ?> traversal = new HugeScriptTraversal<>(
-                graph.traversal(),
-                "gremlin-groovy", gremlin,
-                bindings, ImmutableMap.of());
-        while (traversal.hasNext()) {
-            traversal.next();
-        }
-        try {
-            traversal.close();
+        try (HugeScriptTraversal<?, ?> traversal = new HugeScriptTraversal<>(
+                graph.traversal(), "gremlin-groovy", gremlin, bindings,
+                ImmutableMap.of(), ScriptExecutionProfile.SCHEMA)) {
+            while (traversal.hasNext()) {
+                traversal.next();
+            }
+        } catch (RuntimeException e) {
+            throw e;
         } catch (Exception e) {
             throw new HugeException("Failed to init schema", e);
         }
@@ -482,6 +523,188 @@ public final class GraphManager {
         return graph;
     }
 
+    private void waitForActiveStores() {
+        int timeout = this.conf.get(ServerOptions.PD_STORES_WAIT_TIMEOUT);
+        if (timeout <= 0) {
+            return;
+        }
+        // the same credentials the PD clients of this server use
+        PDConfig pdConfig = PDConfig.of(this.pdPeers);
+        pdConfig.setAuthority(PdMetaDriver.PDAuthConfig.service(),
+                              PdMetaDriver.PDAuthConfig.token());
+        try (PdReadinessProbe probe = new PdReadinessProbe(pdConfig)) {
+            waitForCluster(probe, timeout, STORES_WAIT_POLL_SECONDS);
+        }
+    }
+
+    public static final int STORES_WAIT_POLL_SECONDS = 5;
+
+    /**
+     * One answer of a readiness probe: the cluster is ready (already has
+     * partitions, or PD reports Cluster_OK), not ready yet (with PD's own
+     * message), or PD could not be asked within the given deadline.
+     */
+    public enum Readiness {
+        READY, NOT_READY, UNREACHABLE
+    }
+
+    public interface ReadinessProbe {
+
+        /**
+         * Ask PD once, giving up after {@code deadlineMillis}.
+         *
+         * @return the readiness and a short message for the log
+         */
+        Map.Entry<Readiness, String> probe(long deadlineMillis);
+    }
+
+    /**
+     * Poll {@code probe} until it reports READY, at most
+     * {@code timeoutSeconds}. Every call gets a deadline bounded by the
+     * remaining budget, so the whole wait never exceeds the timeout by more
+     * than one poll interval, even when PD is black-holed.
+     *
+     * @return the number of seconds waited
+     * @throws HugeException when the timeout passes first
+     */
+    public static long waitForCluster(ReadinessProbe probe, long timeoutSeconds,
+                                      long pollSeconds) {
+        long start = System.currentTimeMillis();
+        long deadline = start + timeoutSeconds * 1000L;
+        String last = "";
+        while (true) {
+            long left = deadline - System.currentTimeMillis();
+            if (left <= 0) {
+                throw new HugeException(
+                        "Timed out after %ds waiting for the PD cluster to " +
+                        "be ready (%s); start the stores first or raise %s",
+                        timeoutSeconds, last,
+                        ServerOptions.PD_STORES_WAIT_TIMEOUT.name());
+            }
+            Map.Entry<Readiness, String> answer =
+                    probe.probe(Math.min(left, pollSeconds * 1000L));
+            last = answer.getValue();
+            if (answer.getKey() == Readiness.READY) {
+                break;
+            }
+            LOG.info("Waiting for the PD cluster: {} ({}s left)", last,
+                     (deadline - System.currentTimeMillis()) / 1000);
+            long sleep = Math.min(pollSeconds * 1000L,
+                                  deadline - System.currentTimeMillis());
+            if (sleep > 0) {
+                try {
+                    Thread.sleep(sleep);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new HugeException("Interrupted while waiting for " +
+                                            "the PD cluster", e);
+                }
+            }
+        }
+        long waited = (System.currentTimeMillis() - start) / 1000;
+        LOG.info("PD cluster ready after {}s: {}", waited, last);
+        return waited;
+    }
+
+    /**
+     * A one-shot gRPC probe of PD: one plaintext channel per peer, no
+     * watchers, closed when the wait is over. Each call carries its own
+     * deadline. Any PD member answers, since PD forwards to its leader.
+     */
+    static final class PdReadinessProbe implements ReadinessProbe, AutoCloseable {
+
+        private final List<String> peers;
+        private final PDConfig config;
+        private final Map<String, ManagedChannel> channels = new HashMap<>();
+        private int next = 0;
+
+        PdReadinessProbe(PDConfig config) {
+            this.peers = Arrays.stream(config.getServerHost().split(","))
+                               .map(String::trim)
+                               .filter(p -> !p.isEmpty())
+                               .collect(Collectors.toList());
+            E.checkArgument(!this.peers.isEmpty(),
+                            "pd.peers must not be empty");
+            this.config = config;
+        }
+
+        private PDGrpc.PDBlockingStub stub(String peer, long deadlineMillis) {
+            ManagedChannel channel = this.channels.computeIfAbsent(
+                    peer, p -> ManagedChannelBuilder.forTarget(p)
+                                                    .usePlaintext().build());
+            PDGrpc.PDBlockingStub stub = PDGrpc.newBlockingStub(channel)
+                                               .withMaxInboundMessageSize(
+                                                       PDConfig.getInboundMessageSize())
+                                               .withDeadlineAfter(deadlineMillis,
+                                                                  TimeUnit.MILLISECONDS);
+            // PDConfig.setAuthority() keeps the user name empty when PD
+            // authentication is off; AbstractClient.setBlockingParams() adds
+            // the interceptor the same way
+            if (!StringUtils.isEmpty(this.config.getUserName())) {
+                stub = stub.withInterceptors(new Authentication(
+                        this.config.getUserName(), this.config.getAuthority()));
+            }
+            return stub;
+        }
+
+        @Override
+        public Map.Entry<Readiness, String> probe(long deadlineMillis) {
+            // rotate through the peers so one dead PD does not eat every poll
+            String peer = this.peers.get(this.next++ % this.peers.size());
+            try {
+                PDGrpc.PDBlockingStub stub = this.stub(peer, deadlineMillis);
+                Pdpb.RequestHeader header = Pdpb.RequestHeader.getDefaultInstance();
+                // an initialised cluster already has partitions: nothing to
+                // wait for, even if some store is down at the moment
+                Pdpb.QueryPartitionsResponse parts = stub.queryPartitions(
+                        Pdpb.QueryPartitionsRequest.newBuilder()
+                            .setHeader(header)
+                            .setQuery(Metapb.PartitionQuery.getDefaultInstance())
+                            .build());
+                if (parts.getHeader().hasError() &&
+                    parts.getHeader().getError().getType() != Pdpb.ErrorType.OK) {
+                    return entry(Readiness.UNREACHABLE, peer + ": " +
+                                 parts.getHeader().getError().getMessage());
+                }
+                if (parts.getPartitionsCount() > 0) {
+                    return entry(Readiness.READY, "cluster already has " +
+                                 parts.getPartitionsCount() + " partition(s)");
+                }
+                // first boot: PD's own readiness (pd.initial-store-count
+                // active stores and a majority in every shard group)
+                Pdpb.GetClusterStatsResponse stats = stub.getClusterStats(
+                        Pdpb.GetClusterStatsRequest.newBuilder()
+                            .setHeader(header).build());
+                if (stats.getHeader().hasError() &&
+                    stats.getHeader().getError().getType() != Pdpb.ErrorType.OK) {
+                    return entry(Readiness.UNREACHABLE, peer + ": " +
+                                 stats.getHeader().getError().getMessage());
+                }
+                Metapb.ClusterStats cluster = stats.getCluster();
+                if (cluster.getState() == Metapb.ClusterState.Cluster_OK) {
+                    return entry(Readiness.READY, "PD reports Cluster_OK");
+                }
+                return entry(Readiness.NOT_READY, cluster.getState() + ": " +
+                             cluster.getMessage());
+            } catch (StatusRuntimeException e) {
+                return entry(Readiness.UNREACHABLE,
+                             peer + ": " + e.getStatus().getCode());
+            }
+        }
+
+        private static Map.Entry<Readiness, String> entry(Readiness r, String m) {
+            return new AbstractMap.SimpleImmutableEntry<>(r, m);
+        }
+
+        @Override
+        public void close() {
+            for (ManagedChannel channel : this.channels.values()) {
+                channel.shutdownNow();
+            }
+            this.channels.clear();
+        }
+    }
+
     public void init() {
         this.listenChanges();
 
@@ -494,7 +717,7 @@ public final class GraphManager {
         this.waitGraphsReady();
 
         this.checkBackendVersionOrExit(this.conf);
-        this.serverStarted(this.conf);
+        this.serverStarted();
 
         this.addMetrics(this.conf);
     }
@@ -503,7 +726,7 @@ public final class GraphManager {
         // Remove graphs from GraphManager
         for (String graph : this.graphs.keySet()) {
             String[] parts = graph.split(DELIMITER);
-            this.dropGraph(parts[0], parts[1], false);
+            this.dropGraph(parts[0], parts[1], false, false);
         }
         int count = 0;
         while (!this.graphs.isEmpty() && count++ < 10) {
@@ -525,19 +748,44 @@ public final class GraphManager {
     }
 
     private void initMetaManager(HugeConfig conf) {
+        if (conf.get(ServerOptions.META_USE_CA)) {
+            this.ca = new K8sDriver.CA(conf.get(ServerOptions.META_CA),
+                                       conf.get(ServerOptions.META_CLIENT_CA),
+                                       conf.get(ServerOptions.META_CLIENT_KEY));
+        }
+        connectMetaManager(conf);
+    }
+
+    /**
+     * Connect the MetaManager under the cluster name of rest-server.properties
+     * (option 'cluster'). Idempotent, and it fails when the MetaManager was
+     * connected earlier under another name: the meta keys are prefixed with
+     * the cluster, so the server would otherwise read an empty tree. Called
+     * from HugeGraphServer before any graph is opened, because opening an
+     * hstore graph connects the MetaManager with the graph's 'pd.cluster'
+     * (default 'hg') if nothing connected it yet. With usePD=false the server
+     * has no cluster of its own and the graph-level binding is the only one,
+     * so this is a no-op there: the check must never apply to a prefix the
+     * server did not bind.
+     */
+    public static void connectMetaManager(HugeConfig conf) {
+        if (!conf.get(ServerOptions.USE_PD)) {
+            return;
+        }
+        String cluster = conf.get(ServerOptions.CLUSTER);
         String endpoints = conf.get(ServerOptions.PD_PEERS);
-        boolean useCa = conf.get(ServerOptions.META_USE_CA);
         String ca = null;
         String clientCa = null;
         String clientKey = null;
-        if (useCa) {
+        if (conf.get(ServerOptions.META_USE_CA)) {
             ca = conf.get(ServerOptions.META_CA);
             clientCa = conf.get(ServerOptions.META_CLIENT_CA);
             clientKey = conf.get(ServerOptions.META_CLIENT_KEY);
-            this.ca = new K8sDriver.CA(ca, clientCa, clientKey);
         }
-        this.metaManager.connect(this.cluster, MetaManager.MetaDriverType.PD,
-                                 ca, clientCa, clientKey, endpoints);
+        MetaManager manager = MetaManager.instance();
+        manager.connect(cluster, MetaManager.MetaDriverType.PD,
+                        ca, clientCa, clientKey, endpoints);
+        manager.ensureCluster(cluster);
     }
 
     private void initK8sManagerIfNeeded(HugeConfig conf) {
@@ -554,7 +802,7 @@ public final class GraphManager {
     private void loadGraphSpaces() {
         Map<String, GraphSpace> graphSpaceConfigs =
                 this.metaManager.graphSpaceConfigs();
-        this.graphSpaces.putAll(graphSpaceConfigs);
+        graphSpaceConfigs.forEach(this::publishGraphSpace);
         for (Map.Entry<String, GraphSpace> entry : graphSpaceConfigs.entrySet()) {
             if (this.serviceGraphSpace.equals(entry.getKey())) {
                 overwriteAlgorithmImageUrl(entry.getValue().internalAlgorithmImageUrl());
@@ -666,9 +914,9 @@ public final class GraphManager {
         graphSpace = this.createGraphSpace(DEFAULT_GRAPH_SPACE_SERVICE_NAME,
                                            GraphSpace.DEFAULT_NICKNAME,
                                            DEFAULT_GRAPH_SPACE_DESCRIPTION,
-                                           Integer.MAX_VALUE, Integer.MAX_VALUE,
-                                           Integer.MAX_VALUE, Integer.MAX_VALUE,
-                                           Integer.MAX_VALUE, oltpNs, olapNs,
+                                           GraphSpace.DEFAULT_CPU_LIMIT, GraphSpace.DEFAULT_MEMORY_LIMIT,
+                                           GraphSpace.DEFAULT_STORAGE_LIMIT, GraphSpace.DEFAULT_MAX_GRAPH_NUMBER,
+                                           GraphSpace.DEFAULT_MAX_ROLE_NUMBER, oltpNs, olapNs,
                                            false, User.ADMIN.getName(),
                                            ImmutableMap.of());
         boolean useK8s = config.get(ServerOptions.SERVER_USE_K8S);
@@ -785,16 +1033,14 @@ public final class GraphManager {
         this.metaManager.appendGraphSpaceList(name);
         this.metaManager.notifyGraphSpaceAdd(name);
 
-        this.graphSpaces.put(name, space);
-        return space;
+        return this.publishGraphSpace(name, space);
     }
 
     private GraphSpace updateGraphSpace(GraphSpace space) {
         String name = space.name();
         this.metaManager.addGraphSpaceConfig(name, space);
         this.metaManager.notifyGraphSpaceUpdate(name);
-        this.graphSpaces.put(name, space);
-        return space;
+        return this.publishGraphSpace(name, space);
     }
 
     /**
@@ -875,9 +1121,12 @@ public final class GraphManager {
         assert metaDriver instanceof PdMetaDriver;
         PDClient pdClient = ((PdMetaDriver) metaDriver).pdClient();
         try {
-            Metapb.GraphSpace spaceMeta = pdClient.getGraphSpace(graphSpace).get(0);
-            Long usedGb = (spaceMeta.getUsedSize() / (1024 * 1024));
-            gs.setStorageUsed(usedGb.intValue());
+            for (Metapb.GraphSpace spaceMeta : pdClient.getGraphSpace(graphSpace)) {
+                if (graphSpace.equals(spaceMeta.getName())) {
+                    gs.setStorageUsedKb(spaceMeta.getUsedSize());
+                    break;
+                }
+            }
         } catch (PDException e) {
             LOG.error("Get graph space '{}' storage information meet error {}",
                       graphSpace, e);
@@ -885,24 +1134,22 @@ public final class GraphManager {
     }
 
     public void clearGraphSpace(String name) {
-        // Clear all roles
-        this.metaManager.clearGraphAuth(name);
-
-        // Clear all schemaTemplate
-        this.metaManager.clearSchemaTemplate(name);
-
         // Clear all graphs
         for (String key : this.graphs.keySet()) {
-            if (key.startsWith(name)) {
+            if (key.startsWith(name + DELIMITER)) {
                 String[] parts = key.split(DELIMITER);
                 this.dropGraph(parts[0], parts[1], true);
             }
         }
 
+        // Shared metadata remains available if a graph refuses deletion.
+        this.metaManager.clearGraphAuth(name);
+        this.metaManager.clearSchemaTemplate(name);
+
         // Clear all services
         for (String key : this.services.keySet()) {
-            if (key.startsWith(name)) {
-                String[] parts = key.split(DELIMITER);
+            if (key.startsWith(name + DELIMITER)) {
+                String[] parts = key.split(DELIMITER, 2);
                 this.dropService(parts[0], parts[1]);
             }
         }
@@ -914,10 +1161,29 @@ public final class GraphManager {
                                     this.serviceGraphSpace);
         }
         this.clearGraphSpace(name);
+        MetaDriver metaDriver = this.metaManager.metaDriver();
+        if (metaDriver instanceof PdMetaDriver) {
+            try {
+                ((PdMetaDriver) metaDriver).pdClient().deleteGraphSpace(name);
+            } catch (PDException e) {
+                throw new HugeException("Failed to remove graph space '%s' statistics from PD: %s", e,
+                                        name, StringUtils.abbreviate(e.getMessage(), 2048));
+            } catch (StatusRuntimeException e) {
+                if (e.getStatus().getCode() == Status.Code.UNIMPLEMENTED) {
+                    throw new HugeException("PD does not support graph-space statistics cleanup " +
+                                            "(UNIMPLEMENTED). Upgrade all PD nodes before retrying " +
+                                            "deletion of graph space '%s'. Graphs, graph-space " +
+                                            "authorization, schema templates and services have " +
+                                            "already been cleared; space configuration and its " +
+                                            "list entry are retained.", e, name);
+                }
+                throw new HugeException("Failed to remove graph space '%s' statistics from PD", e, name);
+            }
+        }
         this.metaManager.removeGraphSpaceConfig(name);
         this.metaManager.clearGraphSpaceList(name);
         this.metaManager.notifyGraphSpaceRemove(name);
-        this.graphSpaces.remove(name);
+        this.publishGraphSpace(name, null);
     }
 
     private void registerServiceToPd(String graphSpace, Service service) {
@@ -1084,6 +1350,14 @@ public final class GraphManager {
             newConfigs.put(key, cloneConfig.getProperty(key));
         });
 
+        // PD stores explicit options as strings. Keep inherited defaults out of clones.
+        String timeout = CoreOptions.TASK_GREMLIN_TIMEOUT.name();
+        if (cloneConfig instanceof PdGraphConfig pd && pd.inheritsGremlinTimeout) {
+            newConfigs.remove(timeout);
+        } else if (this.isPDEnabled() && newConfigs.containsKey(timeout)) {
+            newConfigs.put(timeout, newConfigs.get(timeout).toString());
+        }
+
         // Override with new configurations if provided
         if (configs != null && !configs.isEmpty()) {
             newConfigs.putAll(configs);
@@ -1105,6 +1379,54 @@ public final class GraphManager {
         newConfigs.put("update_time", timeStamp);
 
         return this.createGraph(graphspace, newName, creator, newConfigs, true);
+    }
+
+    /** Create a graph with the source schema only; graph elements are not copied. */
+    public HugeGraph cloneGraphSchema(String graphspace, String source, String target,
+                                      String nickname, String creator) {
+        HugeGraph sourceGraph = this.graph(spaceGraphName(graphspace, source));
+        E.checkArgumentNotNull(sourceGraph,
+                               "The clone source graph '%s' doesn't exist in graphspace '%s'",
+                               source, graphspace);
+        SchemaManager sourceSchema = sourceGraph.schema();
+        // Some schema stores do not persist edge-label hierarchy metadata. A
+        // normal label cannot then be distinguished from a parent or child.
+        // Refuse all edge labels until the storage contract can prove fidelity.
+        E.checkArgument(sourceSchema.getEdgeLabels().isEmpty(),
+                        "Schema cloning does not currently support graphs with edge labels");
+        Map<String, Object> overrides = new HashMap<>();
+        // A source template may have changed since it was applied. Copy the actual schema.
+        overrides.put(CoreOptions.SCHEMA_INIT_TEMPLATE.name(), "");
+        overrides.put("creator", creator);
+        if (nickname != null) {
+            overrides.put("nickname", nickname);
+        } else {
+            overrides.put("nickname", target);
+        }
+        HugeGraph graph = this.cloneGraph(graphspace, source, target, overrides);
+        try {
+            SchemaManager schema = graph.schema();
+            schema.copyFromWithoutEdges(sourceSchema);
+            E.checkState(sourceSchema.getEdgeLabels().isEmpty(),
+                         "Source edge labels changed during schema cloning");
+            // Synchronous builders wait for tasks, but a completed task can have failed.
+            checkCopiedSchema(schema.getPropertyKeys());
+            checkCopiedSchema(schema.getVertexLabels());
+            checkCopiedSchema(schema.getEdgeLabels());
+            checkCopiedSchema(schema.getIndexLabels());
+        } catch (RuntimeException failure) {
+            // The graph can already be visible to other clients. Never delete it implicitly.
+            LOG.warn("Schema copy to graph '{}' failed", target, failure);
+            throw new HugeException("Failed to copy schema to graph '%s'; " +
+                                    "the target may be partially created and needs inspection", target);
+        }
+        return graph;
+    }
+
+    private static void checkCopiedSchema(Collection<? extends SchemaElement> elements) {
+        for (SchemaElement element : elements) {
+            E.checkState(element.status().ok(), "A copied schema element is not ready");
+        }
     }
 
     private void loadGraph(Map<String, Map<String, Object>> graphConfigs) {
@@ -1229,18 +1551,35 @@ public final class GraphManager {
             // Init graph and start it
             graph.create(this.graphsDir, this.globalNodeRoleInfo);
 
-            // Let gremlin server and rest server add graph to context
+            // Complete RPC registration before Gremlin listeners expose the graph.
+            this.publishGraph(graph);
             this.notifyEvent(Events.GRAPH_CREATE, graph);
         } catch (Throwable e) {
             LOG.error("Failed to create graph '{}' due to: {}",
                       name, e.getMessage(), e);
             if (graph != null) {
-                this.graphs.remove(graph.spaceGraphName(), graph);
+                synchronized (this) {
+                    if (this.graphs.get(graph.spaceGraphName()) == graph) {
+                        this.rpcRemovingOwners.add(graph);
+                    }
+                }
                 try {
-                    this.dropGraphLocal(graph);
-                } finally {
-                    // The create event may have partially registered the graph
+                    this.unregisterRpcServices(graph);
+                    HugeGraph candidate = graph;
+                    HugeGraphAuthProxy.runAsAdmin(() -> this.dropGraphLocal(candidate));
+                    synchronized (this) {
+                        this.graphs.remove(graph.spaceGraphName(), graph);
+                        this.rpcRemovingOwners.remove(graph);
+                    }
                     this.notifyEventLenient(Events.GRAPH_DROP, graph);
+                } catch (Throwable cleanup) {
+                    e.addSuppressed(cleanup);
+                    synchronized (this) {
+                        this.graphs.putIfAbsent(graph.spaceGraphName(), graph);
+                        if (this.graphs.get(graph.spaceGraphName()) == graph) {
+                            this.rpcRemovingOwners.add(graph);
+                        }
+                    }
                 }
             }
             throw e;
@@ -1250,16 +1589,8 @@ public final class GraphManager {
     }
 
     private void dropGraphLocal(HugeGraph graph) {
-        try {
-            // Clear data and config files
-            graph.drop();
-        } finally {
-            /*
-             * Will fill graph instance into HugeFactory.graphs after
-             * GraphFactory.open() succeed, remove it when the graph drops
-             */
-            HugeFactory.remove(graph);
-        }
+        graph.drop();
+        HugeFactory.remove(graph);
     }
 
     public HugeGraph createGraph(String graphSpace, String name, String creator,
@@ -1314,9 +1645,6 @@ public final class GraphManager {
             throw new ExistedException("graph", key);
         }
         boolean grpcThread = Thread.currentThread().getName().contains("grpc");
-        if (grpcThread) {
-            HugeGraphAuthProxy.setAdmin();
-        }
         E.checkArgumentNotNull(name, "The graph name can't be null");
         checkGraphName(name);
         String nickname;
@@ -1372,7 +1700,7 @@ public final class GraphManager {
                         "The store name '%s' not match url name '%s'",
                         storeName, name);
 
-        HugeConfig config = new HugeConfig(propConfig);
+        HugeConfig config = new PdGraphConfig(propConfig, configs);
         this.checkOptions(graphSpace, config);
         HugeGraph graph = this.createGraph(graphSpace, config,
                                            this.authManager, init);
@@ -1385,7 +1713,6 @@ public final class GraphManager {
         graph.updateTime(timeStamp);
 
         String graphName = spaceGraphName(graphSpace, name);
-        this.graphs.put(graphName, graph);
 
         /*
          * Let gremlin server and rest server context add graph before the
@@ -1393,18 +1720,10 @@ public final class GraphManager {
          * graph behind in meta for the other servers to converge on
          */
         try {
+            this.publishGraph(graph);
             this.notifyEvent(Events.GRAPH_CREATE, graph);
         } catch (Throwable e) {
-            this.notifyEventLenient(Events.GRAPH_DROP, graph);
-            this.graphs.remove(graphName, graph);
-            try {
-                graph.close();
-            } catch (Exception e1) {
-                if (graph instanceof StandardHugeGraph) {
-                    ((StandardHugeGraph) graph).clearSchedulerAndLock();
-                }
-            }
-            HugeFactory.remove(graph);
+            this.rollbackGraph(graphName, graph, e);
             throw e;
         }
 
@@ -1415,6 +1734,7 @@ public final class GraphManager {
         }
         if (!grpcThread) {
             this.metaManager.updateGraphSpaceConfig(graphSpace, gs);
+            this.publishGraphSpace(graphSpace, gs);
         }
 
         if (init) {
@@ -1425,9 +1745,6 @@ public final class GraphManager {
             }
             String schemas = this.schemaTemplate(graphSpace, schema).schema();
             prepareSchema(graph, schemas);
-        }
-        if (grpcThread) {
-            HugeGraphAuthProxy.resetContext();
         }
         return graph;
     }
@@ -1440,8 +1757,8 @@ public final class GraphManager {
         Graph graph = this.graphs.get(spaceGraphName);
         if (graph == null) {
             return null;
-        } else if (graph instanceof HugeGraph) {
-            return (HugeGraph) graph;
+        } else if (graph instanceof HugeGraph matchedHugeGraph) {
+            return matchedHugeGraph;
         }
         throw new NotSupportException("graph instance of %s", graph.getClass());
     }
@@ -1500,26 +1817,53 @@ public final class GraphManager {
         return this.authenticator().authManager();
     }
 
+    public WhiteIpChecker whiteIpChecker() {
+        return this.whiteIpChecker;
+    }
+
+    /**
+     * Change the white ip list
+     *
+     * @param change gets the current list and changes it
+     * @return the result of `change`
+     */
+    public <T> T updateWhiteIPs(Function<Set<String>, T> change) {
+        AuthManager authManager = this.authManager();
+        // Otherwise the list is kept by the auth server or in this server
+        if (this.conf.get(ServerOptions.AUTH_REMOTE_URL).isEmpty() &&
+            authManager.supportsGraphSpaceAuth()) {
+            return this.metaManager.updateWhiteIpList(change);
+        }
+        Set<String> ips = new HashSet<>(authManager.listWhiteIPs());
+        T result = change.apply(ips);
+        authManager.setWhiteIPs(ips);
+        return result;
+    }
+
     public GlobalMasterInfo globalNodeRoleInfo() {
         return this.globalNodeRoleInfo;
     }
 
     public void close() {
-        for (Graph graph : this.graphs.values()) {
+        for (Map.Entry<String, Graph> entry : this.graphs.entrySet()) {
+            Graph graph = entry.getValue();
             try {
                 graph.close();
+                synchronized (this) {
+                    if (this.clearedGraphs.get(entry.getKey()) == graph) {
+                        this.clearedGraphs.remove(entry.getKey());
+                    }
+                }
             } catch (Throwable e) {
                 LOG.warn("Failed to close graph '{}'", graph, e);
             }
         }
+        this.whiteIpChecker.close();
         this.destroyRpcServer();
         this.unlistenChanges();
-        if (this.roleStateMachine != null) {
-            this.roleStateMachine.shutdown();
-        }
     }
 
-    private void startRpcServer() {
+    private synchronized void startRpcServer() {
         if (!this.rpcServer.enabled()) {
             LOG.info("RpcServer is not enabled, skip starting rpc service");
             return;
@@ -1533,20 +1877,50 @@ public final class GraphManager {
                                     this.authenticator.authManager());
         }
 
-        // Start graph rpc service if RPC_REMOTE_URL enabled
-        if (this.rpcClient.enabled()) {
-            RpcConsumerConfig clientConfig = this.rpcClient.config();
-
-            for (Graph graph : this.graphs.values()) {
-                HugeGraph hugegraph = (HugeGraph) graph;
-                hugegraph.registerRpcServices(serverConfig, clientConfig);
-            }
-        }
-
         try {
+            // Start graph rpc service if RPC_REMOTE_URL enabled
+            if (this.rpcClient.enabled()) {
+                RpcConsumerConfig clientConfig = this.rpcClient.config();
+
+                for (Graph graph : this.graphs.values()) {
+                    HugeGraph hugegraph = (HugeGraph) graph;
+                    HugeGraphAuthProxy.runAsAdmin(() -> {
+                        // Auth wrappers and the owner must use the same existing lifecycle monitor.
+                        synchronized (hugegraph.hugegraph()) {
+                            if (hugegraph.closed() || this.rpcRemovingOwners.contains(hugegraph)) {
+                                // Retained provider configs must be removed before exportAll.
+                                this.unregisterRpcServices(hugegraph);
+                                return;
+                            }
+                            hugegraph.registerRpcServices(serverConfig, clientConfig);
+                        }
+                    });
+                }
+            }
+
             this.rpcServer.exportAll();
+            this.rpcInitialized = true;
         } catch (Throwable e) {
-            this.rpcServer.destroy();
+            this.rpcInitialized = false;
+            for (Graph graph : this.graphs.values()) {
+                if (this.rpcRemovingOwners.contains(graph)) {
+                    continue;
+                }
+                try {
+                    this.unregisterRpcServices((HugeGraph) graph);
+                } catch (Throwable cleanup) {
+                    if (e != cleanup) {
+                        e.addSuppressed(cleanup);
+                    }
+                }
+            }
+            try {
+                this.rpcServer.destroy();
+            } catch (Throwable cleanup) {
+                if (e != cleanup) {
+                    e.addSuppressed(cleanup);
+                }
+            }
             throw e;
         }
     }
@@ -1561,8 +1935,10 @@ public final class GraphManager {
         if (!serverConfig.getServer().isStarted()) {
             serverConfig.getServer().start();
         }
-        return Whitebox.getInternalState(serverConfig.getServer(),
-                                         "remotingServer");
+        com.alipay.remoting.rpc.RpcServer server = Whitebox.getInternalState(serverConfig.getServer(),
+                                                                           "remotingServer");
+        this.raftRpcEndpoint = new Endpoint(server.ip(), server.port());
+        return server;
     }
 
     private void destroyRpcServer() {
@@ -1570,6 +1946,11 @@ public final class GraphManager {
             this.rpcClient.destroy();
         } finally {
             this.rpcServer.destroy();
+            Endpoint endpoint = this.raftRpcEndpoint;
+            if (endpoint != null) {
+                NodeManager.getInstance().removeAddress(endpoint);
+                this.raftRpcEndpoint = null;
+            }
         }
     }
 
@@ -1616,21 +1997,87 @@ public final class GraphManager {
 
         this.transferPdPeersConfig(config);
 
-        this.transferRoleWorkerConfig(config);
-
         Graph graph = GraphFactory.open(config);
-        this.graphs.put(defaultSpaceGraphName(name), graph);
+        try {
+            this.publishGraph(defaultSpaceGraphName(name), (HugeGraph) graph);
+        } catch (RuntimeException | Error failure) {
+            this.rollbackGraph(defaultSpaceGraphName(name), (HugeGraph) graph, failure);
+            throw failure;
+        }
 
         HugeConfig graphConfig = (HugeConfig) graph.configuration();
-        assert graphConfPath.equals(Objects.requireNonNull(graphConfig.file()).getPath());
+        // A graph Gremlin Server opened first from this path is cached without a file
+        assert graphConfig.file() == null ||
+               graphConfPath.equals(graphConfig.file().getPath());
 
         LOG.info("Graph '{}' was successfully configured via '{}'",
                  name, graphConfPath);
+
+        this.bindLocalGraph(name, (HugeGraph) graph);
 
         if (this.requireAuthentication() &&
             !(graph instanceof HugeGraphAuthProxy)) {
             LOG.warn("You may need to support access control for '{}' with {}",
                      graphConfPath, HugeFactoryAuthProxy.GRAPH_FACTORY);
+        }
+    }
+
+    private void rollbackGraph(String graphName, HugeGraph graph, Throwable failure) {
+        synchronized (this) {
+            if (this.graphs.get(graphName) == graph) {
+                this.rpcRemovingOwners.add(graph);
+            }
+        }
+        try {
+            HugeGraphAuthProxy.runAsAdmin(() -> {
+                try {
+                    graph.close();
+                } catch (Exception cleanup) {
+                    throw new HugeException("Failed to close unpublished graph '%s'", cleanup, graphName);
+                }
+            });
+            this.notifyEventLenient(Events.GRAPH_DROP, graph);
+            synchronized (this) {
+                HugeFactory.remove(graph);
+                this.graphs.remove(graphName, graph);
+                this.rpcRemovingOwners.remove(graph);
+            }
+        } catch (Throwable cleanup) {
+            if (cleanup != failure) {
+                failure.addSuppressed(cleanup);
+            }
+            // Pending owners must keep their graph/factory identity for cleanup retry.
+            synchronized (this) {
+                this.graphs.putIfAbsent(graphName, graph);
+                if (this.graphs.get(graphName) == graph) {
+                    this.rpcRemovingOwners.add(graph);
+                }
+            }
+        }
+    }
+
+    /*
+     * Gremlin Server opens the graphs in conf/graphs once, while it is being
+     * prepared, and drops any graph whose open fails there (for example when
+     * PD is briefly unreachable). Offer each locally loaded graph to it again,
+     * as the create paths do, so such a graph still gets its Gremlin binding.
+     * Rebinding the graph Gremlin already holds is harmless: both opens return
+     * the same cached instance.
+     */
+    private void bindLocalGraph(String name, HugeGraph graph) {
+        String graphName = defaultSpaceGraphName(name);
+        if (!graphName.equals(graph.spaceGraphName())) {
+            LOG.warn("Graph '{}' is named '{}' by its config, so it can't be " +
+                     "rebound in Gremlin Server if Gremlin failed to open it",
+                     graphName, graph.spaceGraphName());
+            return;
+        }
+        try {
+            this.notifyEvent(Events.GRAPH_CREATE, graph);
+        } catch (Throwable e) {
+            LOG.error("Graph '{}' is served by REST but could not be bound " +
+                      "in Gremlin Server, restart the Server to retry",
+                      graphName, e);
         }
     }
 
@@ -1645,21 +2092,6 @@ public final class GraphManager {
         if (needPdPeers) {
             config.addProperty(CoreOptions.PD_PEERS.name(), this.pdPeers);
         }
-    }
-
-    private void transferRoleWorkerConfig(HugeConfig config) {
-        config.setProperty(RoleElectionOptions.NODE_EXTERNAL_URL.name(),
-                           this.conf.get(ServerOptions.REST_SERVER_URL));
-        config.setProperty(RoleElectionOptions.BASE_TIMEOUT_MILLISECOND.name(),
-                           this.conf.get(RoleElectionOptions.BASE_TIMEOUT_MILLISECOND));
-        config.setProperty(RoleElectionOptions.EXCEEDS_FAIL_COUNT.name(),
-                           this.conf.get(RoleElectionOptions.EXCEEDS_FAIL_COUNT));
-        config.setProperty(RoleElectionOptions.RANDOM_TIMEOUT_MILLISECOND.name(),
-                           this.conf.get(RoleElectionOptions.RANDOM_TIMEOUT_MILLISECOND));
-        config.setProperty(RoleElectionOptions.HEARTBEAT_INTERVAL_SECOND.name(),
-                           this.conf.get(RoleElectionOptions.HEARTBEAT_INTERVAL_SECOND));
-        config.setProperty(RoleElectionOptions.MASTER_DEAD_TIMES.name(),
-                           this.conf.get(RoleElectionOptions.MASTER_DEAD_TIMES));
     }
 
     private void waitGraphsReady() {
@@ -1707,33 +2139,19 @@ public final class GraphManager {
     }
 
     private void initNodeRole() {
-        boolean enableRoleElection = config.get(
-                ServerOptions.ENABLE_SERVER_ROLE_ELECTION);
-        if (enableRoleElection) {
-            LOG.warn("The server.role_election option is deprecated and no " +
-                     "longer supported (removed with server_info persistence). " +
-                     "The configured server.role is still used for local node " +
-                     "role initialization. Set server.role_election=false to " +
-                     "suppress this warning.");
-        }
-
         String role = config.get(ServerOptions.SERVER_ROLE);
         E.checkArgument(StringUtils.isNotEmpty(role),
                         "The server role can't be null or empty");
 
-        NodeRole nodeRole = NodeRole.valueOf(role.toUpperCase());
+        NodeRole nodeRole = NodeRole.valueOf(role.toUpperCase(Locale.ROOT));
         this.globalNodeRoleInfo.initNodeRole(nodeRole);
     }
 
-    private void serverStarted(HugeConfig conf) {
+    private void serverStarted() {
         for (String graph : this.graphs()) {
             HugeGraph hugegraph = this.graph(graph);
             assert hugegraph != null;
             hugegraph.serverStarted(this.globalNodeRoleInfo);
-        }
-        if (!this.globalNodeRoleInfo.nodeRole().computer() && this.supportRoleElection() &&
-            config.get(ServerOptions.ENABLE_SERVER_ROLE_ELECTION)) {
-            LOG.info("Skip role state machine init (deprecated with server_info)");
         }
     }
 
@@ -1741,30 +2159,6 @@ public final class GraphManager {
                                          String schemaTemplate) {
 
         return this.metaManager.schemaTemplate(graphSpace, schemaTemplate);
-    }
-
-    private void initRoleStateMachine() {
-        E.checkArgument(this.roleStateMachine == null,
-                        "Repeated initialization of role state worker");
-        this.globalNodeRoleInfo.supportElection(true);
-        this.roleStateMachine = this.authenticator().graph().roleElectionStateMachine();
-        StandardRoleListener listener = new StandardRoleListener(TaskManager.instance(),
-                                                                 this.globalNodeRoleInfo);
-        this.roleStateMachine.start(listener);
-    }
-
-    private boolean supportRoleElection() {
-        try {
-            if (!(this.authenticator() instanceof StandardAuthenticator)) {
-                LOG.info("{} authenticator does not support role election currently",
-                         this.authenticator().getClass().getSimpleName());
-                return false;
-            }
-            return true;
-        } catch (IllegalStateException e) {
-            LOG.info("{}, does not support role election currently", e.getMessage());
-            return false;
-        }
     }
 
     private void addMetrics(HugeConfig config) {
@@ -1809,16 +2203,73 @@ public final class GraphManager {
             LOG.debug("RestServer accepts event '{}'", event.name());
             event.checkArgs(HugeGraph.class);
             HugeGraph graph = (HugeGraph) event.args()[0];
-            this.graphs.put(graph.spaceGraphName(), graph);
+            this.publishGraph(graph);
             return null;
         });
         this.eventHub.listen(Events.GRAPH_DROP, event -> {
             LOG.debug("RestServer accepts event '{}'", event.name());
             event.checkArgs(HugeGraph.class);
             HugeGraph graph = (HugeGraph) event.args()[0];
-            this.graphs.remove(graph.spaceGraphName(), graph);
+            this.unpublishGraph(graph);
             return null;
         });
+    }
+
+    private void publishGraph(HugeGraph graph) {
+        this.publishGraph(graph.spaceGraphName(), graph);
+    }
+
+    private synchronized void publishGraph(String name, HugeGraph graph) {
+        if (this.graphs.get(name) == graph) {
+            return;
+        }
+        if (this.isPDEnabled() && this.requireAuthentication() &&
+            this.authenticator.graph() instanceof HugeGraphAuthProxy server &&
+            !server.sameAs(graph)) {
+            if (graph instanceof HugeGraphAuthProxy proxy) {
+                proxy.useWhiteIpListOf(server);
+            } else {
+                // The auth data is shared in PD: use the auth manager of the server
+                graph.switchAuthManager(server.authManagerFor(graph));
+            }
+        }
+        this.registerRpcServices(graph);
+        this.graphs.put(name, graph);
+    }
+
+    private void registerRpcServices(HugeGraph graph) {
+        if (this.rpcInitialized && this.rpcServer.enabled() && this.rpcClient.enabled()) {
+            try {
+                HugeGraphAuthProxy.runAsAdmin(() -> graph.registerRpcServices(this.rpcServer.config(),
+                                                                             this.rpcClient.config()));
+                this.rpcServer.exportAll();
+            } catch (RuntimeException | Error failure) {
+                try {
+                    this.unregisterRpcServices(graph);
+                } catch (RuntimeException | Error cleanup) {
+                    failure.addSuppressed(cleanup);
+                }
+                throw failure;
+            }
+        }
+    }
+
+    private void unregisterRpcServices(HugeGraph graph) {
+        HugeGraphAuthProxy.runAsAdmin(graph::unregisterRpcServices);
+    }
+
+    private synchronized boolean unpublishGraph(HugeGraph graph) {
+        String name = graph.spaceGraphName();
+        if (this.graphs.get(name) != graph) {
+            return false;
+        }
+        // A failed cleanup keeps the owner published so that drop can retry.
+        this.unregisterRpcServices(graph);
+        boolean removed = this.graphs.remove(name, graph);
+        if (removed) {
+            this.rpcRemovingOwners.remove(graph);
+        }
+        return removed;
     }
 
     private void unlistenChanges() {
@@ -1827,6 +2278,9 @@ public final class GraphManager {
     }
 
     private void listenMetaChanges() {
+        this.metaManager.listenGraphSpaceAdd(ConsumerWrapper.wrap(this::graphSpaceRefreshHandler));
+        this.metaManager.listenGraphSpaceUpdate(ConsumerWrapper.wrap(this::graphSpaceRefreshHandler));
+        this.metaManager.listenGraphSpaceRemove(ConsumerWrapper.wrap(this::graphSpaceRemoveHandler));
         this.metaManager.listenGraphAdd(ConsumerWrapper.wrap(this::graphAddHandler));
         this.metaManager.listenGraphRemove(ConsumerWrapper.wrap(this::graphRemoveHandler));
         this.metaManager.listenGraphUpdate(ConsumerWrapper.wrap(this::graphUpdateHandler));
@@ -1882,6 +2336,7 @@ public final class GraphManager {
         lock = this.metaManager.lock(this.cluster, graphSpace);
         gs.recycleResourceFor(service);
         this.metaManager.updateGraphSpaceConfig(graphSpace, gs);
+        this.publishGraphSpace(graphSpace, gs);
         this.metaManager.notifyGraphSpaceUpdate(graphSpace);
         this.metaManager.unlock(lock, this.cluster, graphSpace);
 
@@ -1921,16 +2376,26 @@ public final class GraphManager {
             } catch (BackendException e) {
                 try {
                     graph.close();
+                    HugeFactory.remove(graph);
                 } catch (Exception e1) {
-                    if (graph instanceof StandardHugeGraph) {
-                        ((StandardHugeGraph) graph).clearSchedulerAndLock();
-                    }
+                    e.addSuppressed(e1);
+                    this.graphs.putIfAbsent(graph.spaceGraphName(), graph);
                 }
-                HugeFactory.remove(graph);
                 throw e;
             }
         }
         return graph;
+    }
+
+    // cloneConfig() copies the effective settings. Retain their origin without another PD read.
+    private static final class PdGraphConfig extends HugeConfig {
+
+        private final boolean inheritsGremlinTimeout;
+
+        PdGraphConfig(Configuration config, Map<String, Object> stored) {
+            super(config);
+            this.inheritsGremlinTimeout = !stored.containsKey(CoreOptions.TASK_GREMLIN_TIMEOUT.name());
+        }
     }
 
     /**
@@ -1947,6 +2412,10 @@ public final class GraphManager {
         Map<String, Object> attachedConfigs = new HashMap<>(configs);
         if (StringUtils.isNotEmpty((String) configs.get(CoreOptions.ALIAS_NAME.name()))) {
             return attachedConfigs;
+        }
+        if (this.config.containsKey(CoreOptions.TASK_GREMLIN_TIMEOUT.name())) {
+            attachedConfigs.putIfAbsent(CoreOptions.TASK_GREMLIN_TIMEOUT.name(),
+                                        this.config.get(CoreOptions.TASK_GREMLIN_TIMEOUT));
         }
         if (this.config.containsKey(CoreOptions.SCHEMA_CACHE_CAPACITY.name())) {
             attachedConfigs.putIfAbsent(
@@ -2018,7 +2487,7 @@ public final class GraphManager {
                                       PdRegisterType registerType) {
         Map<String, String> configs = new HashMap<>();
         if (StringUtils.isNotEmpty(graphSpace)) {
-            configs.put(PdRegisterLabel.REGISTER_TYPE.name(), graphSpace);
+            configs.put(PdRegisterLabel.GRAPHSPACE.name(), graphSpace);
         }
         if (StringUtils.isNotEmpty(service)) {
             configs.put(PdRegisterLabel.SERVICE_NAME.name(), service);
@@ -2059,12 +2528,11 @@ public final class GraphManager {
                                                     creator, config, false);
                 graph1.createTime(createTime);
                 graph1.updateTime(updateTime);
-                this.graphs.put(key, graph1);
                 return graph1;
             }
             throw new NotFoundException(String.format("Graph '%s' does not exist", name));
-        } else if (graph instanceof HugeGraph) {
-            return (HugeGraph) graph;
+        } else if (graph instanceof HugeGraph matchedHugeGraph) {
+            return matchedHugeGraph;
         }
         throw new NotSupportException("graph instance of %s", graph.getClass());
     }
@@ -2080,21 +2548,44 @@ public final class GraphManager {
                         "The graph '%s' is the only one, not allowed to delete",
                         name);
 
-        this.dropGraphLocal(graph);
+        try {
+            this.dropGraphLocal(graph);
+        } catch (RuntimeException | Error failure) {
+            synchronized (this) {
+                if (graph.closed()) {
+                    this.rpcRemovingOwners.add(graph);
+                }
+            }
+            // Local clear failure leaves the still-open owner's existing RPC services untouched.
+            throw failure;
+        }
 
         // Let gremlin server and rest server context remove graph
         this.notifyEventLenient(Events.GRAPH_DROP, graph);
     }
 
     public void dropGraph(String graphSpace, String name, boolean clear) {
+        this.dropGraph(graphSpace, name, clear, true);
+    }
+
+    private void dropGraph(String graphSpace, String name, boolean clear, boolean replayPendingAdd) {
         if (!isPDEnabled()) {
             dropGraphLocal(name);
             return;
         }
 
+        HugeGraph graph = this.graph(graphSpace, name);
+        E.checkArgumentNotNull(graph, "The graph '%s' doesn't exist", name);
+        this.dropGraph(graphSpace, name, clear, graph, replayPendingAdd);
+    }
+
+    private void dropGraph(String graphSpace, String name, boolean clear, HugeGraph g, boolean replayPendingAdd) {
+        synchronized (this) {
+            if (g == null || this.graphs.get(spaceGraphName(graphSpace, name)) != g) {
+                return;
+            }
+        }
         boolean grpcThread = Thread.currentThread().getName().contains("grpc");
-        HugeGraph g = this.graph(graphSpace, name);
-        E.checkArgumentNotNull(g, "The graph '%s' doesn't exist", name);
         if (this.localGraphs.contains(name)) {
             throw new HugeException("Can't delete graph '%s' loaded from " +
                                     "local config. Please delete config file " +
@@ -2103,62 +2594,121 @@ public final class GraphManager {
         }
 
         String graphName = spaceGraphName(graphSpace, name);
-        if (clear) {
-            this.removingGraphs.add(graphName);
+        if (clear && g.closed() && this.clearedGraphs.get(graphName) != g) {
+            // A non-clearing close cannot certify that destructive deletion completed.
+            throw new HugeException("Graph '%s' is closed without a successful backend clear; " +
+                                    "retain its owner and complete backend cleanup before deletion", graphName);
+        }
+        // The same owner may await close after clear succeeded, even while a foreign tx remains open.
+        if (clear && !g.closed() && this.clearedGraphs.get(graphName) != g) {
+            // The auth proxy checks ADMIN before the local deletion fence.
+            TaskScheduler scheduler = g.taskScheduler();
+            if (!scheduler.close()) {
+                try {
+                    scheduler.waitUntilAllTasksCompleted(g.configuration().get(CoreOptions.TASK_WAIT_TIMEOUT));
+                } catch (TimeoutException e) {
+                    throw new HugeException("Tasks are still active in graph '%s'; task admission remains closed. " +
+                                            "Retry deletion after owners exit, or restart to resume task admission",
+                                            e, graphName);
+                }
+                E.checkState(scheduler.close(),
+                             "Tasks are still active in graph '%s'; task admission remains closed. " +
+                             "Retry deletion after owners exit, or restart to resume task admission",
+                             graphName);
+            }
+            // Cleanup failure must precede metadata removal and destructive clear.
+            synchronized (this) {
+                this.rpcRemovingOwners.add(g);
+                this.unregisterRpcServices(g);
+                this.removingGraphs.add(graphName);
+            }
+            boolean metadataRemoved = false;
             try {
                 this.metaManager.removeGraphConfig(graphSpace, name);
+                metadataRemoved = true;
                 this.metaManager.notifyGraphRemove(graphSpace, name);
             } catch (Exception e) {
+                // No backend clear has started; retain RPC for the same open local owner.
+                synchronized (this) {
+                    if (!metadataRemoved) {
+                        // No local REMOVE was sent; a later peer REMOVE must still be handled.
+                        this.removingGraphs.remove(graphName);
+                    }
+                    if (this.graphs.get(graphName) == g && !g.closed()) {
+                        try {
+                            this.registerRpcServices(g);
+                            this.rpcRemovingOwners.remove(g);
+                        } catch (RuntimeException | Error restoration) {
+                            if (e != restoration) {
+                                e.addSuppressed(restoration);
+                            }
+                        }
+                    }
+                }
                 throw new HugeException(
-                        "Failed to remove graph config of '%s'", name, e);
-            }
-
-            /**
-             * close task scheduler before clear data,
-             * because taskinfo stored in backend in
-             * {@link org.apache.hugegraph.task.DistributedTaskScheduler}
-             */
-            try {
-                g.taskScheduler().close();
-            } catch (Throwable t) {
-                LOG.warn(String.format(
-                                 "Error when close TaskScheduler of %s",
-                                 graphName),
-                         t);
+                        "Failed to remove graph config of '%s'", e, name);
             }
 
             g.clearBackend();
-            try {
-                g.close();
-            } catch (Exception e) {
-                LOG.warn("Failed to close graph", e);
+            synchronized (this) {
+                if (this.graphs.get(graphName) == g) {
+                    this.clearedGraphs.put(graphName, g);
+                }
             }
         }
-        GraphSpace gs = this.graphSpace(graphSpace);
-        if (!grpcThread) {
-            gs.recycleGraph();
-            LOG.info("The graph_number_used successfully decreased to {} " +
-                     "of graph space: {} for graph: {}",
-                     gs.graphNumberUsed(), gs.name(), name);
-            this.metaManager.updateGraphSpaceConfig(graphSpace, gs);
+        try {
+            g.close();
+        } catch (Exception failure) {
+            // Logical closed does not certify native release; keep this owner until close succeeds.
+            throw new HugeException("Failed to close graph '%s', please retry later", failure, graphName);
+        }
+        // Serialize with publication, but leave graph close outside the manager gate.
+        boolean replayAdd = false;
+        synchronized (this) {
+            if (this.graphs.get(graphName) == g) {
+                this.unregisterRpcServices(g);
+                GraphSpace gs = this.graphSpace(graphSpace);
+                if (!grpcThread) {
+                    int used = gs.graphNumberUsed();
+                    gs.recycleGraph();
+                    LOG.info("The graph_number_used successfully decreased to {} " +
+                             "of graph space: {} for graph: {}",
+                             gs.graphNumberUsed(), gs.name(), name);
+                    try {
+                        this.metaManager.updateGraphSpaceConfig(graphSpace, gs);
+                    } catch (RuntimeException | Error failure) {
+                        gs.graphNumberUsed(used);
+                        throw failure;
+                    }
+                    this.publishGraphSpace(graphSpace, gs);
+                }
+                // Remove the factory binding before permitting same-name creation.
+                HugeFactory.remove(g);
+                this.graphs.remove(graphName, g);
+                this.rpcRemovingOwners.remove(g);
+                this.failedPeerRemovals.remove(g);
+                if (replayPendingAdd) {
+                    replayAdd = this.pendingGraphAdds.contains(graphName);
+                } else {
+                    // Reload loads all current metadata after every old owner has been removed.
+                    this.pendingGraphAdds.remove(graphName);
+                }
+                if (this.clearedGraphs.get(graphName) == g) {
+                    this.clearedGraphs.remove(graphName);
+                }
+            }
         }
         // Let gremlin server and rest server context remove graph
         LOG.info("Notify remove graph {} by GRAPH_DROP event", name);
-        Graph graph = this.graphs.remove(graphName);
-        if (graph != null) {
+        this.eventHub.notify(Events.GRAPH_DROP, g);
+        if (replayAdd) {
             try {
-                graph.close();
-            } catch (Exception e) {
-                LOG.warn("Failed to close graph", e);
-            }
-            try {
-                // Delete alias graph in HugeFactory
-                HugeFactory.remove((HugeGraph) graph);
-            } catch (Exception e) {
-                LOG.warn("Failed to remove hugeFactory graph", e);
+                this.loadAddedGraph(graphName);
+            } catch (RuntimeException | Error failure) {
+                // The old DELETE succeeded; a replacement load failure must not invite deleting it again.
+                LOG.error("Failed to load received graph add after cleanup of {}", graphName, failure);
             }
         }
-        this.eventHub.notify(Events.GRAPH_DROP, g);
     }
 
     private void checkOptions(String graphSpace, HugeConfig config) {
@@ -2226,17 +2776,41 @@ public final class GraphManager {
             return new GraphSpace("DEFAULT");
         }
         GraphSpace space = this.graphSpaces.get(name);
-        if (space == null) {
-            // Cache miss: try to load from etcd and populate the local cache
-            // so that subsequent calls (e.g. validGraphSpace checks) don't fail
-            // due to a race between the graphspace-create event and the listener
-            // updating this.graphSpaces.
-            space = this.metaManager.graphSpace(name);
-            if (space != null) {
-                this.graphSpaces.putIfAbsent(name, space);
+        return space == null ? this.readGraphSpace(name, false) : space;
+    }
+
+    private GraphSpace publishGraphSpace(String name, GraphSpace space) {
+        synchronized (this.graphSpaces) {
+            if (space == null) {
+                this.graphSpaces.remove(name);
+            } else {
+                this.graphSpaces.put(name, space);
+            }
+            this.graphSpaceCacheVersion++;
+            return space;
+        }
+    }
+
+    private GraphSpace readGraphSpace(String name, boolean refresh) {
+        while (true) {
+            long version;
+            synchronized (this.graphSpaces) {
+                GraphSpace cached = this.graphSpaces.get(name);
+                if (!refresh && cached != null) {
+                    return cached;
+                }
+                version = this.graphSpaceCacheVersion;
+            }
+            // Never hold the cache lock across metadata IO or notification callbacks.
+            GraphSpace current = this.metaManager.graphSpace(name);
+            synchronized (this.graphSpaces) {
+                if (version != this.graphSpaceCacheVersion) {
+                    // A completed local mutation may have changed the same object's fields.
+                    continue;
+                }
+                return current == null && !refresh ? null : this.publishGraphSpace(name, current);
             }
         }
-        return space;
     }
 
     public Serializer serializer() {
@@ -2420,7 +2994,7 @@ public final class GraphManager {
         cores
     }
 
-    public static class ConsumerWrapper<T> implements Consumer<T> {
+    private static class ConsumerWrapper<T> implements Consumer<T> {
 
         private final Consumer<T> consumer;
 
@@ -2428,25 +3002,16 @@ public final class GraphManager {
             this.consumer = consumer;
         }
 
-        public static ConsumerWrapper wrap(Consumer consumer) {
+        private static ConsumerWrapper wrap(Consumer consumer) {
             return new ConsumerWrapper(consumer);
         }
 
         @Override
         public void accept(T t) {
-            boolean grpcThread = false;
             try {
-                grpcThread = Thread.currentThread().getName().contains("grpc");
-                if (grpcThread) {
-                    HugeGraphAuthProxy.setAdmin();
-                }
-                consumer.accept(t);
+                HugeGraphAuthProxy.runAsAdmin(() -> this.consumer.accept(t));
             } catch (Throwable e) {
                 LOG.error("Listener exception occurred.", e);
-            } finally {
-                if (grpcThread) {
-                    HugeGraphAuthProxy.resetContext();
-                }
             }
         }
     }
@@ -2473,47 +3038,82 @@ public final class GraphManager {
                 continue;
             }
             LOG.info("Accept graph add signal from etcd for {}", graphName);
-            if (this.graphs.containsKey(graphName) ||
-                this.creatingGraphs.contains(graphName)) {
-                this.creatingGraphs.remove(graphName);
+            HugeGraph retryOwner = null;
+            synchronized (this) {
+                HugeGraph owner = (HugeGraph) this.graphs.get(graphName);
+                boolean retryPeerCleanup = owner != null && this.failedPeerRemovals.contains(owner);
+                if (this.creatingGraphs.remove(graphName) && !retryPeerCleanup) {
+                    // The acknowledgement of local creation is not a replacement ADD.
+                    continue;
+                }
+                if (owner != null) {
+                    // Independent key watches can deliver a replacement ADD before the old REMOVE.
+                    this.pendingGraphAdds.add(graphName);
+                    if (!retryPeerCleanup) {
+                        continue;
+                    }
+                    retryOwner = owner;
+                }
+            }
+            if (retryOwner != null) {
+                try {
+                    // Retry the exact peer owner; a concurrent replacement must never be closed here.
+                    this.dropGraph(parts[0], parts[1], false, retryOwner, true);
+                } catch (HugeException failure) {
+                    LOG.error("Failed to retry peer cleanup for graph '{}'", graphName, failure);
+                }
                 continue;
             }
-
-            LOG.info("Not exist in cache, Starting construct graph {}",
-                     graphName);
-            Map<String, Object> config =
-                    this.metaManager.getGraphConfig(parts[0], parts[1]);
-            if (config == null) {
-                LOG.error("The graph config not exist: {}", graphName);
-                continue;
-            }
-            Object objc = config.get("creator");
-            String creator = null == objc ?
-                             GraphSpace.DEFAULT_CREATOR_NAME :
-                             String.valueOf(objc);
-
-            // Create graph without init
             try {
-                HugeGraph graph;
-                // TODO: add alias graph
-                graph = this.createGraph(parts[0], parts[1], creator, config, false);
-                LOG.info("Add graph space:{} graph:{}", parts[0], parts[1]);
-                // TODO: use a more secure method to determine administrator privileges
-                boolean grpcThread = Thread.currentThread().getName().contains("grpc");
-                if (grpcThread) {
-                    HugeGraphAuthProxy.setAdmin();
-                }
-                graph.started(true);
-                if (graph.tx().isOpen()) {
-                    graph.tx().close();
-                }
+                this.loadAddedGraph(graphName);
             } catch (HugeException e) {
                 if (!this.startIgnoreSingleGraphError) {
                     throw e;
                 }
-                LOG.error(String.format(
-                        "Failed to create graph '%s'", graphName), e);
+                LOG.error(String.format("Failed to create graph '%s'", graphName), e);
             }
+        }
+    }
+
+    private void loadAddedGraph(String graphName) {
+        String[] parts = graphName.split(DELIMITER);
+        LOG.info("Not exist in cache, Starting construct graph {}", graphName);
+        Map<String, Object> config = this.metaManager.getGraphConfig(parts[0], parts[1]);
+        HugeGraph graph = null;
+        if (config != null) {
+            Object objc = config.get("creator");
+            String creator = null == objc ? GraphSpace.DEFAULT_CREATOR_NAME : String.valueOf(objc);
+            // Create graph without init; reread metadata instead of keeping an old event's configuration.
+            graph = this.createGraph(parts[0], parts[1], creator, config, false);
+            LOG.info("Add graph space:{} graph:{}", parts[0], parts[1]);
+            graph.started(true);
+            if (graph.tx().isOpen()) {
+                graph.tx().close();
+            }
+        } else {
+            LOG.error("The graph config not exist: {}", graphName);
+        }
+        synchronized (this) {
+            if (this.graphs.get(graphName) == graph &&
+                (graph == null || (!graph.closed() && !this.rpcRemovingOwners.contains(graph)))) {
+                // Do not consume a notification newly retained by another cleanup owner.
+                this.pendingGraphAdds.remove(graphName);
+            }
+        }
+    }
+
+    private <T> void graphSpaceRefreshHandler(T response) {
+        for (String name : this.metaManager.extractGraphSpacesFromResponse(response)) {
+            // Notifications carry only names: read current metadata so delayed events cannot restore old quotas.
+            this.readGraphSpace(name, true);
+        }
+    }
+
+    private <T> void graphSpaceRemoveHandler(T response) {
+        for (String name : this.metaManager.extractGraphSpacesFromResponse(response)) {
+            // Refresh recreated spaces, but retry snapshots superseded by a local mutation.
+            this.readGraphSpace(name, true);
+            this.services.keySet().removeIf(key -> key.startsWith(name + DELIMITER));
         }
     }
 
@@ -2533,9 +3133,15 @@ public final class GraphManager {
                 LOG.error("The graph name format is incorrect: {}", graphName);
                 continue;
             }
+            HugeGraph owner = (HugeGraph) this.graphs.get(graphName);
             try {
-                this.dropGraph(parts[0], parts[1], false);
+                this.dropGraph(parts[0], parts[1], false, owner, true);
             } catch (HugeException e) {
+                synchronized (this) {
+                    if (this.graphs.get(graphName) == owner) {
+                        this.failedPeerRemovals.add(owner);
+                    }
+                }
                 LOG.error(String.format(
                         "Failed to drop graph '%s'", graphName), e);
             }
@@ -2548,8 +3154,7 @@ public final class GraphManager {
         for (String graphName : graphNames) {
             if (this.graphs.containsKey(graphName)) {
                 Graph graph = this.graphs.get(graphName);
-                if (graph instanceof HugeGraph) {
-                    HugeGraph hugeGraph = (HugeGraph) graph;
+                if (graph instanceof HugeGraph hugeGraph) {
                     String[] values =
                             graphName.split(MetaManager.META_PATH_JOIN);
                     if (values.length < 2) {
@@ -2580,8 +3185,7 @@ public final class GraphManager {
         for (String graphName : graphNames) {
             if (this.graphs.containsKey(graphName)) {
                 Graph graph = this.graphs.get(graphName);
-                if (graph instanceof HugeGraph) {
-                    HugeGraph hugeGraph = (HugeGraph) graph;
+                if (graph instanceof HugeGraph hugeGraph) {
                     ((AbstractBackendStoreProvider) hugeGraph.storeProvider())
                             .notifyAndWaitEvent(Events.STORE_CLEAR);
                 }

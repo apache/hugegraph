@@ -23,12 +23,12 @@ import java.util.List;
 import java.util.Map;
 
 import org.apache.commons.lang3.StringUtils;
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.auth.SchemaDefine.Entity;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
-import org.apache.hugegraph.schema.VertexLabel;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.JsonUtil;
 import org.apache.tinkerpop.gremlin.structure.Graph.Hidden;
@@ -177,9 +177,9 @@ public class HugeTarget extends Entity {
                 this.description = (String) value;
                 break;
             case P.RESS:
-                if (value instanceof String) {
+                if (value instanceof String string) {
                     this.resources = JsonUtil.fromJson(
-                            (String) value,
+                            string,
                             new TypeReference<Map<String,
                                     List<HugeResource>>>() {
                             });

@@ -43,7 +43,13 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class RaftRocksdbOptions {
 
+    // Block cache shared by all raft log DBs; RocksdbMemoryBudget reserves it outside the budget
+    static final long RAFT_LOG_CACHE_SIZE = 1024L * 1024L * 1024L;
+    // Memtables of all raft log DBs, charged to that cache
+    static final long RAFT_LOG_WRITE_BUFFER_SIZE = 256L * 1024L * 1024L;
+
     private static RocksdbConfig rocksdbConfig = null;
+    private static boolean raftRocksdbConfigRegistered = false;
 
     private static RocksdbConfig getRocksdbConfig(HugeConfig options) {
         if (rocksdbConfig == null) {
@@ -55,42 +61,67 @@ public class RaftRocksdbOptions {
     }
 
     private static void registerRaftRocksdbConfig(HugeConfig options) {
-        Cache blockCache = new LRUCache(SizeUnit.GB);
-        BlockBasedTableConfig tableConfig = new BlockBasedTableConfig()
-                .setIndexType(IndexType.kTwoLevelIndexSearch)
-                .setPartitionFilters(true) //
-                .setMetadataBlockSize(8 * SizeUnit.KB) //
-                .setCacheIndexAndFilterBlocks(
-                        options.get(RocksDBOptions.PUT_FILTER_AND_INDEX_IN_CACHE))
-                .setCacheIndexAndFilterBlocksWithHighPriority(true)
-                .setPinL0FilterAndIndexBlocksInCache(
-                        options.get(RocksDBOptions.PIN_L0_FILTER_AND_INDEX_IN_CACHE))
-                .setBlockSize(4 * SizeUnit.KB)
-                .setBlockCache(blockCache);
+        // StorageOptionsFactory.releaseAllOptions() (called by test setup between runs)
+        // does not clear its table-format-config table, so registering RocksDBLogStorage's
+        // config more than once per JVM throws IllegalStateException. Register only once.
+        // The guard flag is held across the whole registration so a failure partway through
+        // doesn't leave the flag set to true while some options were never registered.
+        synchronized (RaftRocksdbOptions.class) {
+            if (raftRocksdbConfigRegistered) {
+                return;
+            }
 
-        StorageOptionsFactory.registerRocksDBTableFormatConfig(RocksDBLogStorage.class,
-                                                               tableConfig);
+            Cache blockCache = new LRUCache(RAFT_LOG_CACHE_SIZE);
+            BlockBasedTableConfig tableConfig = new BlockBasedTableConfig()
+                    .setIndexType(IndexType.kTwoLevelIndexSearch)
+                    .setPartitionFilters(true) //
+                    .setMetadataBlockSize(8 * SizeUnit.KB) //
+                    .setCacheIndexAndFilterBlocks(
+                            options.get(RocksDBOptions.PUT_FILTER_AND_INDEX_IN_CACHE))
+                    .setCacheIndexAndFilterBlocksWithHighPriority(true)
+                    .setPinL0FilterAndIndexBlocksInCache(
+                            options.get(RocksDBOptions.PIN_L0_FILTER_AND_INDEX_IN_CACHE))
+                    .setBlockSize(4 * SizeUnit.KB)
+                    .setBlockCache(blockCache);
 
+            StorageOptionsFactory.registerRocksDBTableFormatConfig(RocksDBLogStorage.class,
+                                                                   tableConfig);
+
+            DBOptions dbOptions = raftLogDBOptions(rocksdbConfig.getEnv(), blockCache);
+            StorageOptionsFactory.registerRocksDBOptions(RocksDBLogStorage.class,
+                                                         dbOptions);
+
+            ColumnFamilyOptions cfOptions =
+                    StorageOptionsFactory.getDefaultRocksDBColumnFamilyOptions();
+            cfOptions.setTargetFileSizeBase(256 * SizeUnit.MB);
+            cfOptions.setWriteBufferSize(8 * SizeUnit.MB);
+            cfOptions.setNumLevels(3);
+            cfOptions.setMaxWriteBufferNumber(3);
+            cfOptions.setCompressionType(CompressionType.NO_COMPRESSION);
+            cfOptions.setMaxBytesForLevelBase(2048 * SizeUnit.GB);
+
+            StorageOptionsFactory.registerRocksDBColumnFamilyOptions(RocksDBLogStorage.class,
+                                                                     cfOptions);
+
+            raftRocksdbConfigRegistered = true;
+        }
+    }
+
+    /**
+     * Options for the raft log DBs. JRaft gives every log storage a copy of these, and a
+     * copy keeps the same WriteBufferManager, so all groups share one memtable cap.
+     */
+    static DBOptions raftLogDBOptions(Env env, Cache blockCache) {
         DBOptions dbOptions = StorageOptionsFactory.getDefaultRocksDBOptions();
-        dbOptions.setEnv(rocksdbConfig.getEnv());
-
-        // raft rocksdb number is fixed, can be controlled by max_write_buffer_number
-        //dbOptions.setWriteBufferManager(rocksdbConfig.getBufferManager());
+        dbOptions.setEnv(env);
+        // Each partition's raft group opens its own log DB, so without a shared manager the
+        // log memtables grow with the partition count. Charging them to the log block cache
+        // makes them take room from it, and RocksdbMemoryBudget already reserves that cache,
+        // instead of adding to it
+        dbOptions.setWriteBufferManager(new WriteBufferManager(RAFT_LOG_WRITE_BUFFER_SIZE,
+                                                               blockCache));
         dbOptions.setUnorderedWrite(true);
-        StorageOptionsFactory.registerRocksDBOptions(RocksDBLogStorage.class,
-                                                     dbOptions);
-
-        ColumnFamilyOptions cfOptions =
-                StorageOptionsFactory.getDefaultRocksDBColumnFamilyOptions();
-        cfOptions.setTargetFileSizeBase(256 * SizeUnit.MB);
-        cfOptions.setWriteBufferSize(8 * SizeUnit.MB);
-        cfOptions.setNumLevels(3);
-        cfOptions.setMaxWriteBufferNumber(3);
-        cfOptions.setCompressionType(CompressionType.NO_COMPRESSION);
-        cfOptions.setMaxBytesForLevelBase(2048 * SizeUnit.GB);
-
-        StorageOptionsFactory.registerRocksDBColumnFamilyOptions(RocksDBLogStorage.class,
-                                                                 cfOptions);
+        return dbOptions;
     }
 
     public static void initRocksdbGlobalConfig(Map<String, Object> config) {

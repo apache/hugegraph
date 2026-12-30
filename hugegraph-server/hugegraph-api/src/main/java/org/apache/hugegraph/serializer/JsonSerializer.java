@@ -24,17 +24,17 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.api.API;
 import org.apache.hugegraph.auth.SchemaDefine.AuthElement;
-import org.apache.hugegraph.backend.id.Id;
+import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.backend.page.PageInfo;
 import org.apache.hugegraph.iterator.Metadatable;
-import org.apache.hugegraph.schema.EdgeLabel;
-import org.apache.hugegraph.schema.IndexLabel;
-import org.apache.hugegraph.schema.PropertyKey;
-import org.apache.hugegraph.schema.SchemaElement;
-import org.apache.hugegraph.schema.VertexLabel;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.IndexLabel;
+import org.apache.hugegraph.struct.schema.PropertyKey;
+import org.apache.hugegraph.struct.schema.SchemaElement;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.space.GraphSpace;
 import org.apache.hugegraph.space.SchemaTemplate;
 import org.apache.hugegraph.space.Service;
@@ -103,10 +103,21 @@ public class JsonSerializer implements Serializer {
 
     private String writeIterator(String label, Iterator<?> iter,
                                  boolean paging) {
-        // Early throw if needed
-        iter.hasNext();
+        try (IteratorCleanup cleanup = () -> {
+            try {
+                CloseableIterator.closeIterator(iter);
+            } catch (RuntimeException e) {
+                throw new HugeException("Failed to close for %s", e, label);
+            }
+        }) {
+            // Keep the original query error for the REST exception mapper.
+            iter.hasNext();
+            return this.serializeIterator(label, iter, paging);
+        }
+    }
 
-        // Serialize Iterator
+    private String serializeIterator(String label, Iterator<?> iter,
+                                     boolean paging) {
         try (ByteArrayOutputStream out = new ByteArrayOutputStream(LBUF_SIZE)) {
             out.write("{".getBytes(API.CHARSET));
 
@@ -127,8 +138,8 @@ public class JsonSerializer implements Serializer {
             // Write page
             if (paging) {
                 String page;
-                if (iter instanceof GraphTraversal<?, ?>) {
-                    page = TraversalUtil.page((GraphTraversal<?, ?>) iter);
+                if (iter instanceof GraphTraversal<?, ?> graphTraversal) {
+                    page = TraversalUtil.page(graphTraversal);
                 } else if (iter instanceof Metadatable) {
                     page = PageInfo.pageInfo(iter);
                 } else {
@@ -154,13 +165,14 @@ public class JsonSerializer implements Serializer {
             throw e;
         } catch (Exception e) {
             throw new HugeException("Failed to serialize %s", e, label);
-        } finally {
-            try {
-                CloseableIterator.closeIterator(iter);
-            } catch (Exception e) {
-                throw new HugeException("Failed to close for %s", e, label);
-            }
         }
+    }
+
+    @FunctionalInterface
+    private interface IteratorCleanup extends AutoCloseable {
+
+        @Override
+        void close();
     }
 
     @Override
@@ -177,12 +189,12 @@ public class JsonSerializer implements Serializer {
         SchemaElement schemaElement = taskWithSchema.schemaElement();
         String type;
         String schema;
-        if (schemaElement instanceof PropertyKey) {
+        if (schemaElement instanceof PropertyKey matchedPropertyKey) {
             type = "property_key";
-            schema = this.writePropertyKey((PropertyKey) schemaElement);
-        } else if (schemaElement instanceof IndexLabel) {
+            schema = this.writePropertyKey(matchedPropertyKey);
+        } else if (schemaElement instanceof IndexLabel matchedIndexLabel) {
             type = "index_label";
-            schema = this.writeIndexlabel((IndexLabel) schemaElement);
+            schema = this.writeIndexlabel(matchedIndexLabel);
         } else {
             throw new HugeException("Invalid schema element '%s' in " +
                                     "TaskWithSchema, only support " +

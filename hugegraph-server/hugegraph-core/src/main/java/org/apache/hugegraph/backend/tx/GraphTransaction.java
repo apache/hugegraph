@@ -20,7 +20,6 @@ package org.apache.hugegraph.backend.tx;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -32,27 +31,29 @@ import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import org.apache.commons.collections.CollectionUtils;
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.HugeGraphParams;
-import org.apache.hugegraph.backend.BackendException;
-import org.apache.hugegraph.backend.id.EdgeId;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.SplicingIdGenerator;
+import org.apache.hugegraph.exception.BackendException;
+import org.apache.hugegraph.id.EdgeId;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.SplicingIdGenerator;
 import org.apache.hugegraph.backend.page.IdHolderList;
 import org.apache.hugegraph.backend.page.PageInfo;
 import org.apache.hugegraph.backend.page.QueryList;
-import org.apache.hugegraph.backend.query.Aggregate;
-import org.apache.hugegraph.backend.query.Aggregate.AggregateFunc;
-import org.apache.hugegraph.backend.query.Condition;
-import org.apache.hugegraph.backend.query.ConditionQuery;
-import org.apache.hugegraph.backend.query.ConditionQuery.OptimizedType;
+import org.apache.hugegraph.query.Aggregate;
+import org.apache.hugegraph.query.Aggregate.AggregateFunc;
+import org.apache.hugegraph.query.Condition;
+import org.apache.hugegraph.query.ConditionQuery;
+import org.apache.hugegraph.query.ConditionQuery.OptimizedType;
 import org.apache.hugegraph.backend.query.ConditionQueryFlatten;
-import org.apache.hugegraph.backend.query.IdQuery;
-import org.apache.hugegraph.backend.query.Query;
+import org.apache.hugegraph.backend.query.NegativeLabelQuery;
+import org.apache.hugegraph.query.IdQuery;
+import org.apache.hugegraph.query.Query;
+import org.apache.hugegraph.backend.query.QueryBatch;
+import org.apache.hugegraph.backend.query.QueryResultContext;
 import org.apache.hugegraph.backend.query.QueryResults;
 import org.apache.hugegraph.backend.store.BackendEntry;
 import org.apache.hugegraph.backend.store.BackendMutation;
@@ -66,21 +67,20 @@ import org.apache.hugegraph.iterator.ExtendableIterator;
 import org.apache.hugegraph.iterator.FilterIterator;
 import org.apache.hugegraph.iterator.FlatMapperIterator;
 import org.apache.hugegraph.iterator.LimitIterator;
-import org.apache.hugegraph.iterator.ListIterator;
 import org.apache.hugegraph.iterator.MapperIterator;
 import org.apache.hugegraph.job.system.DeleteExpiredJob;
 import org.apache.hugegraph.perf.PerfUtil.Watched;
-import org.apache.hugegraph.schema.EdgeLabel;
-import org.apache.hugegraph.schema.IndexLabel;
-import org.apache.hugegraph.schema.PropertyKey;
-import org.apache.hugegraph.schema.SchemaElement;
-import org.apache.hugegraph.schema.SchemaLabel;
-import org.apache.hugegraph.schema.VertexLabel;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.IndexLabel;
+import org.apache.hugegraph.struct.schema.PropertyKey;
+import org.apache.hugegraph.struct.schema.SchemaElement;
+import org.apache.hugegraph.struct.schema.SchemaLabel;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.HugeEdge;
 import org.apache.hugegraph.structure.HugeEdgeProperty;
 import org.apache.hugegraph.structure.HugeElement;
 import org.apache.hugegraph.structure.HugeFeatures.HugeVertexFeatures;
-import org.apache.hugegraph.structure.HugeIndex;
+import org.apache.hugegraph.structure.Index;
 import org.apache.hugegraph.structure.HugeProperty;
 import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.structure.HugeVertexProperty;
@@ -101,7 +101,6 @@ import org.apache.tinkerpop.gremlin.structure.util.ElementHelper;
 import org.apache.tinkerpop.gremlin.util.iterator.IteratorUtils;
 
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.Iterators;
 
 import jakarta.ws.rs.ForbiddenException;
 
@@ -372,7 +371,12 @@ public class GraphTransaction extends IndexableTransaction {
                                     Map<Id, HugeEdge> removedEdges) {
         // Remove related edges of each vertex
         for (HugeVertex v : removedVertices.values()) {
-            if (!v.schemaLabel().existsLinkLabel()) {
+            // System edge labels may be absent from schema enumeration after
+            // request cleanup, so always scan auth/system vertex relations.
+            // OLAP shares its ID with a base vertex and must keep its original
+            // path rather than scan that base vertex's ordinary edges.
+            VertexLabel label = v.schemaLabel();
+            if ((!label.system() || label.olap()) && !label.existsLinkLabel()) {
                 continue;
             }
             // Query all edges of the vertex and remove them
@@ -549,26 +553,29 @@ public class GraphTransaction extends IndexableTransaction {
     public Number queryNumber(Query query) {
         boolean isConditionQuery = query instanceof ConditionQuery;
         boolean hasUpdate = this.hasUpdate();
-        Aggregate aggregate = query.aggregateNotNull();
+        Aggregate<Number> aggregate = query.aggregateNotNull();
 
-        // TODO: we can concat index-query results and tx uncommitted records.
-        if (hasUpdate) {
-            E.checkArgument(!isConditionQuery,
-                            "It's not allowed to query by index when " +
-                            "there are uncommitted records.");
+        if (hasUpdate && (query.resultType() == HugeType.VERTEX ||
+                          query.resultType() == HugeType.EDGE)) {
+            E.checkArgument(aggregate.func() == AggregateFunc.COUNT,
+                            "The %s operator with uncommitted records " +
+                            "is not supported",
+                            aggregate.func().string());
+            Query queryWithoutAggregate = query.copy();
+            queryWithoutAggregate.aggregate(null);
+            Iterator<?> results = queryWithoutAggregate.resultType().isVertex() ?
+                                  this.queryVertices(queryWithoutAggregate) :
+                                  this.queryEdges(queryWithoutAggregate);
+            return countAndClose(results);
         }
 
         QueryList<Number> queries = this.optimizeQueries(query, q -> {
             boolean isIndexQuery = q instanceof IdQuery;
             assert isIndexQuery || isConditionQuery || q == query;
-            // Need to fall back if there are uncommitted records
-            boolean fallback = hasUpdate;
+            boolean fallback = false;
             Number result;
 
-            if (fallback) {
-                // Here just ignore it, and do fall back later
-                result = null;
-            } else if (!isIndexQuery || !isConditionQuery) {
+            if (!isIndexQuery || !isConditionQuery) {
                 // It's a sysprop-query, let parent tx do it
                 assert !fallback;
                 result = super.queryNumber(q);
@@ -594,9 +601,9 @@ public class GraphTransaction extends IndexableTransaction {
                 assert q.resultType().isVertex() || q.resultType().isEdge();
                 // Reset aggregate to fallback and scan
                 q.aggregate(null);
-                result = IteratorUtils.count(q.resultType().isVertex() ?
-                                             this.queryVertices(q) :
-                                             this.queryEdges(q));
+                result = countAndClose(q.resultType().isVertex() ?
+                                       this.queryVertices(q) :
+                                       this.queryEdges(q));
             }
 
             return new QueryResults<>(IteratorUtils.of(result), q);
@@ -606,6 +613,19 @@ public class GraphTransaction extends IndexableTransaction {
                                        QueryResults.empty() :
                                        queries.fetch(this.pageSize);
         return aggregate.reduce(results.iterator());
+    }
+
+    private static long countAndClose(Iterator<?> results) {
+        try {
+            long count = 0L;
+            while (results.hasNext()) {
+                results.next();
+                count++;
+            }
+            return count;
+        } finally {
+            CloseableIterator.closeIterator(results);
+        }
     }
 
     @Watched(prefix = "graph")
@@ -624,7 +644,7 @@ public class GraphTransaction extends IndexableTransaction {
             this.locksTable.lockReads(LockUtil.VERTEX_LABEL_DELETE,
                                       vertex.schemaLabel().id());
             this.locksTable.lockReads(LockUtil.INDEX_LABEL_DELETE,
-                                      vertex.schemaLabel().indexLabels());
+                                      this.indexTx.indexLabelIds(vertex.schemaLabel()));
             // Ensure vertex label still exists from vertex-construct to lock
             this.graph().vertexLabel(vertex.schemaLabel().id());
             /*
@@ -697,7 +717,7 @@ public class GraphTransaction extends IndexableTransaction {
         // Override vertices in local `addedVertices`
         this.addedVertices.remove(vertex.id());
         // Force load vertex to ensure all properties are loaded (refer to #2181)
-        if (!vertex.schemaLabel().indexLabels().isEmpty()) {
+        if (!this.indexTx.indexLabelIds(vertex.schemaLabel()).isEmpty()) {
             vertex.forceLoad();
         }
         // Collect the removed vertex
@@ -746,24 +766,12 @@ public class GraphTransaction extends IndexableTransaction {
     }
 
     public Iterator<Vertex> queryTaskInfos(Object... vertexIds) {
-        if (this.graph().backendStoreFeatures().supportsTaskAndServerVertex()) {
+        if (this.storeFeatures().supportsTaskAndServerVertex()) {
             return this.queryVerticesByIds(vertexIds, false, false,
                                            HugeType.TASK);
         }
         return this.queryVerticesByIds(vertexIds, false, false,
                                        HugeType.VERTEX);
-    }
-
-    public Iterator<Vertex> queryServerInfos(Query query) {
-        return this.queryVertices(query);
-    }
-
-    public Iterator<Vertex> queryServerInfos(Object... vertexIds) {
-        if (this.graph().backendStoreFeatures().supportsTaskAndServerVertex()) {
-            return this.queryVerticesByIds(vertexIds, false, false,
-                                           HugeType.SERVER);
-        }
-        return this.queryVerticesByIds(vertexIds, false, false, HugeType.VERTEX);
     }
 
     protected Iterator<Vertex> queryVerticesByIds(Object[] vertexIds, boolean adjacentVertex,
@@ -834,7 +842,7 @@ public class GraphTransaction extends IndexableTransaction {
     public Iterator<Vertex> queryVertices(Query query) {
         if (this.hasUpdate()) {
             E.checkArgument(query.noLimitAndOffset(),
-                            "It's not allowed to query with offser/limit " +
+                            "It's not allowed to query with offset/limit " +
                             "when there are uncommitted records.");
             // TODO: also add check: no SCAN, no OLAP
             E.checkArgument(!query.paging(),
@@ -844,8 +852,8 @@ public class GraphTransaction extends IndexableTransaction {
 
         query.resetActualOffset();
 
-        Iterator<HugeVertex> results = this.queryVerticesFromBackend(query);
-        results = this.filterUnmatchedRecords(results, query);
+        Iterator<HugeVertex> results =
+                this.queryValidVerticesFromBackend(query);
 
         @SuppressWarnings("unchecked")
         Iterator<Vertex> r = (Iterator<Vertex>) joinTxVertices(query, results);
@@ -853,20 +861,42 @@ public class GraphTransaction extends IndexableTransaction {
     }
 
     protected Iterator<HugeVertex> queryVerticesFromBackend(Query query) {
+        return this.queryVertexBatchesFromBackend(query).iterator();
+    }
+
+    private QueryResults<HugeVertex> queryVertexBatchesFromBackend(Query query) {
         assert query.resultType().isVertex();
+        return this.queryElementBatches(query, this::fetchVertexBatch, this::rawVertexBatch);
+    }
 
-        QueryResults<BackendEntry> results = this.query(query);
-        Iterator<BackendEntry> entries = results.iterator();
-
-        Iterator<HugeVertex> vertices = new MapperIterator<>(entries,
-                                                             this::parseEntry);
-        vertices = this.filterExpiredResultFromBackend(query, vertices);
-
-        if (!this.store().features().supportsQuerySortByInputIds()) {
-            // There is no id in BackendEntry, so sort after deserialization
-            vertices = results.keepInputOrderIfNeeded(vertices);
+    private QueryResults<BackendEntry> backendBatches(Query query) {
+        QueryResults<BackendEntry> results = super.query(query);
+        if (!results.iterator().hasNext()) {
+            // No raw records means no batch. Filtering a nonempty source may
+            // still produce an empty batch, which must keep its page cursor.
+            return results;
         }
-        return vertices;
+        QueryResultContext context = new QueryResultContext(
+                query, this.storeFeatures().supportsQuerySortByInputIds());
+        return results.mapBatches(batch -> new QueryBatch<>(batch.results(), context));
+    }
+
+    protected QueryResults<HugeVertex> fetchVertexBatch(Query query) {
+        return this.filterExpiredBatches(this.rawVertexBatch(query));
+    }
+
+    private QueryResults<HugeVertex> rawVertexBatch(Query query) {
+        return this.backendBatches(query).map(this::parseEntry);
+    }
+
+    private Iterator<HugeVertex> queryValidVerticesFromBackend(Query query) {
+        return this.queryVertexBatchesFromBackend(query)
+                   .filter(this::filterInvalidRecord).iterator();
+    }
+
+    private <T extends HugeElement> QueryResults<T> processBatches(QueryResults<T> batches) {
+        batches = batches.filter(this::filterUnmatchedRecord);
+        return batches.keepInputOrderIfNeeded();
     }
 
     @Watched(prefix = "graph")
@@ -880,7 +910,7 @@ public class GraphTransaction extends IndexableTransaction {
             this.locksTable.lockReads(LockUtil.EDGE_LABEL_DELETE,
                                       edge.schemaLabel().id());
             this.locksTable.lockReads(LockUtil.INDEX_LABEL_DELETE,
-                                      edge.schemaLabel().indexLabels());
+                                      this.indexTx.indexLabelIds(edge.schemaLabel()));
             // Ensure edge label still exists from edge-construct to lock
             this.graph().edgeLabel(edge.schemaLabel().id());
             /*
@@ -1000,7 +1030,7 @@ public class GraphTransaction extends IndexableTransaction {
     public Iterator<Edge> queryEdges(Query query) {
         if (this.hasUpdate()) {
             E.checkArgument(query.noLimitAndOffset(),
-                            "It's not allowed to query with offser/limit " +
+                            "It's not allowed to query with offset/limit " +
                             "when there are uncommitted records.");
             // TODO: also add check: no SCAN, no OLAP
             E.checkArgument(!query.paging(),
@@ -1010,8 +1040,8 @@ public class GraphTransaction extends IndexableTransaction {
 
         query.resetActualOffset();
 
-        Iterator<HugeEdge> results = this.queryEdgesFromBackend(query);
-        results = this.filterUnmatchedRecords(results, query);
+        Iterator<HugeEdge> results =
+                this.queryValidEdgesFromBackend(query);
 
         /*
          * Without repeated edges if not querying by BOTH all edges
@@ -1045,81 +1075,114 @@ public class GraphTransaction extends IndexableTransaction {
     }
 
     protected Iterator<HugeEdge> queryEdgesFromBackend(Query query) {
+        return this.queryEdgeBatchesFromBackend(query).iterator();
+    }
+
+    protected QueryResults<HugeEdge> queryEdgesFromMemory(Query query) {
+        return null;
+    }
+
+    private QueryResults<HugeEdge> queryEdgeBatchesFromBackend(Query query) {
         assert query.resultType().isEdge();
-
+        QueryResults<HugeEdge> memory = this.queryEdgesFromMemory(query);
+        if (memory != null) {
+            return memory;
+        }
         if (query instanceof ConditionQuery && !query.paging()) {
-            // TODO: support: paging + parent label
             boolean supportIn = this.storeFeatures().supportsQueryWithInCondition();
-            // consider multi labels + properties,
-            // see org.apache.hugegraph.core.EdgeCoreTest.testQueryInEdgesOfVertexByLabels
-            Stream<ConditionQuery> flattenedQueries =
-                    ConditionQueryFlatten.flatten((ConditionQuery) query, supportIn).stream();
-
-            Stream<Iterator<HugeEdge>> edgeIterators = flattenedQueries.map(cq -> {
-                Id label = cq.condition(HugeKeys.LABEL);
+            List<ConditionQuery> flattened = ConditionQueryFlatten.flatten(
+                    (ConditionQuery) query, supportIn);
+            Function<ConditionQuery, QueryResults<HugeEdge>> fetcher = cq -> {
+                Id label = cq.singleConditionValueOrNull(HugeKeys.LABEL);
                 if (this.storeFeatures().supportsFatherAndSubEdgeLabel() &&
-                    label != null &&
-                    graph().edgeLabel(label).isFather() &&
+                    label != null && graph().edgeLabel(label).isFather() &&
                     cq.condition(HugeKeys.SUB_LABEL) == null &&
                     cq.condition(HugeKeys.OWNER_VERTEX) != null &&
                     cq.condition(HugeKeys.DIRECTION) != null &&
                     matchEdgeSortKeys(cq, false, this.graph())) {
-                    // g.V("V.id").outE("parentLabel").has("sortKey","value")
-                    return parentElQueryWithSortKeys(
-                            graph().edgeLabel(label), graph().edgeLabels(), cq);
-                } else {
-                    return queryEdgesFromBackendInternal(cq);
+                    EdgeLabel parent = graph().edgeLabel(label);
+                    Iterator<EdgeLabel> children = graph().edgeLabels().stream()
+                            .filter(el -> el.edgeLabelType().sub() &&
+                                          el.fatherId().equals(parent.id())).iterator();
+                    return QueryResults.flatMap(children, child -> {
+                        ConditionQuery subQuery = cq.copy();
+                        subQuery.eq(HugeKeys.SUB_LABEL, child.id());
+                        return this.queryEdgeBatchesFromBackend(subQuery);
+                    });
                 }
+                return this.queryEdgeBatchesFromBackendInternal(cq);
+            };
+            // Preserve immediate validation for a single query without activating a sibling.
+            if (flattened.size() == 1) {
+                return fetcher.apply(flattened.get(0));
+            }
+            // Each branch is validated when activated, so later branches may fail
+            // during iteration after earlier branches have already returned results.
+            return QueryResults.flatMap(flattened.iterator(), branch -> {
+                if (query.offset() > 0L && branch.conditionsSize() == 1 &&
+                    branch.containsCondition(HugeKeys.LABEL)) {
+                    // Label scans may skip whole backend entries containing several edges.
+                    branch.offset(0L);
+                    branch.limit(Query.NO_LIMIT);
+                } else {
+                    branch.copyOffset(query);
+                }
+                return fetcher.apply(branch);
             });
-
-            return edgeIterators.reduce(ExtendableIterator::concat)
-                                .orElse(Collections.emptyIterator());
         }
-
-        return queryEdgesFromBackendInternal(query);
+        return this.queryEdgeBatchesFromBackendInternal(query);
     }
 
-    private Iterator<HugeEdge> queryEdgesFromBackendInternal(Query query) {
-        assert query.resultType().isEdge();
+    private Iterator<HugeEdge> queryValidEdgesFromBackend(Query query) {
+        return this.queryEdgeBatchesFromBackend(query)
+                   .filter(this::filterInvalidRecord).iterator();
+    }
 
-        QueryResults<BackendEntry> results = this.query(query);
-        Iterator<BackendEntry> entries = results.iterator();
+    private QueryResults<HugeEdge> queryEdgeBatchesFromBackendInternal(Query query) {
+        return this.queryElementBatches(query, this::fetchEdgeBatch, this::rawEdgeBatch);
+    }
 
-        Iterator<HugeEdge> edges = new FlatMapperIterator<>(entries, entry -> {
-            // Edges are in a vertex
+    private <R extends HugeElement> QueryResults<R> queryElementBatches(
+            Query query, QueryResults.Fetcher<R> fetcher, QueryResults.Fetcher<R> rawFetcher) {
+        if (query instanceof NegativeLabelQuery scan) {
+            // Cache batches have already lost expired candidates. Count decoded
+            // elements at the source, across all cursors, before filtering TTL.
+            long[] scanned = {0L};
+            QueryResults.Fetcher<R> bounded = leaf -> this.filterExpiredBatches(
+                    rawFetcher.apply(leaf).map(element -> {
+                        scan.checkCapacity(++scanned[0]);
+                        return element;
+                    }));
+            IdHolderList holders = this.hasUpdate() ? null : this.indexQuery(scan);
+            if (holders == null) {
+                return this.processBatches(bounded.apply(scan.boundedScan()));
+            }
+            QueryList<R> plan = new QueryList<>(scan.properties(), bounded);
+            plan.add(holders, this.batchSize);
+            return this.processBatches(plan.fetch(this.pageSize));
+        }
+        if (!(query instanceof ConditionQuery)) {
+            return this.processBatches(fetcher.apply(query));
+        }
+        QueryList<R> queries = this.optimizeQueries(query, fetcher);
+        return this.processBatches(queries.empty() ? QueryResults.empty() :
+                                   queries.fetch(this.pageSize));
+    }
+
+    protected QueryResults<HugeEdge> fetchEdgeBatch(Query query) {
+        return this.filterExpiredBatches(this.rawEdgeBatch(query));
+    }
+
+    private QueryResults<HugeEdge> rawEdgeBatch(Query query) {
+        return this.backendBatches(query).flatMap(entry -> {
             HugeVertex vertex = this.parseEntry(entry);
             if (vertex == null) {
                 return null;
             }
             assert query.idsSize() != 1 || vertex.getEdges().size() == 1;
-            /*
-             * Copy to avoid ConcurrentModificationException when removing edge
-             * because HugeEdge.remove() will update edges in owner vertex
-             */
-            return new ListIterator<>(ImmutableList.copyOf(vertex.getEdges()));
+            // Removing an edge may change its owner's collection during iteration.
+            return ImmutableList.copyOf(vertex.getEdges()).iterator();
         });
-
-        edges = this.filterExpiredResultFromBackend(query, edges);
-
-        if (!this.store().features().supportsQuerySortByInputIds()) {
-            // There is no id in BackendEntry, so sort after deserialization
-            edges = results.keepInputOrderIfNeeded(edges);
-        }
-        return edges;
-    }
-
-    private Iterator<HugeEdge> parentElQueryWithSortKeys(EdgeLabel label,
-                                                         Collection<EdgeLabel> allEls,
-                                                         ConditionQuery cq) {
-        return allEls.stream()
-                     .filter(el -> el.edgeLabelType().sub() && el.fatherId().equals(label.id()))
-                     .map(el -> {
-                         ConditionQuery tempQuery = cq.copy();
-                         tempQuery.eq(HugeKeys.SUB_LABEL, el.id());
-                         return this.queryEdgesFromBackend(tempQuery);
-                     })
-                     .reduce(Iterators::concat)
-                     .orElse(Collections.emptyIterator());
     }
 
     @Watched(prefix = "graph")
@@ -1386,7 +1449,7 @@ public class GraphTransaction extends IndexableTransaction {
                                              boolean matchAll,
                                              HugeGraph graph) {
         assert query.resultType().isEdge();
-        Id label = query.condition(HugeKeys.LABEL);
+        Id label = query.singleConditionValueOrNull(HugeKeys.LABEL);
         if (label == null) {
             return false;
         }
@@ -1495,23 +1558,35 @@ public class GraphTransaction extends IndexableTransaction {
             return queries;
         }
 
-        boolean supportIn = this.storeFeatures().supportsQueryWithInCondition();
-        for (ConditionQuery cq : ConditionQueryFlatten.flatten(
-                (ConditionQuery) query, supportIn)) {
-            // Optimize by sysprop
-            Query q = this.optimizeQuery(cq);
-            /*
-             * NOTE: There are two possibilities for the returned q:
-             * 1.sysprop-query, which would not be empty.
-             * 2.index-query result(ids after optimization), which may be empty.
-             */
-            if (q == null) {
-                queries.add(this.indexQuery(cq), this.batchSize);
-            } else if (!q.empty()) {
-                queries.add(q);
+        try {
+            boolean supportIn = this.storeFeatures().supportsQueryWithInCondition();
+            for (ConditionQuery cq : ConditionQueryFlatten.flatten(
+                    (ConditionQuery) query, supportIn)) {
+                // Optimize by sysprop
+                Query q = this.optimizeQuery(cq);
+                /*
+                 * NOTE: There are two possibilities for the returned q:
+                 * 1.sysprop-query, which would not be empty.
+                 * 2.index-query result(ids after optimization), which may be empty.
+                 */
+                if (q == null) {
+                    queries.add(this.indexQuery(cq), this.batchSize);
+                } else if (!q.empty()) {
+                    queries.add(q);
+                }
             }
+            return queries;
+        } catch (Throwable failure) {
+            // Earlier flattened branches may already own backend cursors.
+            try {
+                queries.close();
+            } catch (Throwable closing) {
+                if (closing != failure) {
+                    failure.addSuppressed(closing);
+                }
+            }
+            throw QueryBatch.propagate(failure);
         }
-        return queries;
     }
 
     private Query optimizeQuery(ConditionQuery query) {
@@ -1519,7 +1594,7 @@ public class GraphTransaction extends IndexableTransaction {
             throw new HugeException("Not supported querying by id and conditions: %s", query);
         }
 
-        Id label = query.condition(HugeKeys.LABEL);
+        Id label = query.singleConditionValueOrNull(HugeKeys.LABEL);
 
         // Optimize vertex query
         if (label != null && query.resultType().isVertex()) {
@@ -1656,6 +1731,15 @@ public class GraphTransaction extends IndexableTransaction {
         }
 
         return null;
+    }
+
+    private IdHolderList indexQuery(NegativeLabelQuery scan) {
+        this.beforeRead();
+        try {
+            return this.indexTx.tryQueryByNegativeLabel(scan);
+        } finally {
+            this.afterRead();
+        }
     }
 
     private IdHolderList indexQuery(ConditionQuery query) {
@@ -1821,7 +1905,7 @@ public class GraphTransaction extends IndexableTransaction {
 
         Id pkey = prop.propertyKey().id();
         Set<Id> indexIds = new HashSet<>();
-        for (Id il : schemaLabel.indexLabels()) {
+        for (Id il : this.indexTx.indexLabelIds(schemaLabel)) {
             if (graph().indexLabel(il).indexFields().contains(pkey)) {
                 indexIds.add(il);
             }
@@ -1870,53 +1954,52 @@ public class GraphTransaction extends IndexableTransaction {
         }
     }
 
-    private <T extends HugeElement> Iterator<T> filterUnmatchedRecords(
-            Iterator<T> results,
-            Query query) {
-        // Filter unused or incorrect records
-        return new FilterIterator<>(results, elem -> {
-            // TODO: Left vertex/edge should to be auto removed via async task
-            if (elem.schemaLabel().undefined()) {
-                LOG.warn("Left record is found: id={}, label={}, properties={}",
-                         elem.id(), elem.schemaLabel().id(),
-                         elem.getPropertiesMap());
-            }
-            // Filter hidden results
-            if (!query.showHidden() && Graph.Hidden.isHidden(elem.label())) {
-                return false;
-            }
-            // Filter vertices/edges of deleting label
-            if (elem.schemaLabel().status().deleting() &&
-                !query.showDeleting()) {
-                return false;
-            }
-            // Process results that query from left index or primary-key
-            // Only index query will come here
-            return query.resultType().isVertex() != elem.type().isVertex() ||
-                   rightResultFromIndexQuery(query, elem);
-        });
+    private boolean filterInvalidRecord(QueryResultContext context, HugeElement elem) {
+        warnLeftRecord(elem);
+        return !invalidRecord(elem, context);
     }
 
-    private boolean rightResultFromIndexQuery(Query query, HugeElement elem) {
-        /*
-         * If query is ConditionQuery or query.originQuery() is ConditionQuery
-         * means it's index query
-         */
-        if (!(query instanceof ConditionQuery)) {
-            if (query.originQuery() instanceof ConditionQuery) {
-                query = query.originQuery();
-            } else {
-                return true;
-            }
+    private boolean filterUnmatchedRecord(QueryResultContext context, HugeElement elem) {
+        // Invisible records pass to the public visibility stage, without index cleanup.
+        if (invalidRecord(elem, context)) {
+            return true;
         }
+        boolean matched = this.rightResultFromIndexQuery(context, elem);
+        if (!matched) {
+            // Rejected records never reach the public stage; raw callers keep this diagnostic too.
+            warnLeftRecord(elem);
+        }
+        return matched;
+    }
 
-        ConditionQuery cq = (ConditionQuery) query;
-        if (cq.condition(HugeKeys.LABEL) != null && cq.resultType().isEdge()) {
+    private static boolean invalidRecord(HugeElement elem, QueryResultContext context) {
+        if (!context.showHidden() && Graph.Hidden.isHidden(elem.label())) {
+            return true;
+        }
+        return elem.schemaLabel().status().deleting() && !context.showDeleting();
+    }
+
+    private static void warnLeftRecord(HugeElement elem) {
+        // TODO: Left vertex/edge should to be auto removed via async task
+        if (elem.schemaLabel().undefined()) {
+            LOG.warn("Left record is found: id={}, label={}, properties={}",
+                     elem.id(), elem.schemaLabel().id(),
+                     elem.getPropertiesMap());
+        }
+    }
+
+    private boolean rightResultFromIndexQuery(QueryResultContext context, HugeElement elem) {
+        ConditionQuery cq = context.matchQuery();
+        if (cq == null || cq.resultType().isVertex() != elem.type().isVertex()) {
+            return true;
+        }
+        if (cq.singleConditionValueOrNull(HugeKeys.LABEL) != null &&
+            cq.resultType().isEdge()) {
             if (cq.conditions().size() == 1) {
                 // g.E().hasLabel(xxx)
                 return true;
             }
-            if (cq.optimized() == OptimizedType.INDEX) {
+            if (context.optimizedType() == OptimizedType.INDEX) {
                 // g.E().hasLabel(xxx).has(yyy)
                 // consider OptimizedType.INDEX_FILTER occurred in org.apache.hugegraph.core
                 // .EdgeCoreTest.testQueryCount
@@ -1930,7 +2013,7 @@ public class GraphTransaction extends IndexableTransaction {
             }
         }
 
-        if (cq.optimized() == OptimizedType.NONE || cq.test(elem)) {
+        if (!context.conditionFilterRequired() || cq.test(elem.element(), context.resultsFilter())) {
             if (cq.existLeftIndex(elem.id())) {
                 /*
                  * Both have correct and left index, wo should return true
@@ -1946,13 +2029,13 @@ public class GraphTransaction extends IndexableTransaction {
 
             /* Return true if:
              * 1.not query by index or by primary-key/sort-key
-             *   (cq.optimized() == 0 means query just by sysprop)
+             *   (context.optimizedType() == 0 means query just by sysprop)
              * 2.the result match all conditions
              */
             return true;
         }
 
-        if (cq.optimized() == OptimizedType.INDEX) {
+        if (context.optimizedType() == OptimizedType.INDEX) {
             try {
                 this.indexTx.asyncRemoveIndexLeft(cq, elem);
             } catch (Throwable e) {
@@ -1963,18 +2046,16 @@ public class GraphTransaction extends IndexableTransaction {
         return false;
     }
 
-    private <T extends HugeElement> Iterator<T> filterExpiredResultFromBackend(
-            Query query, Iterator<T> results) {
-        if (this.store().features().supportsTtl() || query.showExpired()) {
-            return results;
+    protected <T extends HugeElement> QueryResults<T> filterExpiredBatches(QueryResults<T> batches) {
+        if (this.storeFeatures().supportsTtl()) {
+            return batches;
         }
-        // Filter expired vertices/edges with TTL
-        return new FilterIterator<>(results, elem -> {
-            if (elem.expired()) {
-                DeleteExpiredJob.asyncDeleteExpiredObject(this.graph(), elem);
-                return false;
+        return batches.filter((context, elem) -> {
+            if (context.showExpired() || !elem.expired()) {
+                return true;
             }
-            return true;
+            DeleteExpiredJob.asyncDeleteExpiredObject(this.graph(), elem);
+            return false;
         });
     }
 
@@ -1983,18 +2064,14 @@ public class GraphTransaction extends IndexableTransaction {
         if (query.noLimitAndOffset()) {
             return results;
         }
-        // Skip offset
         long offset = query.offset();
-        if (offset > 0L && results.hasNext()) {
-            /*
-             * Must call results.hasNext() before query.actualOffset() due to
-             * some backends will go offset and update query.actualOffset
-             */
-            long current = query.actualOffset();
-            for (; current < offset && results.hasNext(); current++) {
-                results.next();
-                query.goOffset(1L);
+        while (query.actualOffset() < offset) {
+            // Opening a lazy index branch in hasNext() can consume the remaining offset.
+            if (!results.hasNext() || query.actualOffset() >= offset) {
+                break;
             }
+            results.next();
+            query.goOffset(1L);
         }
         // Stop if reach limit
         return new LimitIterator<>(results, elem -> {
@@ -2012,7 +2089,7 @@ public class GraphTransaction extends IndexableTransaction {
                 return null;
             }
             // Filter vertices matched conditions
-            return q.test(v) ? v : null;
+            return q.test(v.element()) ? v : null;
         };
         vertices = this.joinTxRecords(query, vertices, matchTxFunc,
                                       this.addedVertices, this.removedVertices,
@@ -2030,11 +2107,27 @@ public class GraphTransaction extends IndexableTransaction {
                 return null;
             }
             // Filter edges matched conditions
-            return q.test(e) ? e : q.test(e = e.switchOwner()) ? e : null;
+            return q.test(e.element()) ? e : q.test((e = e.switchOwner()).element()) ? e : null;
         };
         edges = this.joinTxRecords(query, edges, matchTxFunc,
                                    this.addedEdges, this.removedEdges,
                                    this.updatedEdges);
+        if (query instanceof ConditionQuery &&
+            ((ConditionQuery) query).containsCondition(HugeKeys.OWNER_VERTEX) &&
+            !(this.addedEdges.isEmpty() && this.updatedEdges.isEmpty())) {
+            edges = new FlatMapperIterator<>(edges, edge -> {
+                // Rehydrated self-loops may hold distinct vertex objects.
+                if (edge.sourceVertex().id().equals(edge.targetVertex().id()) &&
+                    (this.addedEdges.containsKey(edge.id()) ||
+                     this.updatedEdges.containsKey(edge.id()))) {
+                    HugeEdge opposite = edge.switchOwner();
+                    if (query.test(opposite.element())) {
+                        return ImmutableList.of(edge, opposite).iterator();
+                    }
+                }
+                return ImmutableList.of(edge).iterator();
+            });
+        }
         if (removingVertices.isEmpty()) {
             return edges;
         }
@@ -2071,6 +2164,9 @@ public class GraphTransaction extends IndexableTransaction {
          * Records in memory have higher priority than a query from backend store
          */
         for (V elem : addedTxRecords.values()) {
+            if (removedTxRecords.containsKey(elem.id())) {
+                continue;
+            }
             if (query.reachLimit(txResults.size())) {
                 break;
             }
@@ -2079,6 +2175,9 @@ public class GraphTransaction extends IndexableTransaction {
             }
         }
         for (V elem : updatedTxRecords.values()) {
+            if (removedTxRecords.containsKey(elem.id()) || addedTxRecords.containsKey(elem.id())) {
+                continue;
+            }
             if (query.reachLimit(txResults.size())) {
                 break;
             }
@@ -2173,7 +2272,7 @@ public class GraphTransaction extends IndexableTransaction {
         this.indexTx.updateIndex(ilId, element, removed);
     }
 
-    public void removeIndex(HugeIndex index) {
+    public void removeIndex(Index index) {
         // TODO: use event to replace direct call
         this.checkOwnerThread();
 

@@ -2,11 +2,25 @@
 
 This guide covers monitoring, troubleshooting, backup & recovery, and operational procedures for HugeGraph Store in production.
 
+> **PD REST credentials.** Protected PD endpoints on port 8620 require HTTP Basic authentication.
+> Use an internal service name (`hg`, `store`, `hubble` or `vermeer`) and the configured PD
+> `auth.secret-key`. Set `PD_REST` to the leader's REST address and enter the secret before
+> running the PD examples:
+>
+> ```bash
+> PD_REST=http://192.168.1.10:8620
+> read -rs PD_SECRET
+> ```
+>
+> PD health, readiness, Actuator and Prometheus target endpoints are exempt from this check.
+> If a protected request returns HTTP 401, verify the credential before continuing.
+
 ## Table of Contents
 
 - [Monitoring and Metrics](#monitoring-and-metrics)
 - [Common Issues and Troubleshooting](#common-issues-and-troubleshooting)
 - [Backup and Recovery](#backup-and-recovery)
+  - [Graph ID repair](#graph-id-repair)
 - [Capacity Management](#capacity-management)
 - [Rolling Upgrades](#rolling-upgrades)
 
@@ -32,6 +46,11 @@ curl http://<store-host>:8520/actuator/metrics/jvm.memory.used
 ```bash
 curl http://<pd-host>:8620/actuator/metrics
 ```
+
+For a single Raft group, request `GET /v1/partition/{id}` on the Store node (default REST
+port 8520). If that group is absent from the node, the endpoint returns HTTP 404.
+The response includes group and partition details even on a follower or if leadership is
+lost while reading membership. Treat null or omitted `peers` and `learners` as unavailable.
 
 ### Key Metrics to Monitor
 
@@ -88,16 +107,8 @@ curl http://<pd-host>:8620/actuator/metrics
 
 **Queries**:
 ```bash
-# Check partition distribution
-curl  http://localhost:8620/v1/partitionsAndStats 
-
-# Example output (imbalanced):
-# {
-#   {
-#   "partitions": {}, 
-#   "partitionStats: {}"
-#   }
-# }
+# Check partitions and partitionStats by graph
+curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitionsAndStats"
 ```
 
 #### 4. gRPC Metrics
@@ -163,6 +174,10 @@ scrape_configs:
 
 **Grafana Dashboard**: Import HugeGraph Store dashboard (JSON available in project)
 
+**Partition state metrics**:
+- `hg_partitions_offline`: local partitions whose work state is not `PState_Normal`.
+- `hg_raft_leader_count`: Raft groups this Store currently leads.
+
 ### Alert Rules
 
 **Example Prometheus Alerts** (`alerts.yml`):
@@ -227,8 +242,8 @@ tail -f logs/hugegraph-store.log | grep "Raft election"
 ping 192.168.1.21
 ping 192.168.1.22
 
-# Check Raft status (via PD)
-curl http://192.168.1.10:8620/pd/v1/partitions | jq '.[] | select(.leader == null)'
+# Inspect the shard roles in each entry under data.partitions
+curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitions"
 ```
 
 **Root Causes**:
@@ -255,43 +270,43 @@ curl http://192.168.1.10:8620/pd/v1/partitions | jq '.[] | select(.leader == nul
 - Uneven disk usage across Store nodes
 - Some nodes overloaded, others idle
 
-**Diagnosis**:
-```bash
-# Check partition distribution
-curl  http://localhost:8620/v1/partitionsAndStats 
+**Diagnosis**
 
-# Example output (imbalanced):
-# {
-#   {
-#   "partitions": {}, 
-#   "partitionStats: {}"
-#   }
-# }
+Use the PD leader's REST address for `PD_REST`. Check that `/v1/ready` reports `isLeader: true`,
+then compare partition replicas and leaders across Stores.
+
+```bash
+PD_REST=http://192.168.1.10:8620
+curl --fail-with-body "${PD_REST}/v1/ready"
+curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitionsAndStats"
 ```
 
-**Root Causes**:
-1. **New Store Added**: Partitions not yet rebalanced
-2. **PD Patrol Disabled**: Auto-rebalancing not running
-3. **Rebalancing Too Slow**: `patrol-interval` too high
+Adding a Store can leave replicas or leaders unevenly distributed. PD polls Store health
+every 60 seconds. Shard and leader balancing are requested operations, and
+`pd.patrol-interval` is unused by the scheduler.
 
-**Solutions**:
-1. **Trigger Manual Rebalance** (via PD API):
-   ```bash
-   curl http://192.168.1.10:8620/v1/balanceLeaders
-   ```
+**Request a rebalance**
 
-2. **Reduce Patrol Interval** (in PD `application.yml`):
-   ```yaml
-   pd:
-     patrol-interval: 600  # Rebalance every 10 minutes (instead of 30)
-   ```
+Wait for current maintenance and replica moves to finish. Choose the request that matches the
+imbalance. Both routes use HTTP GET and can change cluster state.
 
-3. **Check PD Logs**:
-   ```bash
-   tail -f logs/hugegraph-pd.log | grep "balance"
-   ```
+- To redistribute partition replicas, request a shard balance.
 
-4. **Wait**: Rebalancing is gradual (may take hours for large datasets)
+  ```bash
+  curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/task/balancePartitions"
+  ```
+
+- To redistribute leadership across existing replicas, request a leader balance.
+
+  ```bash
+  curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/task/balanceLeaders"
+  ```
+
+An empty response can mean PD skipped the task. For leader balance, an empty map can also come
+from a follower or a cluster that needs no transfers. A leader-balance response with
+`status: 1001` means another maintenance task is active. Check the PD leader and current tasks
+before retrying. A returned move or transfer plan describes work PD requested. Poll
+`/v1/partitions` and `/v1/stores` to verify the resulting placement, leadership and Store health.
 
 ---
 
@@ -333,8 +348,8 @@ iostat -x 1
 
 4. **Monitor Progress**:
    ```bash
-   # Check partition state transitions
-   curl http://192.168.1.10:8620/v1/partitions | grep -i migrating
+   # Inspect partition states and shard progress under data.partitions
+   curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitions"
    ```
 
 ---
@@ -440,38 +455,101 @@ df -h
 
 ---
 
+### State Machine Apply Failures
+
+A partition that reports a Raft state machine error stops applying logs and is
+not automatically restarted, including by the activity check. Inspect the Store
+error log and repair the underlying storage or apply failure before manually
+restarting the Store process. Restarting without repairing the cause may replay
+the same failing entry. This protection does not undo writes already performed
+by the failed entry.
+
+### Raft Completion Timeouts
+
+A write, table, graph or partition clean request waits up to `raft.rpc-timeout`
+(10000 ms by default) for Raft. If Raft has not finished by then, the Store logs
+`Raft did not finish in ... ms` and ends the call with the gRPC status
+`DEADLINE_EXCEEDED`. The outcome is unknown: the change may still be applied
+later, and other partitions in the same request may already have applied it.
+Check the data before repeating a request that is not safe to run twice.
+
+A 1.8.0 Java client does not repeat a write, table or graph change after this
+error, and it keeps its cached partition routes. Its own `grpc.timeout.seconds`
+is 100 seconds by default. If you raise `raft.rpc-timeout`, keep the client value
+higher. Otherwise the client gives up before the Store answers and reads the
+routes for all graphs from PD again.
+
+A 1.7.0 Java client repeats the whole request or transaction up to ten times
+(except for partition clean), including partitions and Stores that already
+applied it. With the default timeout that takes about 148 seconds. After every
+timeout it also drops its cached partition routes for all graphs and reads them
+from PD again. See [Rolling Upgrades](#rolling-upgrades) before you run 1.8.0
+Stores with 1.7.0 Servers.
+
+A repeated graph delete can report success while the first one is still deleting
+data. Check the Store log for `Raft did not finish` before reusing the graph name.
+
 ## Backup and Recovery
+
+### Graph ID repair
+
+To delete a graph ID prefix on one Store member, keep writes to the affected
+graph paused. Avoid concurrent per-graph deletion, migration or cleanup on
+the target partition.
+
+1. Take a [full cold backup](#full-store-member-backup). Verify that an
+   isolated restore can read known data in the affected partition.
+2. On the PD leader, use `GET /v1/shardGroups` to check that the target
+   Store ID belongs to the partition's shard group. Verify the numeric
+   graph ID separately. Stop if either is uncertain. An invalid mapping can
+   cause the Store's `GET /v1/partition/{id}` metrics lookup to fail even
+   when the partition is present.
+3. With the target Store running, send
+   `GET /fix/delete_graph_id/{partition}/{graph_id}` to that Store.
+   Use the partition ID for `{partition}` and the numeric graph ID for
+   `{graph_id}`.
+4. Check for `OK` and verify the result against the local data before
+   resuming writes. The partition endpoint cannot verify prefix deletion.
+
+The delete endpoint accepts graph IDs from `0` through `65534`. It returns
+HTTP `400` for values outside that range before checking the partition.
+It deletes the prefix from existing data tables in one batch. `OK` confirms
+the local operation completed, including when none of those tables exist.
+The operation bypasses Raft and uses RocksDB with its write-ahead log
+disabled. A successful response carries no replica or crash-durability
+guarantee.
+
+Graph ID mapping and next-ID updates also run locally on that Store node. All
+three repair writes return HTTP `404` before borrowing a session if the local
+partition engine is absent or replaced while waiting. Once a repair acquires
+the partition maintenance guard, engine destruction and shard-group departure
+for that same partition wait for it. Independent per-graph deletion does not
+use that guard.
 
 ### Backup Strategies
 
-#### Strategy 1: Snapshot-Based Backup
+#### Full Store member backup
 
-**Frequency**: Daily or weekly
+Use this procedure for a Store that will return as the same member. Keep the
+configuration, Store ID, gRPC and Raft addresses, and configured storage paths
+and order. PD must still recognize the original Store ID and partition
+assignments.
 
-**Process**:
-```bash
-# On each Store node
-cd storage
+1. Stop writes to the affected graph and gracefully stop the Store. Wait until
+   the process exits before copying files.
+2. Save the Store configuration and copy the complete contents of every
+   configured `app.data-path` and `app.raft-path` directory. If `app.raft-path`
+   is unset, Raft uses the data paths. The first data path also contains the
+   Store identity and local partition metadata.
+3. Rehearse recovery in an isolated deployment with matching PD metadata.
+   Restore the files into empty directories at the original configured paths
+   and start the Store with its saved configuration. Read known graph data in
+   the affected partition and compare it with the expected values.
 
-# Create snapshot (Raft snapshots)
-# Snapshots are automatically created by Raft every `snapshotInterval` seconds
-# Locate latest snapshot:
-find raft/partition-*/snapshot -name "snapshot_*" -type d | sort | tail -5
-
-# Copy to backup location
-tar -czf backup-store1-$(date +%Y%m%d).tar.gz raft/partition-*/snapshot/*
-
-# Upload to remote storage
-scp backup-store1-*.tar.gz backup-server:/backups/
-```
-
-**Pros**:
-- Fast backup (no downtime)
-- Point-in-time recovery
-
-**Cons**:
-- Requires all Store nodes to be backed up
-- May miss recent writes (since last snapshot)
+For same-member recovery, keep the original instance stopped while its
+replacement is running. A local Raft snapshot archive is insufficient for this
+procedure. The snapshot loader skips the RocksDB checkpoint while the
+`should_not_load` marker is present.
 
 ### Disaster Recovery Procedures
 
@@ -483,17 +561,48 @@ scp backup-store1-*.tar.gz backup-server:/backups/
 1. **No immediate action needed**: Remaining replicas continue serving
 2. **Monitor**: Check if Raft leaders re-elected
    ```bash
-   curl http://192.168.1.10:8620/v1/partitions | grep leader
+   curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitions"
    ```
 
 3. **Replace Failed Node**:
    - Deploy new Store node with same configuration
    - PD automatically assigns partitions to new node
    - Wait for data replication (may take hours)
+   - If the new node reuses the failed node's raft address with an empty data directory (for
+     example a Kubernetes StatefulSet Pod rebuilt after its volume was lost), it registers under
+     a new store ID while the old ID still holds its partitions. Retire the old ID on the PD
+     leader so the replicas move to the new node:
+     ```bash
+     # Two entries share the address: the new ID and the old one
+     curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/stores"
+     ```
+     Set `OLD_STORE_ID` to the old numeric store ID from that response, then run:
+     ```bash
+     curl --fail-with-body --user "hg:${PD_SECRET}" \
+          -H 'Content-Type: application/json' -d '{"storeState":"Tombstone"}' \
+          "${PD_REST}/v1/store/${OLD_STORE_ID}"
+     ```
+     Verify that the response reports the store as `Tombstone` before requesting a patrol:
+     ```bash
+     curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/task/patrolPartitions"
+     ```
+     Every shard group in `/v1/shardGroups` should then list the new ID, and the new node's
+     `http://<store>:8520/v1/partition/<partitionId>` should answer for each group. After
+     confirming those conditions, delete the old record:
+     ```bash
+     curl --fail-with-body --user "hg:${PD_SECRET}" -X DELETE "${PD_REST}/v1/store/${OLD_STORE_ID}"
+     ```
+     A successful removal returns the body `OK`. A failure can still return HTTP 200
+     with a body other than `OK`. After confirming `OK`, query `/v1/stores`, check that the response
+     has `status: 0` and that `data.stores` is an array, then confirm that no entry has
+     the old `storeId`.
+
+     Store versions that lack the fix for apache/hugegraph#3227 retain the old ID in the shard
+     groups and leave the new node empty.
 
 4. **Verify**: Check partition distribution
    ```bash
-    curl  http://localhost:8620/v1/partitionsAndStats
+   curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitionsAndStats"
    ```
 
 #### Scenario 2: Complete Store Cluster Failure
@@ -501,25 +610,12 @@ scp backup-store1-*.tar.gz backup-server:/backups/
 **Impact**: All data inaccessible
 
 **Action**:
-1. **Restore PD Cluster** (if also failed):
-   - Deploy 3 new PD nodes
-   - Restore PD metadata from backup
-   - Start PD nodes
-
-2. **Restore Store Cluster**:
-   - Deploy 3 new Store nodes
-   - Extract backup on each node:
-     ```bash
-     cd storage
-     tar -xzf /backups/backup-store1-20250129.tar.gz
-     ```
-
-3. **Start Store Nodes**:
-   ```bash
-   bin/start-hugegraph-store.sh
-   ```
-
-4. **Verify Data**:
+1. Use a rehearsed cluster recovery plan with coordinated PD and full Store
+   member backups. Restore matching PD metadata if PD was lost.
+2. Restore each member's complete data and Raft paths and start the Stores
+   with their saved configurations. Check that the expected partitions have
+   elected leaders.
+3. **Verify Data**:
    ```bash
    # Check via Server
    curl http://192.168.1.30:8080/graphspaces/{graphspaces_name}/graphs/{graph_name}/vertices?limit=10
@@ -575,8 +671,10 @@ du -sh storage/
 
 **Partition Count**:
 ```bash
+# Point PD_REST at the PD leader.
+PD_REST=http://192.168.1.10:8620
 # Current partition count
-curl http://192.168.1.10:8620/v1/partitionsAndStatus
+curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/partitionsAndStats"
 
 # Recommendation: 3-5x Store node count
 # Example: 6 Store nodes → 18-30 partitions
@@ -604,22 +702,49 @@ curl http://192.168.1.10:8620/v1/partitionsAndStatus
 
 2. **Verify Registration**:
    ```bash
-   curl http://192.168.1.10:8620/v1/stores
+   curl --fail-with-body --user "hg:${PD_SECRET}" "${PD_REST}/v1/stores"
    # New Store should appear
    ```
 
-3. **Trigger Rebalancing** (optional):
-   ```bash
-   curl -X POST http://192.168.1.10:8620/v1/balanceLeaders
-   ```
+3. **Rebalance if needed.** On the PD leader, use the
+   [partition imbalance procedure](#issue-2-partition-imbalance) to request replica moves.
+   If only leadership is uneven, request a leader balance after any replica moves finish.
 
-4. **Monitor Rebalancing**:
-   ```bash
-   # Watch partition distribution
-   watch -n 10 'curl http://192.168.1.10:8620/v1/partitionsAndStatus'
-   ```
+4. **Verify placement.** Query `/v1/partitions` and `/v1/stores` on the PD leader. Check that
+   every shard group has the expected voting members and a leader, and that Store heartbeats
+   are fresh.
 
-5. **Verify**: Wait for even distribution (may take hours)
+Replica migration can leave learners in a Raft group while they receive a snapshot or catch up.
+If the same membership change is retried after a catch-up timeout, Store resumes those learners
+and promotes them to voting members after catch-up; it does not need to create them again.
+Each catch-up check waits up to 600 seconds before returning `TASK_CONTINUE`. This is a
+per-attempt wait, not an overall migration deadline; a peer that cannot catch up can keep
+the operation pending across retries. Inspect its replication progress and errors before
+continuing a node operation. This retry correction does not add durable task admission
+or recovery of a migration task across a Leader change.
+Verify the actual voter and learner lists before treating migration as complete: a target count
+that includes learners is not proof of voting membership.
+
+### Restoring Store Membership after a Restart
+
+For a persisted partition, startup verifies the shard group directly with PD and refreshes
+the derived local `SHARDGROUP` once per group when this Store is still a member and no
+engine is running for the group. This lets JRaft restore its durable configuration even
+when the business database contains older membership metadata. Running engines and
+durable Raft configuration are not replaced by the PD bootstrap metadata.
+
+Only PD's explicit `NOT_FOUND` response for a persisted graph partition skips that graph's
+recovery, for example when it was dropped while the Store was offline. Other graphs can
+still recover. The skipped graph's local data, partition-store location and Raft files
+remain intact; a group with no remaining graph partitions does not start an engine.
+A null/ambiguous result, invalid metadata or a failed PD lookup blocks recovery of the
+whole Store process while retaining local data. This includes members with an unspecified
+`None` role until PD reports usable member roles. Restore PD access or correct the reported
+metadata before retrying startup; do not delete data or reset Raft peers to bypass a failure.
+PD exclusion is not proof that a Store has been safely retired. Check every assigned
+group after a restart before continuing a rolling operation. This recovery correction
+does not establish why older derived metadata was persisted, or provide a complete
+desired/observed membership protocol or protection against partial PD partition queries.
 
 ### Removing Store Nodes
 
@@ -628,29 +753,38 @@ curl http://192.168.1.10:8620/v1/partitionsAndStatus
 - Downsizing cluster (off-peak hours)
 
 **Process**:
-1. **Mark Store for Removal** (via PD API):
-    ```bash
-    curl --location --request POST 'http://localhost:8080/store/123' \
-    --header 'Content-Type: application/json' \
-    --data-raw '{
-    "storeState": "Off"
-    }'
-    ```
-   Refer to API definition in `StoreAPI::setStore`
+1. **Start draining the Store**. Set `PD_REST` to the PD leader's REST URL, `PD_SECRET`
+   to its REST password, and `STORE_ID` to the numeric ID of the Store to retire.
 
-2. **Wait for Migration**:
-   - PD migrates all partitions off this Store
+    ```bash
+    curl --fail-with-body --user "hg:${PD_SECRET}" \
+         -H 'Content-Type: application/json' -d '{"storeState":"Exiting"}' \
+         "${PD_REST}/v1/store/${STORE_ID}"
+    ```
+
+   Check that the JSON response has `status: 0` and that `store.state` is `Exiting`.
+   PD can return an error in the JSON body with HTTP 200. If a retry reports that
+   the Store was already removed, query `/v1/stores` and confirm that this ID is
+   `Tombstone` before proceeding to retirement verification. Resolve other errors
+   before continuing.
+
+2. **Verify retirement**. Keep the Store running while it drains. Wait for PD to report
+   `Tombstone` for this Store and verify that no shard group references its ID. Check that
+   the remaining replicas are healthy before stopping the Store. See the
+   [PD Store lifecycle](../../hugegraph-pd/docs/api-reference.md#store).
 
 3. **Stop Store Node**:
    ```bash
    bin/stop-hugegraph-store.sh
    ```
 
-4. **Remove from PD** (optional):
-
 ---
 
 ## Rolling Upgrades
+
+<!-- TODO: verify the 1.8.0 package examples after publication; retain historical source-version and rollback paths. -->
+
+The 1.8.0 package paths below illustrate a future release upgrade. Run these steps only after that release is published.
 
 ### Upgrade Strategy
 
@@ -660,6 +794,19 @@ curl http://192.168.1.10:8620/v1/partitionsAndStatus
 - Version compatibility: Check release notes
 - Backup: Take full backup before upgrade
 - Testing: Test upgrade in staging environment
+
+**Writes during an upgrade from 1.7.0**: a 1.7.0 Server repeats a write when a
+1.8.0 Store reports a [Raft completion timeout](#raft-completion-timeouts). The
+repeat can overwrite a newer change to the same vertex or edge. To rule that out,
+stop writes before Step 1 and start them again when all Servers run 1.8.0.
+
+**Slow links between Stores**: the raft connect timeout of a Store is 500 ms in
+1.8.0, it was 1000 ms in 1.7.0. When a round trip between two Stores takes more than
+250 ms, set `raft.rpc-connect-timeout: 1000` in the copied `application.yml` before you
+start the new version, see [Connect Timeout](distributed-architecture.md#connect-timeout).
+PD can hold a shared `application-pd.yml` (KV key `S:FS`). When that copy also has this
+setting, its value takes precedence once a Store has applied it, so check it as well, see
+[Store Configuration](deployment-guide.md#store-configuration).
 
 ### Upgrade Procedure
 
@@ -705,6 +852,18 @@ bin/stop-hugegraph.sh
 
 bin/start-hugegraph.sh
 ```
+
+**Meta key prefix (`usePD=true`)**: the Server keeps its schema, graph spaces
+and users in PD under `HUGEGRAPH/<cluster>/...`, where `<cluster>` is the
+`cluster` option of `rest-server.properties` (default `hg-test`). Release 1.7.0
+bound that name; master builds between #3008 (2026-07-10) and #3220 bound the
+literal `hg` instead, because a graph was opened before the Server's own
+binding. Since #3220 the Server binds `cluster` again and logs
+`Meta cluster bound to '<cluster>' (keys under HUGEGRAPH/<cluster>/)` at
+startup. If a Server comes up with an empty schema after an upgrade, compare
+that line with the prefix your data lives under (1.7.0: `hg-test`; a master
+snapshot from that window: `hg`) and set `cluster` in `rest-server.properties`
+to the prefix that holds your data.
 
 ### Rollback Procedure
 

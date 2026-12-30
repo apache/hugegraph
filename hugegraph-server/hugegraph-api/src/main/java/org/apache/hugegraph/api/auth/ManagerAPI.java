@@ -21,6 +21,7 @@ package org.apache.hugegraph.api.auth;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import org.apache.commons.lang3.StringUtils;
 
@@ -97,10 +98,16 @@ public class ManagerAPI extends API {
                 validPermission(
                         hasAdminOrSpaceManagerPerm(manager, graphSpace, creator),
                         creator, "manager.create");
-                if (authManager.isSpaceManager(graphSpace, user)) {
+                boolean isManager = authManager.isSpaceManager(graphSpace, user) &&
+                                    authManager.listSpaceManager(graphSpace).contains(user);
+                // Managers can make themselves a member, so take the role last
+                if (!isManager ||
+                    !authManager.listSpaceMember(graphSpace).contains(user)) {
+                    authManager.createSpaceMember(graphSpace, user);
+                }
+                if (isManager) {
                     authManager.deleteSpaceManager(graphSpace, user);
                 }
-                authManager.createSpaceMember(graphSpace, user);
                 break;
             case ADMIN:
                 validPermission(hasAdminPerm(manager, creator),
@@ -281,15 +288,13 @@ public class ManagerAPI extends API {
 
         HugeDefaultRole defaultRole;
         try {
-            defaultRole = HugeDefaultRole.valueOf(role.toUpperCase());
+            defaultRole = HugeDefaultRole.valueOf(role.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             E.checkArgument(false, "Invalid role value '%s'", role);
             defaultRole = null; // unreachable, satisfies compiler
         }
         validGraphSpace(manager, graphSpace);
-        boolean hasGraph = defaultRole.equals(HugeDefaultRole.OBSERVER);
-        E.checkArgument(!hasGraph || StringUtils.isNotEmpty(graph),
-                        "Must set a graph for observer");
+        boolean hasGraph = defaultRole.equals(HugeDefaultRole.OBSERVER) && StringUtils.isNotEmpty(graph);
         if (hasGraph) {
             validGraph(manager, graphSpace, graph);
         }
@@ -297,10 +302,10 @@ public class ManagerAPI extends API {
         boolean result;
         if (hasGraph) {
             result = authManager.isDefaultRole(graphSpace, graph, user,
-                                               defaultRole);
+                                               defaultRole) ||
+                     authManager.isDefaultRole(graphSpace, user, defaultRole);
         } else {
-            result = authManager.isDefaultRole(graphSpace, user,
-                                               defaultRole);
+            result = authManager.isDefaultRole(graphSpace, user, defaultRole);
         }
         return manager.serializer().writeMap(ImmutableMap.of("check", result));
     }

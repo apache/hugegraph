@@ -19,19 +19,20 @@ package org.apache.hugegraph.auth;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.auth.HugeGraphAuthProxy.Context;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.OptionSpace;
 import org.apache.hugegraph.config.ServerOptions;
 import org.apache.hugegraph.structure.HugeElement;
-import org.apache.hugegraph.type.Nameable;
+import org.apache.hugegraph.type.Namifiable;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.JsonUtil;
 import org.apache.tinkerpop.gremlin.groovy.jsr223.dsl.credential.CredentialGraphTokens;
@@ -203,11 +204,9 @@ public interface HugeAuthenticator extends Authenticator {
             if (this == object) {
                 return true;
             }
-            if (!(object instanceof User)) {
+            if (!(object instanceof User other)) {
                 return false;
             }
-
-            User other = (User) object;
             return this.username().equals(other.username()) &&
                    this.role().equals(other.role());
         }
@@ -290,6 +289,10 @@ public interface HugeAuthenticator extends Authenticator {
             }
             for (Map.Entry<HugePermission, Object> e : perms.entrySet()) {
                 HugePermission permission = e.getKey();
+                if (permission == HugePermission.SPACE ||
+                    permission == HugePermission.SPACE_MEMBER) {
+                    continue;
+                }
                 // Maybe required = ANY
                 if (action.match(permission) ||
                     action.equals(HugePermission.EXECUTE)) {
@@ -339,6 +342,19 @@ public interface HugeAuthenticator extends Authenticator {
             return rolePerm.matchResource(required, resourceObject);
         }
 
+        /** Submission requires an explicit execution grant, not the legacy action fallback. */
+        public static boolean canExecute(User user, ResourceObject<?> resource) {
+            if (user == null || USER_ANONY.equals(user.username()) || ROLE_NONE.equals(user.role())) {
+                return false;
+            }
+            if (RolePermission.isAdmin(user.role())) {
+                return true;
+            }
+            RolePerm permissions = RolePerm.fromJson(user.role());
+            return permissions.matchSpace(resource.graphSpace(), "space") ||
+                   permissions.matchResource(HugePermission.EXECUTE, resource, true);
+        }
+
         public static boolean match(Object role, RolePermission grant,
                                     ResourceObject<?> resourceObject) {
             if (role == null || ROLE_NONE.equals(role)) {
@@ -352,15 +368,24 @@ public interface HugeAuthenticator extends Authenticator {
             if (resourceObject != null) {
                 SchemaDefine.AuthElement element =
                         (SchemaDefine.AuthElement) resourceObject.operated();
-                if (element instanceof HugeUser &&
-                    ((HugeUser) element).name().equals(USER_ADMIN)) {
+                if (element instanceof HugeUser user &&
+                    user.name().equals(USER_ADMIN)) {
                     // Can't access admin by other users
                     return false;
                 }
             }
 
-            RolePermission rolePerm = RolePermission.fromJson(role);
-            return rolePerm.contains(grant);
+            RolePermission grantedRole = RolePermission.fromJson(grant);
+            RolePermission currentRole = RolePermission.fromJson(role);
+            RolePerm rolePerm = RolePerm.fromJson(currentRole);
+            if (resourceObject != null &&
+                !RolePermission.isAdmin(grantedRole) &&
+                grantedRole.roles().size() == 1 &&
+                grantedRole.roles().containsKey(resourceObject.graphSpace()) &&
+                rolePerm.matchSpace(resourceObject.graphSpace(), "space")) {
+                return true;
+            }
+            return currentRole.contains(grantedRole);
         }
 
         @SuppressWarnings({"unchecked", "rawtypes"})
@@ -410,6 +435,12 @@ public interface HugeAuthenticator extends Authenticator {
 
         private boolean matchResource(HugePermission requiredAction,
                                       ResourceObject<?> requiredResource) {
+            return this.matchResource(requiredAction, requiredResource, false);
+        }
+
+        private boolean matchResource(HugePermission requiredAction,
+                                      ResourceObject<?> requiredResource,
+                                      boolean explicitAction) {
             E.checkNotNull(requiredResource, "resource object");
 
             /*
@@ -441,7 +472,8 @@ public interface HugeAuthenticator extends Authenticator {
                     }
                 }
 
-                Object permission = matchedAction(requiredAction, permissions);
+                Object permission = explicitAction ? permissions.get(requiredAction) :
+                                    matchedAction(requiredAction, permissions);
                 if (permission == null) {
                     continue;
                 }
@@ -464,12 +496,12 @@ public interface HugeAuthenticator extends Authenticator {
                     // check label
                     String requiredLabel;
                     if (requiredType.isSchema()) {
-                        requiredLabel = ((Nameable) requiredResource.operated()).name();
+                        requiredLabel = ((Namifiable) requiredResource.operated()).name();
                     } else if (requiredType.isGraph()) {
                         if (requiredResource.operated() instanceof HugeElement) {
                             requiredLabel = ((HugeElement) requiredResource.operated()).label();
                         } else {
-                            requiredLabel = ((Nameable) requiredResource.operated()).name();
+                            requiredLabel = ((Namifiable) requiredResource.operated()).name();
                         }
                     } else {
                         return true;
@@ -614,10 +646,10 @@ public interface HugeAuthenticator extends Authenticator {
                  * resource_action like vertex_read.
                  */
                 String resource = action.substring(0, offset - 1);
-                this.resource = ResourceType.valueOf(resource.toUpperCase());
+                this.resource = ResourceType.valueOf(resource.toUpperCase(Locale.ROOT));
                 action = action.substring(offset);
             }
-            this.action = HugePermission.valueOf(action.toUpperCase());
+            this.action = HugePermission.valueOf(action.toUpperCase(Locale.ROOT));
         }
 
         public static String roleFor(String graphSpace, String owner, HugePermission perm) {
@@ -638,7 +670,7 @@ public interface HugeAuthenticator extends Authenticator {
         }
 
         public ResourceObject<?> resourceObject() {
-            Nameable elem = HugeResource.NameObject.ANY;
+            Namifiable elem = HugeResource.NameObject.ANY;
             return ResourceObject.of(this.graphSpace, this.owner, this.resource, elem);
         }
     }

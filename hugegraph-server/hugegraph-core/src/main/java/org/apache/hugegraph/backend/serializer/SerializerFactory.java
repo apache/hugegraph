@@ -17,10 +17,11 @@
 
 package org.apache.hugegraph.backend.serializer;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-import org.apache.hugegraph.backend.BackendException;
+import org.apache.hugegraph.exception.BackendException;
 import org.apache.hugegraph.config.HugeConfig;
 
 public class SerializerFactory {
@@ -32,7 +33,7 @@ public class SerializerFactory {
     }
 
     public static AbstractSerializer serializer(HugeConfig config, String name) {
-        name = name.toLowerCase();
+        name = name.toLowerCase(Locale.ROOT);
         switch (name) {
             case "binary":
                 return new BinarySerializer(config);
@@ -72,13 +73,11 @@ public class SerializerFactory {
                                        "AbstractSerializer: '%s'", classPath);
         }
 
-        // Check exists
-        if (serializers.containsKey(name)) {
+        // Register atomically: identical re-registration is a no-op
+        Class<?> registered = serializers.putIfAbsent(name, (Class) clazz);
+        if (registered != null && !registered.equals(clazz)) {
             throw new BackendException("Exists serializer: %s(Class '%s')",
-                                       name, serializers.get(name).getName());
+                                       name, registered.getName());
         }
-
-        // Register class
-        serializers.put(name, (Class) clazz);
     }
 }

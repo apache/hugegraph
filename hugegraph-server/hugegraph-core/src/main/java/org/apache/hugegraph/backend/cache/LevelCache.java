@@ -20,7 +20,7 @@ package org.apache.hugegraph.backend.cache;
 import java.util.Iterator;
 import java.util.function.Consumer;
 
-import org.apache.hugegraph.backend.id.Id;
+import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.iterator.ExtendableIterator;
 import org.apache.hugegraph.util.E;
 
@@ -49,6 +49,7 @@ public final class LevelCache extends AbstractCache<Id, Object> {
 
     @Override
     public void clear() {
+        this.markCleared();
         for (AbstractCache<Id, Object> cache : this.caches) {
             cache.clear();
         }

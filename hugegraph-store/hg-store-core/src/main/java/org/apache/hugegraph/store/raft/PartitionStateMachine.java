@@ -33,6 +33,7 @@ import com.alipay.sofa.jraft.Iterator;
 import com.alipay.sofa.jraft.Status;
 import com.alipay.sofa.jraft.conf.Configuration;
 import com.alipay.sofa.jraft.core.StateMachineAdapter;
+import com.alipay.sofa.jraft.entity.EnumOutter.ErrorType;
 import com.alipay.sofa.jraft.entity.LeaderChangeContext;
 import com.alipay.sofa.jraft.entity.RaftOutter;
 import com.alipay.sofa.jraft.error.RaftError;
@@ -87,7 +88,7 @@ public class PartitionStateMachine extends StateMachineAdapter {
                         // Leader branch, call locally
                         RaftOperation operation = done.getOperation();
                         if (handler.invoke(groupId, operation.getOp(), operation.getReq(),
-                                           done.getClosure())) {
+                                           done)) {
                             done.run(Status.OK());
                             break;
                         }
@@ -105,6 +106,9 @@ public class PartitionStateMachine extends StateMachineAdapter {
                               done.getOperation().getOp(),
                               done.getOperation().getReq());
                 }
+                iter.setErrorAndRollback(1, new Status(RaftError.ESTATEMACHINE, "%s", t.getMessage()));
+                // Do not publish the failed entry as applied.
+                return;
             }
             committedIndex = iter.getIndex();
             stateListeners.forEach(listener -> listener.onDataCommitted(committedIndex));
@@ -128,9 +132,14 @@ public class PartitionStateMachine extends StateMachineAdapter {
     @Override
     public void onError(final RaftException e) {
         log.error(String.format("Raft %s StateMachine on error {}", groupId), e);
-        Utils.runInThread(() -> {
-            stateListeners.forEach(listener -> listener.onError(e));
-        });
+        Runnable notifyListeners = () -> stateListeners.forEach(listener -> listener.onError(e));
+        if (e.getType() == ErrorType.ERROR_TYPE_STATE_MACHINE) {
+            // Latch the terminal error before JRaft marks the node inactive for activity checks.
+            notifyListeners.run();
+        } else {
+            // Other errors can restart the node and must not join the FSM thread here.
+            Utils.runInThread(notifyListeners);
+        }
     }
 
     @Override
@@ -198,7 +207,13 @@ public class PartitionStateMachine extends StateMachineAdapter {
                 done.run(Status.OK());
             } catch (HgStoreException e) {
                 log.error(String.format("Raft %s onSnapshotSave failed. {}", groupId), e);
-                done.run(new Status(RaftError.EIO, e.toString()));
+                // A busy compaction-range lock is transient: jRaft's snapshot scheduler
+                // retries independently, so report EBUSY rather than EIO to avoid
+                // escalating to reportError()/restartRaftNode() (see SnapshotExecutorImpl
+                // #onSnapshotSaveDone, which only escalates on EIO).
+                RaftError raftError = e.getCode() == HgStoreException.EC_RKDB_SNAPSHOT_SAVE_BUSY_FAIL ?
+                                       RaftError.EBUSY : RaftError.EIO;
+                done.run(new Status(raftError, e.toString()));
             } finally {
                 lock.unlock();
             }
@@ -207,11 +222,11 @@ public class PartitionStateMachine extends StateMachineAdapter {
 
     @Override
     public boolean onSnapshotLoad(final SnapshotReader reader) {
+        final long snapshotIndex;
         try {
             RaftOutter.SnapshotMeta meta = reader.load();
             if (meta != null) {
-                this.committedIndex = meta.getLastIncludedIndex();
-                log.info("onSnapshotLoad committedIndex = {}", this.committedIndex);
+                snapshotIndex = meta.getLastIncludedIndex();
             } else {
                 log.error("onSnapshotLoad failed to get SnapshotMeta");
                 return false;
@@ -226,8 +241,9 @@ public class PartitionStateMachine extends StateMachineAdapter {
             return false;
         }
         try {
-            snapshotHandler.onSnapshotLoad(reader, this.committedIndex);
-            log.info("Raft {} onSnapshotLoad success", groupId);
+            snapshotHandler.onSnapshotLoad(reader, snapshotIndex);
+            this.committedIndex = snapshotIndex;
+            log.info("Raft {} onSnapshotLoad success, committedIndex = {}", groupId, snapshotIndex);
             return true;
         } catch (HgStoreException e) {
             log.error(String.format("Raft %s  onSnapshotLoad failed. ", groupId), e);

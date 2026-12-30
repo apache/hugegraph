@@ -23,7 +23,6 @@ import org.apache.hugegraph.store.client.grpc.AbstractGrpcClient;
 import org.apache.hugegraph.store.grpc.query.QueryServiceGrpc;
 
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.stub.AbstractAsyncStub;
 import io.grpc.stub.AbstractBlockingStub;
 
@@ -64,7 +63,6 @@ public class QueryV2Client extends AbstractGrpcClient {
 
     @Override
     protected ManagedChannel createChannel(String target) {
-        return channel == null ? ManagedChannelBuilder.forTarget(target).usePlaintext().build() :
-               channel;
+        return channel == null ? super.createChannel(target) : channel;
     }
 }

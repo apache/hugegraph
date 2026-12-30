@@ -45,7 +45,7 @@ public final class HugeCountStep<S extends Element>
 
     @Override
     public boolean equals(Object obj) {
-        if (!(obj instanceof HugeCountStep)) {
+        if (!(obj instanceof HugeCountStep<?> other)) {
             return false;
         }
 
@@ -53,14 +53,19 @@ public final class HugeCountStep<S extends Element>
             return false;
         }
 
-        HugeCountStep other = (HugeCountStep) obj;
         return Objects.equals(this.originGraphStep,
-                              other.originGraphStep) && this.done == other.done;
+                              other.originGraphStep);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), this.originGraphStep, this.done);
+        return Objects.hash(super.hashCode(), this.originGraphStep);
+    }
+
+    @Override
+    public void reset() {
+        super.reset();
+        this.done = false;
     }
 
     @Override

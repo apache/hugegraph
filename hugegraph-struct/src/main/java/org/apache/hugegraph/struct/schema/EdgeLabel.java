@@ -23,6 +23,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -45,11 +46,12 @@ public class EdgeLabel extends SchemaLabel {
 
     public static final EdgeLabel NONE = new EdgeLabel(null, NONE_ID, UNDEF);
 
-    private Set<Pair<Id, Id>> links = new HashSet<>();
+    // Replaced on each update, see SchemaElement.userdata
+    private volatile Set<Pair<Id, Id>> links = new HashSet<>();
     private Id sourceLabel = NONE_ID;
     private Id targetLabel = NONE_ID;
     private Frequency frequency;
-    private final List<Id> sortKeys;
+    private volatile List<Id> sortKeys;
 
     private EdgeLabelType edgeLabelType = EdgeLabelType.NORMAL;
     private Id fatherId;
@@ -124,13 +126,15 @@ public class EdgeLabel extends SchemaLabel {
     }
 
     public void linksIds(Id[] ids) {
-        this.links = new HashSet<>(ids.length / 2);
+        Set<Pair<Id, Id>> links = new HashSet<>(ids.length / 2);
         for (int i = 0; i < ids.length; i += 2) {
-            this.links.add(Pair.of(ids[i], ids[i + 1]));
+            links.add(Pair.of(ids[i], ids[i + 1]));
         }
+        this.links = links;
     }
 
     public Id sourceLabel() {
+        Set<Pair<Id, Id>> links = this.links;
         if (links.size() == 1) {
             return links.iterator().next().getLeft();
         }
@@ -142,7 +146,7 @@ public class EdgeLabel extends SchemaLabel {
                         "Not allowed add source label to an edge label which " +
                         "already has links");
         if (this.targetLabel != NONE_ID) {
-            this.links.add(Pair.of(id, this.targetLabel));
+            this.links(Pair.of(id, this.targetLabel));
             this.targetLabel = NONE_ID;
         } else {
             this.sourceLabel = id;
@@ -152,12 +156,13 @@ public class EdgeLabel extends SchemaLabel {
     public String targetLabelName() {
         E.checkState(this.links.size() == 1,
                      "Only edge label has single vertex label pair can call " +
-                     "sourceLabelName(), but current edge label got %s",
+                     "targetLabelName(), but current edge label got %s",
                      this.links.size());
         return this.graph.vertexLabelOrNone(this.links.iterator().next().getRight()).name();
     }
 
     public Id targetLabel() {
+        Set<Pair<Id, Id>> links = this.links;
         if (links.size() == 1) {
             return links.iterator().next().getRight();
         }
@@ -166,10 +171,10 @@ public class EdgeLabel extends SchemaLabel {
 
     public void targetLabel(Id id) {
         E.checkArgument(this.links.isEmpty(),
-                        "Not allowed add source label to an edge label which " +
+                        "Not allowed add target label to an edge label which " +
                         "already has links");
         if (this.sourceLabel != NONE_ID) {
-            this.links.add(Pair.of(this.sourceLabel, id));
+            this.links(Pair.of(this.sourceLabel, id));
             this.sourceLabel = NONE_ID;
         } else {
             this.targetLabel = id;
@@ -209,10 +214,9 @@ public class EdgeLabel extends SchemaLabel {
     }
 
     public void links(Pair<Id, Id> link) {
-        if (this.links == null) {
-            this.links = new HashSet<>();
-        }
-        this.links.add(link);
+        Set<Pair<Id, Id>> copy = new HashSet<>(this.links);
+        copy.add(link);
+        this.links = copy;
     }
 
     public boolean existSortKeys() {
@@ -224,11 +228,13 @@ public class EdgeLabel extends SchemaLabel {
     }
 
     public void sortKey(Id id) {
-        this.sortKeys.add(id);
+        this.sortKeys(id);
     }
 
     public void sortKeys(Id... ids) {
-        this.sortKeys.addAll(Arrays.asList(ids));
+        List<Id> copy = new ArrayList<>(this.sortKeys);
+        copy.addAll(Arrays.asList(ids));
+        this.sortKeys = copy;
     }
 
     public boolean hasSameContent(EdgeLabel other) {
@@ -249,6 +255,8 @@ public class EdgeLabel extends SchemaLabel {
         Id rebuildIndex();
 
         Builder asBase();
+
+        Builder asGeneral();
 
         Builder withBase(String fatherLabel);
 
@@ -332,6 +340,7 @@ public class EdgeLabel extends SchemaLabel {
         Id id = IdGenerator.of((int) map.get(EdgeLabel.P.ID));
         String name = (String) map.get(EdgeLabel.P.NAME);
         EdgeLabel edgeLabel = new EdgeLabel(graph, id, name);
+        restoreLinks(map, edgeLabel);
         for (Map.Entry<String, Object> entry : map.entrySet()) {
             switch (entry.getKey()) {
                 case P.ID:
@@ -339,7 +348,7 @@ public class EdgeLabel extends SchemaLabel {
                     break;
                 case P.STATUS:
                     edgeLabel.status(
-                        SchemaStatus.valueOf(((String) entry.getValue()).toUpperCase()));
+                        SchemaStatus.valueOf(((String) entry.getValue()).toUpperCase(Locale.ROOT)));
                     break;
                 case P.USERDATA:
                     edgeLabel.userdata(new Userdata((Map<String, Object>) entry.getValue()));
@@ -373,25 +382,9 @@ public class EdgeLabel extends SchemaLabel {
                     edgeLabel.ttlStartTime(IdGenerator.of(ttlStartTime));
                     break;
                 case P.LINKS:
-                    // TODO: serialize and deserialize
-                    List<Map> list = (List<Map>) entry.getValue();
-                    for (Map m : list) {
-                        for (Object key : m.keySet()) {
-                            Id sid = IdGenerator.of(Long.parseLong((String) key));
-                            Id tid = IdGenerator.of(Long.parseLong(String.valueOf(m.get(key))));
-                            edgeLabel.links(Pair.of(sid, tid));
-                        }
-                    }
-                    break;
                 case P.SOURCE_LABEL:
-                    long sourceLabel =
-                            Long.parseLong((String) entry.getValue());
-                    edgeLabel.sourceLabel(IdGenerator.of(sourceLabel));
-                    break;
                 case P.TARGET_LABEL:
-                    long targetLabel =
-                            Long.parseLong((String) entry.getValue());
-                    edgeLabel.targetLabel(IdGenerator.of(targetLabel));
+                    // These fields describe the same links and were restored together.
                     break;
                 case P.FATHER_ID:
                     long fatherId =
@@ -401,18 +394,18 @@ public class EdgeLabel extends SchemaLabel {
                 case P.EDGELABEL_TYPE:
                     EdgeLabelType edgeLabelType =
                             EdgeLabelType.valueOf(
-                                    ((String) entry.getValue()).toUpperCase());
+                                    ((String) entry.getValue()).toUpperCase(Locale.ROOT));
                     edgeLabel.edgeLabelType(edgeLabelType);
                     break;
                 case P.FREQUENCY:
                     Frequency frequency =
-                            Frequency.valueOf(((String) entry.getValue()).toUpperCase());
+                            Frequency.valueOf(((String) entry.getValue()).toUpperCase(Locale.ROOT));
                     edgeLabel.frequency(frequency);
                     break;
                 case P.SORT_KEYS:
-                    ids = ((List<Integer>) entry.getValue()).stream().map(
-                            IdGenerator::of).collect(Collectors.toSet());
-                    edgeLabel.sortKeys(ids.toArray(new Id[0]));
+                    List<Id> orderedIds = ((List<Integer>) entry.getValue()).stream().map(
+                            IdGenerator::of).collect(Collectors.toList());
+                    edgeLabel.sortKeys(orderedIds.toArray(new Id[0]));
                     break;
                 default:
                     throw new AssertionError(String.format(
@@ -421,6 +414,48 @@ public class EdgeLabel extends SchemaLabel {
             }
         }
         return edgeLabel;
+    }
+
+    private static void restoreLinks(Map<String, Object> map, EdgeLabel edgeLabel) {
+        Set<Pair<Id, Id>> links = new HashSet<>();
+        if (map.containsKey(P.LINKS)) {
+            Object value = map.get(P.LINKS);
+            E.checkArgument(value instanceof List, "Invalid edge label links: %s", value);
+            for (Object item : (List<?>) value) {
+                E.checkArgument(item instanceof Map<?, ?> linkMap && !linkMap.isEmpty(),
+                                "Invalid edge label link: %s", item);
+                for (Map.Entry<?, ?> link : ((Map<?, ?>) item).entrySet()) {
+                    links.add(Pair.of(linkId(link.getKey(), P.SOURCE_LABEL),
+                                      linkId(link.getValue(), P.TARGET_LABEL)));
+                }
+            }
+        }
+
+        boolean hasSource = map.containsKey(P.SOURCE_LABEL);
+        boolean hasTarget = map.containsKey(P.TARGET_LABEL);
+        E.checkArgument(hasSource == hasTarget,
+                        "Edge label sourceLabel and targetLabel must be provided together");
+        if (hasSource) {
+            Pair<Id, Id> endpoints = Pair.of(linkId(map.get(P.SOURCE_LABEL), P.SOURCE_LABEL),
+                                             linkId(map.get(P.TARGET_LABEL), P.TARGET_LABEL));
+            E.checkArgument(links.isEmpty() || links.contains(endpoints),
+                            "Edge label endpoints %s conflict with links %s", endpoints, links);
+            links.add(endpoints);
+        }
+        for (Pair<Id, Id> link : links) {
+            edgeLabel.links(link);
+        }
+    }
+
+    private static Id linkId(Object value, String field) {
+        E.checkArgument(value instanceof String || value instanceof Number,
+                        "Invalid edge label %s: %s", field, value);
+        try {
+            return IdGenerator.of(Long.parseLong(value.toString()));
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(String.format(
+                      "Invalid edge label %s: %s", field, value), e);
+        }
     }
 
     public static final class P {

@@ -25,21 +25,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-import org.apache.hugegraph.backend.BackendException;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.query.Aggregate;
-import org.apache.hugegraph.backend.query.Aggregate.AggregateFunc;
-import org.apache.hugegraph.backend.query.Condition;
-import org.apache.hugegraph.backend.query.ConditionQuery;
-import org.apache.hugegraph.backend.query.IdPrefixQuery;
-import org.apache.hugegraph.backend.query.IdRangeQuery;
-import org.apache.hugegraph.backend.query.Query;
+import org.apache.hugegraph.exception.BackendException;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.query.Aggregate;
+import org.apache.hugegraph.query.Aggregate.AggregateFunc;
+import org.apache.hugegraph.query.Condition;
+import org.apache.hugegraph.query.ConditionQuery;
+import org.apache.hugegraph.query.IdPrefixQuery;
+import org.apache.hugegraph.query.IdRangeQuery;
+import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.backend.query.QueryResults;
 import org.apache.hugegraph.backend.serializer.TextBackendEntry;
 import org.apache.hugegraph.backend.store.BackendEntry;
 import org.apache.hugegraph.backend.store.BackendSession;
 import org.apache.hugegraph.backend.store.BackendTable;
-import org.apache.hugegraph.backend.store.Shard;
+import org.apache.hugegraph.backend.Shard;
 import org.apache.hugegraph.exception.NotSupportException;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.util.E;
@@ -163,14 +163,12 @@ public class InMemoryDBTable extends BackendTable<BackendSession,
 
         Map<Id, BackendEntry> rs = this.store;
 
-        if (query instanceof IdPrefixQuery) {
-            IdPrefixQuery pq = (IdPrefixQuery) query;
+        if (query instanceof IdPrefixQuery pq) {
             rs = this.queryByIdPrefix(pq.start(), pq.inclusiveStart(),
                                       pq.prefix(), rs);
         }
 
-        if (query instanceof IdRangeQuery) {
-            IdRangeQuery rq = (IdRangeQuery) query;
+        if (query instanceof IdRangeQuery rq) {
             rs = this.queryByIdRange(rq.start(), rq.inclusiveStart(),
                                      rq.end(), rq.inclusiveEnd(), rs);
         }
@@ -313,11 +311,9 @@ public class InMemoryDBTable extends BackendTable<BackendSession,
         TextBackendEntry entry = (TextBackendEntry) item;
 
         // Not supported by memory
-        if (!(c instanceof Condition.Relation)) {
+        if (!(c instanceof Condition.Relation r)) {
             throw new BackendException("Unsupported condition: " + c);
         }
-
-        Condition.Relation r = (Condition.Relation) c;
         String key = r.serialKey().toString();
 
         // TODO: deal with others Relation like: <, >=, ...

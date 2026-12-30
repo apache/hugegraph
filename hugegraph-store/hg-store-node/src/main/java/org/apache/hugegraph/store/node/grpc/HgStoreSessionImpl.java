@@ -303,20 +303,11 @@ public class HgStoreSessionImpl extends HgStoreSessionGrpc.HgStoreSessionImplBas
                                      closure.newRaftClosure());
         });
 
-        if (!graph.isEmpty()) {
-            log.debug(" batch: waiting raft...");
-            // Wait for the return result
-            closure.waitFinish(observer, r -> closure.selectError(r),
-                               appConfig.getRaft().getRpcTimeOut());
-            log.debug(" batch: ended waiting");
-        } else {
-            log.info(" batch: there is none of raft leader, graph = {}.",
-                     request.getHeader().getGraph());
-            observer.onNext(
-                    FeedbackRes.newBuilder().setStatus(HgGrpc.success())
-                               .build());
-            observer.onCompleted();
-        }
+        log.debug(" batch: waiting raft...");
+        // Wait for the return result
+        closure.waitFinish(observer, r -> closure.selectError(r),
+                           appConfig.getRaft().getRpcTimeOut());
+        log.debug(" batch: ended waiting");
     }
 
     public void doBatch(int partId, BatchReq request, RaftClosure response) {

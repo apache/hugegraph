@@ -47,6 +47,8 @@ apache-hugegraph-*/
 .env.local
 .env.*.local
 /docker/.env
+docker/conf/hubble/*.local.properties*
+docker/conf/hubble/.compose-test.*
 
 # Git internals
 .git
@@ -59,3 +61,7 @@ apache-hugegraph-*/
 **/docker-compose*.yaml
 **/*.md
 docs/
+# The Store assembly packages this upgrade guide.
+!docs/
+docs/*
+!docs/graphid-upgrade.md

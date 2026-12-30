@@ -27,17 +27,19 @@ import java.util.Map;
 import java.util.Set;
 
 import org.apache.commons.configuration2.Configuration;
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.StandardHugeGraph;
 import org.apache.hugegraph.backend.cache.CacheManager;
+import org.apache.hugegraph.backend.cache.CachedGraphTransaction;
 import org.apache.hugegraph.backend.tx.AbstractTransaction;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.backend.tx.IndexableTransaction;
 import org.apache.hugegraph.concurrent.LockManager;
+import org.apache.hugegraph.job.JobBuilder;
 import org.apache.hugegraph.metrics.ServerReporter;
-import org.apache.hugegraph.schema.SchemaElement;
+import org.apache.hugegraph.struct.schema.SchemaElement;
 import org.apache.hugegraph.schema.SchemaManager;
 import org.apache.hugegraph.schema.builder.AbstractBuilder;
 import org.apache.hugegraph.schema.builder.EdgeLabelBuilder;
@@ -138,8 +140,9 @@ public final class HugeFactoryAuthProxy {
         Reflection.registerFieldsToFilter(
                 org.apache.tinkerpop.gremlin.server.auth.AuthenticatedUser.class, "name");
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.class, "LOG", "hugegraph",
-                                          "taskScheduler", "authManager", "contexts",
-                                          "$assertionsDisabled");
+                                          "taskScheduler", "authManager", "CONTEXTS",
+                                          "REQUEST_GRAPH_SPACE", "usersRoleCache",
+                                          "fixedGraphSpace", "$assertionsDisabled");
         Reflection.registerMethodsToFilter(HugeGraphAuthProxy.class, "lambda$0", "access$3",
                                            "access$4", "access$2", "access$5", "resetContext",
                                            "logUser", "verifyAdminPermission",
@@ -159,9 +162,11 @@ public final class HugeFactoryAuthProxy {
                                            "lambda$16", "lambda$17", "lambda$18", "lambda$19",
                                            "lambda$20", "lambda$21", "lambda$22", "lambda$23",
                                            "lambda$24", "access$8", "access$9", "access$10",
-                                           "setContext", "getContext");
+                                           "setContext", "getContext", "runAsAdmin",
+                                           "setRequestGraphSpace", "authManagerFor",
+                                           "useWhiteIpListOf", "originGraph");
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.AuthManagerProxy.class, "authManager",
-                                          "this$0");
+                                          "whiteIpManager", "this$0");
         Reflection.registerMethodsToFilter(HugeGraphAuthProxy.AuthManagerProxy.class,
                                            "currentUsername", "updateCreator");
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.TaskSchedulerProxy.class,
@@ -184,7 +189,7 @@ public final class HugeFactoryAuthProxy {
                                           "this$0");
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.Context.class, "ADMIN", "user");
         Reflection.registerFieldsToFilter(HugeGraphAuthProxy.ContextTask.class, "runner",
-                                          "context");
+                                          "cleanup", "context");
         Reflection.registerFieldsToFilter(StandardHugeGraph.class, "LOG", "started", "closed",
                                           "mode", "variables", "name", "params", "configuration",
                                           "schemaEventHub", "graphEventHub", "indexEventHub",
@@ -202,7 +207,8 @@ public final class HugeFactoryAuthProxy {
                                            "access$14", "access$15", "access$16", "access$17",
                                            "access$18", "serializer", "loadSchemaStore",
                                            "loadSystemStore", "loadGraphStore", "closeTx",
-                                           "analyzer", "serverInfoManager", "reloadRamtable",
+                                           "closeCurrentThreadTransaction", "analyzer",
+                                           "serverInfoManager", "reloadRamtable",
                                            "reloadRamtable", "access$19", "access$20", "access$21");
         Reflection.registerFieldsToFilter(
                 loadClass("org.apache.hugegraph.StandardHugeGraph$StandardHugeGraphParams"),
@@ -262,17 +268,30 @@ public final class HugeFactoryAuthProxy {
                                            "checkVertexExistIfCustomizedId",
                                            "checkAggregateProperty", "checkAggregateProperty",
                                            "checkNonnullProperty", "queryEdgesFromBackend",
+                                           "queryValidEdgesFromBackend",
                                            "commitPartOfEdgeDeletions", "optimizeQueries",
                                            "checkVertexLabel", "checkId",
-                                           "queryVerticesFromBackend", "joinTxVertices",
+                                           "queryVerticesFromBackend",
+                                           "queryValidVerticesFromBackend", "joinTxVertices",
                                            "joinTxEdges", "lockForUpdateProperty", "optimizeQuery",
                                            "verifyVerticesConditionQuery",
                                            "verifyEdgesConditionQuery", "indexQuery",
                                            "joinTxRecords", "propertyUpdated", "parseEntry",
                                            "traverseByLabel", "reset", "queryVerticesByIds",
-                                           "filterUnmatchedRecords", "skipOffsetOrStopLimit",
-                                           "filterExpiredResultFromFromBackend", "queryEdgesByIds",
-                                           "matchEdgeSortKeys", "rightResultFromIndexQuery");
+                                           "filterInvalidRecord", "filterUnmatchedRecord",
+                                           "invalidRecord", "warnLeftRecord",
+                                           "skipOffsetOrStopLimit",
+                                           "filterExpiredBatches", "queryEdgesByIds",
+                                           "matchEdgeSortKeys", "rightResultFromIndexQuery",
+                                           "queryVertexBatchesFromBackend", "backendBatches",
+                                           "fetchVertexBatch", "processBatches",
+                                           "queryElementBatches", "rawVertexBatch", "rawEdgeBatch",
+                                           "queryEdgeBatchesFromBackend",
+                                           "queryEdgeBatchesFromBackendInternal",
+                                           "queryEdgesFromMemory", "fetchEdgeBatch");
+        Reflection.registerMethodsToFilter(CachedGraphTransaction.class,
+                                           "fetchVertexBatch", "fetchEdgeBatch",
+                                           "queryEdgesFromMemory", "cacheEdgeBatch");
         Reflection.registerFieldsToFilter(IndexableTransaction.class, "$assertionsDisabled");
         Reflection.registerMethodsToFilter(IndexableTransaction.class, "indexTransaction",
                                            "commit2Backend", "reset");
@@ -285,8 +304,10 @@ public final class HugeFactoryAuthProxy {
                                            "autoCommit", "beforeRead", "afterWrite", "afterRead",
                                            "commitMutation2Backend", "checkOwnerThread", "doAction",
                                            "store", "reset");
-        Reflection.registerFieldsToFilter(HugeFactory.class, "LOG", "NAME_REGEX", "graphs");
-        Reflection.registerMethodsToFilter(HugeFactory.class, "lambda$0");
+        Reflection.registerFieldsToFilter(HugeFactory.class, "LOG", "NAME_REGEX", "graphs",
+                                          "GRAPHS");
+        Reflection.registerMethodsToFilter(HugeFactory.class, "lambda$0",
+                                           "closeCurrentThreadTransactions");
         Reflection.registerFieldsToFilter(SchemaElement.class, "graph", "id", "name", "userdata",
                                           "status");
         Reflection.registerFieldsToFilter(HugeVertex.class, "EMPTY_SET", "id", "label", "edges",
@@ -341,7 +362,9 @@ public final class HugeFactoryAuthProxy {
         Reflection.registerFieldsToFilter(AbstractBuilder.class, "transaction", "graph");
         Reflection.registerMethodsToFilter(AbstractBuilder.class, "rebuildIndex", "graph",
                                            "checkSchemaName", "validOrGenerateId",
-                                           "lockCheckAndCreateSchema", "propertyKeyOrNull",
+                                           "lockCheckAndCreateSchema",
+                                           "lockCheckAndUpdateSchema", "loadSchema",
+                                           "propertyKeyOrNull",
                                            "checkSchemaIdIfRestoringMode", "vertexLabelOrNull",
                                            "edgeLabelOrNull", "indexLabelOrNull",
                                            "updateSchemaStatus");
@@ -385,13 +408,14 @@ public final class HugeFactoryAuthProxy {
                                            "checkRepeatShardIndex", "checkRepeatUniqueIndex",
                                            "removeSubIndex", "hasSubIndex", "allStringIndex",
                                            "oneNumericField", "hasSameProperties");
+        Reflection.registerFieldsToFilter(JobBuilder.class, "context");
+        Reflection.registerMethodsToFilter(JobBuilder.class, "context");
         Reflection.registerFieldsToFilter(TaskManager.class, "LOG", "SCHEDULE_PERIOD", "THREADS",
                                           "MANAGER", "schedulers", "taskExecutor", "taskDbExecutor",
-                                          "serverInfoDbExecutor", "schedulerExecutor", "contexts",
-                                          "$assertionsDisabled");
+                                          "contexts", "$assertionsDisabled");
         Reflection.registerMethodsToFilter(TaskManager.class, "lambda$0", "resetContext",
                                            "closeTaskTx", "setContext", "instance",
-                                           "closeSchedulerTx", "notifyNewTask",
+                                           "notifyNewTask",
                                            "scheduleOrExecuteJob", "scheduleOrExecuteJobForGraph");
         Reflection.registerFieldsToFilter(StandardTaskScheduler.class, "LOG", "graph",
                                           "serverManager", "taskExecutor", "taskDbExecutor",

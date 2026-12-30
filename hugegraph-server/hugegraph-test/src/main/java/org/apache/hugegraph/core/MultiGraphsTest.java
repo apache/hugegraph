@@ -17,35 +17,42 @@
 
 package org.apache.hugegraph.core;
 
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import org.apache.commons.configuration2.BaseConfiguration;
 import org.apache.commons.configuration2.Configuration;
 import org.apache.commons.configuration2.PropertiesConfiguration;
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
-import org.apache.hugegraph.backend.id.IdGenerator;
+import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.backend.store.BackendStoreInfo;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBOptions;
+import org.apache.hugegraph.backend.tx.IdCounter;
 import org.apache.hugegraph.config.CoreOptions;
 import org.apache.hugegraph.exception.ExistedException;
 import org.apache.hugegraph.masterelection.GlobalMasterInfo;
-import org.apache.hugegraph.schema.EdgeLabel;
-import org.apache.hugegraph.schema.IndexLabel;
-import org.apache.hugegraph.schema.PropertyKey;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.IndexLabel;
+import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.schema.SchemaManager;
-import org.apache.hugegraph.schema.VertexLabel;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Utils;
+import org.apache.hugegraph.testutil.Whitebox;
+import org.apache.hugegraph.type.HugeType;
+import org.apache.hugegraph.type.define.EdgeLabelType;
 import org.apache.tinkerpop.gremlin.structure.T;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
 import org.apache.tinkerpop.gremlin.structure.util.GraphFactory;
 import org.junit.Assume;
 import org.junit.Test;
+import org.mockito.Mockito;
 import org.rocksdb.RocksDBException;
 
 import com.google.common.collect.ImmutableList;
@@ -69,6 +76,101 @@ public class MultiGraphsTest extends BaseCoreTest {
             graph.clearBackend();
         }
         destroyGraphs(graphs);
+    }
+
+    @Test
+    public void testTruncateBackendKeepsVersionAndResetsSchemaIds() {
+        // hstore keeps the schema in PD meta after truncate and caches id ranges
+        Assume.assumeFalse("skip this test for hstore",
+                           "hstore".equals(graph().backend()));
+
+        HugeGraph graph = openGraphs("truncate_g").get(0);
+        try {
+            // Start from a clean backend in case a previous run failed midway
+            graph.clearBackend();
+            graph.initBackend();
+            graph.serverStarted(GlobalMasterInfo.master("server-truncate"));
+
+            BackendStoreInfo backendStoreInfo = graph.backendStoreInfo();
+            Assert.assertTrue(backendStoreInfo.checkVersion());
+
+            SchemaManager schema = graph.schema();
+            schema.propertyKey("name").asText().create();
+            VertexLabel person = schema.vertexLabel("person")
+                                       .properties("name")
+                                       .useAutomaticId().create();
+            graph.addVertex(T.label, "person", "name", "marko");
+            graph.tx().commit();
+            Assert.assertEquals(1L, graph.traversal().V().count().next());
+
+            graph.truncateBackend();
+
+            // The backend version written by init() survives the truncate
+            Assert.assertTrue(backendStoreInfo.exists());
+            Assert.assertTrue(backendStoreInfo.checkVersion());
+            // The schema and the data are gone
+            Assert.assertEquals(0L, graph.traversal().V().count().next());
+            Assert.assertTrue(schema.getVertexLabels().isEmpty());
+            Assert.assertTrue(schema.getPropertyKeys().isEmpty());
+            // The schema id counters are reset: the same ids are handed out
+            schema.propertyKey("name").asText().create();
+            VertexLabel person2 = schema.vertexLabel("person")
+                                        .properties("name")
+                                        .useAutomaticId().create();
+            Assert.assertEquals(person.id(), person2.id());
+            graph.addVertex(T.label, "person", "name", "marko");
+            graph.tx().commit();
+            Assert.assertEquals(1L, graph.traversal().V().count().next());
+
+            graph.clearBackend();
+        } finally {
+            destroyGraphs(ImmutableList.of(graph));
+        }
+    }
+
+    @Test
+    public void testHstoreTruncateBackendKeepsSchemaIdCounters() {
+        Assume.assumeTrue("only hstore keeps the schema id counters in PD",
+                          "hstore".equals(graph().backend()));
+
+        HugeGraph graph = openGraphs("truncate_hs").get(0);
+        try {
+            graph.clearBackend();
+            graph.initBackend();
+            graph.serverStarted(GlobalMasterInfo.master("server-truncate"));
+
+            SchemaManager schema = graph.schema();
+            PropertyKey name = schema.propertyKey("name").asText().create();
+
+            graph.truncateBackend();
+
+            // The schema lives in PD meta and survives the truncate
+            Assert.assertEquals(name.id(), schema.getPropertyKey("name").id());
+
+            // Another Server holds no cached id range, it asks PD for one: drop
+            // the range this process cached for the graph's property key
+            // counter, under the key the counter itself builds
+            Object schemaTx = Whitebox.invoke(graph.getClass(),
+                                              "schemaTransaction", graph);
+            IdCounter counter = Whitebox.getInternalState(schemaTx, "idCounter");
+            String key = Whitebox.invoke(IdCounter.class,
+                                         new Class<?>[]{String.class,
+                                                        HugeType.class},
+                                         "toKey", counter,
+                                         Whitebox.getInternalState(counter,
+                                                                   "graphName"),
+                                         HugeType.PROPERTY_KEY);
+            Map<String, ?> ranges = Whitebox.getInternalState(IdCounter.class, "ids");
+            Assert.assertNotNull(ranges.remove(key));
+
+            PropertyKey age = schema.propertyKey("age").asInt().create();
+            Assert.assertTrue(String.format("id %s reused after %s", age.id(), name.id()),
+                              age.id().asLong() > name.id().asLong());
+
+            graph.clearBackend();
+        } finally {
+            destroyGraphs(ImmutableList.of(graph));
+        }
     }
 
     @Test
@@ -208,6 +310,103 @@ public class MultiGraphsTest extends BaseCoreTest {
     }
 
     @Test
+    public void testCopySchemaIndexUsesSourceLabelNameWhenIdsDiffer() {
+        List<HugeGraph> graphs = openGraphs("schema_origin", "schema_target");
+        try {
+            for (HugeGraph graph : graphs) {
+                graph.initBackend();
+                graph.serverStarted(GlobalMasterInfo.master("schema-index-copy"));
+            }
+            HugeGraph source = graphs.get(0);
+            HugeGraph target = graphs.get(1);
+            source.schema().propertyKey("name").asText().create();
+            source.schema().vertexLabel("person").properties("name").useAutomaticId().create();
+            source.schema().indexLabel("personByName").onV("person").secondary()
+                  .by("name").create();
+            EdgeLabel parent = source.schema().edgeLabel("zParent").asBase().create();
+            EdgeLabel child = source.schema().edgeLabel("aChild").withBase("zParent")
+                                    .link("person", "person").create();
+            target.schema().vertexLabel("unrelated").useAutomaticId().create();
+            SchemaManager sourceSchema = Mockito.spy(source.schema());
+            // Storage iteration order must not be relied on for parent dependencies.
+            Mockito.doReturn(ImmutableList.of(child, parent)).when(sourceSchema).getEdgeLabels();
+
+            target.schema().copyFrom(sourceSchema);
+
+            Assert.assertEquals(target.schema().getEdgeLabel("zParent").id(),
+                                target.schema().getEdgeLabel("aChild").fatherId());
+            Assert.assertNotEquals(source.schema().getVertexLabel("person").id(),
+                                   target.schema().getVertexLabel("person").id());
+            Assert.assertEquals(target.schema().getVertexLabel("person").id(),
+                                target.schema().getIndexLabel("personByName").baseValue());
+        } finally {
+            for (HugeGraph graph : graphs) {
+                graph.clearBackend();
+            }
+            destroyGraphs(graphs);
+        }
+    }
+
+    @Test
+    public void testCopySchemaRebuildsDerivedParentSortKeys() {
+        List<HugeGraph> graphs = openGraphs("sort_origin", "sort_target");
+        try {
+            for (HugeGraph graph : graphs) {
+                graph.initBackend();
+                graph.serverStarted(GlobalMasterInfo.master("schema-sort-copy"));
+            }
+            HugeGraph source = graphs.get(0);
+            HugeGraph target = graphs.get(1);
+            source.schema().propertyKey("time").asInt().create();
+            source.schema().vertexLabel("person").useAutomaticId().create();
+            source.schema().edgeLabel("singleParent").asBase().create();
+            source.schema().edgeLabel("singleChild").withBase("singleParent")
+                  .link("person", "person").multiTimes()
+                  .properties("time").sortKeys("time").create();
+            source.schema().edgeLabel("multiParent").asBase().multiTimes()
+                  .properties("time").sortKeys("time").create();
+            source.schema().edgeLabel("multiChild").withBase("multiParent")
+                  .link("person", "person").multiTimes()
+                  .properties("time").sortKeys("time").create();
+
+            // This backend currently does not persist parent/subtype metadata.
+            // Supply typed labels explicitly to exercise builder reconstruction;
+            // the public clone endpoint rejects edge labels until metadata is safe.
+            EdgeLabel singleParent = source.schema().getEdgeLabel("singleParent");
+            EdgeLabel singleChild = source.schema().getEdgeLabel("singleChild");
+            EdgeLabel multiParent = source.schema().getEdgeLabel("multiParent");
+            EdgeLabel multiChild = source.schema().getEdgeLabel("multiChild");
+            singleParent.edgeLabelType(EdgeLabelType.PARENT);
+            singleChild.edgeLabelType(EdgeLabelType.SUB);
+            singleChild.fatherId(singleParent.id());
+            multiParent.edgeLabelType(EdgeLabelType.PARENT);
+            multiChild.edgeLabelType(EdgeLabelType.SUB);
+            multiChild.fatherId(multiParent.id());
+            SchemaManager sourceSchema = Mockito.spy(source.schema());
+            Mockito.doReturn(ImmutableList.of(singleChild, multiChild, singleParent, multiParent))
+                   .when(sourceSchema).getEdgeLabels();
+            target.schema().copyFrom(sourceSchema);
+
+            for (String parent : new String[]{"singleParent", "multiParent"}) {
+                EdgeLabel original = source.schema().getEdgeLabel(parent);
+                EdgeLabel copied = target.schema().getEdgeLabel(parent);
+                Assert.assertEquals(original.frequency(), copied.frequency());
+                Assert.assertEquals(ImmutableList.of(target.schema().getPropertyKey("time").id()),
+                                    copied.sortKeys());
+            }
+            Assert.assertEquals(target.schema().getEdgeLabel("singleParent").id(),
+                                target.schema().getEdgeLabel("singleChild").fatherId());
+            Assert.assertEquals(target.schema().getEdgeLabel("multiParent").id(),
+                                target.schema().getEdgeLabel("multiChild").fatherId());
+        } finally {
+            for (HugeGraph graph : graphs) {
+                graph.clearBackend();
+            }
+            destroyGraphs(graphs);
+        }
+    }
+
+    @Test
     public void testCopySchemaWithMultiGraphsWithConflict() {
         List<HugeGraph> graphs = openGraphs("schema_g1", "schema_g2");
         for (HugeGraph graph : graphs) {
@@ -323,7 +522,7 @@ public class MultiGraphsTest extends BaseCoreTest {
     }
 
     @Test
-    public void testOpenGraphWithDeprecatedTaskSchedulerType() {
+    public void testOpenGraphWithRemovedTaskSchedulerType() {
         HugeGraph graph = openGraphWithBackend("legacySchedulerType",
                                                "rocksdb", "binary",
                                                "task.scheduler_type", "local");
@@ -346,12 +545,14 @@ public class MultiGraphsTest extends BaseCoreTest {
                                          "[g/range_int_index:rocksdb-index1]");
             g2[0].initBackend();
         }, e -> {
-            Throwable root = HugeException.rootCause(e);
-            Assert.assertInstanceOf(RocksDBException.class, root);
+            RocksDBException failure = rocksDBCause(e);
+            Assert.assertNotNull(failure.getCause());
             Assert.assertContains("lock hold by current process",
-                                  root.getMessage());
+                                  failure.getMessage());
             Assert.assertContains("No locks available",
-                                  root.getMessage());
+                                  failure.getMessage());
+            Assert.assertInstanceOf(OverlappingFileLockException.class,
+                                    HugeException.rootCause(failure));
         });
 
         final HugeGraph[] g3 = new HugeGraph[1];
@@ -361,13 +562,23 @@ public class MultiGraphsTest extends BaseCoreTest {
                                          "[g/secondary_index:/]");
             g3[0].initBackend();
         }, e -> {
-            Throwable root = HugeException.rootCause(e);
-            Assert.assertInstanceOf(RocksDBException.class, root);
-            Assert.assertContains("While mkdir if missing",
-                                  root.getMessage());
+            RocksDBException failure = rocksDBCause(e);
+            Assert.assertNotNull(failure.getCause());
+            Assert.assertContains("Cannot lock database for open/recovery",
+                                  failure.getMessage());
+            Assert.assertContains("/g", failure.getMessage());
         });
 
         destroyGraphs(ImmutableList.of(g1));
+    }
+
+    private static RocksDBException rocksDBCause(Throwable exception) {
+        Throwable cause = exception;
+        while (cause != null && !(cause instanceof RocksDBException)) {
+            cause = cause.getCause();
+        }
+        Assert.assertInstanceOf(RocksDBException.class, cause);
+        return (RocksDBException) cause;
     }
 
     private static List<HugeGraph> openGraphs(String... graphNames) {

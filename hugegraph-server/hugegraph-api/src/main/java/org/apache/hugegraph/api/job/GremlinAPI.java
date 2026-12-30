@@ -17,6 +17,8 @@
 
 package org.apache.hugegraph.api.job;
 
+import static org.apache.hugegraph.auth.ScriptRequestGuard.requireExecute;
+
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
@@ -25,17 +27,19 @@ import java.nio.charset.CodingErrorAction;
 import java.util.HashMap;
 import java.util.Map;
 
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.api.API;
-import org.apache.hugegraph.api.filter.RedirectFilter;
 import org.apache.hugegraph.api.filter.StatusFilter.Status;
-import org.apache.hugegraph.backend.id.Id;
+import org.apache.hugegraph.auth.HugeGraphAuthProxy;
+import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.define.Checkable;
 import org.apache.hugegraph.job.GremlinJob;
 import org.apache.hugegraph.job.JobBuilder;
 import org.apache.hugegraph.metrics.MetricsUtil;
+import org.apache.hugegraph.security.script.ScriptBindings;
+import org.apache.hugegraph.security.script.ScriptPolicyRuntime;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.JsonUtil;
 import org.apache.hugegraph.util.Log;
@@ -77,7 +81,6 @@ public class GremlinAPI extends API {
     @Produces(APPLICATION_JSON_WITH_CHARSET)
     @RolesAllowed({"space_member", "$graphspace=$graphspace $owner=$graph " +
                             "$action=gremlin_execute"})
-    @RedirectFilter.RedirectMasterRole
     public Map<String, Id> post(@Context GraphManager manager,
                                 @Parameter(description = "The graphspace name")
                                 @PathParam("graphspace") String graphSpace,
@@ -85,18 +88,27 @@ public class GremlinAPI extends API {
                                 @PathParam("graph") String graph,
                                 @Parameter(description = "The Gremlin job request")
                                 GremlinRequest request) {
-        LOG.debug("Graph [{}] schedule gremlin job: {}", graph, request);
+        if (ScriptPolicyRuntime.enabled() && manager.requireAuthentication()) {
+            HugeGraphAuthProxy.Context caller = HugeGraphAuthProxy.getContext();
+            requireExecute(caller == null ? null : caller.user(), graphSpace, graph);
+        }
+        LOG.debug("Graph [{}] schedule gremlin job", graph);
         checkCreatingBody(request);
         GREMLIN_JOB_INPUT_HISTOGRAM.update(request.gremlin.length());
 
         HugeGraph g = graph(manager, graphSpace, graph);
-        request.aliase(graph, "graph");
+        // The optional graph-name alias must leave the job's own bindings intact.
+        if (!ScriptPolicyRuntime.enabled() || ScriptBindings.canAliasGraph(graph)) {
+            request.aliase(graph, "graph");
+        }
         JobBuilder<Object> builder = JobBuilder.of(g);
         builder.name(request.name())
                .input(request.toJson())
-               //todo: auth
-               //.context(HugeGraphAuthProxy.getContextString())
                .job(new GremlinJob());
+        if (manager.requireAuthentication() && !(g instanceof HugeGraphAuthProxy)) {
+            // The login proxy keeps the user of a job itself
+            builder.context(HugeGraphAuthProxy.getContextString());
+        }
         return ImmutableMap.of("task_id", builder.schedule().id());
     }
 

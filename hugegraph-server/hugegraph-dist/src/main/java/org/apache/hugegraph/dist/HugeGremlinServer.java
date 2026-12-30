@@ -17,7 +17,7 @@
 
 package org.apache.hugegraph.dist;
 
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.auth.ContextGremlinServer;
 import org.apache.hugegraph.event.EventHub;
 import org.apache.hugegraph.util.ConfigUtil;
@@ -86,8 +86,13 @@ public class HugeGremlinServer {
         server.start().exceptionally(t -> {
             LOG.error("Gremlin Server was unable to start and will " +
                       "shutdown now: {}", t.getMessage());
-            server.stop().join();
-            throw new HugeException("Failed to start Gremlin Server");
+            HugeException failure = new HugeException("Failed to start Gremlin Server", t);
+            try {
+                server.stop().join();
+            } catch (Throwable stopFailure) {
+                failure.addSuppressed(stopFailure);
+            }
+            throw failure;
         }).join();
         return server;
     }

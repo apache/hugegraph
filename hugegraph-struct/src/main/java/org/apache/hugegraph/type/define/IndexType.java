@@ -1,20 +1,18 @@
 /*
- * Copyright 2017 HugeGraph Authors
- *
  * Licensed to the Apache Software Foundation (ASF) under one or more
- * contributor license agreements. See the NOTICE file distributed with this
- * work for additional information regarding copyright ownership. The ASF
- * licenses this file to You under the Apache License, Version 2.0 (the
- * "License"); you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
  * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
- * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
- * License for the specific language governing permissions and limitations
- * under the License.
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
  */
 
 package org.apache.hugegraph.type.define;
@@ -65,27 +63,18 @@ public enum IndexType implements SerialEnum {
     }
 
     public HugeType type() {
-        switch (this) {
-            case SECONDARY:
-                return HugeType.SECONDARY_INDEX;
-            case RANGE_INT:
-                return HugeType.RANGE_INT_INDEX;
-            case RANGE_FLOAT:
-                return HugeType.RANGE_FLOAT_INDEX;
-            case RANGE_LONG:
-                return HugeType.RANGE_LONG_INDEX;
-            case RANGE_DOUBLE:
-                return HugeType.RANGE_DOUBLE_INDEX;
-            case SEARCH:
-                return HugeType.SEARCH_INDEX;
-            case SHARD:
-                return HugeType.SHARD_INDEX;
-            case UNIQUE:
-                return HugeType.UNIQUE_INDEX;
-            default:
-                throw new AssertionError(String.format(
+        return switch (this) {
+            case SECONDARY -> HugeType.SECONDARY_INDEX;
+            case RANGE_INT -> HugeType.RANGE_INT_INDEX;
+            case RANGE_FLOAT -> HugeType.RANGE_FLOAT_INDEX;
+            case RANGE_LONG -> HugeType.RANGE_LONG_INDEX;
+            case RANGE_DOUBLE -> HugeType.RANGE_DOUBLE_INDEX;
+            case SEARCH -> HugeType.SEARCH_INDEX;
+            case SHARD -> HugeType.SHARD_INDEX;
+            case UNIQUE -> HugeType.UNIQUE_INDEX;
+            default -> throw new AssertionError(String.format(
                         "Unknown index type '%s'", this));
-        }
+        };
     }
 
     public boolean isString() {

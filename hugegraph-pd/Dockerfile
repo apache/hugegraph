@@ -18,23 +18,25 @@
 
 # Dockerfile for HugeGraph PD
 # 1st stage: build source code
-FROM --platform=$BUILDPLATFORM maven:3.9.0-eclipse-temurin-11 AS build
+FROM --platform=$BUILDPLATFORM maven:3.9.16-eclipse-temurin-17 AS build
 
 WORKDIR /pkg
 
 COPY . .
 
 ARG MAVEN_ARGS
+ARG MAVEN_PROJECTS="hugegraph-server/hugegraph-dist,hugegraph-pd/hg-pd-dist,hugegraph-store/hg-store-dist"
+ARG SOURCE_REVISION=local
 
-RUN --mount=type=cache,target=/root/.m2 \
-    mvn package $MAVEN_ARGS -e -B -ntp -Dmaven.test.skip=true -Dmaven.javadoc.skip=true \
+RUN --mount=type=cache,id=hugegraph-maven-${SOURCE_REVISION},target=/root/.m2,sharing=locked \
+    mvn install -pl "$MAVEN_PROJECTS" \
+        -am $MAVEN_ARGS -e -B -ntp -Dmaven.test.skip=true -Dmaven.javadoc.skip=true \
     && rm ./hugegraph-server/*.tar.gz ./hugegraph-pd/*.tar.gz ./hugegraph-store/*.tar.gz
 
 # 2nd stage: runtime env
 # Note: ZGC (The Z Garbage Collector) is only supported on ARM-Mac with java > 13
-FROM eclipse-temurin:11-jre-jammy
+FROM eclipse-temurin:17-jre-jammy
 
-COPY --from=build /pkg/hugegraph-pd/apache-hugegraph-pd-*/ /hugegraph-pd/
 LABEL maintainer="HugeGraph Docker Maintainers <dev@hugegraph.apache.org>"
 
 # TODO: use g1gc or zgc as default
@@ -48,6 +50,7 @@ WORKDIR /hugegraph-pd/
 # Note: lsof is gone because its only consumer was the dead check_port removed
 # from hg-pd-dist bin/util.sh.  PD runs no port preflight, so unlike the server
 # images this needs no socket-table tool in its place.
+ARG RUNTIME_DEPS_EPOCH=1
 RUN apt-get -q update \
     && apt-get -q install -y --no-install-recommends --no-install-suggests \
        dumb-init \
@@ -57,9 +60,23 @@ RUN apt-get -q update \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# 2. Init docker script
-COPY hugegraph-pd/hg-pd-dist/docker/docker-entrypoint.sh .
-RUN chmod 755 ./docker-entrypoint.sh
+# 2. Run as a fixed non-root user; USER must be numeric so Kubernetes can
+# verify runAsNonRoot.  The data and log directories exist in the image so
+# named volumes mounted there start out owned by that user.  See
+# docker/README.md before upgrading volumes written by an older image.
+ARG HG_UID=10001
+ARG HG_GID=10001
+RUN groupadd --system --gid "${HG_GID}" hugegraph \
+    && useradd --system --uid "${HG_UID}" --gid hugegraph --no-create-home \
+       --home-dir /hugegraph-pd --shell /usr/sbin/nologin hugegraph \
+    && install -d -o "${HG_UID}" -g "${HG_GID}" /hugegraph-pd /hugegraph-pd/pd_data /hugegraph-pd/logs
+
+COPY --from=build --chown=${HG_UID}:${HG_GID} /pkg/hugegraph-pd/apache-hugegraph-pd-*/ /hugegraph-pd/
+
+# 3. Init docker script
+COPY --chown=${HG_UID}:${HG_GID} --chmod=755 hugegraph-pd/hg-pd-dist/docker/docker-entrypoint.sh .
+
+USER ${HG_UID}:${HG_GID}
 
 EXPOSE 8620
 VOLUME /hugegraph-pd

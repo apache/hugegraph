@@ -85,7 +85,7 @@ app:
 
 **JVM Settings**:
 ```bash
-JAVA_OPTS="-Xms32g -Xmx32g -XX:+UseG1GC -XX:MaxGCPauseMillis=100 -XX:G1ReservePercent=20"
+JAVA_OPTS="-Xms32g -Xmx32g -XX:MaxDirectMemorySize=2g -XX:+UseG1GC -XX:MaxGCPauseMillis=100 -XX:G1ReservePercent=20"
 ```
 
 ### PD Node Recommendations
@@ -252,6 +252,7 @@ store.rpc_timeout=30000            # 30 seconds
 ```bash
 JAVA_OPTS="
   -Xms32g -Xmx32g                   # Fixed heap size
+  -XX:MaxDirectMemorySize=2g        # Direct-memory cap; RocksDB auto-sizing counts it
   -XX:+UseG1GC                      # G1 garbage collector
   -XX:MaxGCPauseMillis=200          # Target pause time
   -XX:G1ReservePercent=20           # Reserve for to-space
@@ -267,6 +268,7 @@ JAVA_OPTS="
 ```bash
 JAVA_OPTS="
   -Xms32g -Xmx32g
+  -XX:MaxDirectMemorySize=2g        # Direct-memory cap; RocksDB auto-sizing counts it
   -XX:+UseZGC                       # ZGC (sub-10ms pauses)
   -XX:ZCollectionInterval=120       # GC interval (seconds)
   -XX:+UnlockDiagnosticVMOptions
@@ -447,6 +449,10 @@ partition:
 - Partition distribution (replica health)
 - Raft leader distribution
 
+For a JRaft event meter, `jraft.<name>.count` is the cumulative event count.
+`jraft.<name>.rate` is events per second. Its `rate` tag selects the
+`1m`, `5m` or `15m` moving average, or the `mean` rate since the meter started.
+
 ---
 
 ## Cost Optimization
@@ -522,7 +528,7 @@ grpc:
 - Automate alerting (PagerDuty, Slack)
 
 **Reduce Manual Intervention**:
-- Enable auto-rebalancing (PD patrol)
+- Monitor replica and leader placement and [request a rebalance](operations-guide.md#issue-2-partition-imbalance) if needed
 - Enable auto-scaling (if using Kubernetes)
 
 ---

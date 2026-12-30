@@ -47,8 +47,8 @@ import org.apache.hugegraph.auth.HugeProject;
 import org.apache.hugegraph.auth.HugeRole;
 import org.apache.hugegraph.auth.HugeTarget;
 import org.apache.hugegraph.auth.HugeUser;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.meta.MetaDriver;
 import org.apache.hugegraph.meta.MetaManager;
 import org.apache.hugegraph.util.E;
@@ -66,6 +66,7 @@ public class AuthMetaManager extends AbstractMetaManager {
         E.checkArgument(StringUtils.isEmpty(result),
                         "The user name '%s' has existed", user.name());
         this.metaDriver.put(userKey(user.name()), serialize(user));
+        this.putAuthEvent(new MetaManager.AuthEvent("CREATE", "USER", user.name()));
     }
 
     public HugeUser updateUser(HugeUser user) throws IOException {
@@ -82,6 +83,7 @@ public class AuthMetaManager extends AbstractMetaManager {
         ori.avatar(user.avatar());
         ori.description(user.description());
         this.metaDriver.put(userKey(user.name()), serialize(ori));
+        this.putAuthEvent(new MetaManager.AuthEvent("UPDATE", "USER", user.name()));
         return ori;
     }
 
@@ -855,8 +857,18 @@ public class AuthMetaManager extends AbstractMetaManager {
     public void clearGraphAuth(String graphSpace) {
         E.checkArgument(StringUtils.isNotEmpty(graphSpace),
                         "The graphSpace is empty");
-        String prefix = this.authPrefix(graphSpace);
-        this.metaDriver.deleteWithPrefix(prefix);
+        // Graph keys sit beside AUTH under the graphspace, and a graph may be
+        // named AUTH or AUTHx. Delete each kind of auth key up to its
+        // delimiter, not the whole AUTH prefix, so the schema and task keys
+        // of such a graph are left alone
+        String[] prefixes = {this.roleListKey(graphSpace),
+                             this.targetListKey(graphSpace),
+                             this.belongListKey(graphSpace),
+                             this.accessListKey(graphSpace),
+                             this.projectListKey(graphSpace)};
+        for (String prefix : prefixes) {
+            this.metaDriver.deleteWithPrefix(prefix + META_PATH_DELIMITER);
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -883,8 +895,8 @@ public class AuthMetaManager extends AbstractMetaManager {
         return result;
     }
 
-    public <T> void listenAuthEvent(Consumer<T> consumer) {
-        this.listen(this.authEventKey(), consumer);
+    public <T> void listenAuthEvent(Consumer<T> consumer, Runnable onStarted) {
+        this.metaDriver.listen(this.authEventKey(), consumer, onStarted);
     }
 
     public void putAuthEvent(MetaManager.AuthEvent event) {
@@ -1042,16 +1054,6 @@ public class AuthMetaManager extends AbstractMetaManager {
                            this.cluster,
                            META_PATH_AUTH,
                            META_PATH_USER);
-    }
-
-    private String authPrefix(String graphSpace) {
-        // HUGEGRAPH/{cluster}/GRAPHSPACE/{graphSpace}/AUTH
-        return String.join(META_PATH_DELIMITER,
-                           META_PATH_HUGEGRAPH,
-                           this.cluster,
-                           META_PATH_GRAPHSPACE,
-                           graphSpace,
-                           META_PATH_AUTH);
     }
 
     private String groupKey(String group) {

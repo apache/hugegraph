@@ -17,19 +17,30 @@
 
 package org.apache.hugegraph.schema;
 
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.backend.tx.ISchemaTransaction;
 import org.apache.hugegraph.exception.NotFoundException;
+import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.schema.builder.EdgeLabelBuilder;
 import org.apache.hugegraph.schema.builder.IndexLabelBuilder;
 import org.apache.hugegraph.schema.builder.PropertyKeyBuilder;
 import org.apache.hugegraph.schema.builder.VertexLabelBuilder;
+import org.apache.hugegraph.security.script.ScriptExecutionBudget;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.IndexLabel;
+import org.apache.hugegraph.struct.schema.PropertyKey;
+import org.apache.hugegraph.struct.schema.SchemaElement;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.util.E;
 import org.apache.tinkerpop.gremlin.structure.Graph;
+
+import jakarta.ws.rs.ForbiddenException;
 
 public class SchemaManager {
 
@@ -118,15 +129,67 @@ public class SchemaManager {
                          .collect(Collectors.toList());
     }
 
+    /**
+     * Check attached indexes through the same local ID cache as queries.
+     * Listing indexes or resolving names could refresh the state being checked.
+     */
+    public void checkAttachedIndexesReady() {
+        long deadline = ScriptExecutionBudget.deadline();
+        Set<Id> ids = new LinkedHashSet<>();
+        for (VertexLabel label : this.getVertexLabels()) {
+            ScriptExecutionBudget.check(deadline);
+            ids.addAll(label.indexLabels());
+        }
+        for (EdgeLabel label : this.getEdgeLabels()) {
+            ScriptExecutionBudget.check(deadline);
+            ids.addAll(label.indexLabels());
+        }
+        for (Id id : ids) {
+            ScriptExecutionBudget.check(deadline);
+            IndexLabel index;
+            try {
+                index = this.graph.indexLabel(id);
+            } catch (ForbiddenException denied) {
+                // The label can be visible even when its attached index is not.
+                throw new ForbiddenException("Permission denied while checking attached indexes");
+            }
+            E.checkState(index.status().ok(), "Index %s is %s (CREATED expected)",
+                         index.name(), index.status().name());
+        }
+        ScriptExecutionBudget.check(deadline);
+    }
+
     public void copyFrom(SchemaManager schema) {
+        this.copyFrom(schema, true);
+    }
+
+    /** Copy only schemas known to contain no edge labels. */
+    public void copyFromWithoutEdges(SchemaManager schema) {
+        this.copyFrom(schema, false);
+    }
+
+    private void copyFrom(SchemaManager schema, boolean allowEdges) {
+        // Use a single edge snapshot. If labels appear after the initial API
+        // preflight, do not copy them with potentially missing hierarchy data.
+        List<EdgeLabel> edgeLabels = schema.getEdgeLabels();
+        E.checkArgument(allowEdges || edgeLabels.isEmpty(),
+                        "Schema cloning does not currently support graphs with edge labels");
         for (PropertyKey pk : schema.getPropertyKeys()) {
             new PropertyKeyBuilder(this.transaction, this.graph, pk).create();
         }
         for (VertexLabel vl : schema.getVertexLabels()) {
             new VertexLabelBuilder(this.transaction, this.graph, vl).create();
         }
-        for (EdgeLabel el : schema.getEdgeLabels()) {
-            new EdgeLabelBuilder(this.transaction, this.graph, el).create();
+        // A sublabel refers to its parent by name during creation.
+        for (EdgeLabel el : edgeLabels) {
+            if (!el.edgeLabelType().sub()) {
+                new EdgeLabelBuilder(this.transaction, this.graph, el).create();
+            }
+        }
+        for (EdgeLabel el : edgeLabels) {
+            if (el.edgeLabelType().sub()) {
+                new EdgeLabelBuilder(this.transaction, this.graph, el).create();
+            }
         }
         for (IndexLabel il : schema.getIndexLabels()) {
             new IndexLabelBuilder(this.transaction, this.graph, il).create();

@@ -23,6 +23,7 @@ import java.util.Map;
 import javax.annotation.PostConstruct;
 
 import org.apache.hugegraph.store.options.JobOptions;
+import org.apache.hugegraph.store.options.RocksdbMemoryBudget;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -39,6 +40,9 @@ public class AppConfig {
 
     @Value("${pdserver.address}")
     private String pdServerAddress;
+
+    @Value("${pd.cluster:hg}")
+    private String pdCluster = "hg";
 
     @Value("${grpc.host}")
     private String host;
@@ -101,21 +105,35 @@ public class AppConfig {
         }
 
         Map<String, String> rocksdb = rocksdbConfig.rocksdb;
-        if (!rocksdb.containsKey("total_memory_size")
-            || "0".equals(rocksdb.get("total_memory_size"))) {
-            rocksdb.put("total_memory_size", Long.toString(rt.maxMemory()));
-        }
-        long totalMemory = Long.parseLong(rocksdbConfig.rocksdb.get("total_memory_size"));
+        long totalMemory = RocksdbMemoryBudget.resolve(rocksdb.get(RocksdbMemoryBudget.KEY));
+        rocksdb.put(RocksdbMemoryBudget.KEY, Long.toString(totalMemory));
         if (raft.getDisruptorBufferSize() == 0) {
-            int size = (int) (totalMemory / 1000 / 1000 / 1000);
-            size = (int) Math.pow(2, Math.round(Math.log(size) / Math.log(2))) * 32;
-            raft.setDisruptorBufferSize(size); // Increase one buffer every 32M
+            raft.setDisruptorBufferSize(disruptorBufferSize(totalMemory));
         }
 
         if (!rocksdb.containsKey("write_buffer_size") ||
             "0".equals(rocksdb.get("write_buffer_size"))) {
-            rocksdb.put("write_buffer_size", Long.toString(totalMemory / 1000));
+            rocksdb.put("write_buffer_size", Long.toString(writeBufferSize(totalMemory)));
         }
+    }
+
+    /**
+     * The raft disruptor buffer size when raft.disruptorBufferSize is 0: one buffer every
+     * 32M, from the RocksDB budget in GB, at least 1, rounded to a power of two.
+     */
+    static int disruptorBufferSize(long totalMemory) {
+        // A budget under 1 GB would otherwise give log(0) and a zero-sized buffer
+        int size = (int) Math.max(1, totalMemory / 1000 / 1000 / 1000);
+        return (int) Math.pow(2, Math.round(Math.log(size) / Math.log(2))) * 32;
+    }
+
+    /**
+     * The write_buffer_size when the key is unset or 0: a thousandth of the RocksDB budget,
+     * but never below the 1 MiB rocksdb.write_buffer_size accepts, which a budget under
+     * 1 GiB would otherwise fall under.
+     */
+    static long writeBufferSize(long totalMemory) {
+        return Math.max(totalMemory / 1000, 1024L * 1024L);
     }
 
     @Override
@@ -176,6 +194,9 @@ public class AppConfig {
 
         @Value("${raft.rpc-timeout:10000}")
         private int rpcTimeOut;
+        // Raise it when a round trip between two stores takes more than half of it
+        @Value("${raft.rpc-connect-timeout:500}")
+        private int rpcConnectTimeout;
         @Value("${raft.metrics:true}")
         private boolean metrics;
         @Value("${raft.snapshotLogIndexMargin:0}")
@@ -190,7 +211,7 @@ public class AppConfig {
         private double aveLogEntrySizeRation;
         @Value("${raft.useRocksDBSegmentLogStorage:true}")
         private boolean useRocksDBSegmentLogStorage;
-        @Value("${raft.maxSegmentFileSize:67108864}")
+        @Value("${raft.maxSegmentFileSize:${jraft.log_storage.segment.max.size.bytes:1073741824}}")
         private int maxSegmentFileSize;
         @Value("${raft.maxReplicatorInflightMsgs:256}")
         private int maxReplicatorInflightMsgs;
@@ -199,6 +220,13 @@ public class AppConfig {
         @Value("${raft.maxBodySize:524288}")
         private int maxBodySize;
 
+        @PostConstruct
+        void checkRpcConnectTimeout() {
+            if (rpcConnectTimeout <= 0) {
+                throw new IllegalArgumentException(String.format(
+                        "raft.rpc-connect-timeout=%d must be greater than 0", rpcConnectTimeout));
+            }
+        }
     }
 
     @Data
@@ -211,10 +239,10 @@ public class AppConfig {
         @Value("${arthas.httpPort:8565}")
         private String httpPort;
 
-        @Value("${arthas.ip:0.0.0.0}")
+        @Value("${arthas.ip:127.0.0.1}")
         private String arthasip;
 
-        @Value("${arthas.disabledCommands:jad}")
+        @Value("${arthas.disabledCommands:}")
         private String disCmd;
     }
 
@@ -254,7 +282,7 @@ public class AppConfig {
         @Value("${job.uninterruptibleThreadPool.core:0}")
         private int uninterruptibleCore;
 
-        @Value("${job.uninterruptibleThreadPool.max:256}")
+        @Value("${job.uninterruptibleThreadPool.max:0}")
         private int uninterruptibleMax;
 
         @Value("${job.uninterruptibleThreadPool.queue:" + Integer.MAX_VALUE + "}")
@@ -318,10 +346,23 @@ public class AppConfig {
         jobOptions.setMax(jobConfig.getMax() == 0 ? cpus * 4 : jobConfig.getMax());
         jobOptions.setQueueSize(jobConfig.getQueueSize());
         jobOptions.setBatchSize(jobConfig.getBatchSize());
-        int uninterruptibleCore = jobOptions.getUninterruptibleCore();
-        jobOptions.setUninterruptibleCore(uninterruptibleCore == 0 ? cpus : uninterruptibleCore);
-        int uninterruptibleMax = jobOptions.getUninterruptibleMax();
-        jobOptions.setUninterruptibleMax(uninterruptibleMax == 0 ? cpus * 4 : uninterruptibleMax);
+        int configuredCore = jobConfig.getUninterruptibleCore();
+        int configuredMax = jobConfig.getUninterruptibleMax();
+        if (configuredCore < 0 || configuredMax < 0) {
+            throw new IllegalArgumentException(String.format(
+                    "job.uninterruptibleThreadPool.core=%d and job.uninterruptibleThreadPool.max=%d " +
+                    "must be nonnegative (0 means automatic)", configuredCore, configuredMax));
+        }
+
+        int max = configuredMax == 0 ? Math.max(cpus * 4, configuredCore) : configuredMax;
+        int core = configuredCore == 0 ? Math.min(cpus, max) : configuredCore;
+        if (core > max) {
+            throw new IllegalArgumentException(String.format(
+                    "job.uninterruptibleThreadPool.core=%d must not exceed " +
+                    "job.uninterruptibleThreadPool.max=%d", core, max));
+        }
+        jobOptions.setUninterruptibleCore(core);
+        jobOptions.setUninterruptibleMax(max);
         jobOptions.setUninterruptibleQueueSize(jobConfig.getUninterruptibleQueueSize());
         return jobOptions;
     }

@@ -22,10 +22,10 @@ import java.util.List;
 import java.util.function.Function;
 
 import org.apache.hugegraph.HugeGraph;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.query.ConditionQuery;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.backend.query.ConditionQueryFlatten;
-import org.apache.hugegraph.backend.query.Query;
+import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.backend.store.BackendEntry;
 import org.apache.hugegraph.backend.store.BackendFeatures;
 import org.apache.hugegraph.backend.store.BackendMutation;
@@ -242,10 +242,10 @@ public class CachedBackendStore implements BackendStore {
 
         @Override
         public boolean equals(Object other) {
-            if (!(other instanceof QueryId)) {
+            if (!(other instanceof QueryId queryId)) {
                 return false;
             }
-            return this.query.equals(((QueryId) other).query);
+            return this.query.equals(queryId.query);
         }
 
         @Override

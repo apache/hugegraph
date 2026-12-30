@@ -27,15 +27,15 @@ import java.util.Set;
 
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.hugegraph.HugeGraph;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
+import org.apache.hugegraph.HugeGraphSupplier;
 import org.apache.hugegraph.backend.tx.ISchemaTransaction;
 import org.apache.hugegraph.exception.ExistedException;
 import org.apache.hugegraph.exception.NotAllowException;
-import org.apache.hugegraph.exception.NotFoundException;
-import org.apache.hugegraph.schema.PropertyKey;
-import org.apache.hugegraph.schema.Userdata;
-import org.apache.hugegraph.schema.VertexLabel;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.struct.schema.PropertyKey;
+import org.apache.hugegraph.struct.schema.Userdata;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.Action;
 import org.apache.hugegraph.type.define.IdStrategy;
@@ -79,7 +79,7 @@ public class VertexLabelBuilder extends AbstractBuilder implements VertexLabel.B
                               HugeGraph graph, VertexLabel copy) {
         super(transaction, graph);
         E.checkNotNull(copy, "copy");
-        HugeGraph origin = copy.graph();
+        HugeGraphSupplier origin = copy.graph();
         this.id = null;
         this.name = copy.name();
         this.idStrategy = copy.idStrategy();
@@ -138,7 +138,6 @@ public class VertexLabelBuilder extends AbstractBuilder implements VertexLabel.B
             this.checkNullableKeys(Action.INSERT);
             Userdata.check(this.userdata, Action.INSERT);
             this.checkTTL();
-            this.checkUserdata(Action.INSERT);
 
             vertexLabel = this.build();
             assert vertexLabel.name().equals(name);
@@ -201,47 +200,41 @@ public class VertexLabelBuilder extends AbstractBuilder implements VertexLabel.B
 
     @Override
     public VertexLabel append() {
-        VertexLabel vertexLabel = this.vertexLabelOrNull(this.name);
-        if (vertexLabel == null) {
-            throw new NotFoundException("Can't update vertex label '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
+        return this.lockCheckAndUpdateSchema(HugeType.VERTEX_LABEL, this.name,
+                                             this::vertexLabelOrNull, vertexLabel -> {
+            this.checkStableVars();
+            this.checkProperties(Action.APPEND);
+            this.checkNullableKeys(Action.APPEND);
+            Userdata.check(this.userdata, Action.APPEND);
 
-        this.checkStableVars();
-        this.checkProperties(Action.APPEND);
-        this.checkNullableKeys(Action.APPEND);
-        Userdata.check(this.userdata, Action.APPEND);
-
-        for (String key : this.properties) {
-            PropertyKey propertyKey = this.graph().propertyKey(key);
-            vertexLabel.property(propertyKey.id());
-        }
-        for (String key : this.nullableKeys) {
-            PropertyKey propertyKey = this.graph().propertyKey(key);
-            vertexLabel.nullableKey(propertyKey.id());
-        }
-        this.updateTTL(vertexLabel);
-        vertexLabel.userdata(this.userdata);
-        this.graph().updateVertexLabel(vertexLabel);
-        return vertexLabel;
+            // First, so that no insert finds a new property that isn't nullable
+            for (String key : this.nullableKeys) {
+                PropertyKey propertyKey = this.graph().propertyKey(key);
+                vertexLabel.nullableKey(propertyKey.id());
+            }
+            for (String key : this.properties) {
+                PropertyKey propertyKey = this.graph().propertyKey(key);
+                vertexLabel.property(propertyKey.id());
+            }
+            this.updateTTL(vertexLabel);
+            vertexLabel.userdata(this.userdata);
+            this.graph().updateVertexLabel(vertexLabel);
+        });
     }
 
     @Override
     public VertexLabel eliminate() {
-        VertexLabel vertexLabel = this.vertexLabelOrNull(this.name);
-        if (vertexLabel == null) {
-            throw new NotFoundException("Can't update vertex label '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
-        // Only allowed to eliminate user data
-        this.checkStableVars();
-        this.checkProperties(Action.ELIMINATE);
-        this.checkNullableKeys(Action.ELIMINATE);
-        Userdata.check(this.userdata, Action.ELIMINATE);
+        return this.lockCheckAndUpdateSchema(HugeType.VERTEX_LABEL, this.name,
+                                             this::vertexLabelOrNull, vertexLabel -> {
+            // Only allowed to eliminate user data
+            this.checkStableVars();
+            this.checkProperties(Action.ELIMINATE);
+            this.checkNullableKeys(Action.ELIMINATE);
+            Userdata.check(this.userdata, Action.ELIMINATE);
 
-        vertexLabel.removeUserdata(this.userdata);
-        this.graph().updateVertexLabel(vertexLabel);
-        return vertexLabel;
+            vertexLabel.removeUserdata(this.userdata);
+            this.graph().updateVertexLabel(vertexLabel);
+        });
     }
 
     @Override
@@ -586,32 +579,12 @@ public class VertexLabelBuilder extends AbstractBuilder implements VertexLabel.B
                         "but got '%s(%s)'", this.ttlStartTime, pkey.dataType());
     }
 
-    private void checkUserdata(Action action) {
-        switch (action) {
-            case INSERT:
-            case APPEND:
-                for (Map.Entry<String, Object> e : this.userdata.entrySet()) {
-                    if (e.getValue() == null) {
-                        throw new NotAllowException(
-                                "Not allowed pass null userdata value when " +
-                                "create or append edge label");
-                    }
-                }
-                break;
-            case ELIMINATE:
-            case DELETE:
-                // pass
-                break;
-            default:
-                throw new AssertionError(String.format("Unknown schema action '%s'", action));
-        }
-    }
 
-    private static Set<String> mapPkId2Name(HugeGraph graph, Set<Id> ids) {
+    private static Set<String> mapPkId2Name(HugeGraphSupplier graph, Set<Id> ids) {
         return new HashSet<>(graph.mapPkId2Name(ids));
     }
 
-    private static List<String> mapPkId2Name(HugeGraph graph, List<Id> ids) {
+    private static List<String> mapPkId2Name(HugeGraphSupplier graph, List<Id> ids) {
         return graph.mapPkId2Name(ids);
     }
 }

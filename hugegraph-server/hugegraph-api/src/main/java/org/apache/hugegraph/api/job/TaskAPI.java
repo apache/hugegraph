@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -32,10 +33,9 @@ import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.api.API;
 import org.apache.hugegraph.api.filter.CompressInterceptor;
 import org.apache.hugegraph.api.filter.CompressInterceptor.Compress;
-import org.apache.hugegraph.api.filter.RedirectFilter;
 import org.apache.hugegraph.api.filter.StatusFilter.Status;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.backend.page.PageInfo;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.CoreOptions;
@@ -367,7 +367,6 @@ public class TaskAPI extends API {
     @DELETE
     @Timed
     @Path("{id}")
-    @RedirectFilter.RedirectMasterRole
     public void delete(@Context GraphManager manager,
                        @Parameter(description = "The graphspace name")
                        @PathParam("graphspace") String graphSpace,
@@ -390,7 +389,6 @@ public class TaskAPI extends API {
     @Path("{id}")
     @Status(Status.ACCEPTED)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    @RedirectFilter.RedirectMasterRole
     public Map<String, Object> update(@Context GraphManager manager,
                                       @Parameter(description = "The graphspace name")
                                       @PathParam("graphspace")
@@ -426,7 +424,7 @@ public class TaskAPI extends API {
 
     private static TaskStatus parseStatus(String status) {
         try {
-            return TaskStatus.valueOf(status.toUpperCase());
+            return TaskStatus.valueOf(status.toUpperCase(Locale.ROOT));
         } catch (Exception e) {
             throw new IllegalArgumentException(String.format(
                     "Status value must be in %s, but got '%s'",

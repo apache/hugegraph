@@ -18,7 +18,9 @@
 package org.apache.hugegraph.auth;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -107,10 +109,9 @@ public class RolePermission {
 
     @Override
     public boolean equals(Object object) {
-        if (!(object instanceof RolePermission)) {
+        if (!(object instanceof RolePermission other)) {
             return false;
         }
-        RolePermission other = (RolePermission) object;
         return Objects.equals(this.roles, other.roles);
     }
 
@@ -129,8 +130,8 @@ public class RolePermission {
 
     public static RolePermission fromJson(Object json) {
         RolePermission role;
-        if (json instanceof String) {
-            role = JsonUtil.fromJson((String) json, RolePermission.class);
+        if (json instanceof String string) {
+            role = JsonUtil.fromJson(string, RolePermission.class);
         } else {
             // Optimized json with RolePermission object
             E.checkArgument(json instanceof RolePermission,
@@ -143,6 +144,39 @@ public class RolePermission {
     public Map<String, Map<String, Map<HugePermission,
             Map<String, List<HugeResource>>>>> roles() {
         return this.roles;
+    }
+
+    /**
+     * Copy the role, so that a caller can edit it
+     */
+    public RolePermission copy() {
+        RolePermission copy = new RolePermission();
+        this.roles.forEach((graphSpace, graphs) -> {
+            Map<String, Map<HugePermission, Map<String, List<HugeResource>>>> graphsCopy =
+                    new TreeMap<>(graphs);
+            graphsCopy.replaceAll((graph, actions) -> {
+                Map<HugePermission, Map<String, List<HugeResource>>> actionsCopy =
+                        new TreeMap<>(actions);
+                actionsCopy.replaceAll((action, resources) -> copyResources(resources));
+                return actionsCopy;
+            });
+            copy.roles.put(graphSpace, graphsCopy);
+        });
+        return copy;
+    }
+
+    private static Map<String, List<HugeResource>> copyResources(
+            Map<String, List<HugeResource>> resources) {
+        if (resources == null) {
+            return null;
+        }
+        Map<String, List<HugeResource>> copy = new LinkedHashMap<>(resources);
+        copy.replaceAll((label, list) -> {
+            List<HugeResource> listCopy = new ArrayList<>(list);
+            listCopy.replaceAll(HugeResource::copy);
+            return listCopy;
+        });
+        return copy;
     }
 
     protected Map<String, Map<String, Map<HugePermission,

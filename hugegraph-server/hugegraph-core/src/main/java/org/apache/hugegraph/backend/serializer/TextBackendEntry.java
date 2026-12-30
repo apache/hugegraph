@@ -27,8 +27,9 @@ import java.util.NavigableMap;
 import java.util.Set;
 import java.util.concurrent.ConcurrentSkipListMap;
 
-import org.apache.hugegraph.backend.BackendException;
-import org.apache.hugegraph.backend.id.Id;
+import org.apache.hugegraph.backend.BackendColumn;
+import org.apache.hugegraph.exception.BackendException;
+import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.backend.store.BackendEntry;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.HugeKeys;
@@ -346,10 +347,9 @@ public class TextBackendEntry implements BackendEntry, Cloneable {
 
     @Override
     public boolean equals(Object obj) {
-        if (!(obj instanceof TextBackendEntry)) {
+        if (!(obj instanceof TextBackendEntry other)) {
             return false;
         }
-        TextBackendEntry other = (TextBackendEntry) obj;
         if (this.id() != other.id() && !this.id().equals(other.id())) {
             return false;
         }

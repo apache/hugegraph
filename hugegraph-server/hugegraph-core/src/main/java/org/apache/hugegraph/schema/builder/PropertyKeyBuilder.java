@@ -20,19 +20,18 @@ package org.apache.hugegraph.schema.builder;
 import java.util.Map;
 import java.util.concurrent.TimeoutException;
 
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
 import org.apache.hugegraph.backend.tx.ISchemaTransaction;
 import org.apache.hugegraph.config.CoreOptions;
 import org.apache.hugegraph.exception.ExistedException;
 import org.apache.hugegraph.exception.NotAllowException;
-import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.exception.NotSupportException;
-import org.apache.hugegraph.schema.PropertyKey;
-import org.apache.hugegraph.schema.SchemaElement;
-import org.apache.hugegraph.schema.Userdata;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.struct.schema.PropertyKey;
+import org.apache.hugegraph.struct.schema.SchemaElement;
+import org.apache.hugegraph.struct.schema.Userdata;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.Action;
 import org.apache.hugegraph.type.define.AggregateType;
@@ -180,32 +179,26 @@ public class PropertyKeyBuilder extends AbstractBuilder implements PropertyKey.B
 
     @Override
     public PropertyKey append() {
-        PropertyKey propertyKey = this.propertyKeyOrNull(this.name);
-        if (propertyKey == null) {
-            throw new NotFoundException("Can't update property key '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
-        this.checkStableVars();
-        Userdata.check(this.userdata, Action.APPEND);
+        return this.lockCheckAndUpdateSchema(HugeType.PROPERTY_KEY, this.name,
+                                             this::propertyKeyOrNull, propertyKey -> {
+            this.checkStableVars();
+            Userdata.check(this.userdata, Action.APPEND);
 
-        propertyKey.userdata(this.userdata);
-        this.graph().updatePropertyKey(propertyKey);
-        return propertyKey;
+            propertyKey.userdata(this.userdata);
+            this.graph().updatePropertyKey(propertyKey);
+        });
     }
 
     @Override
     public PropertyKey eliminate() {
-        PropertyKey propertyKey = this.propertyKeyOrNull(this.name);
-        if (propertyKey == null) {
-            throw new NotFoundException("Can't update property key '%s' " +
-                                        "since it doesn't exist", this.name);
-        }
-        this.checkStableVars();
-        Userdata.check(this.userdata, Action.ELIMINATE);
+        return this.lockCheckAndUpdateSchema(HugeType.PROPERTY_KEY, this.name,
+                                             this::propertyKeyOrNull, propertyKey -> {
+            this.checkStableVars();
+            Userdata.check(this.userdata, Action.ELIMINATE);
 
-        propertyKey.removeUserdata(this.userdata);
-        this.graph().updatePropertyKey(propertyKey);
-        return propertyKey;
+            propertyKey.removeUserdata(this.userdata);
+            this.graph().updatePropertyKey(propertyKey);
+        });
     }
 
     @Override

@@ -22,15 +22,17 @@ import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Scanner;
+import java.util.Set;
 
 import org.apache.commons.lang.StringUtils;
 import org.apache.hugegraph.HugeGraph;
+import org.apache.hugegraph.api.profile.WhiteIpListAPI;
 import org.apache.hugegraph.config.CoreOptions;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.ServerOptions;
-import org.apache.hugegraph.masterelection.RoleElectionOptions;
 import org.apache.hugegraph.rpc.RpcClientProviderWithAuth;
 import org.apache.hugegraph.util.ConfigUtil;
 import org.apache.hugegraph.util.E;
@@ -132,7 +134,6 @@ public class StandardAuthenticator implements HugeAuthenticator {
         String raftGroupPeers = config.get(ServerOptions.RAFT_GROUP_PEERS);
         graphConfig.addProperty(ServerOptions.RAFT_GROUP_PEERS.name(),
                                 raftGroupPeers);
-        this.transferRoleWorkerConfig(graphConfig, config);
 
         this.graph = (HugeGraph) GraphFactory.open(graphConfig);
 
@@ -142,21 +143,17 @@ public class StandardAuthenticator implements HugeAuthenticator {
                     new RpcClientProviderWithAuth(config);
             this.graph.switchAuthManager(clientProvider.authManager());
         }
-    }
 
-    private void transferRoleWorkerConfig(HugeConfig graphConfig, HugeConfig config) {
-        graphConfig.addProperty(RoleElectionOptions.NODE_EXTERNAL_URL.name(),
-                                config.get(ServerOptions.REST_SERVER_URL));
-        graphConfig.addProperty(RoleElectionOptions.BASE_TIMEOUT_MILLISECOND.name(),
-                                config.get(RoleElectionOptions.BASE_TIMEOUT_MILLISECOND));
-        graphConfig.addProperty(RoleElectionOptions.EXCEEDS_FAIL_COUNT.name(),
-                                config.get(RoleElectionOptions.EXCEEDS_FAIL_COUNT));
-        graphConfig.addProperty(RoleElectionOptions.RANDOM_TIMEOUT_MILLISECOND.name(),
-                                config.get(RoleElectionOptions.RANDOM_TIMEOUT_MILLISECOND));
-        graphConfig.addProperty(RoleElectionOptions.HEARTBEAT_INTERVAL_SECOND.name(),
-                                config.get(RoleElectionOptions.HEARTBEAT_INTERVAL_SECOND));
-        graphConfig.addProperty(RoleElectionOptions.MASTER_DEAD_TIMES.name(),
-                                config.get(RoleElectionOptions.MASTER_DEAD_TIMES));
+        String whiteIps = config.get(ServerOptions.WHITE_IP_LIST).trim();
+        // Otherwise the list is kept by the auth server or in PD
+        if (!whiteIps.isEmpty() && StringUtils.isEmpty(remoteUrl) &&
+            !this.authManager().supportsGraphSpaceAuth()) {
+            Set<String> ips = new HashSet<>(Arrays.asList(whiteIps.split("\\s*,\\s*", -1)));
+            ips.forEach(ip -> E.checkArgument(WhiteIpListAPI.checkIp(ip),
+                                              "Invalid ip '%s' in white_ip.list", ip));
+            this.authManager().setWhiteIPs(ips);
+            this.authManager().enabledWhiteIpList(true);
+        }
     }
 
     /**

@@ -17,7 +17,7 @@
 
 package org.apache.hugegraph.task;
 
-import org.apache.hugegraph.backend.id.Id;
+import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.util.E;
 
 public final class TaskResultMetadata {

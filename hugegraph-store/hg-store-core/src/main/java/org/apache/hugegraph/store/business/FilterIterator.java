@@ -17,12 +17,14 @@
 
 package org.apache.hugegraph.store.business;
 
+import java.util.NoSuchElementException;
+
 import org.apache.commons.lang3.ArrayUtils;
+import org.apache.hugegraph.HugeGraphSupplier;
 import org.apache.hugegraph.backend.BackendColumn;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.rocksdb.access.RocksDBSession;
 import org.apache.hugegraph.rocksdb.access.ScanIterator;
-import org.apache.hugegraph.structure.BaseElement;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -32,56 +34,52 @@ public class FilterIterator<T extends RocksDBSession.BackendColumn> extends
         implements ScanIterator {
 
     private final ConditionQuery query;
-    T current = null;
+    private T nextColumn;
 
-    public FilterIterator(ScanIterator iterator, ConditionQuery query) {
-        super();
+    public FilterIterator(ScanIterator iterator, ConditionQuery query, HugeGraphSupplier graph) {
+        super(graph);
         this.iterator = iterator;
         this.query = query;
         // log.info("operator sinking is used to filter data:{}",
         //         query.toString());
     }
 
-    public static ScanIterator of(ScanIterator it, byte[] conditionQuery) {
+    public static ScanIterator of(ScanIterator it, byte[] conditionQuery, String graph) {
         if (ArrayUtils.isEmpty(conditionQuery)) {
             return it;
         }
-        ConditionQuery query = ConditionQuery.fromBytes(conditionQuery);
-        return new FilterIterator(it, query);
+        try {
+            ConditionQuery query = ConditionQuery.fromBytes(conditionQuery);
+            if (!query.resultType().isVertex() && !query.resultType().isEdge()) {
+                return it;
+            }
+            return new FilterIterator<>(it, query, BusinessHandlerImpl.getGraphSupplier(graph));
+        } catch (RuntimeException failure) {
+            try {
+                it.close();
+            } catch (RuntimeException closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
     }
 
     @Override
     public boolean hasNext() {
-        boolean match = false;
-        if (this.query.resultType().isVertex() ||
-            this.query.resultType().isEdge()) {
-
-            while (iterator.hasNext()) {
-                current = iterator.next();
-                BaseElement element;
-                if (this.query.resultType().isVertex()) {
-                    element = serializer.parseVertex(null,
-                                                     BackendColumn.of(current.name, current.value),
-                                                     null);
-                } else {
-                    element = serializer.parseEdge(null,
-                                                   BackendColumn.of(current.name, current.value),
-                                                   null, true);
-                }
-
-                match = query.test(element);
-                if (match) {
-                    break;
-                }
-            }
-        } else {
-            boolean has = iterator.hasNext();
-            if (has) {
-                current = iterator.next();
-            }
-            return has;
+        if (this.nextColumn != null) {
+            return true;
         }
-        return match;
+        boolean isVertex = this.query.resultType().isVertex();
+        boolean filtered = isVertex || this.query.resultType().isEdge();
+        while (this.iterator.hasNext()) {
+            T column = this.iterator.next();
+            if (!filtered || this.query.test(this.parseEntry(
+                    BackendColumn.of(column.name, column.value), isVertex))) {
+                this.nextColumn = column;
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -90,8 +88,14 @@ public class FilterIterator<T extends RocksDBSession.BackendColumn> extends
     }
 
     @Override
-    public <T> T next() {
-        return (T) current;
+    @SuppressWarnings("unchecked")
+    public <E> E next() {
+        if (!this.hasNext()) {
+            throw new NoSuchElementException();
+        }
+        T column = this.nextColumn;
+        this.nextColumn = null;
+        return (E) column;
     }
 
     @Override
@@ -106,11 +110,13 @@ public class FilterIterator<T extends RocksDBSession.BackendColumn> extends
 
     @Override
     public void seek(byte[] position) {
+        this.nextColumn = null;
         this.iterator.seek(position);
     }
 
     @Override
     public void close() {
-        iterator.close();
+        this.nextColumn = null;
+        this.iterator.close();
     }
 }

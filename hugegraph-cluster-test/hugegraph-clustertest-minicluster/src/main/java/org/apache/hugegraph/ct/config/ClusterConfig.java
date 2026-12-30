@@ -59,6 +59,7 @@ public class ClusterConfig {
 
         for (int i = 0; i < serverCnt; i++) {
             ServerConfig serverConfig = new ServerConfig();
+            serverConfig.setPDPeersList(pdGrpcList);
             serverConfigs.add(serverConfig);
             GraphConfig graphConfig = new GraphConfig();
             graphConfig.setPDPeersList(pdGrpcList);
@@ -91,7 +92,7 @@ public class ClusterConfig {
     public List<String> getPDRestAddrs() {
         List<String> addrs = new ArrayList<>();
         for (PDConfig pdConfig : pdConfigs) {
-            addrs.add(pdConfig.getRaftAddress());
+            addrs.add("127.0.0.1" + ":" + pdConfig.getRestPort());
         }
         return addrs;
     }

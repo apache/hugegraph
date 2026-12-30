@@ -31,14 +31,14 @@ import javax.security.sasl.AuthenticationException;
 
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang.StringUtils;
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.auth.HugeUser.P;
 import org.apache.hugegraph.auth.SchemaDefine.AuthElement;
 import org.apache.hugegraph.backend.cache.Cache;
 import org.apache.hugegraph.backend.cache.CacheManager;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.config.AuthOptions;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.type.define.Directions;
@@ -109,7 +109,7 @@ public class StandardAuthManager implements AuthManager {
         this.access = new RelationshipManager<>(this.graph, HugeAccess.P.ACCESS,
                                                 HugeAccess::fromEdge);
 
-        this.tokenGenerator = new TokenGenerator(config);
+        this.tokenGenerator = new TokenGenerator(config.get(AuthOptions.AUTH_TOKEN_SECRET));
         LOG.info("Randomly generate a JWT secret key now");
 
         this.ipWhiteList = new HashSet<>();
@@ -198,14 +198,14 @@ public class StandardAuthManager implements AuthManager {
         Id username = IdGenerator.of(name);
         HugeUser user = this.usersCache.get(username);
         if (user != null) {
-            return user;
+            return user.copy();
         }
 
         List<HugeUser> users = this.users.query(P.NAME, name, 2L);
         if (!users.isEmpty()) {
             assert users.size() == 1;
             user = users.get(0);
-            this.usersCache.update(username, user);
+            this.usersCache.update(username, user.copy());
         }
         return user;
     }
@@ -743,21 +743,18 @@ public class StandardAuthManager implements AuthManager {
 
     @Override
     public RolePermission rolePermission(AuthElement element) {
-        if (element instanceof HugeUser) {
-            return this.rolePermission((HugeUser) element);
-        } else if (element instanceof HugeTarget) {
-            return this.rolePermission((HugeTarget) element);
+        if (element instanceof HugeUser hugeUser) {
+            return this.rolePermission(hugeUser);
+        } else if (element instanceof HugeTarget hugeTarget) {
+            return this.rolePermission(hugeTarget);
         }
 
         List<HugeAccess> accesses = new ArrayList<>();
-        if (element instanceof HugeBelong) {
-            HugeBelong belong = (HugeBelong) element;
+        if (element instanceof HugeBelong belong) {
             accesses.addAll(this.listAccessByGroup(belong.target(), -1));
-        } else if (element instanceof HugeGroup) {
-            HugeGroup group = (HugeGroup) element;
+        } else if (element instanceof HugeGroup group) {
             accesses.addAll(this.listAccessByGroup(group.id(), -1));
-        } else if (element instanceof HugeAccess) {
-            HugeAccess access = (HugeAccess) element;
+        } else if (element instanceof HugeAccess access) {
             accesses.add(access);
         } else {
             E.checkArgument(false, "Invalid type for role permission: %s",
@@ -765,6 +762,15 @@ public class StandardAuthManager implements AuthManager {
         }
 
         return this.rolePermission(accesses);
+    }
+
+    private RolePermission cachedRole(HugeUser user) {
+        // The role stays with the cached user until a change clears the cache
+        HugeUser cached = this.usersCache.get(IdGenerator.of(user.name()));
+        if (cached == null || !cached.id().equals(user.id())) {
+            return this.rolePermission(user);
+        }
+        return this.rolePermission(cached).copy();
     }
 
     private RolePermission rolePermission(HugeUser user) {
@@ -843,7 +849,7 @@ public class StandardAuthManager implements AuthManager {
         if (user == null) {
             return new UserWithRole(username);
         }
-        return new UserWithRole(user.id, username, this.rolePermission(user));
+        return new UserWithRole(user.id, username, this.cachedRole(user));
     }
 
     @Override
@@ -874,7 +880,7 @@ public class StandardAuthManager implements AuthManager {
                                    Math.negateExact(bornTime));
         }
 
-        return new UserWithRole(user.id(), username, this.rolePermission(user));
+        return new UserWithRole(user.id(), username, this.cachedRole(user));
     }
 
     @Override
@@ -1188,8 +1194,8 @@ public class StandardAuthManager implements AuthManager {
                 LOG.error("Failed to rollback transaction: {}",
                           rollbackException.getMessage(), rollbackException);
             }
-            if (e instanceof HugeException) {
-                throw (HugeException) e;
+            if (e instanceof HugeException hugeException) {
+                throw hugeException;
             } else {
                 throw new HugeException("Failed to commit transaction: %s",
                                         e.getMessage(), e);

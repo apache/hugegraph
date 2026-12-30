@@ -25,9 +25,15 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -48,8 +54,11 @@ import org.apache.hugegraph.store.client.HgStoreNode;
 import org.apache.hugegraph.store.client.HgStoreNodeManager;
 import org.apache.hugegraph.store.client.HgStoreNodeSession;
 import org.apache.hugegraph.store.client.HgStoreNotice;
+import org.apache.hugegraph.store.client.query.QueryV2Client;
 import org.apache.hugegraph.store.client.type.HgNodeStatus;
 import org.apache.hugegraph.store.client.type.HgStoreClientException;
+import org.apache.hugegraph.store.grpc.session.BatchReq;
+import org.apache.hugegraph.store.grpc.session.HgStoreSessionGrpc;
 import org.junit.Test;
 
 import io.grpc.CallOptions;
@@ -58,6 +67,7 @@ import io.grpc.ClientCall;
 import io.grpc.ManagedChannel;
 import io.grpc.MethodDescriptor;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.AbstractAsyncStub;
 import io.grpc.stub.AbstractBlockingStub;
 
@@ -73,6 +83,72 @@ public class AbstractGrpcClientTest {
         Set<ManagedChannel> set = Collections.newSetFromMap(new IdentityHashMap<>());
         set.addAll(channels);
         return set;
+    }
+
+    @Test
+    public void testChannelConstructionRetainsCallingThread() {
+        String target = uniqueTarget("calling-thread");
+        Thread caller = Thread.currentThread();
+        List<Thread> constructionThreads = new ArrayList<>();
+        AbstractGrpcClient client = new AbstractGrpcClient() {
+            @Override
+            protected ManagedChannel createChannel(String address) {
+                constructionThreads.add(Thread.currentThread());
+                return new FakeManagedChannel(address);
+            }
+
+            @Override
+            public AbstractBlockingStub getBlockingStub(ManagedChannel channel) {
+                return new FakeBlockingStub(channel, CallOptions.DEFAULT);
+            }
+        };
+        try {
+            ManagedChannel[] pool = client.getChannels(target);
+            assertEquals(pool.length, constructionThreads.size());
+            assertTrue(constructionThreads.stream().allMatch(thread -> thread == caller));
+        } finally {
+            AbstractGrpcClient.closeChannel(target);
+        }
+    }
+
+    @Test
+    public void testFailedConstructionClosesPartialPoolAndCanRetry() {
+        String target = uniqueTarget("construction-failure");
+        AtomicInteger count = new AtomicInteger();
+        List<ManagedChannel> created = new ArrayList<>();
+        IllegalStateException failure = new IllegalStateException("channel construction failed");
+        AbstractGrpcClient client = new AbstractGrpcClient() {
+            @Override
+            protected ManagedChannel createChannel(String address) {
+                if (count.getAndIncrement() == 2) {
+                    throw failure;
+                }
+                ManagedChannel channel = new FakeManagedChannel(address);
+                created.add(channel);
+                return channel;
+            }
+
+            @Override
+            public AbstractBlockingStub getBlockingStub(ManagedChannel channel) {
+                return new FakeBlockingStub(channel, CallOptions.DEFAULT);
+            }
+        };
+        try {
+            try {
+                client.getChannels(target);
+                fail("Channel construction failure must be reported");
+            } catch (RuntimeException e) {
+                assertSame(failure, e.getCause());
+            }
+            assertFalse(AbstractGrpcClient.channels.containsKey(target));
+            assertEquals(2, created.size());
+            assertTrue(created.stream().allMatch(ManagedChannel::isShutdown));
+            ManagedChannel[] retry = client.getChannels(target);
+            assertSame(retry, AbstractGrpcClient.channels.get(target));
+            assertTrue(Arrays.stream(retry).allMatch(channel -> channel != null && !channel.isShutdown()));
+        } finally {
+            AbstractGrpcClient.closeChannel(target);
+        }
     }
 
     @Test
@@ -169,6 +245,58 @@ public class AbstractGrpcClientTest {
             executor.shutdownNow();
             AbstractGrpcClient.closeChannel(target);
         }
+    }
+
+    @Test
+    public void testUnansweredConnectFailsBeforeRequestTimeout() throws Exception {
+        assertUnansweredConnectFails(new GrpcStoreSessionClient());
+    }
+
+    @Test
+    public void testUnansweredConnectOfQueryClientFailsBeforeRequestTimeout() throws Exception {
+        assertUnansweredConnectFails(new QueryV2Client());
+    }
+
+    /**
+     * A full accept queue drops new connections without an answer, as if the address was gone.
+     */
+    private static void assertUnansweredConnectFails(AbstractGrpcClient client) throws Exception {
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        List<Socket> waiting = new ArrayList<>();
+        try (ServerSocket server = new ServerSocket(0, 1, loopback)) {
+            assumeTrue("the system refuses connections instead of dropping them",
+                       fillAcceptQueue(server, waiting));
+            String target = loopback.getHostAddress() + ":" + server.getLocalPort();
+            try {
+                HgStoreSessionGrpc.newBlockingStub(client.getChannels(target)[0])
+                                  .withDeadlineAfter(10, TimeUnit.SECONDS)
+                                  .batch(BatchReq.getDefaultInstance());
+                fail("a connect that is never answered must be reported");
+            } catch (StatusRuntimeException e) {
+                assertEquals(Status.Code.UNAVAILABLE, e.getStatus().getCode());
+            } finally {
+                AbstractGrpcClient.closeChannel(target);
+            }
+        } finally {
+            for (Socket socket : waiting) {
+                socket.close();
+            }
+        }
+    }
+
+    private static boolean fillAcceptQueue(ServerSocket server, List<Socket> waiting) {
+        for (int i = 0; i < 16; i++) {
+            Socket socket = new Socket();
+            waiting.add(socket);
+            try {
+                socket.connect(server.getLocalSocketAddress(), 500);
+            } catch (SocketTimeoutException e) {
+                return true;
+            } catch (IOException e) {
+                return false;
+            }
+        }
+        return false;
     }
 
     @Test

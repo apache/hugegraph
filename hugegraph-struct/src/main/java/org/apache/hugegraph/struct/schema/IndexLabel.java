@@ -22,6 +22,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -86,20 +87,16 @@ public class IndexLabel extends SchemaElement {
     }
 
     public HugeType queryType() {
-        switch (this.baseType) {
-            case VERTEX_LABEL:
-                return HugeType.VERTEX;
-            case EDGE_LABEL:
-                return HugeType.EDGE;
-            case SYS_SCHEMA:
-                return HugeType.SYS_SCHEMA;
-            default:
-                throw new AssertionError(String.format(
+        return switch (this.baseType) {
+            case VERTEX_LABEL -> HugeType.VERTEX;
+            case EDGE_LABEL -> HugeType.EDGE;
+            case SYS_SCHEMA -> HugeType.SYS_SCHEMA;
+            default -> throw new AssertionError(String.format(
                         "Query type of index label is either '%s' or '%s', " +
                         "but '%s' is used",
                         HugeType.VERTEX_LABEL, HugeType.EDGE_LABEL,
                         this.baseType));
-        }
+        };
     }
 
     public List<Id> indexFields() {
@@ -126,7 +123,7 @@ public class IndexLabel extends SchemaElement {
     }
 
     public SchemaLabel baseElement() {
-        return getElement(this.graph, this.baseType, this.baseValue);
+        return getBaseLabel(this.graph, this.baseType, this.baseValue);
     }
 
     public boolean hasSameContent(IndexLabel other) {
@@ -142,23 +139,16 @@ public class IndexLabel extends SchemaElement {
     }
 
     public Object validValue(Object value) {
-        if (!(value instanceof Number)) {
+        if (!(value instanceof Number number)) {
             return value;
         }
-
-        Number number = (Number) value;
-        switch (this.indexType()) {
-            case RANGE_INT:
-                return number.intValue();
-            case RANGE_LONG:
-                return number.longValue();
-            case RANGE_FLOAT:
-                return number.floatValue();
-            case RANGE_DOUBLE:
-                return number.doubleValue();
-            default:
-                return value;
-        }
+        return switch (this.indexType()) {
+            case RANGE_INT -> number.intValue();
+            case RANGE_LONG -> number.longValue();
+            case RANGE_FLOAT -> number.floatValue();
+            case RANGE_DOUBLE -> number.doubleValue();
+            default -> value;
+        };
     }
 
     // Label index
@@ -172,49 +162,31 @@ public class IndexLabel extends SchemaElement {
     private static final IndexLabel ILN_IL = new IndexLabel(ILN_IL_ID, "~ilni");
 
     public static IndexLabel label(HugeType type) {
-        switch (type) {
-            case TASK:
-            case SERVER:
-            case VERTEX:
-                return VL_IL;
-            case EDGE:
-            case EDGE_OUT:
-            case EDGE_IN:
-                return EL_IL;
-            case PROPERTY_KEY:
-                return PKN_IL;
-            case VERTEX_LABEL:
-                return VLN_IL;
-            case EDGE_LABEL:
-                return ELN_IL;
-            case INDEX_LABEL:
-                return ILN_IL;
-            default:
-                throw new AssertionError(String.format(
+        return switch (type) {
+            case TASK, SERVER, VERTEX -> VL_IL;
+            case EDGE, EDGE_OUT, EDGE_IN -> EL_IL;
+            case PROPERTY_KEY -> PKN_IL;
+            case VERTEX_LABEL -> VLN_IL;
+            case EDGE_LABEL -> ELN_IL;
+            case INDEX_LABEL -> ILN_IL;
+            default -> throw new AssertionError(String.format(
                         "No primitive index label for '%s'", type));
-        }
+        };
     }
 
     public static IndexLabel label(HugeGraphSupplier graph, Id id) {
         // Primitive IndexLabel first
         if (id.asLong() < 0 && id.asLong() > -NEXT_PRIMITIVE_SYS_ID) {
-            switch ((int) id.asLong()) {
-                case VL_IL_ID:
-                    return VL_IL;
-                case EL_IL_ID:
-                    return EL_IL;
-                case PKN_IL_ID:
-                    return PKN_IL;
-                case VLN_IL_ID:
-                    return VLN_IL;
-                case ELN_IL_ID:
-                    return ELN_IL;
-                case ILN_IL_ID:
-                    return ILN_IL;
-                default:
-                    throw new AssertionError(String.format(
+            return switch ((int) id.asLong()) {
+                case VL_IL_ID -> VL_IL;
+                case EL_IL_ID -> EL_IL;
+                case PKN_IL_ID -> PKN_IL;
+                case VLN_IL_ID -> VLN_IL;
+                case ELN_IL_ID -> ELN_IL;
+                case ILN_IL_ID -> ILN_IL;
+                default -> throw new AssertionError(String.format(
                             "No primitive index label for '%s'", id));
-            }
+            };
         }
         return graph.indexLabel(id);
     }
@@ -232,54 +204,16 @@ public class IndexLabel extends SchemaElement {
         SchemaLabel label;
         switch (baseType) {
             case VERTEX_LABEL:
-                if (baseValue instanceof String) {
-                    label = graph.vertexLabel((String) baseValue);
+                if (baseValue instanceof String name) {
+                    label = graph.vertexLabel(name);
                 } else {
                     assert baseValue instanceof Id;
                     label = graph.vertexLabel((Id) baseValue);
                 }
                 break;
             case EDGE_LABEL:
-                if (baseValue instanceof String) {
-                    label = graph.edgeLabel((String) baseValue);
-                } else {
-                    assert baseValue instanceof Id;
-                    label = graph.edgeLabel((Id) baseValue);
-                }
-                break;
-            default:
-                throw new AssertionError(String.format(
-                        "Unsupported base type '%s' of index label",
-                        baseType));
-        }
-
-        E.checkArgumentNotNull(label, "Can't find the %s with name '%s'",
-                               baseType.readableName(), baseValue);
-        return label;
-    }
-
-    public static SchemaLabel getElement(HugeGraphSupplier graph,
-                                         HugeType baseType, Object baseValue) {
-        E.checkNotNull(baseType, "base type", "index label");
-        E.checkNotNull(baseValue, "base value", "index label");
-        E.checkArgument(baseValue instanceof String || baseValue instanceof Id,
-                        "The base value must be instance of String or Id, " +
-                        "but got %s(%s)", baseValue,
-                        baseValue.getClass().getSimpleName());
-
-        SchemaLabel label;
-        switch (baseType) {
-            case VERTEX_LABEL:
-                if (baseValue instanceof String) {
-                    label = graph.vertexLabel((String) baseValue);
-                } else {
-                    assert baseValue instanceof Id;
-                    label = graph.vertexLabel((Id) baseValue);
-                }
-                break;
-            case EDGE_LABEL:
-                if (baseValue instanceof String) {
-                    label = graph.edgeLabel((String) baseValue);
+                if (baseValue instanceof String name) {
+                    label = graph.edgeLabel(name);
                 } else {
                     assert baseValue instanceof Id;
                     label = graph.edgeLabel((Id) baseValue);
@@ -447,14 +381,14 @@ public class IndexLabel extends SchemaElement {
                     break;
                 case P.STATUS:
                     indexLabel.status(
-                            SchemaStatus.valueOf(((String) entry.getValue()).toUpperCase()));
+                            SchemaStatus.valueOf(((String) entry.getValue()).toUpperCase(Locale.ROOT)));
                     break;
                 case P.USERDATA:
                     indexLabel.userdata(new Userdata((Map<String, Object>) entry.getValue()));
                     break;
                 case P.BASE_TYPE:
                     HugeType hugeType =
-                            HugeType.valueOf(((String) entry.getValue()).toUpperCase());
+                            HugeType.valueOf(((String) entry.getValue()).toUpperCase(Locale.ROOT));
                     indexLabel.baseType(hugeType);
                     break;
                 case P.BASE_VALUE:
@@ -464,7 +398,7 @@ public class IndexLabel extends SchemaElement {
                     break;
                 case P.INDEX_TYPE:
                     IndexType indexType =
-                            IndexType.valueOf(((String) entry.getValue()).toUpperCase());
+                            IndexType.valueOf(((String) entry.getValue()).toUpperCase(Locale.ROOT));
                     indexLabel.indexType(indexType);
                     break;
                 case P.INDEX_FIELDS:

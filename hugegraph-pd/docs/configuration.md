@@ -79,6 +79,32 @@ server:
 - Metrics: `http://<host>:8620/actuator/metrics`
 - Prometheus: `http://<host>:8620/actuator/prometheus`
 
+### REST Authentication Settings
+
+Every REST request except the probes below must carry HTTP Basic auth: one of the internal service names (`hg`, `store`, `hubble`, `vermeer`) as the user, and the shared secret as the password. A missing or wrong credential gets HTTP 401. Unauthenticated paths: `/v1/health`, `/v1/ready`, `/actuator/**` and `/v1/prom/targets/*`.
+
+```yaml
+auth:
+  secret-key: <a value you generate, e.g. `openssl rand -hex 24`>
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `auth.secret-key` | String | none (required) | Password checked against the Basic credential. There is no default: a secret shipped in the source tree would be published to everyone. While it is empty PD refuses every authenticated REST request and logs an error naming this parameter, and PD refuses to start at all if it is set to the value that earlier revisions carried as a placeholder. |
+
+Every REST client needs the same value: the Server's `bin/wait-storage.sh` reads it from `PD_AUTH_PASSWORD`, Hubble from `operations.pd.password`, and the Docker image takes `HG_PD_AUTH_SECRET_KEY`.
+
+```bash
+curl -u hg:<secret> http://<host>:8620/v1/stores
+```
+
+`-u` puts the secret in curl's process arguments, where any local account can read it while the call runs, and PD REST is plain HTTP. On a shared host, or across a network you do not control, keep the secret out of `argv` by reading it from a file mode 0600:
+
+```bash
+printf 'user = "hg:%s"\n' "${PD_SECRET}" > pd.curlrc && chmod 600 pd.curlrc
+curl -K pd.curlrc http://<host>:8620/v1/stores
+```
+
 ### Raft Consensus Settings
 
 Controls Raft consensus for PD cluster coordination.
@@ -93,6 +119,9 @@ raft:
 |-----------|------|---------|-------------|
 | `raft.address` | String | `127.0.0.1:8610` | Raft service address for this PD node. Format: `<ip>:<port>`. Must be unique across all PD nodes. |
 | `raft.peers-list` | String | `127.0.0.1:8610` | Comma-separated list of all PD nodes' Raft addresses. Used for cluster formation and leader election. |
+| `raft.rpc-timeout` | Integer | `10000` | Timeout of a Raft RPC between PD nodes, in milliseconds. It is also the deadline of the ReadIndex wait PD runs before it reads an id counter: `getId` and `getCId` fail when the leader cannot confirm and apply a ReadIndex in this time, for example while a new leader is still committing its first entry. |
+| `raft.rpc-connect-timeout` | Integer | `1000` | Timeout for opening a connection to a peer, in milliseconds. A candidate opens its connections one peer at a time while it holds the Raft node lock, so an election waits this long for each peer that accepts the connection but does not answer (a stopped process, a lost host). It is the timeout of the Ping that opens a connection; requests on a connection that is already open use `raft.rpc-timeout`. |
+| `raft.rpc-install-snapshot-timeout` | Integer | `0` | Timeout for sending a snapshot to a follower that fell behind the log, in milliseconds. It bounds the transfer of the whole metadata store. `0` uses `raft.rpc-timeout`, the value this timeout had before it became a separate option; raise it if large snapshots time out. |
 
 **Critical Rules**:
 1. `raft.address` must be unique for each PD node
@@ -151,25 +180,81 @@ Controls PD-specific behavior.
 ```yaml
 pd:
   data-path: ./pd_data              # Metadata storage path
-  patrol-interval: 1800             # Partition rebalancing interval (seconds)
-  initial-store-count: 1            # Minimum stores for cluster availability
+  initial-store-count: 1            # Bootstrap gate while no shard groups exist
+  min-store-count: 0                # First-bootstrap seed for the persisted placement floor
   initial-store-list: 127.0.0.1:8500  # Auto-activated stores
 ```
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `pd.data-path` | String | `./pd_data` | Directory for RocksDB metadata storage and Raft logs. Ensure sufficient disk space and fast I/O (SSD recommended). |
-| `pd.patrol-interval` | Integer | `1800` | Interval (in seconds) for partition health patrol and automatic rebalancing. Lower values = more frequent checks. |
-| `pd.initial-store-count` | Integer | `1` | Minimum number of Store nodes required for cluster to be operational. Set to expected initial store count. |
+| `pd.patrol-interval` | Integer | `1800` (distribution), `300` (Java fallback) | Accepted configuration value with no runtime consumer. Store health checks run on a fixed 60-second schedule. |
+| `pd.initial-store-count` | Integer | `1` | Required live Store count while no shard groups exist. It does not disable existing voting majorities after bootstrap. |
+| `pd.min-store-count` | Integer | `0` | First-bootstrap seed for persisted `PDConfig.min_store_count`, an extra eligible-Store floor for new placement and drain preflight. Existing persisted configuration takes precedence. Zero means no extra floor beyond the desired replica count. |
 | `pd.initial-store-list` | String | `127.0.0.1:8500` | Comma-separated list of Store gRPC addresses to auto-activate on startup. Useful for bootstrapping. |
 
 **Production Recommendations**:
 - `pd.data-path`: Use dedicated SSD with at least 50GB free space
-- `pd.patrol-interval`:
-  - Development: `300` (5 minutes) for fast testing
-  - Production: `1800` (30 minutes) to reduce overhead
-  - Large clusters: `3600` (1 hour)
+  - PD opens its metadata RocksDB at `<pd.data-path>/rocksdb`. If its `LOCK` is still held, usually by a previous PD process that is still stopping, PD retries for up to 30 seconds and then fails startup. Run PD in the foreground (`-d false`) under a supervisor so that a failed start exits and is restarted.
+  - Never delete the `LOCK` files in `<pd.data-path>/rocksdb/` or `<pd.data-path>/pd_raft/log/` to get past this: while the previous process is alive, two processes then write the same database. Stop or kill the old process instead.
 - `pd.initial-store-count`: Set to expected initial store count (e.g., `3` for 3 stores)
+
+#### Store bootstrap, placement and runtime quorum
+
+The PD distribution and Java fallback default to one initial Store and one shard replica
+(`partition.default-shard-count: 1`). Helm explicitly selects three shard replicas
+when `store.replicas >= 3`, otherwise one. The three-node Docker Compose example also
+selects three for new clusters. `pd.initial-store-count` controls the
+initial number of Stores, not the replica count; set both independently for other
+multi-Store deployments.
+
+Bootstrap admission is separate from the metadata health hint used for existing data.
+Before any group exists, readiness requires enough eligible `Up` Stores for the initial count,
+desired replica count and persisted placement floor. `Pending` Stores need explicit management
+admission to `Up`; an old active lease does not make them placement capacity.
+An existing group is healthy only when a strict majority of its known `Leader`/`Follower` voter
+IDs have fresh Store leases. `Exiting` sources can still contribute a live vote while serving;
+they cannot receive new replicas. `Learner` and pending `None` targets do not count as voters.
+Zero-voter groups and duplicate IDs fail the health check. The result remains the conjunction
+of every group's view, rather than a per-request-group availability gate.
+
+The known-voter check keeps an ordinary migration with two retained live voters and one pending
+`None` target from stopping writes. PD currently writes target membership before Raft commits it,
+so this metadata hint is not proof of the actual committed membership, successful writes or a
+finished operation. JRaft still enforces actual quorum. Final node removal requires checking
+actual membership and full replica recovery separately.
+
+Ordinary `Up` Store heartbeats already recompute this health hint before returning. An
+`Exiting` source now also rechecks a preceding `Cluster_Warn` against known voting quorum,
+rather than forwarding Warn as a write veto. Lost majorities remain NotReady; explicit Fault
+and maintenance Offline responses remain unchanged. Partition warnings still describe observed
+replica state and are not erased from group metadata. This does not unify every writer of
+`clusterStats` or resolve the independent registration/lazy-read windows and maintenance-state
+aggregation issues.
+
+New allocations and reconfiguration require at least the configured replica count and the
+persisted eligible-Store floor. They fail rather than reducing replicas to the live Store count
+or silently converting two copies to one. Drain preflight checks the current quorum with the
+still-serving source included, then requires enough eligible destinations excluding that source;
+this permits a healthy one-copy source to begin copying before removal. A single-copy group
+can temporarily report NotReady when PD replaces its sole known voter with a pending target;
+this policy does not guarantee uninterrupted traffic during that transition. Final retirement
+has its own empty-engine/member gate. Normal node removal must use `Exiting`. A direct REST
+`Tombstone` update is a force-removal entry point and does not guarantee lossless removal.
+When PD still references that nonterminal Store, insufficient remaining eligible capacity is
+rejected before the terminal state is persisted. Group-free cleanup and metadata-only updates
+to an already terminal Store do not start a new migration.
+
+Older PD metadata omits `min_store_count`, which reads as zero and means automatic placement
+minimum. It must not inherit an old bootstrap count. Explicit positive floors are seeded and
+reloaded through `ConfigService`; they do not stop an existing healthy quorum. The current
+proto3 partial-update merge cannot reset a positive floor to zero; resending zero retains the
+old value. Resetting this floor requires a future field-presence-aware API.
+
+Without a new persisted initialization marker, an entirely group-free cluster is treated as
+bootstrap again, including after all groups are deliberately deleted. Configuration loading
+also retains its existing exception handling; the metadata health failure check does not claim
+to make configuration loading fail closed.
 
 ### Store Management Settings
 
@@ -189,6 +274,10 @@ store:
 | `store.monitor_data_enabled` | Boolean | `true` | Enable collection of Store metrics (CPU, memory, disk, partition count). |
 | `store.monitor_data_interval` | Duration | `1 minute` | Interval for collecting Store metrics. Format: `<value> <unit>` (second, minute, hour). |
 | `store.monitor_data_retention` | Duration | `1 day` | Retention period for historical metrics. Format: `<value> <unit>` (day, month, year). |
+
+PD registers the cleanup task only on a node that is leader when the scheduler starts with
+monitoring enabled. A follower promoted later can collect metrics, but promotion alone does not
+register cleanup. Check that cleanup is running if historical samples continue to accumulate.
 
 **Production Recommendations**:
 - `store.max-down-time`:
@@ -240,6 +329,19 @@ initial_partitions = (store_count * store_max_shard_count) / default_shard_count
   - Large deployment: `200-500`
   - Limit based on Store disk capacity and expected data volume
 
+#### Read or update the runtime replica count with the PD CLI
+
+The `config` command in the `hg-pd-cli` assembly JAR supports `shardCount`. Use the PD gRPC
+address as the first argument. To read the current value:
+
+```bash
+java -jar "hg-pd-cli-<version>-jar-with-dependencies.jar" 127.0.0.1:8686 config shardCount
+```
+
+To request an update, append an integer with `=`, for example `shardCount=3`. The CLI rejects
+unknown keys and invalid integer values before contacting PD. PD requires an odd replica count
+that fits the available stores and resources.
+
 ### Management and Metrics
 
 Controls Spring Boot Actuator endpoints for monitoring.
@@ -253,13 +355,13 @@ management:
   endpoints:
     web:
       exposure:
-        include: "*"     # Expose all actuator endpoints
+        include: "health,metrics,prometheus"   # Allowlist; see note below
 ```
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `management.metrics.export.prometheus.enabled` | Boolean | `true` | Enable Prometheus-compatible metrics at `/actuator/prometheus`. |
-| `management.endpoints.web.exposure.include` | String | `"*"` | Actuator endpoints to expose. `"*"` = all, or specify comma-separated list (e.g., `"health,metrics"`). |
+| `management.endpoints.web.exposure.include` | String | `"health,metrics,prometheus"` | Actuator endpoints to expose. Actuator is served by its own handler mapping, which the REST authentication interceptor is not attached to, so every endpoint listed here is reachable without a credential on port 8620. This allowlist is what bounds which endpoints exist there, so prefer it over `"*"`. The interceptor's `/actuator/**` exclusion records the same intent but is not what makes these paths anonymous. In the PD Docker image the entrypoint emits this key in `SPRING_APPLICATION_JSON`, which outranks a mounted `conf/application.yml`, so editing it there has no effect; set `HG_PD_ACTUATOR_EXPOSURE` on the container instead. That variable defaults to the same allowlist and refuses a value containing `*`, because `/actuator/env` returns the `SPRING_APPLICATION_JSON` entry verbatim, PD's REST secret included. |
 
 ## Deployment Scenarios
 
@@ -281,7 +383,6 @@ raft:
 
 pd:
   data-path: ./pd_data
-  patrol-interval: 300              # Fast rebalancing for testing
   initial-store-count: 1
   initial-store-list: 127.0.0.1:8500
 
@@ -299,7 +400,6 @@ partition:
 **Characteristics**:
 - Single PD node (no HA)
 - No replication (`default-shard-count=1`)
-- Fast rebalancing for quick testing
 - Suitable for development, not for production
 
 ### 3-Node Cluster Deployment (Production Standard)
@@ -322,7 +422,6 @@ raft:
 
 pd:
   data-path: /data/pd/metadata
-  patrol-interval: 1800
   initial-store-count: 3
   initial-store-list: 192.168.1.20:8500,192.168.1.21:8500,192.168.1.22:8500
 
@@ -353,7 +452,6 @@ raft:
 
 pd:
   data-path: /data/pd/metadata
-  patrol-interval: 1800
   initial-store-count: 3
   initial-store-list: 192.168.1.20:8500,192.168.1.21:8500,192.168.1.22:8500
 
@@ -384,7 +482,6 @@ raft:
 
 pd:
   data-path: /data/pd/metadata
-  patrol-interval: 1800
   initial-store-count: 3
   initial-store-list: 192.168.1.20:8500,192.168.1.21:8500,192.168.1.22:8500
 
@@ -426,7 +523,6 @@ raft:
 
 pd:
   data-path: /data/pd/metadata
-  patrol-interval: 3600             # Lower frequency for large clusters
   initial-store-count: 5
   initial-store-list: 192.168.1.20:8500,192.168.1.21:8500,192.168.1.22:8500,192.168.1.23:8500,192.168.1.24:8500
 
@@ -445,7 +541,6 @@ partition:
 - 5 PD nodes for maximum HA
 - Tolerates 2 PD node failures
 - 5 Store nodes for data distribution
-- Lower patrol frequency to reduce overhead
 - Long-term metrics retention (30 days)
 
 ## Production Tuning
@@ -614,9 +709,9 @@ sysctl -w net.ipv4.tcp_fin_timeout=30
 | PD Leader Changes | >2 per hour | Investigate network stability, increase election timeout |
 | Raft Log Lag | >1000 entries | Check follower disk I/O, network latency |
 | Store Heartbeat Failures | >5% | Check Store node health, network connectivity |
-| Partition Imbalance | >20% deviation | Reduce `patrol-interval`, check rebalancing logic |
+| Partition Imbalance | >20% deviation | Check replica counts and [request a shard balance](../../hugegraph-store/docs/operations-guide.md#issue-2-partition-imbalance) when appropriate |
 | GC Pause Time | >500ms | Tune GC settings, increase heap size |
-| Disk Usage (`pd.data-path`) | >80% | Clean up old snapshots, expand disk, increase `monitor_data_retention` |
+| Disk Usage (`pd.data-path`) | >80% | Check snapshot usage and monitor-data cleanup, shorten `monitor_data_retention` if metrics consume too much space, or expand disk |
 
 #### Prometheus Scrape Configuration
 

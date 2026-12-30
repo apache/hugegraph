@@ -17,11 +17,11 @@
 
 package org.apache.hugegraph.pd.rest;
 
-import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -31,11 +31,14 @@ import org.apache.hugegraph.pd.grpc.Pdpb;
 import org.apache.hugegraph.pd.model.RestApiResponse;
 import org.apache.hugegraph.pd.model.StoreRestRequest;
 import org.apache.hugegraph.pd.model.TimeRangeRequest;
+import org.apache.hugegraph.pd.raft.RaftEngine;
 import org.apache.hugegraph.pd.service.PDRestService;
 import org.apache.hugegraph.pd.util.DateUtil;
 import org.apache.hugegraph.pd.util.StoreRestAddressUtil;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -45,6 +48,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.alipay.sofa.jraft.core.State;
 import com.google.protobuf.util.JsonFormat;
 
 import lombok.Data;
@@ -146,9 +150,14 @@ public class StoreAPI extends API {
         return leaders;
     }
 
-    @GetMapping(value = "/balanceLeaders")
-    public Map<Integer, Long> balanceLeaders() throws PDException {
-        return pdRestService.balancePartitionLeader();
+    @GetMapping(value = "/balanceLeaders", produces = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseBody
+    public String balanceLeaders() {
+        try {
+            return toJSON(pdRestService.balancePartitionLeader());
+        } catch (PDException e) {
+            return toJSON(e);
+        }
     }
 
     @DeleteMapping(value = "/store/{storeId}")
@@ -378,12 +387,44 @@ public class StoreAPI extends API {
      * Check Service Health Status
      * This interface is used to check the health status of the service by accessing the /health
      * path via a GET request.
+     * <p>
+     * This liveness signal answers 503 for a fatal raft error or a stopped state machine.
+     * Elections and temporary quorum loss remain healthy. Use {@link #checkReady()} to find
+     * out whether this PD can actually serve.
      *
      * @return Returns a string indicating the service's health status. Typically, an empty
      * string indicates the service is healthy.
      */
+    // This probe reads only Raft state; metadata-store open failures fail PD startup instead.
     @GetMapping(value = "/health", produces = MediaType.TEXT_PLAIN_VALUE)
-    public Serializable checkHealthy() {
-        return "";
+    public ResponseEntity<String> checkHealthy() {
+        String state = RaftEngine.getInstance().getRaftStatus().getState();
+        boolean failed = State.STATE_ERROR.name().equals(state) ||
+                         State.STATE_SHUTDOWN.name().equals(state);
+        return ResponseEntity.status(failed ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.OK)
+                             .body("");
+    }
+
+    /**
+     * Check Service Readiness
+     * Answers 200 only when this PD is part of a raft quorum, that is, the raft node is active
+     * and knows the current leader. Otherwise answers 503 so that anything gating on PD
+     * (the compose healthcheck in front of Stores, a Kubernetes readiness probe)
+     * is held back until the PD can serve. Like /health this endpoint needs no authentication.
+     *
+     * @return JSON with the readiness flag, the local raft state and whether this node is the
+     * leader. It carries no cluster addresses, since the endpoint is unauthenticated.
+     */
+    @GetMapping(value = "/ready", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Map<String, Object>> checkReady() {
+        RaftEngine.RaftStatus status = RaftEngine.getInstance().getRaftStatus();
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("ready", status.isReady());
+        body.put("state", status.getState());
+        body.put("isLeader", status.isLocalLeader());
+        HttpStatus httpStatus = status.isReady() ? HttpStatus.OK
+                                                 : HttpStatus.SERVICE_UNAVAILABLE;
+        return ResponseEntity.status(httpStatus).body(body);
     }
 }

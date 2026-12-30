@@ -17,7 +17,13 @@
 
 package org.apache.hugegraph.store.client;
 
+import org.apache.hugegraph.store.client.grpc.AbstractGrpcClientErrorTest;
 import org.apache.hugegraph.store.client.grpc.AbstractGrpcClientTest;
+import org.apache.hugegraph.store.client.grpc.KvPageScannerTest;
+import org.apache.hugegraph.store.client.grpc.NotifyingExecutorTest;
+import org.apache.hugegraph.store.client.query.CommonKvStreamObserverTest;
+import org.apache.hugegraph.store.client.query.KvStreamTypeTest;
+import org.apache.hugegraph.store.client.query.MultiStreamIteratorTest;
 import org.junit.runner.RunWith;
 import org.junit.runners.Suite;
 
@@ -28,7 +34,17 @@ import org.junit.runners.Suite;
 @RunWith(Suite.class)
 @Suite.SuiteClasses({
         AbstractGrpcClientTest.class,
-        NodeTxExecutorTest.class
+        AbstractGrpcClientErrorTest.class,
+        NodeTxExecutorTest.class,
+        KvPageScannerTest.class,
+        NotifyingExecutorTest.class,
+        NodeTxSessionProxyTest.class,
+        OrderedKvIteratorTest.class,
+        CommonKvStreamObserverTest.class,
+        KvStreamTypeTest.class,
+        MultiStreamIteratorTest.class,
+        HgAssertTest.class,
+        HgBufferProxyTest.class
 })
 public class ClientSuiteTest {
 }

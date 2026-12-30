@@ -24,9 +24,10 @@ import java.util.Iterator;
 import java.util.List;
 
 import org.apache.commons.lang3.NotImplementedException;
-import org.apache.hugegraph.backend.query.ConditionQuery;
-import org.apache.hugegraph.backend.query.Query;
-import org.apache.hugegraph.backend.serializer.BytesBuffer;
+import org.apache.hugegraph.backend.Shard;
+import org.apache.hugegraph.query.ConditionQuery;
+import org.apache.hugegraph.query.Query;
+import org.apache.hugegraph.serializer.BytesBuffer;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.Directions;
 import org.apache.hugegraph.type.define.HugeKeys;
@@ -115,8 +116,8 @@ public abstract class BackendTable<Session extends BackendSession, Entry> {
                 query = query.originQuery();
             }
 
-            if (query.conditionsSize() > 0 && query instanceof ConditionQuery) {
-                ConditionQuery cq = (ConditionQuery) query;
+            if (query.conditionsSize() > 0 &&
+                query instanceof ConditionQuery cq) {
                 // Does query IN edges
                 if (cq.condition(HugeKeys.DIRECTION) == Directions.IN) {
                     type = HugeType.EDGE_IN;

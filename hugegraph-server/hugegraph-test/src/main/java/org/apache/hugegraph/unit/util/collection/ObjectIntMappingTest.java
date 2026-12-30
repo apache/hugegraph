@@ -23,8 +23,8 @@ import java.util.Set;
 import java.util.UUID;
 
 import org.apache.commons.lang.RandomStringUtils;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.util.collection.ObjectIntMapping;
 import org.apache.hugegraph.util.collection.ObjectIntMappingFactory;
@@ -40,6 +40,18 @@ public class ObjectIntMappingTest {
     @After
     public void clear() {
         mapping.clear();
+    }
+
+    @Test
+    public void testObjectWithMinValueHashCode() {
+        // Long.hashCode(2^31) is Integer.MIN_VALUE
+        Id id = IdGenerator.of(1L << 31);
+        Assert.assertEquals(Integer.MIN_VALUE, id.hashCode());
+
+        int code = mapping.object2Code(id);
+        Assert.assertTrue(code > 0);
+        Assert.assertEquals(id, mapping.code2Object(code));
+        Assert.assertEquals(code, mapping.object2Code(id));
     }
 
     @Test

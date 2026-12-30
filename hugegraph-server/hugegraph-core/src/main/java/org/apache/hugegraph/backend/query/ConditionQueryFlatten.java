@@ -26,9 +26,12 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.query.Condition.Relation;
-import org.apache.hugegraph.backend.query.Condition.SyspropRelation;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.query.Condition.Relation;
+import org.apache.hugegraph.query.Condition.SyspropRelation;
+import org.apache.hugegraph.query.Condition;
+import org.apache.hugegraph.query.ConditionQuery;
+import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.type.define.HugeKeys;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.InsertionOrderUtil;
@@ -162,8 +165,8 @@ public final class ConditionQueryFlatten {
         for (Object value : values) {
             Condition cond;
             // Convert IN to EQ
-            if (key instanceof HugeKeys) {
-                cond = Condition.eq((HugeKeys) key, value);
+            if (key instanceof HugeKeys hugeKeys) {
+                cond = Condition.eq(hugeKeys, value);
             } else {
                 cond = Condition.eq((Id) key, value);
             }
@@ -181,8 +184,8 @@ public final class ConditionQueryFlatten {
         Condition cond;
         Condition conds = null;
         for (Object value : values) {
-            if (key instanceof HugeKeys) {
-                cond = Condition.neq((HugeKeys) key, value);
+            if (key instanceof HugeKeys hugeKeys) {
+                cond = Condition.neq(hugeKeys, value);
             } else {
                 cond = Condition.neq((Id) key, value);
             }

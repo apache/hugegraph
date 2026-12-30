@@ -33,18 +33,18 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-import org.apache.hugegraph.HugeException;
-import org.apache.hugegraph.backend.id.EdgeId;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
-import org.apache.hugegraph.backend.id.IdGenerator.LongId;
-import org.apache.hugegraph.backend.id.IdGenerator.StringId;
-import org.apache.hugegraph.backend.id.IdGenerator.UuidId;
-import org.apache.hugegraph.backend.store.Shard;
-import org.apache.hugegraph.schema.EdgeLabel;
-import org.apache.hugegraph.schema.IndexLabel;
-import org.apache.hugegraph.schema.PropertyKey;
-import org.apache.hugegraph.schema.VertexLabel;
+import org.apache.hugegraph.exception.HugeException;
+import org.apache.hugegraph.id.EdgeId;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.id.IdGenerator.LongId;
+import org.apache.hugegraph.id.IdGenerator.StringId;
+import org.apache.hugegraph.id.IdGenerator.UuidId;
+import org.apache.hugegraph.backend.Shard;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.IndexLabel;
+import org.apache.hugegraph.struct.schema.PropertyKey;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.space.GraphSpace;
 import org.apache.hugegraph.space.Service;
 import org.apache.hugegraph.structure.HugeEdge;
@@ -57,7 +57,6 @@ import org.apache.hugegraph.util.Log;
 import org.apache.hugegraph.util.SafeDateUtil;
 import org.apache.tinkerpop.gremlin.process.traversal.Path;
 import org.apache.tinkerpop.gremlin.process.traversal.step.util.Tree;
-import org.apache.tinkerpop.gremlin.structure.Element;
 import org.apache.tinkerpop.gremlin.structure.io.graphson.GraphSONIo;
 import org.apache.tinkerpop.gremlin.structure.io.graphson.GraphSONTokens;
 import org.apache.tinkerpop.gremlin.structure.io.graphson.TinkerPopJacksonModule;
@@ -103,12 +102,14 @@ public class HugeGraphSONModule extends TinkerPopJacksonModule {
         TYPE_DEFINITIONS = new ConcurrentHashMap<>();
 
         TYPE_DEFINITIONS.put(Optional.class, "Optional");
+        TYPE_DEFINITIONS.put(File.class, "File");
         TYPE_DEFINITIONS.put(Date.class, "Date");
         TYPE_DEFINITIONS.put(UUID.class, "UUID");
 
         // HugeGraph id serializer
         TYPE_DEFINITIONS.put(StringId.class, "StringId");
         TYPE_DEFINITIONS.put(LongId.class, "LongId");
+        TYPE_DEFINITIONS.put(UuidId.class, "UuidId");
         TYPE_DEFINITIONS.put(EdgeId.class, "EdgeId");
 
         // HugeGraph schema serializer
@@ -171,6 +172,7 @@ public class HugeGraphSONModule extends TinkerPopJacksonModule {
         module.addSerializer(Shard.class, new ShardSerializer());
 
         module.addSerializer(File.class, new FileSerializer());
+        module.addDeserializer(File.class, new FileDeserializer());
 
         boolean useTimestamp = false;
         module.addSerializer(Date.class,
@@ -222,8 +224,14 @@ public class HugeGraphSONModule extends TinkerPopJacksonModule {
          */
         module.addSerializer(HugeVertex.class, new HugeVertexSerializer());
         module.addSerializer(HugeEdge.class, new HugeEdgeSerializer());
+    }
 
+    public static void registerTraversalSerializers(SimpleModule module) {
         module.addSerializer(Path.class, new PathSerializer());
+        registerLegacyTreeSerializer(module);
+    }
+
+    public static void registerLegacyTreeSerializer(SimpleModule module) {
         module.addSerializer(Tree.class, new TreeSerializer());
     }
 
@@ -314,6 +322,7 @@ public class HugeGraphSONModule extends TinkerPopJacksonModule {
             Number cpuUsed = 0;
             Number memoryUsed = 0;
             Number storageUsed = 0;
+            long storageUsedKb = -1;
             Number graphNumberUsed = 0;
             Number roleNumberUsed = 0;
             Boolean auth = false;
@@ -332,9 +341,9 @@ public class HugeGraphSONModule extends TinkerPopJacksonModule {
                 if ("name".equals(fieldName)) {
                     name = jsonParser.getText();
                 } else if ("nickname".equals(fieldName)) {
-                    nickname = jsonParser.getText();
+                    nickname = jsonParser.getValueAsString();
                 } else if ("description".equals(fieldName)) {
-                    description = jsonParser.getText();
+                    description = jsonParser.getValueAsString();
                 } else if ("max_graph_number".equals(fieldName)) {
                     maxGraphNumber = jsonParser.getNumberValue();
                 } else if ("max_role_number".equals(fieldName)) {
@@ -350,17 +359,28 @@ public class HugeGraphSONModule extends TinkerPopJacksonModule {
                 } else if ("storage_limit".equals(fieldName)) {
                     storageLimit = jsonParser.getNumberValue();
                 } else if ("oltp_namespace".equals(fieldName)) {
-                    oltpNamespace = jsonParser.getText();
+                    oltpNamespace = jsonParser.getValueAsString();
                 } else if ("olap_namespace".equals(fieldName)) {
-                    olapNamespace = jsonParser.getText();
+                    olapNamespace = jsonParser.getValueAsString();
                 } else if ("storage_namespace".equals(fieldName)) {
-                    storageNamespace = jsonParser.getText();
+                    storageNamespace = jsonParser.getValueAsString();
                 } else if ("cpu_used".equals(fieldName)) {
                     cpuUsed = jsonParser.getNumberValue();
                 } else if ("memory_used".equals(fieldName)) {
                     memoryUsed = jsonParser.getNumberValue();
                 } else if ("storage_used".equals(fieldName)) {
                     storageUsed = jsonParser.getNumberValue();
+                } else if ("storage_used_kb".equals(fieldName)) {
+                    // Older Servers preserve unknown config values as strings.
+                    String value = jsonParser.getValueAsString();
+                    if (value != null) {
+                        try {
+                            storageUsedKb = Long.parseLong(value.trim());
+                        } catch (NumberFormatException ignored) {
+                            // Optional precision may be absent or invalid; retain GB usage.
+                        }
+                    }
+                    jsonParser.skipChildren();
                 } else if ("graph_number_used".equals(fieldName)) {
                     graphNumberUsed = jsonParser.getNumberValue();
                 } else if ("role_number_used".equals(fieldName)) {
@@ -368,11 +388,11 @@ public class HugeGraphSONModule extends TinkerPopJacksonModule {
                 } else if ("auth".equals(fieldName)) {
                     auth = jsonParser.getBooleanValue();
                 } else if ("operator_image_path".equals(fieldName)) {
-                    operatorImagePath = jsonParser.getText();
+                    operatorImagePath = jsonParser.getValueAsString();
                 } else if ("internal_algorithm_image_url".equals(fieldName)) {
-                    internalAlgorithmImageUrl = jsonParser.getText();
+                    internalAlgorithmImageUrl = jsonParser.getValueAsString();
                 } else if ("creator".equals(fieldName)) {
-                    creator = jsonParser.getText();
+                    creator = jsonParser.getValueAsString();
                 } else if ("create_time".equals(fieldName)) {
                     String val = jsonParser.getValueAsString();
                     if (val == null) {
@@ -421,6 +441,9 @@ public class HugeGraphSONModule extends TinkerPopJacksonModule {
                                               creator,
                                               configs);
 
+            if (storageUsedKb >= 0) {
+                space.setStorageUsedKb(storageUsedKb);
+            }
             space.updateTime(update);
             space.createTime(create);
             space.computeCpuLimit(computeCpuLimit.intValue());
@@ -500,7 +523,7 @@ public class HugeGraphSONModule extends TinkerPopJacksonModule {
                 if ("name".equals(fieldName)) {
                     name = jsonParser.getText();
                 } else if ("description".equals(fieldName)) {
-                    description = jsonParser.getText();
+                    description = jsonParser.getValueAsString();
                 } else if ("type".equals(fieldName)) {
                     type = jsonParser.getText();
                 } else if ("deployment_type".equals(fieldName)) {
@@ -518,7 +541,7 @@ public class HugeGraphSONModule extends TinkerPopJacksonModule {
                 } else if ("storage_limit".equals(fieldName)) {
                     storageLimit = jsonParser.getNumberValue();
                 } else if ("route_type".equals(fieldName)) {
-                    routeType = jsonParser.getText();
+                    routeType = jsonParser.getValueAsString();
                 } else if ("port".equals(fieldName)) {
                     port = jsonParser.getNumberValue();
                 } else if ("urls".equals(fieldName)) {
@@ -537,11 +560,11 @@ public class HugeGraphSONModule extends TinkerPopJacksonModule {
                         serverNodePortUrls.addAll(Arrays.asList(urlString.split(",")));
                     }
                 } else if ("service_id".equals(fieldName)) {
-                    serviceId = jsonParser.getText();
+                    serviceId = jsonParser.getValueAsString();
                 } else if ("pd_service_id".equals(fieldName)) {
-                    pdServiceId = jsonParser.getText();
+                    pdServiceId = jsonParser.getValueAsString();
                 } else if ("creator".equals(fieldName)) {
-                    creator = jsonParser.getText();
+                    creator = jsonParser.getValueAsString();
                 } else if ("create_time".equals(fieldName)) {
                     String val = jsonParser.getValueAsString();
                     try {
@@ -641,8 +664,8 @@ public class HugeGraphSONModule extends TinkerPopJacksonModule {
                 String idValue = ctxt.readValue(jsonParser, String.class);
                 return (T) IdGenerator.of(idValue);
             } else if (clazz.equals(UuidId.class)) {
-                UUID idValue = ctxt.readValue(jsonParser, UUID.class);
-                return (T) IdGenerator.of(idValue);
+                String idValue = ctxt.readValue(jsonParser, String.class);
+                return (T) IdGenerator.of(UUID.fromString(idValue));
             } else {
                 assert clazz.equals(EdgeId.class);
                 String idValue = ctxt.readValue(jsonParser, String.class);
@@ -883,9 +906,8 @@ public class HugeGraphSONModule extends TinkerPopJacksonModule {
         public void serialize(Tree tree, JsonGenerator jsonGenerator,
                               SerializerProvider provider) throws IOException {
             jsonGenerator.writeStartArray();
-            @SuppressWarnings("unchecked")
-            Set<Map.Entry<Element, Tree>> set = tree.entrySet();
-            for (Map.Entry<Element, Tree> entry : set) {
+            for (Object item : tree.entrySet()) {
+                Map.Entry<?, ?> entry = (Map.Entry<?, ?>) item;
                 jsonGenerator.writeStartObject();
                 jsonGenerator.writeObjectField(GraphSONTokens.KEY,
                                                entry.getKey());
@@ -924,8 +946,64 @@ public class HugeGraphSONModule extends TinkerPopJacksonModule {
         public void serialize(File file, JsonGenerator jsonGenerator,
                               SerializerProvider provider) throws IOException {
             jsonGenerator.writeStartObject();
-            jsonGenerator.writeStringField("file", file.getName());
+            this.writeFields(file, jsonGenerator);
             jsonGenerator.writeEndObject();
+        }
+
+        @Override
+        public void serializeWithType(File file,
+                                      JsonGenerator jsonGenerator,
+                                      SerializerProvider provider,
+                                      TypeSerializer typeSer)
+                throws IOException {
+            WritableTypeId typeId = typeSer.typeId(
+                    file, JsonToken.VALUE_EMBEDDED_OBJECT);
+            typeSer.writeTypePrefix(jsonGenerator, typeId);
+            this.serialize(file, jsonGenerator, provider);
+            typeSer.writeTypeSuffix(jsonGenerator, typeId);
+        }
+
+        private void writeFields(File file, JsonGenerator jsonGenerator)
+                throws IOException {
+            jsonGenerator.writeStringField("file", file.getName());
+        }
+    }
+
+    private static class FileDeserializer extends StdDeserializer<File> {
+
+        public FileDeserializer() {
+            super(File.class);
+        }
+
+        @Override
+        public File deserialize(JsonParser jsonParser,
+                                DeserializationContext ctxt)
+                throws IOException {
+            JsonToken token = jsonParser.currentToken();
+            if (token == null) {
+                token = jsonParser.nextToken();
+            }
+            if (token == JsonToken.VALUE_STRING) {
+                return new File(jsonParser.getValueAsString());
+            }
+            if (token == JsonToken.START_OBJECT) {
+                String file = null;
+                while (jsonParser.nextToken() != JsonToken.END_OBJECT) {
+                    String field = jsonParser.currentName();
+                    jsonParser.nextToken();
+                    if ("file".equals(field)) {
+                        file = jsonParser.getValueAsString();
+                    } else {
+                        jsonParser.skipChildren();
+                    }
+                }
+                if (file == null) {
+                    return (File) ctxt.handleUnexpectedToken(File.class,
+                                                             jsonParser);
+                }
+                return new File(file);
+            }
+            return (File) ctxt.handleUnexpectedToken(File.class, jsonParser);
         }
     }
 

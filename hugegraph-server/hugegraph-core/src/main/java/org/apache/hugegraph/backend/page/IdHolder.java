@@ -23,9 +23,10 @@ import java.util.Set;
 import java.util.function.Function;
 
 import org.apache.commons.lang.NotImplementedException;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.query.ConditionQuery;
-import org.apache.hugegraph.backend.query.Query;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.query.ConditionQuery;
+import org.apache.hugegraph.query.Query;
+import org.apache.hugegraph.backend.query.QueryBatch;
 import org.apache.hugegraph.backend.store.BackendEntry;
 import org.apache.hugegraph.iterator.CIter;
 import org.apache.hugegraph.iterator.Metadatable;
@@ -35,11 +36,17 @@ import org.apache.tinkerpop.gremlin.structure.util.CloseableIterator;
 public abstract class IdHolder {
 
     protected final Query query;
+    private final boolean keepOrder;
     protected boolean exhausted;
 
     public IdHolder(Query query) {
+        this(query, false);
+    }
+
+    public IdHolder(Query query, boolean keepOrder) {
         E.checkNotNull(query, "query");
         this.query = query;
+        this.keepOrder = keepOrder;
         this.exhausted = false;
     }
 
@@ -48,7 +55,7 @@ public abstract class IdHolder {
     }
 
     public boolean keepOrder() {
-        return false;
+        return this.keepOrder;
     }
 
     @Override
@@ -97,7 +104,13 @@ public abstract class IdHolder {
 
         public PagingIdHolder(ConditionQuery query,
                               Function<ConditionQuery, PageIds> fetcher) {
-            super(query.copy());
+            this(query, fetcher, false);
+        }
+
+        public PagingIdHolder(ConditionQuery query,
+                              Function<ConditionQuery, PageIds> fetcher,
+                              boolean keepOrder) {
+            super(query.copy(), keepOrder);
             E.checkArgument(query.paging(),
                             "Query '%s' must include page info", query);
             this.fetcher = fetcher;
@@ -142,7 +155,14 @@ public abstract class IdHolder {
         public BatchIdHolder(ConditionQuery query,
                              Iterator<BackendEntry> entries,
                              Function<Long, Set<Id>> fetcher) {
-            super(query);
+            this(query, entries, fetcher, false);
+        }
+
+        public BatchIdHolder(ConditionQuery query,
+                             Iterator<BackendEntry> entries,
+                             Function<Long, Set<Id>> fetcher,
+                             boolean keepOrder) {
+            super(query, keepOrder);
             this.entries = entries;
             this.fetcher = fetcher;
             this.count = 0L;
@@ -212,16 +232,25 @@ public abstract class IdHolder {
 
         @Override
         public Set<Id> all() {
+            Set<Id> ids;
             try {
-                Set<Id> ids = this.fetcher.apply(this.remaining());
+                ids = this.fetcher.apply(this.remaining());
                 if (this.currentBatch != null) {
                     ids.addAll(this.getFromCurrentBatch(Query.NO_LIMIT).ids());
                 }
                 this.count += ids.size();
-                return ids;
-            } finally {
-                this.close();
+            } catch (Throwable failure) {
+                try {
+                    this.close();
+                } catch (Throwable closing) {
+                    if (closing != failure) {
+                        failure.addSuppressed(closing);
+                    }
+                }
+                throw QueryBatch.propagate(failure);
             }
+            this.close();
+            return ids;
         }
 
         public PageIds peekNext(long size) {

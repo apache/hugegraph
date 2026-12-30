@@ -24,7 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-import org.apache.hugegraph.backend.id.IdGenerator;
+import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.task.TaskResultPageCursor;
 import org.apache.hugegraph.task.TaskResultPageCursor.RootType;
 import org.apache.hugegraph.task.TaskResultSnapshot;

@@ -34,13 +34,13 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 import org.apache.commons.collections.CollectionUtils;
-import org.apache.hugegraph.HugeException;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.HugeGraph;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.query.Aggregate;
-import org.apache.hugegraph.backend.query.ConditionQuery;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.query.Aggregate;
+import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.backend.query.EdgesQueryIterator;
-import org.apache.hugegraph.backend.query.Query;
+import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.backend.query.QueryResults;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.config.CoreOptions;
@@ -50,7 +50,7 @@ import org.apache.hugegraph.iterator.FilterIterator;
 import org.apache.hugegraph.iterator.LimitIterator;
 import org.apache.hugegraph.iterator.MapperIterator;
 import org.apache.hugegraph.perf.PerfUtil.Watched;
-import org.apache.hugegraph.schema.SchemaLabel;
+import org.apache.hugegraph.struct.schema.SchemaLabel;
 import org.apache.hugegraph.structure.HugeEdge;
 import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.traversal.algorithm.iterator.NestedIterator;
@@ -296,8 +296,8 @@ public class HugeTraverser {
 
     public static List<HugeEdge> pathEdges(Iterator<Edge> iterator, HugeEdge edge) {
         List<HugeEdge> edges = new ArrayList<>();
-        if (iterator instanceof NestedIterator) {
-            edges = ((NestedIterator) iterator).pathEdges();
+        if (iterator instanceof NestedIterator nestedIterator) {
+            edges = nestedIterator.pathEdges();
         }
         edges.add(edge);
         return edges;
@@ -483,7 +483,7 @@ public class HugeTraverser {
         if (filter != null) {
             ConditionQuery finalFilter = filter;
             edges = new FilterIterator<>(edges, (e) -> {
-                return finalFilter.test((HugeEdge) e);
+                return finalFilter.test(((HugeEdge) e).element());
             });
         }
         return edgeStep.skipSuperNodeIfNeeded(edges);
@@ -544,7 +544,7 @@ public class HugeTraverser {
         ConditionQuery cq = conditions.get(sourceV.schemaLabel().id());
         if (cq != null) {
             sourceV = (HugeVertex) this.graph.vertex(sourceV.id());
-            if (!cq.test(sourceV)) {
+            if (!cq.test(sourceV.element())) {
                 return false;
             }
         }
@@ -552,7 +552,7 @@ public class HugeTraverser {
         cq = conditions.get(targetV.schemaLabel().id());
         if (cq != null) {
             targetV = (HugeVertex) this.graph.vertex(targetV.id());
-            return cq.test(targetV);
+            return cq.test(targetV.element());
         }
         return true;
     }
@@ -565,7 +565,7 @@ public class HugeTraverser {
 
         ConditionQuery cq = conditions.get(edge.schemaLabel().id());
         if (cq != null) {
-            return cq.test(edge);
+            return cq.test(edge.element());
         }
         return true;
     }
@@ -602,7 +602,9 @@ public class HugeTraverser {
 
         ConditionQuery condQuery = (ConditionQuery) query;
         if (!GraphTransaction.matchFullEdgeSortKeys(condQuery, this.graph())) {
-            Id label = condQuery.condition(HugeKeys.LABEL);
+            // Sort-key validation needs one concrete edge label so that the
+            // error message points to the exact schema label in use.
+            Id label = condQuery.conditionValue(HugeKeys.LABEL);
             E.checkArgument(false, "The properties %s does not match " +
                                    "sort keys of edge label '%s'",
                             this.graph().mapPkId2Name(properties.keySet()),
@@ -732,10 +734,9 @@ public class HugeTraverser {
 
         @Override
         public boolean equals(Object object) {
-            if (!(object instanceof Node)) {
+            if (!(object instanceof Node other)) {
                 return false;
             }
-            Node other = (Node) object;
             return Objects.equals(this.id, other.id) &&
                    Objects.equals(this.parent, other.parent);
         }

@@ -25,12 +25,12 @@ import java.util.function.Consumer;
 
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.HugeGraphParams;
-import org.apache.hugegraph.backend.BackendException;
+import org.apache.hugegraph.exception.BackendException;
 import org.apache.hugegraph.backend.LocalCounter;
-import org.apache.hugegraph.backend.id.Id;
-import org.apache.hugegraph.backend.id.IdGenerator;
-import org.apache.hugegraph.backend.query.ConditionQuery;
-import org.apache.hugegraph.backend.query.Query;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.query.ConditionQuery;
+import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.backend.query.QueryResults;
 import org.apache.hugegraph.backend.store.BackendEntry;
 import org.apache.hugegraph.backend.store.BackendStore;
@@ -47,13 +47,13 @@ import org.apache.hugegraph.job.schema.OlapPropertyKeyRemoveJob;
 import org.apache.hugegraph.job.schema.SchemaJob;
 import org.apache.hugegraph.job.schema.VertexLabelRemoveJob;
 import org.apache.hugegraph.perf.PerfUtil.Watched;
-import org.apache.hugegraph.schema.EdgeLabel;
-import org.apache.hugegraph.schema.IndexLabel;
-import org.apache.hugegraph.schema.PropertyKey;
-import org.apache.hugegraph.schema.SchemaElement;
-import org.apache.hugegraph.schema.SchemaLabel;
-import org.apache.hugegraph.schema.Userdata;
-import org.apache.hugegraph.schema.VertexLabel;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.IndexLabel;
+import org.apache.hugegraph.struct.schema.PropertyKey;
+import org.apache.hugegraph.struct.schema.SchemaElement;
+import org.apache.hugegraph.struct.schema.SchemaLabel;
+import org.apache.hugegraph.struct.schema.Userdata;
+import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.task.HugeTask;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.GraphMode;
@@ -593,36 +593,26 @@ public class SchemaTransaction extends IndexableTransaction implements ISchemaTr
     }
 
     private BackendEntry serialize(SchemaElement schema) {
-        switch (schema.type()) {
-            case PROPERTY_KEY:
-                return this.serializer.writePropertyKey((PropertyKey) schema);
-            case VERTEX_LABEL:
-                return this.serializer.writeVertexLabel((VertexLabel) schema);
-            case EDGE_LABEL:
-                return this.serializer.writeEdgeLabel((EdgeLabel) schema);
-            case INDEX_LABEL:
-                return this.serializer.writeIndexLabel((IndexLabel) schema);
-            default:
-                throw new AssertionError(String.format(
+        return switch (schema.type()) {
+            case PROPERTY_KEY -> this.serializer.writePropertyKey((PropertyKey) schema);
+            case VERTEX_LABEL -> this.serializer.writeVertexLabel((VertexLabel) schema);
+            case EDGE_LABEL -> this.serializer.writeEdgeLabel((EdgeLabel) schema);
+            case INDEX_LABEL -> this.serializer.writeIndexLabel((IndexLabel) schema);
+            default -> throw new AssertionError(String.format(
                         "Unknown schema type '%s'", schema.type()));
-        }
+        };
     }
 
     @SuppressWarnings({"unchecked"})
     private <T> T deserialize(BackendEntry entry, HugeType type) {
-        switch (type) {
-            case PROPERTY_KEY:
-                return (T) this.serializer.readPropertyKey(this.graph(), entry);
-            case VERTEX_LABEL:
-                return (T) this.serializer.readVertexLabel(this.graph(), entry);
-            case EDGE_LABEL:
-                return (T) this.serializer.readEdgeLabel(this.graph(), entry);
-            case INDEX_LABEL:
-                return (T) this.serializer.readIndexLabel(this.graph(), entry);
-            default:
-                throw new AssertionError(String.format(
+        return switch (type) {
+            case PROPERTY_KEY -> (T) this.serializer.readPropertyKey(this.graph(), entry);
+            case VERTEX_LABEL -> (T) this.serializer.readVertexLabel(this.graph(), entry);
+            case EDGE_LABEL -> (T) this.serializer.readEdgeLabel(this.graph(), entry);
+            case INDEX_LABEL -> (T) this.serializer.readIndexLabel(this.graph(), entry);
+            default -> throw new AssertionError(String.format(
                         "Unknown schema type '%s'", type));
-        }
+        };
     }
 
     public void checkSchemaName(String name) {
