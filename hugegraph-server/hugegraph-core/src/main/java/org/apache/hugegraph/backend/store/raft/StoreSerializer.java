@@ -21,7 +21,9 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 
+import org.apache.hugegraph.backend.BinaryId;
 import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.Id.IdType;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.backend.serializer.BinaryBackendEntry;
 import org.apache.hugegraph.serializer.BytesBuffer;
@@ -114,7 +116,14 @@ public final class StoreSerializer {
             // read ttl
             long ttl = buffer.readVLong();
 
-            BinaryBackendEntry entry = new BinaryBackendEntry(type, idBytes);
+            BinaryBackendEntry entry;
+            if (type.isIndex() && action == Action.DELETE) {
+                // Index-label deletion stores raw indexLabelId bytes instead of an index key
+                Id id = IdGenerator.of(idBytes, IdType.LONG);
+                entry = new BinaryBackendEntry(type, new BinaryId(idBytes, id));
+            } else {
+                entry = new BinaryBackendEntry(type, idBytes);
+            }
             entry.subId(subId);
             entry.ttl(ttl);
             // read columns
