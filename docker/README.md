@@ -404,6 +404,8 @@ HUGEGRAPH_VERSION=1.7.0 \
 docker compose -f docker-compose-hstore.yml up -d
 ```
 
+Do not start a newer version later on the same PD and Store volumes, read [Data persistence](#data-persistence) first. The default version is `latest`, so set `HUGEGRAPH_VERSION=1.7.0` for every later `up` too.
+
 Select Hubble independently:
 
 ```bash
@@ -418,6 +420,14 @@ The Hubble `latest` image is expected to work with HugeGraph Server 1.7 and Serv
 ### Data persistence
 
 Each topology creates its own Compose networks and named volumes. No network or volume needs to be created in advance.
+
+**Upgrading PD and Store data from 1.7.0:** HugeGraph 1.8.0 includes an upgrade check and an in-place GraphID conversion procedure. Follow the upgrade instructions included with 1.8.0. If the data cannot be converted in place, export each graph using HugeGraph 1.7.0 and restore it into a new deployment.
+
+Before upgrading, stop all writes and back up PD and every Store, including the Raft data. Keep the backup until the new deployment has been fully verified.
+
+For containers created by the 1.7.0 Compose files or plain `docker run`, data may reside in anonymous volumes. Preserve those volumes before recreating containers. In particular, do not stop a container started with `--rm`, or run `down -v` / `docker volume prune` before verifying the new deployment.
+
+For detailed steps to preserve anonymous volumes and migrate Standalone RocksDB data into a named volume, see [Docker data migration](data-migration.md).
 
 <details>
 <summary>Data locations inside the containers</summary>
@@ -435,7 +445,9 @@ The PD, Store and Server images run as the non-root user `hugegraph`, UID/GID `1
 <details>
 <summary>Upgrading data written by an image that ran as root</summary>
 
-Images built before this change, including 1.7.0 and earlier and older `latest` builds, run as root, so their volumes are owned by root and the new image fails with `Permission denied` on its first write. Stop the topology with `docker compose ... down` (not `down -v`), then change the owner of each data volume once with the new image:
+**Not for PD and Store data of 1.7.0, or of a `latest` image built before 26 August 2026.** With the right owner a newer Store can start on it, and rows can be lost later. Read [Data persistence](#data-persistence) instead. Read it first also for a 1.7.0 container without a data volume, and do not run `down` before that.
+
+For all other data: images built before this change, including 1.7.0 and earlier and older `latest` builds, run as root, so their volumes are owned by root and the new image fails with `Permission denied` on its first write. Stop the topology with `docker compose ... down` (not `down -v`), then change the owner of each data volume once with the new image:
 
 ```bash
 docker run --rm -u 0 --entrypoint chown -v <volume>:/data <new-image> -R 10001:10001 /data

@@ -26,6 +26,7 @@ import org.apache.hugegraph.api.arthas.ArthasConfigTest;
 import org.apache.hugegraph.api.auth.GraphSpaceAuthPayloadTest;
 import org.apache.hugegraph.api.auth.GraphSpaceGroupAPITest;
 import org.apache.hugegraph.api.cypher.CypherClientTest;
+import org.apache.hugegraph.auth.StandardAuthManagerV2CacheTest;
 import org.apache.hugegraph.auth.ContextGremlinServerHttpTest;
 import org.apache.hugegraph.auth.GremlinConnectionAuthTest;
 import org.apache.hugegraph.auth.HttpGremlinRequestHandlerTest;
@@ -74,6 +75,7 @@ import org.apache.hugegraph.unit.api.space.GraphSpaceAPITest;
 import org.apache.hugegraph.unit.api.space.SchemaTemplateAPITest;
 import org.apache.hugegraph.unit.auth.HugeAuthenticatorTest;
 import org.apache.hugegraph.unit.auth.HugeGraphAuthProxyTest;
+import org.apache.hugegraph.unit.auth.WhiteIpListTest;
 import org.apache.hugegraph.unit.cache.CacheManagerTest;
 import org.apache.hugegraph.unit.cache.CacheTest;
 import org.apache.hugegraph.unit.cache.CachedGraphTransactionTest;
@@ -214,6 +216,7 @@ import org.junit.runners.Suite;
         HttpGremlinRequestHandlerTest.class,
         EmbeddedGremlinRestExecutorTest.class,
         ContextGremlinServerHttpTest.class,
+        StandardAuthManagerV2CacheTest.class,
         GraphSpaceGroupAPITest.class,
         GraphSpaceAuthPayloadTest.class,
         StandardAuthManagerV2Test.class,
@@ -318,6 +321,7 @@ import org.junit.runners.Suite;
         DeleteExpiredJobTest.class,
         HugeAuthenticatorTest.class,
         HugeGraphAuthProxyTest.class,
+        WhiteIpListTest.class,
         SchemaElementTest.class,
         HugeGraphTestInfrastructureTest.class,
         HugeElementViewTest.class,

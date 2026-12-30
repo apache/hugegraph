@@ -88,6 +88,10 @@ For detailed architecture, Raft consensus mechanisms, and partition management, 
 For lightweight Raft dashboard counters and the detailed metrics contract, see
 [Store monitoring metrics](docs/monitoring.md).
 
+## Upgrading from 1.7
+
+Before starting 1.8 on existing HStore data, follow the [GraphID upgrade checks and recovery guide](../docs/graphid-upgrade.md). The Store distribution includes a read-only `bin/hugegraph-store-check.sh --check` command.
+
 ## Quick Start
 
 ### Prerequisites
@@ -458,6 +462,7 @@ Comprehensive documentation for HugeGraph Store:
 | [Deployment Guide](docs/deployment-guide.md) | Production deployment topologies, configuration reference, Docker/Kubernetes setup |
 | [Integration Guide](docs/integration-guide.md) | Integrating Store with HugeGraph Server, client API usage, migrating from other backends |
 | [Query Engine](docs/query-engine.md) | Query pushdown mechanisms, multi-partition queries, gRPC API reference |
+| [Offline GraphID upgrade](docs/graphid-offline-upgrade.md) | HStore 1.7 eligibility, local or distributed staging, cutover, rollback and a [prompt for a new operator](docs/graphid-upgrade-prompt.md) |
 | [Operations Guide](docs/operations-guide.md) | Monitoring and metrics, troubleshooting common issues, backup and recovery, rolling upgrades |
 | [Best Practices](docs/best-practices.md) | Hardware sizing, performance tuning, security configuration, high availability design |
 | [Development Guide](docs/development-guide.md) | Development environment setup, module architecture, testing strategies, contribution workflow |
