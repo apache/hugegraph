@@ -30,10 +30,14 @@ import java.util.stream.Collectors;
 
 import org.apache.commons.configuration2.Configuration;
 import org.apache.commons.configuration2.PropertiesConfiguration;
+import org.apache.hugegraph.api.filter.AuthenticationFilter;
 import org.apache.hugegraph.api.filter.LoadDetectFilter;
 import org.apache.hugegraph.api.filter.LoadReleaseFilter;
+import org.apache.hugegraph.api.filter.PathFilter;
+import org.apache.hugegraph.api.profile.ReadinessAPI;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.ServerOptions;
+import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.define.WorkLoad;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
@@ -312,6 +316,38 @@ public class LoadDetectFilterTest extends BaseUnitTest {
 
         Assert.assertEquals(1, this.testAppender.events().size());
         this.assertWarnLogContains("Rejected request due to high worker load");
+    }
+
+    @Test
+    public void testAnonymousReadinessReportsStorageThroughPreMatchingFilters() throws Exception {
+        GraphManager manager = Mockito.mock(GraphManager.class);
+        Mockito.when(manager.requireAuthentication()).thenReturn(true);
+        Mockito.when(manager.storageReady()).thenReturn(true, false, true, true);
+        HugeConfig config = createConfig(4, 64);
+        ResourceConfig resources = new ResourceConfig(ReadinessAPI.class, AuthenticationFilter.class,
+                                                      PathFilter.class, LoadReleaseFilter.class)
+                                   .register(this.loadDetectFilter);
+        resources.register(new AbstractBinder() {
+            @Override
+            protected void configure() {
+                bind(manager).to(GraphManager.class);
+                bind(config).to(HugeConfig.class);
+                bind(LoadDetectFilterTest.this.workLoad).to(WorkLoad.class);
+            }
+        });
+        ApplicationHandler app = new ApplicationHandler(resources);
+        Assert.assertEquals(200, request(app, "readiness").getStatus());
+        Assert.assertEquals(503, request(app, "readiness").getStatus());
+
+        // Ordinary requests would be rejected on the fourth worker or below 64 MiB.
+        this.workLoad.get().set(3);
+        Assert.assertEquals(200, request(app, "readiness").getStatus());
+        Assert.assertEquals(3, this.workLoad.get().get());
+        this.workLoad.get().set(0);
+        this.setFreeMemorySamples(1);
+        Assert.assertEquals(200, request(app, "readiness").getStatus());
+        Assert.assertEquals(0, this.workLoad.get().get());
+        Mockito.verify(manager, Mockito.times(4)).storageReady();
     }
 
     @Test

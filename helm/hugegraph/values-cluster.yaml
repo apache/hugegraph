@@ -45,11 +45,9 @@ pd:
 
 store:
   replicas: 3
-  # Store readiness is listener-only (/v1/health), so an automatic rolling
-  # update can replace the next Store while the previous one is still
-  # restoring its partitions. OnDelete stops automatic advancement; it is
-  # not by itself a safety proof: the manual one-at-a-time procedure with
-  # its per-group database checks (README, Upgrading) still applies.
+  # Readiness checks local recovery and leader visibility. Keep OnDelete
+  # until operators verify membership and replica catch-up for each group
+  # before replacing the next Store (see docs/operations.md).
   updateStrategy:
     type: OnDelete
   javaOpts: >-

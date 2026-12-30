@@ -1406,3 +1406,16 @@ over tag; otherwise fall back to tag, then to the chart appVersion. Takes a dict
 {{- end -}}
 {{- join "|" $parts | sha256sum -}}
 {{- end }}
+
+{{/* Keep OpenJDK's positive DNS cache shorter than a PD rolling restart.
+     Leave user-provided JDK_JAVA_OPTIONS untouched. */}}
+{{- define "hugegraph.dnsTtl" -}}
+{{- $custom := false -}}
+{{- range . -}}
+{{- if eq .name "JDK_JAVA_OPTIONS" -}}{{- $custom = true -}}{{- end -}}
+{{- end -}}
+{{- if not $custom -}}
+- name: JDK_JAVA_OPTIONS
+  value: "-Dsun.net.inetaddr.ttl=3"
+{{- end -}}
+{{- end -}}

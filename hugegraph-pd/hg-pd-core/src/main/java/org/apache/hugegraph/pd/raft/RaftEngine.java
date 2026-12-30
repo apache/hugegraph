@@ -121,6 +121,7 @@ public class RaftEngine {
         // timeout and the future.get() caller timeout in getLeaderGrpcAddress() are consistent.
         raftRpcClient = new RaftRpcClient();
         RpcOptions rpcOptions = new RpcOptions();
+        rpcOptions.setRpcConnectTimeoutMs(config.getRpcConnectTimeout());
         rpcOptions.setRpcDefaultTimeout(config.getRpcTimeout());
         raftRpcClient.init(rpcOptions);
 
@@ -524,7 +525,8 @@ public class RaftEngine {
                      + "address", leader, cause);
         }
 
-        // Best-effort fallback: derive from leader raft endpoint IP + local gRPC port.
+        // Endpoint.getIp() preserves the configured hostname for DNS-based peers.
+        // Do not resolve it into a pod IP here.
         // WARNING: this may be incorrect in clusters where PD nodes use different grpc.port
         // values, a proper fix requires a cluster-wide source of truth for gRPC addresses.
         String derived = leader.getEndpoint().getIp() + ":" + config.getGrpcPort();

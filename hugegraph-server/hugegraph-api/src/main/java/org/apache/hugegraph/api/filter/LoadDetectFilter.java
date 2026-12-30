@@ -55,6 +55,7 @@ public class LoadDetectFilter implements ContainerRequestFilter {
             "",
             "apis",
             "metrics",
+            "readiness",
             "versions"
     );
 

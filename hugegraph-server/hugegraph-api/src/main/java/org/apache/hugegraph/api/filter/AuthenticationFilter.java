@@ -75,12 +75,9 @@ public class AuthenticationFilter implements ContainerRequestFilter, ContainerRe
     private static final Logger LOG = Log.logger(AuthenticationFilter.class);
 
     private static final AntPathMatcher MATCHER = new AntPathMatcher();
-    // TODO: add the unauthenticated /readiness probe (#3221) here once it lands. The Helm chart
-    // (helm/hugegraph) defaults server.readinessPath to /versions, which stays 200 with zero
-    // Stores, and offers /readiness as an opt-in; flip that default when this set grows.
-    // https://github.com/apache/hugegraph/issues/3212
     private static final Set<String> FIXED_WHITE_API_SET = ImmutableSet.of(
             "versions",
+            "readiness",
             "openapi.json"
     );
     /** Remove auth/login API from whitelist */

@@ -93,11 +93,104 @@ Types are `feat`, `fix`, `chore`, `docs`, `refactor`, or `BREAKING CHANGE`.
 Start the description with a lowercase verb, keep it under 50 characters, and include
 three to five core change points in the body. For example: `fix(server): handle missing vertices`.
 
+Prepare the description and inline image using the [PR template](../.github/PULL_REQUEST_TEMPLATE.md).
 Push your topic branch and open or update a PR against the intended upstream branch.
-Use the [PR template](../.github/PULL_REQUEST_TEMPLATE.md) to explain the problem,
-the resulting behavior, relevant validation, and documentation status. Link the related
-issue when applicable. A short example or diagram is useful when it clarifies the change;
-commit histories and raw test logs are unnecessary.
+Link the related issue when applicable.
+
+### Write the PR description
+
+Every PR (except typo-only fixes) needs a concrete before/after example and an
+inline image. Explain what
+the user sees today, why it happens and what changes. Name the part of the system
+that makes the decision.
+
+In **Main Changes**, include an inline image that explains how the change works.
+Give each image one question to answer. For a storage change, align the two record
+layouts and highlight the fields that change. For a distributed operation, group
+components by node and draw arrows for the data that crosses the network.
+
+Keep text inside the image to short labels, key values and branch conditions.
+Put explanations, exceptions and test results in the PR text or a table. If the
+reader has to read a paragraph inside a box to follow the flow, redraw that part.
+
+- For a sequence of events, prefer a short looping GIF generated programmatically
+  from HTML, SVG or Canvas. Keep the layout fixed and animate only the elements that
+  change, using moving markers, path tracing, progressive highlights or opacity shifts
+  to show data flow and state changes. Keep the first frame understandable on its own
+  and pause briefly on the key outcome before the loop restarts.
+  - As a starting target (not a hard limit), aim for 15–20 FPS, a 6–15 s loop and
+    under 1 MB; enable partial-frame optimization to keep file size small.
+  - Reference example: the [graph ID flow GIF](../.github/images/graph-id-flow.gif)
+    in [PR #3653](https://github.com/apache/hugegraph/pull/3653) (1400×590, 20 FPS,
+    250 frames, 12.5 s, ~490 KB).
+- For a static comparison, prefer native image generation when available.
+  Otherwise, render HTML or SVG to PNG.
+- Check labels, values and arrows against the diff. State the takeaway in one sentence.
+- Use a small table if support varies by backend, topology or input.
+
+**Optional text diagrams.** Use these to supplement the required image. Prefer
+compact Unicode in a fenced `text` block over Mermaid. Aim for 80 columns or fewer.
+Use ASCII if the characters fail to align. Choose either layout below or combine
+them when both questions matter.
+
+- For architecture, outline components as in the [HugeGraph README](../README.md#architecture).
+  For records, draw field boundaries and align matching fields vertically.
+- For flows, keep short sequences on one line (`Check → Convert → Verify`).
+  Reserve rounded boxes for key decisions or endpoints. Use a tree for simple branches.
+- For parallel paths, align equivalent steps side by side and join only at shared outcomes.
+
+**Which bytes change?** In this HStore example, a lookup using graph ID `0x0000`
+misses a key stored under `0xFFFE`. The offline converter rewrites the two-byte
+prefix in a separate copy. The suffix and the value stay unchanged.
+
+```text
+                  Key               Value
+         ┌─────────┬─────────┐
+Source   │ 0xFFFE  │ suffix  │  →   value
+         └────┬────┴────┬────┘        │
+           rewrite    keep          keep
+         ┌────▼────┬────▼────┐        ▼
+Copy     │ 0x0000  │ suffix  │  →   value
+         └─────────┴─────────┘
+```
+
+**When can the converter write?** Assume the other preflight checks pass.
+Unknown or conflicting historical ownership stops conversion.
+
+```text
+               ╭───────────────────╮
+               │ One proven owner? │
+               ╰─────────┬─────────╯
+            ╭────────────┴────────────╮
+           Yes                       No
+            ▼                         ▼
+Write copy → Verify value    Stop before writing
+```
+
+| Review question | What to check |
+| --- | --- |
+| Can the new reader find the record? | Read the same value from the copy using the new prefix and original suffix. |
+| What if two graphs claim the record? | Check that conversion stops before writing the record. |
+| Is the cluster ready to switch over? | The offline check cannot establish this. Report cluster testing separately. |
+
+**Publishing the image.** Keep images made only for the PR description and their
+source files out of the PR commits. Upload the rendered GIF or PNG to a GitHub Gist.
+For binary files, create a gist with a short README, clone it, then commit and push
+the image to the gist's own repository. Copy the image's **Raw** URL for that revision
+and embed it in the PR body with descriptive alt text. For example, use
+`![Only the graph ID prefix changes](https://gist.githubusercontent.com/OWNER/GIST_ID/raw/REVISION/flow.gif)`.
+
+If you cannot publish the image, give the contributor the rendered file, alt text
+and draft PR body. Keep the PR in draft until the contributor embeds the Gist image
+and it loads in the GitHub preview.
+
+In **Verifying these changes**, give the setup, action and observed result for the
+main path and a boundary case. State what remains untested. For performance claims,
+include the baseline, workload, units and any regressions. Summarize results and link
+to detailed logs. Before requesting review, check that the description and image
+match the latest diff, reviewers can see the image and any text diagrams stay aligned.
+
+### Review the final diff
 
 Before requesting merge, inspect the complete PR diff and changed-file list.
 Remove one-off patch/staging workflows, local logs, generated reports and temporary

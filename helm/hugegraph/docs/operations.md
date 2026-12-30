@@ -202,7 +202,25 @@ Store's init container waits for a majority of PD peers on `store.waitPath`
 PD readiness requires a Raft leader. Images with the fatal-health fix return
 `503` from `/v1/health` for terminal Raft errors or shutdown, while elections
 and temporary quorum loss remain healthy. Older images only check the listener.
-Store's own readiness does not prove every shard has recovered.
+Store readiness uses `/v1/ready` after application startup, PD registration
+and local restore. Each assigned group needs an active Raft node with a known
+leader. This does not establish replica catch-up. Keep the manual rollout barrier.
+Server `/readiness` returns only 200 or 503. With PD enabled it checks loaded
+graphs, PD cluster state and a read-only gRPC call to at least one active Store.
+It does not verify every graph binding. Startup and liveness remain on
+`/v1/health` (Store) and `/versions` (Server). For older images override
+`store.readinessPath=/v1/health` and `server.readinessPath=/versions`.
+
+Upgrade PD first so leader discovery can skip the per-peer Raft queries.
+The three JVMs default to a three-second positive OpenJDK DNS cache. The
+Server startup script also changes the bundled 30-second security property
+to three seconds because it overrides the JDK fallback. Supplying
+`JDK_JAVA_OPTIONS` through a component's `extraEnv` opts out of both defaults
+for that component. Negative DNS caching and CoreDNS settings are unchanged.
+
+The Server reuses probe connections and caches the result for one second.
+A failed Store restore is retried after a successful heartbeat. Readiness
+requests themselves never initiate a restore.
 
 Server waits for storage for `server.storageWaitTimeoutSeconds` (default 300),
 passed as `WAIT_STORAGE_TIMEOUT_S`. An unspecified startup threshold is derived
@@ -376,6 +394,23 @@ majority is unsupported. Before any Store restart or addition, verify that the
 recorded seed majority is reachable as well as checking actual PD quorum.
 Dynamic discovery and RF migration are separate work; this chart does not claim
 automatic scaling or failure recovery.
+
+## Verifying PD address changes
+
+In a disposable cluster with three replicas of each component, warm the clients
+by writing through each Server and reading from the others. Replace PDs 0, 1
+and 2 in order. Record the old and new Pod UID, IP, DNS answers, leader and
+readiness timestamps for each step. A replacement retaining its IP does not
+exercise address changes. Wait for quorum and readiness before the next step,
+without adding a DNS cooldown. Include a leader replacement.
+
+Keep a cross-Server workload running throughout. Use a unique key per write,
+a 30-second HTTP deadline and no automatic write retries. After each replacement,
+check the write on all three Servers and record the longest interruption, failed
+writes and time from PD readiness to the first successful read and write.
+Correlate stale-IP attempts on 8610 and 8686 with the DNS answers. Stop on
+timeouts, missing data or repeated connections to a retired IP after DNS converges.
+Retain the namespace and timestamped logs for diagnosis.
 
 ## Rolling Store updates and recovery
 
