@@ -25,6 +25,7 @@ import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.hugegraph.store.HgStoreEngine;
+import org.apache.hugegraph.store.meta.PartitionManager;
 import org.apache.hugegraph.store.snapshot.SnapshotHandler;
 import org.apache.hugegraph.store.util.HgStoreException;
 
@@ -237,23 +238,30 @@ public class PartitionStateMachine extends StateMachineAdapter {
 
     @Override
     public boolean onSnapshotLoad(final SnapshotReader reader) {
+        final long snapshotIndex;
+        try {
+            RaftOutter.SnapshotMeta meta = reader.load();
+            if (meta != null) {
+                snapshotIndex = meta.getLastIncludedIndex();
+            } else {
+                log.error("onSnapshotLoad failed to get SnapshotMeta");
+                return false;
+            }
+        } catch (Exception e) {
+            log.error("onSnapshotLoad failed to get SnapshotMeta.", e);
+            return false;
+        }
+
         if (isLeader()) {
             log.warn("Leader is not supposed to load snapshot");
             return false;
         }
         try {
-            RaftOutter.SnapshotMeta meta = reader.load();
-            if (meta == null) {
-                log.error("onSnapshotLoad failed to get SnapshotMeta");
-                return false;
-            }
-            long index = meta.getLastIncludedIndex();
-            snapshotHandler.onSnapshotLoad(reader, index);
-            // Only publish the boundary after both data and membership are installed.
-            this.committedIndex = index;
-            log.info("Raft {} loaded snapshot at {}", groupId, index);
+            snapshotHandler.onSnapshotLoad(reader, snapshotIndex);
+            this.committedIndex = snapshotIndex;
+            log.info("Raft {} onSnapshotLoad success, committedIndex = {}", groupId, snapshotIndex);
             return true;
-        } catch (Exception e) {
+        } catch (HgStoreException | PartitionManager.InvalidShardException e) {
             log.error("Raft {} onSnapshotLoad failed", groupId, e);
             return false;
         }
