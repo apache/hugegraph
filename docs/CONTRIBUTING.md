@@ -116,12 +116,17 @@ reader has to read a paragraph inside a box to follow the flow, redraw that part
   first frame understandable on its own.
 - For a static comparison, prefer native image generation when available.
   Otherwise, render HTML or SVG to PNG.
-- Check labels, values and arrows against the diff. Attach the image to the PR with
-  descriptive alt text and a one-sentence takeaway. Keep review-only images and
-  rendering files out of the patch.
+- Check labels, values and arrows against the diff. State the takeaway in one sentence.
 - For a closer look at a branch or record layout, add a compact ASCII diagram in a
   fenced `text` block. Prefer ASCII to Mermaid when the diagram fits in plain text.
   Use a small table if support varies by backend, topology or input.
+
+**Publishing the image.** Keep images made only for the PR description and their
+source files out of the PR commits. Upload the rendered GIF or PNG to a GitHub Gist.
+For binary files, create a gist with a short README, clone it, then commit and push
+the image to the gist's own repository. Copy the image's **Raw** URL for that revision
+and embed it in the PR body with descriptive alt text. For example, use
+`![Only the graph ID prefix changes](https://gist.githubusercontent.com/OWNER/GIST_ID/raw/REVISION/flow.gif)`.
 
 **Example of an offline key conversion.** A lookup by graph ID misses records stored
 under a shared prefix. The converter needs to establish ownership before writing

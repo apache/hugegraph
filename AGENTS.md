@@ -47,7 +47,9 @@ prefer a short looping GIF rendered from HTML or SVG. Keep the layout fixed, hig
 the active step and pause on the outcome. Make the first frame useful on its own.
 For static diagrams, prefer native image generation or render HTML or SVG to PNG.
 Keep labels short and paragraphs out of the image.
-Check the diagram against the diff, add alt text and keep review-only assets out of the patch.
+Check the diagram against the diff. Upload PR-only images to a GitHub Gist and embed
+their raw URLs with descriptive alt text in the PR body. Keep those images and their
+source files out of the PR commits.
 Prefer a short ASCII diagram in a `text` block over Mermaid for supporting details.
 Show the decision point, what stays unchanged and which cases you actually tested.
 
