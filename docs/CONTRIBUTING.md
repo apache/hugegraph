@@ -120,7 +120,7 @@ reader has to read a paragraph inside a box to follow the flow, redraw that part
   and pause briefly on the key outcome before the loop restarts.
   - As a starting target (not a hard limit), aim for 15–20 FPS, a 6–15 s loop and
     under 1 MB; enable partial-frame optimization to keep file size small.
-  - Reference example: the [graph ID flow GIF](https://gist.githubusercontent.com/imbajin/4ec4352a83e5ef01fd1237b56f05e4ac/raw/344f397dc950a84647df83c4c1623a4d3eecf739/graph-id-flow.gif)
+  - Reference example: the [graph ID flow GIF](../.github/images/graph-id-flow.gif)
     in [PR #3653](https://github.com/apache/hugegraph/pull/3653) (1400×590, 20 FPS,
     250 frames, 12.5 s, ~490 KB).
 - For a static comparison, prefer native image generation when available.
