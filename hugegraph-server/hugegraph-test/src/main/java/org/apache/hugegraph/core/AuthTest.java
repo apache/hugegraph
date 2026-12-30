@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 import javax.security.sasl.AuthenticationException;
 
@@ -33,7 +34,9 @@ import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.auth.AuthConstant;
 import org.apache.hugegraph.auth.AuthManager;
 import org.apache.hugegraph.auth.HugeAccess;
+import org.apache.hugegraph.auth.HugeAuthenticator;
 import org.apache.hugegraph.auth.HugeBelong;
+import org.apache.hugegraph.auth.HugeGraphAuthProxy;
 import org.apache.hugegraph.auth.HugeGroup;
 import org.apache.hugegraph.auth.HugePermission;
 import org.apache.hugegraph.auth.HugeProject;
@@ -45,6 +48,7 @@ import org.apache.hugegraph.auth.StandardAuthManager;
 import org.apache.hugegraph.auth.TokenGenerator;
 import org.apache.hugegraph.auth.UserWithRole;
 import org.apache.hugegraph.backend.cache.Cache;
+import org.apache.hugegraph.backend.cache.RamCache;
 import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.id.Id;
@@ -1495,6 +1499,99 @@ public class AuthTest extends BaseCoreTest {
             Id belong = authManager.createBelong(makeBelong(user, group));
             authManager.deleteAccess(belong);
         });
+    }
+
+    @Test
+    public void testCurrentRoleWithGrantOnlyOnAnotherGraph() {
+        HugeGraph graph = graph();
+        AuthManager origin = graph.authManager();
+        Assume.assumeTrue(origin instanceof StandardAuthManager);
+        Id id = origin.createUser(makeUser("business_reader", "p0"));
+        Id group = origin.createGroup(makeGroup("business_readers"));
+        Id target = origin.createTarget(makeTarget("orders", "orders", "url", HugeResource.ALL_RES));
+        origin.createBelong(makeBelong(id, group));
+        Id access = origin.createAccess(makeAccess(group, target, HugePermission.READ));
+
+        HugeUser user = origin.getUser(id);
+        long created = user.create().getTime();
+        long updated = user.update().getTime();
+        RolePermission grant = RolePermission.role("orders", HugePermission.READ);
+        HugeGraphAuthProxy.Context caller = new HugeGraphAuthProxy.Context(
+                new HugeAuthenticator.User(user.name(), grant));
+        try {
+            AuthManager proxy = new HugeGraphAuthProxy(graph).authManager();
+            Whitebox.invokeStatic(HugeGraphAuthProxy.class, "setContext", caller);
+            RolePermission first = proxy.currentRole(user.name(), created, updated);
+            Assert.assertEquals(grant, first);
+            Assert.assertSame(caller, HugeGraphAuthProxy.getContext());
+
+            // The copy may be edited without changing the next decision.
+            first.roles().clear();
+            Assert.assertEquals(grant, proxy.currentRole(user.name(), created, updated));
+            HugeGraphAuthProxy.runAsAdmin(() -> origin.deleteAccess(access));
+            Assert.assertEquals(new RolePermission(), proxy.currentRole(user.name(), created, updated));
+            Assert.assertSame(caller, HugeGraphAuthProxy.getContext());
+        } finally {
+            HugeGraphAuthProxy.resetContext();
+            graph.proxy(graph);
+        }
+    }
+
+    @Test
+    public void testAccountReadDuringWriteCannotRepopulateOldVersion() {
+        AuthManager manager = graph().authManager();
+        Assume.assumeTrue(manager instanceof StandardAuthManager);
+        String name = "changing_reader";
+        Id id = manager.createUser(makeUser(name, StringEncoding.hashPassword("initial")));
+        HugeUser original = manager.findUser(name);
+        // Force a lookup after the pre-write clear but before the backend update.
+        HugeUser replacement = new HugeUser(name) {
+            @Override
+            public void onUpdate() {
+                Assert.assertEquals(original.password(), manager.findUser(name).password());
+                super.onUpdate();
+            }
+        };
+        replacement.create(original.create());
+        replacement.creator("admin");
+        replacement.password(StringEncoding.hashPassword("changed"));
+        manager.updateUser(replacement);
+        Assert.assertEquals(manager.getUser(id).password(), manager.findUser(name).password());
+        Assert.assertNull(manager.currentRole(name, original.create().getTime(), original.update().getTime()));
+        Assert.assertNull(manager.matchUser(name, "initial"));
+        Assert.assertNotNull(manager.matchUser(name, "changed"));
+    }
+
+    @Test
+    public void testLateUserReadDoesNotUndoInvalidation() {
+        AuthManager manager = graph().authManager();
+        Assume.assumeTrue(manager instanceof StandardAuthManager);
+        String name = "late_reader";
+        Id id = manager.createUser(makeUser(name, "initial"));
+        Object original = Whitebox.getInternalState(manager, "usersCache");
+        // Commit the change after the fetch, before the cache publishes its result.
+        RamCache cache = new RamCache(4) {
+            @Override
+            public Object getOrFetch(Id key, Function<Id, Object> fetcher) {
+                return super.getOrFetch(key, k -> {
+                    Object value = fetcher.apply(k);
+                    HugeUser updated = manager.getUser(id);
+                    updated.password("changed");
+                    manager.updateUser(updated);
+                    return value;
+                });
+            }
+        };
+        try {
+            Whitebox.setInternalState(manager, "usersCache", cache);
+            Assert.assertEquals("initial", manager.findUser(name).password());
+            Assert.assertEquals(0L, cache.size());
+            Whitebox.setInternalState(manager, "usersCache", new RamCache(0));
+            Assert.assertEquals("changed", manager.findUser(name).password());
+        } finally {
+            Whitebox.setInternalState(manager, "usersCache", original);
+        }
+        Assert.assertEquals("changed", manager.findUser(name).password());
     }
 
     @Test

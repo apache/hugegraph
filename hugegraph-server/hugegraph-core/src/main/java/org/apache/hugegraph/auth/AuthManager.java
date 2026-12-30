@@ -52,8 +52,7 @@ public interface AuthManager {
      */
     default RolePermission currentRole(String name, long created, long updated) {
         HugeUser user = this.findUser(name);
-        if (user == null || !name.equals(user.name()) ||
-            user.create().getTime() != created || user.update().getTime() != updated) {
+        if (user == null || !user.matchesVersion(name, created, updated)) {
             return null;
         }
         return this.rolePermission(user);

@@ -1356,7 +1356,10 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
         long created = target.create().getTime();
         long updated = target.update().getTime();
         RolePermission grant = RolePermission.role("g", HugePermission.READ);
-        Mockito.when(origin.currentRole("target", created, updated)).thenReturn(grant);
+        Mockito.when(origin.currentRole("target", created, updated)).thenAnswer(call -> {
+            Assert.assertSame(HugeGraphAuthProxy.Context.admin(), HugeGraphAuthProxy.getContext());
+            return grant;
+        }).thenThrow(new IllegalStateException("unavailable"));
         AuthManager proxy = mockAuthManagerProxy(origin);
 
         setUserContext("reader", RolePermission.none());
@@ -1365,8 +1368,12 @@ public class HugeGraphAuthProxyTest extends BaseUnitTest {
 
         Mockito.clearInvocations(origin);
         setUserContext("target", RolePermission.none());
+        HugeGraphAuthProxy.Context caller = HugeGraphAuthProxy.getContext();
         Assert.assertEquals(grant, proxy.currentRole("target", created, updated));
-        Mockito.verify(origin).currentRole("target", created, updated);
+        Assert.assertSame(caller, HugeGraphAuthProxy.getContext());
+        Assert.assertThrows(IllegalStateException.class, () -> proxy.currentRole("target", created, updated));
+        Assert.assertSame(caller, HugeGraphAuthProxy.getContext());
+        Mockito.verify(origin, Mockito.times(2)).currentRole("target", created, updated);
         Mockito.verify(origin, Mockito.never()).findUser(Mockito.anyString());
         Mockito.verify(origin, Mockito.never()).rolePermission(Mockito.any());
     }

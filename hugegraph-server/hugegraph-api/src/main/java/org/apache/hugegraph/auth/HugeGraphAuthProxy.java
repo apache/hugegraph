@@ -1814,7 +1814,13 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         @Override
         public RolePermission currentRole(String name, long created, long updated) {
             if (name.equals(this.currentUsername())) {
-                return this.authManager.currentRole(name, created, updated);
+                // Only the internal lookup needs access to the auth graph.
+                Context previous = setContext(Context.admin());
+                try {
+                    return this.authManager.currentRole(name, created, updated);
+                } finally {
+                    setContext(previous);
+                }
             }
             // Keep both proxy permission checks for a lookup of another user.
             return AuthManager.super.currentRole(name, created, updated);
