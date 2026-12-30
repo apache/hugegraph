@@ -55,17 +55,23 @@ Pass `page=` explicitly for the first page, then URL-encode the returned `page`
 token on subsequent requests, keeping the same bounds. Stop when the returned
 token is null or empty. Edge scans use the same pagination contract.
 
-For HStore and in-memory exports, first request the corresponding
+For HStore exports, first request the corresponding
 `.../vertices/shards?split_size=1048576` or `.../edges/shards?split_size=1048576`.
 Iterate **every** returned shard, using its exact `start` and `end` and a fresh
-`page=` for each shard. Preserve the backend's boundary encoding; do not reuse
-vertex bounds for edges. An empty HStore range can stop after the partition
-containing hash zero, and an empty in-memory end can produce no results.
-A terminal page token finishes only that shard, not the entire graph.
+`page=` for each shard. Preserve the backend's boundary encoding, and do not
+reuse vertex bounds for edges. An empty HStore range can stop after the
+partition containing hash zero. A terminal page token finishes only that shard,
+not the entire graph.
+
+The in-memory backend does **not** support continuation pages, and a final open
+bound is not supported there. Do not page or concatenate generated shards for a
+reliable in-memory export. For a small, quiescent in-memory graph, use normal
+graph reads and independent reconciliation instead.
 
 Omitting `page` retains the existing unpaged scan behavior: `page_limit` does
-not bound that response and the result has no continuation token. Exporters
-must pass the empty initial page to avoid reading an entire shard at once.
+not bound that response and the result has no continuation token. On backends
+that support continuation pages, exporters must pass the empty initial page to
+avoid reading an entire shard at once.
 
 ## Run long queries as tasks
 

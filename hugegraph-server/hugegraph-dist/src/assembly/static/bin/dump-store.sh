@@ -51,7 +51,9 @@ if [ $# -eq 0 ]; then
 fi
 conf=$1
 
-cd $TOP
+# Relative Topling profiles are resolved from the caller, as in prepare-topling.sh.
+topling_launch_dir="$PWD"
+cd "${TOP}" || exit 1
 
 echo "Dumping HugeGraph Store($conf)..."
 

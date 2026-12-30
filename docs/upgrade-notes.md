@@ -11,11 +11,17 @@ throw an NPE and return 500, while HStore and in-memory implementations could
 interpret omitted values as zero and run an incomplete scan. Both parameters
 are now mandatory even when that older behavior appeared to succeed.
 
-For an export, obtain all ranges from the matching `vertices/shards` or
-`edges/shards` endpoint. Keep each range's exact boundary strings and paginate
-it independently with an explicit initial `page=`. Only RocksDB and HBase
-interpret empty bounds as an open range. Do not use `start=&end=` for a
-whole-graph HStore or in-memory export. See [REST usage](rest-api-usage.md#export-a-shard-with-bounded-pages).
+On backends that support shard pagination, obtain all ranges from the matching
+`vertices/shards` or `edges/shards` endpoint. Keep each range's exact boundary
+strings and paginate it independently with an explicit initial `page=`. Only
+RocksDB and HBase interpret empty bounds as an open range. Do not use
+`start=&end=` for a whole-graph HStore or in-memory export.
+
+The in-memory backend does **not** support continuation pages, and a final open
+bound is not supported there. Do not page or concatenate generated shards for a
+reliable in-memory export. For a small, quiescent in-memory graph, use normal
+graph reads and independent reconciliation instead. See
+[REST usage](rest-api-usage.md#export-a-shard-with-bounded-pages).
 
 ## Topling native profiles
 
@@ -48,5 +54,7 @@ before deployment. Do not replace its options with the new community profile.
 The prepare script verifies JNI capabilities with a disposable database and
 imports the selected profile before publication. This import checks plugin
 availability; it does not read existing business SSTs or certify their
-compatibility. Relative profile paths are normalized before a launcher changes
-its working directory; absolute service configuration is recommended.
+compatibility. Resolve relative profile paths from the directory where you
+start the launcher. The path must name a readable file. For services, set an
+absolute path. Existing CSPP installations require a compatible JNI and
+matching profile. The launcher does not convert SST files.

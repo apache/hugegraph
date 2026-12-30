@@ -43,7 +43,9 @@ else
     JAVA=java
 fi
 
-cd "${TOP}" || exit
+# Relative Topling profiles are resolved from the caller, as in prepare-topling.sh.
+topling_launch_dir="$PWD"
+cd "${TOP}" || exit 1
 
 if [[ ! -r ${JVM_MODULE_OPTIONS} ]]; then
     echo "Missing or unreadable JVM module options file: ${JVM_MODULE_OPTIONS}" >&2

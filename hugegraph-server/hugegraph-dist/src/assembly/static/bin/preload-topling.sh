@@ -83,9 +83,15 @@ topling_select_runtime() {
     conf="${TOPLINGDB_EASY_MIGRATE_CONF:-}"
     if [ -z "$conf" ]; then
         conf="$top/conf/toplingdb.yaml"
+    elif [[ "$conf" != /* ]]; then
+        conf="${topling_launch_dir:-$PWD}/$conf"
     fi
-    [ -r "$conf" ] || { echo "Error: unreadable Easy Migrate configuration: $conf" >&2; return 1; }
-    conf="$(CDPATH= cd -P -- "$(dirname "$conf")" && pwd)/$(basename "$conf")" || return 1
+    [ -f "$conf" ] && [ -r "$conf" ] || {
+        echo "Error: unreadable Easy Migrate configuration: $conf" >&2; return 1;
+    }
+    local profile_dir
+    profile_dir="$(CDPATH= cd -P -- "$(dirname "$conf")" && pwd)" || return 1
+    conf="$profile_dir/${conf##*/}"
     if [ -z "${TOPLINGDB_EASY_MIGRATE_CONF:-}" ]; then
         export TOPLING_AUTO_MIGRATE_CONF="$conf"
     fi

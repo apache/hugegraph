@@ -132,6 +132,32 @@ PATH="$TEST_ROOT/fake-bin:$PATH" bash -ec '
     test -r "$TOPLINGDB_EASY_MIGRATE_CONF"
 ' _ "$TEST_ROOT" "$scenario"
 done
+# Run the actual init and dump launchers from outside the distribution.
+# The caller and the distribution have different files with the same name.
+mkdir -p "$TEST_ROOT/server/lib" "$TEST_ROOT/server/plugins" "$TEST_ROOT/ops/conf"
+cp "$SOURCE_BIN"/{init-store.sh,dump-store.sh,util.sh,jvm-module.options} "$TEST_ROOT/server/bin/"
+printf '%s\n' 'tuned: true' > "$TEST_ROOT/ops/conf/toplingdb.yaml"
+cat > "$TEST_ROOT/fake-bin/java" <<'SH'
+#!/bin/bash
+set -eu
+test "$TOPLINGDB_EASY_MIGRATE_CONF" = "$EXPECTED_PROFILE"
+SH
+chmod +x "$TEST_ROOT/fake-bin/java"
+for launcher in init-store.sh dump-store.sh; do
+    (cd "$TEST_ROOT/ops"
+     export PATH="$TEST_ROOT/fake-bin:$PATH" JAVA_HOME=""
+     export TOPLINGDB_ROCKSDB_PROVIDER=topling
+     export TOPLINGDB_EASY_MIGRATE_CONF=conf/toplingdb.yaml
+     export EXPECTED_PROFILE="$TEST_ROOT/ops/conf/toplingdb.yaml"
+     bash "$TEST_ROOT/server/bin/$launcher")
+done
+# A readable directory is not an options file.
+if PATH="$TEST_ROOT/fake-bin:$PATH" TOPLINGDB_ROCKSDB_PROVIDER=topling \
+   TOPLINGDB_EASY_MIGRATE_CONF="$TEST_ROOT/ops/conf" bash -ec 'source "$1"' _ \
+   "$TEST_ROOT/server/bin/preload-topling.sh" > "$TEST_ROOT/error" 2>&1; then
+    echo 'FAIL: profile directory was accepted' >&2; exit 1
+fi
+grep -q 'unreadable Easy Migrate configuration' "$TEST_ROOT/error"
 # Older or modified preparations must be verified again before launch.
 for state in missing stale; do
     receipt="$TEST_ROOT/server/topling/easy-migrate.sha256"

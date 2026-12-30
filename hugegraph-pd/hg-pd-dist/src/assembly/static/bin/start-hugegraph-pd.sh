@@ -78,7 +78,9 @@ MIN_MEM=$((1 * 512))
 EXPECT_JDK_VERSION=17
 
 # Change to $BIN's parent
-cd "${TOP}" || exit
+# Relative Topling profiles are resolved from the caller, as in prepare-topling.sh.
+topling_launch_dir="$PWD"
+cd "${TOP}" || exit 1
 
 # Find Java
 if [ "$JAVA_HOME" = "" ]; then

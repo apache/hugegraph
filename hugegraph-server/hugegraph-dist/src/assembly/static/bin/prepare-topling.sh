@@ -31,8 +31,12 @@ TOP="$(CDPATH= cd -P -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     echo 'Error: runtime already prepared; use a fresh stopped distribution to replace it' >&2; exit 1;
 }
 profile="${TOPLINGDB_EASY_MIGRATE_CONF:-$TOP/conf/toplingdb.yaml}"
-[ -r "$profile" ] || { echo 'Error: Topling configuration must be readable' >&2; exit 1; }
-profile="$(CDPATH= cd -P -- "$(dirname "$profile")" && pwd)/$(basename "$profile")"
+[[ "$profile" = /* ]] || profile="$PWD/$profile"
+[ -f "$profile" ] && [ -r "$profile" ] || {
+    echo 'Error: Topling configuration must be a readable file' >&2; exit 1;
+}
+profile_dir="$(CDPATH= cd -P -- "$(dirname "$profile")" && pwd)"
+profile="$profile_dir/${profile##*/}"
 staging=$(mktemp -d "$TOP/.topling-prepare.XXXXXX")
 trap 'rm -rf "$staging"' EXIT
 cp "$TOPLING_JNI_JAR" "$staging/rocksdbjni.jar"
