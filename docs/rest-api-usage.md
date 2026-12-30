@@ -7,6 +7,19 @@ installation lists `/gremlin`, while `http://localhost:8080/hg` lists
 `/hg/gremlin`. Call the listed path on the Server origin, without prepending
 `/apis`. A gateway's additional external prefix may still need to be retained.
 
+## Graph permissions
+
+When graph space authorization is enabled, membership alone grants no vertex,
+edge or schema access. Grant the group READ for queries, WRITE for creation
+and updates (including batches), and DELETE separately for removal. Scope
+each grant to the intended graph and resource. Basic and Bearer requests use
+the same checks. A space administrator retains access within that space.
+
+Submitting a Gremlin job requires GREMLIN EXECUTE. Loading owner changes
+require STATUS WRITE, and recovery still requires an administrator. Raft
+changes require at least space administration rights and remain subject to
+the graph's administrator check.
+
 ## Add to a vertex property in parallel
 
 On one Server, overlapping `PUT /graphspaces/{graphspace}/graphs/{graph}/graph/vertices/batch`

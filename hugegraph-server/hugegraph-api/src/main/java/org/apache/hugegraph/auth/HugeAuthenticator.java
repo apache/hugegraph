@@ -312,7 +312,10 @@ public interface HugeAuthenticator extends Authenticator {
             }
 
             RolePerm rolePerm = RolePerm.fromJson(role);
-            if (rolePerm.matchSpace(requiredPerm.graphSpace(), requiredPerm.owner)) {
+            // Graph names are user supplied and may coincide with a role name.
+            String spaceRole = requiredPerm.action() == HugePermission.NONE ?
+                               requiredPerm.owner() : "space";
+            if (rolePerm.matchSpace(requiredPerm.graphSpace(), spaceRole)) {
                 return true;
             }
 
@@ -321,8 +324,8 @@ public interface HugeAuthenticator extends Authenticator {
                 return rolePerm.matchOwner(requiredPerm.graphSpace(),
                                            requiredPerm.owner());
             }
-            return rolePerm.matchResource(requiredPerm.action(),
-                                          requiredPerm.resourceObject());
+            return rolePerm.matchResource(requiredPerm.action(), requiredPerm.resourceObject(),
+                                          requiredPerm.action() == HugePermission.EXECUTE);
         }
 
         public static boolean match(Object role, HugePermission required,
