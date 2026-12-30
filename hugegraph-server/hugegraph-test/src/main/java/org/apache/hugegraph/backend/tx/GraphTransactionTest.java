@@ -284,6 +284,135 @@ public class GraphTransactionTest {
             graph.vertices(q).forEachRemaining(v -> ids.add(v.id()));
             Assert.assertEquals(1, ids.size());
             Assert.assertEquals(Collections.singletonList(IdGenerator.of(1L)), ids);
+            q.aggregate(org.apache.hugegraph.query.Aggregate.AggregateFunc.COUNT, null);
+            Assert.assertEquals(1L, graph.queryNumber(q).longValue());
+        } finally {
+            try {
+                org.apache.hugegraph.task.TaskManager.instance().closeScheduler(params);
+            } finally {
+                graph.clearBackend();
+                graph.close();
+            }
+        }
+    }
+
+    @Test
+    public void testJointIndexOverwriteAcrossTwoLabelsReturnsUniqueVertex() throws Exception {
+        org.apache.hugegraph.config.HugeConfig config = FakeObjects.newConfig();
+        config.setProperty(org.apache.hugegraph.config.CoreOptions.BACKEND.name(), "memory");
+        config.setProperty(org.apache.hugegraph.config.CoreOptions.SERIALIZER.name(), "text");
+        config.setProperty(org.apache.hugegraph.config.CoreOptions.STORE.name(),
+                           "joint_index_two_label_test");
+        config.setProperty(
+                org.apache.hugegraph.config.CoreOptions.QUERY_INDEX_INTERSECT_THRESHOLD.name(), 2);
+        config.setProperty(org.apache.hugegraph.config.CoreOptions.QUERY_BATCH_SIZE.name(), 4);
+        HugeGraph graph = HugeFactory.open(config);
+        HugeGraphParams params = Whitebox.getInternalState(graph, "params");
+        try {
+            graph.initBackend();
+            graph.serverStarted(
+                    org.apache.hugegraph.masterelection.GlobalMasterInfo.master(
+                            "joint-index-two-label-test"));
+            graph.schema().propertyKey("tag").asText().create();
+            graph.schema().propertyKey("score").asInt().create();
+            graph.schema().vertexLabel("event").useCustomizeNumberId()
+                 .properties("tag", "score").create();
+            graph.schema().indexLabel("eventByTag").onV("event").by("tag")
+                 .secondary().create();
+            graph.schema().indexLabel("eventByScore").onV("event").by("score")
+                 .range().create();
+
+            // Second label with range index created first so it overwrites the shared field.
+            graph.schema().vertexLabel("other").useCustomizeNumberId()
+                 .properties("tag", "score").create();
+            graph.schema().indexLabel("otherByScore").onV("other").by("score")
+                 .range().create();
+            graph.schema().indexLabel("otherByTag").onV("other").by("tag")
+                 .secondary().create();
+
+            graph.addVertex(T.label, "event", T.id, 1L, "tag", "old", "score", 1);
+            graph.addVertex(T.label, "event", T.id, 2L, "tag", "new", "score", 2);
+            graph.addVertex(T.label, "other", T.id, 3L, "tag", "old", "score", 1);
+            graph.tx().commit();
+            graph.addVertex(T.label, "event", T.id, 1L, "tag", "new", "score", 3);
+            graph.tx().commit();
+
+            Id tag = graph.propertyKey("tag").id();
+            Id score = graph.propertyKey("score").id();
+            ConditionQuery q = new ConditionQuery(HugeType.VERTEX);
+            q.query(Condition.gte(score, 1));
+            q.query(Condition.or(
+                    Condition.and(Condition.eq(tag, "new"), Condition.gte(score, 3)),
+                    Condition.eq(tag, "old")));
+
+            List<Object> ids = new ArrayList<>();
+            graph.vertices(q).forEachRemaining(v -> ids.add(v.id()));
+            Assert.assertTrue(ids.contains(IdGenerator.of(1L)));
+            Assert.assertTrue(ids.contains(IdGenerator.of(3L)));
+            Assert.assertEquals(2, ids.size());
+            q.aggregate(org.apache.hugegraph.query.Aggregate.AggregateFunc.COUNT, null);
+            Assert.assertEquals(2L, graph.queryNumber(q).longValue());
+        } finally {
+            try {
+                org.apache.hugegraph.task.TaskManager.instance().closeScheduler(params);
+            } finally {
+                graph.clearBackend();
+                graph.close();
+            }
+        }
+    }
+
+    @Test
+    public void testEdgeJointIndexOverwriteWithOrBranchesReturnsUniqueEdge() throws Exception {
+        org.apache.hugegraph.config.HugeConfig config = FakeObjects.newConfig();
+        config.setProperty(org.apache.hugegraph.config.CoreOptions.BACKEND.name(), "memory");
+        config.setProperty(org.apache.hugegraph.config.CoreOptions.SERIALIZER.name(), "text");
+        config.setProperty(org.apache.hugegraph.config.CoreOptions.STORE.name(),
+                           "joint_index_edge_or_test");
+        config.setProperty(
+                org.apache.hugegraph.config.CoreOptions.QUERY_INDEX_INTERSECT_THRESHOLD.name(), 2);
+        config.setProperty(org.apache.hugegraph.config.CoreOptions.QUERY_BATCH_SIZE.name(), 4);
+        HugeGraph graph = HugeFactory.open(config);
+        HugeGraphParams params = Whitebox.getInternalState(graph, "params");
+        try {
+            graph.initBackend();
+            graph.serverStarted(
+                    org.apache.hugegraph.masterelection.GlobalMasterInfo.master(
+                            "joint-index-edge-or-test"));
+            graph.schema().propertyKey("tag").asText().create();
+            graph.schema().propertyKey("score").asInt().create();
+            graph.schema().vertexLabel("node").useCustomizeNumberId().create();
+            graph.schema().edgeLabel("link").sourceLabel("node").targetLabel("node")
+                 .properties("tag", "score").create();
+            graph.schema().indexLabel("linkByTag").onE("link").by("tag")
+                 .secondary().create();
+            graph.schema().indexLabel("linkByScore").onE("link").by("score")
+                 .range().create();
+
+            Vertex v1 = graph.addVertex(T.label, "node", T.id, 1L);
+            Vertex v2 = graph.addVertex(T.label, "node", T.id, 2L);
+            Vertex v3 = graph.addVertex(T.label, "node", T.id, 3L);
+            Object edgeId = v1.addEdge("link", v2, "tag", "old", "score", 1).id();
+            v2.addEdge("link", v3, "tag", "new", "score", 2);
+            graph.tx().commit();
+            v1.addEdge("link", v2, "tag", "new", "score", 3);
+            graph.tx().commit();
+
+            Id tag = graph.propertyKey("tag").id();
+            Id score = graph.propertyKey("score").id();
+            ConditionQuery q = new ConditionQuery(HugeType.EDGE);
+            q.eq(HugeKeys.LABEL, graph.edgeLabel("link").id());
+            q.query(Condition.gte(score, 1));
+            q.query(Condition.or(
+                    Condition.and(Condition.eq(tag, "new"), Condition.gte(score, 3)),
+                    Condition.eq(tag, "old")));
+
+            List<Object> ids = new ArrayList<>();
+            graph.edges(q).forEachRemaining(e -> ids.add(e.id()));
+            Assert.assertEquals(1, ids.size());
+            Assert.assertEquals(Collections.singletonList(edgeId), ids);
+            q.aggregate(org.apache.hugegraph.query.Aggregate.AggregateFunc.COUNT, null);
+            Assert.assertEquals(1L, graph.queryNumber(q).longValue());
         } finally {
             try {
                 org.apache.hugegraph.task.TaskManager.instance().closeScheduler(params);

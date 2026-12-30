@@ -37,6 +37,7 @@ public final class QueryResultContext {
     private final ConditionQuery matchQuery;
     private final ResultsFilter resultsFilter;
     private final OptimizedType optimizedType;
+    private final Id selectedIndexField;
     private final boolean showExpired;
     private final boolean showHidden;
     private final boolean showDeleting;
@@ -50,6 +51,7 @@ public final class QueryResultContext {
         ConditionQuery match = null;
         ResultsFilter filter = null;
         OptimizedType optimized = OptimizedType.NONE;
+        Id selectedField = null;
         Query visibility = query;
         // The nearest filter and optimization describe how this batch was fetched;
         // the outermost graph condition retains the complete request to match.
@@ -59,6 +61,9 @@ public final class QueryResultContext {
             if (current instanceof ConditionQuery condition) {
                 if (optimized == OptimizedType.NONE) {
                     optimized = condition.optimized();
+                }
+                if (selectedField == null) {
+                    selectedField = condition.holderSelectedIndexField();
                 }
                 if (filter == null) {
                     filter = condition.resultsFilter();
@@ -75,6 +80,7 @@ public final class QueryResultContext {
         this.matchQuery = match;
         this.resultsFilter = filter;
         this.optimizedType = optimized;
+        this.selectedIndexField = selectedField;
         this.showExpired = visibility.showExpired();
         this.showHidden = visibility.showHidden();
         this.showDeleting = visibility.showDeleting();
@@ -102,6 +108,10 @@ public final class QueryResultContext {
 
     public OptimizedType optimizedType() {
         return this.optimizedType;
+    }
+
+    public Id selectedIndexField() {
+        return this.selectedIndexField;
     }
 
     public boolean conditionFilterRequired() {

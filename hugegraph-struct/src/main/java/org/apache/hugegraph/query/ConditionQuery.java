@@ -98,6 +98,9 @@ public class ConditionQuery extends IdQuery {
     // Store the index hit by current ConditionQuery
     private transient MatchedIndex matchedIndex;
 
+    // Selected range index field for this specific index holder (NONE_ID if non-range).
+    private transient Id holderSelectedIndexField = null;
+
     public ConditionQuery(HugeType resultType) {
         super(resultType);
     }
@@ -268,6 +271,14 @@ public class ConditionQuery extends IdQuery {
 
     public void selectedIndexField(Id indexField) {
         this.element2IndexValueMap().selectedIndexField(indexField);
+    }
+
+    public void holderSelectedIndexField(Id indexField) {
+        this.holderSelectedIndexField = indexField;
+    }
+
+    public Id holderSelectedIndexField() {
+        return this.holderSelectedIndexField;
     }
 
     public Set<LeftIndex> getElementLeftIndex(Id elementId) {
@@ -832,6 +843,7 @@ public class ConditionQuery extends IdQuery {
         }
         query.optimizedType = OptimizedType.NONE;
         query.resultsFilter = null;
+        query.holderSelectedIndexField = null;
 
         return query;
     }
@@ -848,6 +860,7 @@ public class ConditionQuery extends IdQuery {
 
         query.optimizedType = OptimizedType.NONE;
         query.resultsFilter = null;
+        query.holderSelectedIndexField = null;
 
         return query;
     }
@@ -857,6 +870,7 @@ public class ConditionQuery extends IdQuery {
         // These fields should not be shared by multiple sub-query
         query.optimizedType = OptimizedType.NONE;
         query.resultsFilter = null;
+        query.holderSelectedIndexField = null;
         return query;
     }
 
@@ -883,6 +897,11 @@ public class ConditionQuery extends IdQuery {
     }
 
     public boolean test(BaseElement element, ResultsFilter filter) {
+        return this.test(element, filter, null);
+    }
+
+    public boolean test(BaseElement element, ResultsFilter filter,
+                        Id selectedIndexFieldOverride) {
         if (!this.ids().isEmpty() && !super.test(element)) {
             return false;
         }
@@ -911,7 +930,8 @@ public class ConditionQuery extends IdQuery {
             valid &= cond.test(element);
             if (this.element2IndexValueMap != null) {
                 valid &= this.element2IndexValueMap.checkRangeIndex(
-                         element, cond, rangeIndexMatches);
+                         element, cond, rangeIndexMatches,
+                         selectedIndexFieldOverride);
             }
         }
         return valid;
@@ -1126,6 +1146,12 @@ public class ConditionQuery extends IdQuery {
 
         public boolean checkRangeIndex(BaseElement element, Condition cond,
                                        Map<Id, Boolean> rangeIndexMatches) {
+            return this.checkRangeIndex(element, cond, rangeIndexMatches, null);
+        }
+
+        public boolean checkRangeIndex(BaseElement element, Condition cond,
+                                       Map<Id, Boolean> rangeIndexMatches,
+                                       Id selectedIndexFieldOverride) {
             // Not UserpropRelation
             if (!(cond instanceof Condition.UserpropRelation propRelation)) {
                 return true;
@@ -1167,8 +1193,11 @@ public class ConditionQuery extends IdQuery {
              * determine whether the index values matched, can't determine
              * the element is valid or not.
              */
-            if (this.selectedIndexField != null) {
-                hasRightValue = !propId.equals(this.selectedIndexField) ||
+            Id effectiveSelected = selectedIndexFieldOverride != null ?
+                                   selectedIndexFieldOverride :
+                                   this.selectedIndexField;
+            if (effectiveSelected != null) {
+                hasRightValue = !propId.equals(effectiveSelected) ||
                                 hasRightValue;
             }
 
