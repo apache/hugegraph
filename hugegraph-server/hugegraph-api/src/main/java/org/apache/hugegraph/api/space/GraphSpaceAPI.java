@@ -100,6 +100,7 @@ public class GraphSpaceAPI extends API {
 
         String json = JsonUtil.toJson(gs);
         Map<Object, Object> gsInfo = JsonUtil.fromJson(json, Map.class);
+        gsInfo.put("auth", gs.requiresAuthorization(manager.requireAuthentication()));
         // add department user info
         String dpUserName = getDpUserName(graphSpace);
         gsInfo.put("dp_username", dpUserName);
@@ -292,7 +293,9 @@ public class GraphSpaceAPI extends API {
             boolean isManager = verifyPermission(user, authManager, sp);
 
             // 设置当前用户的是否允许访问该空间
-            if (gs.auth() && !isManager) {
+            boolean auth = gs.requiresAuthorization(manager.requireAuthentication());
+            gsProfile.put("auth", auth);
+            if (auth && !isManager) {
                 gsProfile.put("authed", false);
             } else {
                 gsProfile.put("authed", true);

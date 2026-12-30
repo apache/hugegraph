@@ -1011,7 +1011,7 @@ public final class GraphManager {
                                            GraphSpace.DEFAULT_CPU_LIMIT, GraphSpace.DEFAULT_MEMORY_LIMIT,
                                            GraphSpace.DEFAULT_STORAGE_LIMIT, GraphSpace.DEFAULT_MAX_GRAPH_NUMBER,
                                            GraphSpace.DEFAULT_MAX_ROLE_NUMBER, oltpNs, olapNs,
-                                           false, User.ADMIN.getName(),
+                                           this.requireAuthentication(), User.ADMIN.getName(),
                                            ImmutableMap.of());
         boolean useK8s = config.get(ServerOptions.SERVER_USE_K8S);
         if (!useK8s) {
@@ -1374,7 +1374,7 @@ public final class GraphManager {
     }
 
     public boolean isAuth() {
-        return this.graphSpace(this.serviceGraphSpace).auth();
+        return this.graphSpace(this.serviceGraphSpace).requiresAuthorization(this.requireAuthentication());
     }
 
     private synchronized Map<String, Map<String, Object>> graphConfigs() {
@@ -1772,12 +1772,10 @@ public final class GraphManager {
 
         configs.put(ServerOptions.PD_PEERS.name(), this.pdPeers);
         configs.put(CoreOptions.GRAPH_SPACE.name(), graphSpace);
-        boolean auth = this.metaManager.graphSpace(graphSpace).auth();
-        if (DEFAULT_GRAPH_SPACE_SERVICE_NAME.equals(graphSpace) || !auth) {
-            configs.put("gremlin.graph", "org.apache.hugegraph.HugeFactory");
-        } else {
-            configs.put("gremlin.graph", "org.apache.hugegraph.auth.HugeFactoryAuthProxy");
-        }
+        boolean auth = this.metaManager.graphSpace(graphSpace)
+                                       .requiresAuthorization(this.requireAuthentication());
+        configs.put("gremlin.graph", auth ? HugeFactoryAuthProxy.class.getName() :
+                                           HugeFactory.class.getName());
 
         configs.put("graphSpace", graphSpace);
 

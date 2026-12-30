@@ -112,7 +112,7 @@ public class RaftAPI extends API {
     @Path("transfer_leader")
     @Consumes(APPLICATION_JSON)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    @RolesAllowed({"space_member"})
+    @RolesAllowed("space")
     public Map<String, String> transferLeader(@Context GraphManager manager,
                                               @Parameter(description = "The graph space name")
                                               @PathParam("graphspace") String graphSpace,
@@ -141,7 +141,7 @@ public class RaftAPI extends API {
     @Path("set_leader")
     @Consumes(APPLICATION_JSON)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    @RolesAllowed({"space_member"})
+    @RolesAllowed("space")
     public Map<String, String> setLeader(@Context GraphManager manager,
                                          @Parameter(description = "The graph space name")
                                          @PathParam("graphspace") String graphSpace,
@@ -171,7 +171,7 @@ public class RaftAPI extends API {
     @Path("add_peer")
     @Consumes(APPLICATION_JSON)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    @RolesAllowed({"space_member"})
+    @RolesAllowed("space")
     public Map<String, Id> addPeer(@Context GraphManager manager,
                                    @Parameter(description = "The graph space name")
                                    @PathParam("graphspace") String graphSpace,
@@ -206,7 +206,7 @@ public class RaftAPI extends API {
     @Path("remove_peer")
     @Consumes(APPLICATION_JSON)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    @RolesAllowed({"space_member"})
+    @RolesAllowed("space")
     public Map<String, Id> removePeer(@Context GraphManager manager,
                                       @Parameter(description = "The graph space name")
                                       @PathParam("graphspace") String graphSpace,

@@ -79,8 +79,7 @@ public class GremlinAPI extends API {
     @Status(Status.CREATED)
     @Consumes(APPLICATION_JSON)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    @RolesAllowed({"space_member", "$graphspace=$graphspace $owner=$graph " +
-                            "$action=gremlin_execute"})
+    @RolesAllowed("$graphspace=$graphspace $owner=$graph $action=gremlin_execute")
     public Map<String, Id> post(@Context GraphManager manager,
                                 @Parameter(description = "The graphspace name")
                                 @PathParam("graphspace") String graphSpace,

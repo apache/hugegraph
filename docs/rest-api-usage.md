@@ -7,6 +7,26 @@ installation lists `/gremlin`, while `http://localhost:8080/hg` lists
 `/hg/gremlin`. Call the listed path on the Server origin, without prepending
 `/apis`. A gateway's additional external prefix may still need to be retained.
 
+## Graph permissions
+
+The built-in `DEFAULT` space follows Server authentication, including on
+upgraded clusters where metadata still contains `auth: false`. Restart all
+Servers to reopen existing PD graphs with the authorization proxy. Other
+spaces keep their own `auth` setting. Gremlin requests require `GREMLIN`
+execution permission even for read-only expressions.
+
+When graph space authorization is enabled, space members can inspect the
+schema in their space. Vertex and edge queries require READ. Grant WRITE for
+creation and updates (including batches and schema changes), and DELETE
+separately for removal. Scope each grant to the intended graph and resource.
+Basic and Bearer requests use the same checks. A space administrator retains
+access within that space.
+
+Submitting a Gremlin job requires GREMLIN EXECUTE. Loading owner changes
+require STATUS WRITE, and recovery still requires an administrator. Raft
+changes require at least space administration rights and remain subject to
+the graph's administrator check.
+
 ## Add to a vertex property in parallel
 
 On one Server, overlapping `PUT /graphspaces/{graphspace}/graphs/{graph}/graph/vertices/batch`
@@ -46,7 +66,7 @@ setting of the space:
 
 - `auth: true`: users with any role in the space, either on the whole space or on one
   of its graphs.
-- `auth: false`, as in the built-in `DEFAULT` space: every authenticated user.
+- `auth: false`: every authenticated user.
 
 To update or delete a template, the user must also be its creator or a manager of the
 space. Global administrators can do all of this in every space.
