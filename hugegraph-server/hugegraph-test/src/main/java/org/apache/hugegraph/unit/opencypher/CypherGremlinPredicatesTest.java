@@ -165,6 +165,51 @@ public class CypherGremlinPredicatesTest extends BaseUnitTest {
     }
 
     @Test
+    public void testSignedZeroContainsViaSteps() {
+        TinkerGraph graph = TinkerGraph.open();
+        Assert.assertTrue(evalIs(graph, -0.0d, P.within(0.0d)));
+        Assert.assertTrue(evalIs(graph, 0.0d, P.within(-0.0d)));
+        Assert.assertTrue(evalIs(graph, -0.0d, P.within(1.0d, 0.0d)));
+        Assert.assertFalse(evalIs(graph, -0.0d, P.without(0.0d)));
+        Assert.assertFalse(evalIs(graph, 0.0d, P.without(-0.0d)));
+        Assert.assertTrue(evalIs(graph, -0.0f, P.within(0.0f)));
+        Assert.assertFalse(evalIs(graph, -0.0f, P.without(0.0f)));
+        Assert.assertFalse(evalIs(graph, Double.NaN, P.within(0.0d)));
+        Assert.assertTrue(evalIs(graph, Double.NaN, P.without(0.0d)));
+    }
+
+    @Test
+    public void testDoubleRemainderNegativeZeroInList() {
+        TinkerGraph graph = TinkerGraph.open();
+        Vertex a1 = graph.addVertex("T");
+        a1.property("uid", "a1");
+        a1.property("f", -3.0d);
+
+        Vertex a3 = graph.addVertex("T");
+        a3.property("uid", "a3");
+        a3.property("f", 0.0d);
+
+        List<Object> inPos = runCypher(graph,
+                                       "MATCH (b:T) WHERE (b.f % 3) IN [0.0] " +
+                                       "RETURN b.uid AS u ORDER BY u");
+        Assert.assertEquals(Arrays.asList(Collections.singletonMap("u", "a1"),
+                                          Collections.singletonMap("u", "a3")),
+                            inPos);
+
+        List<Object> inNeg = runCypher(graph,
+                                       "MATCH (b:T) WHERE (b.f % 3) IN [-0.0] " +
+                                       "RETURN b.uid AS u ORDER BY u");
+        Assert.assertEquals(Arrays.asList(Collections.singletonMap("u", "a1"),
+                                          Collections.singletonMap("u", "a3")),
+                            inNeg);
+
+        List<Object> notInPos = runCypher(graph,
+                                          "MATCH (b:T) WHERE NOT (b.f % 3) IN [0.0] " +
+                                          "RETURN b.uid AS u ORDER BY u");
+        Assert.assertEquals(Collections.emptyList(), notInPos);
+    }
+
+    @Test
     public void testIndexedCypherFilterPushedDownOnHugeGraph() throws Exception {
         HugeConfig config = FakeObjects.newConfig();
         config.setProperty(CoreOptions.BACKEND.name(), "memory");

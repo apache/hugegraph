@@ -18,6 +18,7 @@
 package org.apache.hugegraph.opencypher;
 
 import org.apache.tinkerpop.gremlin.process.traversal.Compare;
+import org.apache.tinkerpop.gremlin.process.traversal.Contains;
 import org.apache.tinkerpop.gremlin.process.traversal.P;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.DefaultGraphTraversal;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversal;
@@ -51,8 +52,14 @@ public final class CypherGremlinSteps extends TraversalGremlinSteps {
     }
 
     private static P normalizePredicate(P predicate) {
-        if (predicate != null && predicate.getBiPredicate() instanceof Compare compare) {
+        if (predicate == null) {
+            return null;
+        }
+        if (predicate.getBiPredicate() instanceof Compare compare) {
             return CypherGremlinPredicates.normalizedCompare(compare, predicate.getValue());
+        }
+        if (predicate.getBiPredicate() instanceof Contains contains) {
+            return CypherGremlinPredicates.normalizedContains(contains, predicate.getValue());
         }
         return predicate;
     }

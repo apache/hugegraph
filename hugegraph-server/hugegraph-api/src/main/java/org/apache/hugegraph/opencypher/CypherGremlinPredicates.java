@@ -17,7 +17,12 @@
 
 package org.apache.hugegraph.opencypher;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+
 import org.apache.tinkerpop.gremlin.process.traversal.Compare;
+import org.apache.tinkerpop.gremlin.process.traversal.Contains;
 import org.apache.tinkerpop.gremlin.process.traversal.P;
 import org.apache.tinkerpop.gremlin.process.traversal.PBiPredicate;
 import org.opencypher.gremlin.translation.traversal.TraversalGremlinPredicates;
@@ -72,6 +77,30 @@ public final class CypherGremlinPredicates extends TraversalGremlinPredicates {
         PBiPredicate<Object, Object> adapter = (first, second) ->
                 delegate.test(normalizeSignedZero(first), normalizeSignedZero(second));
         return new P<>(adapter, value);
+    }
+
+    static P<Object> normalizedContains(Contains delegate, Object value) {
+        Object normalizedValue = normalizeSignedZeroCollection(value);
+        PBiPredicate<Object, Object> adapter = (first, second) -> {
+            Object normalizedFirst = normalizeSignedZero(first);
+            Object normalizedSecond = normalizeSignedZeroCollection(second);
+            if (normalizedSecond instanceof Collection<?> collection) {
+                return delegate.test(normalizedFirst, collection);
+            }
+            return false;
+        };
+        return new P<>(adapter, normalizedValue);
+    }
+
+    private static Object normalizeSignedZeroCollection(Object value) {
+        if (value instanceof Collection<?> collection) {
+            List<Object> normalized = new ArrayList<>(collection.size());
+            for (Object item : collection) {
+                normalized.add(normalizeSignedZero(item));
+            }
+            return normalized;
+        }
+        return normalizeSignedZero(value);
     }
 
     private static Object normalizeSignedZero(Object value) {
