@@ -27,6 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.apache.commons.lang3.function.FailableConsumer;
 import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.rocksdb.access.RocksDBFactory;
@@ -79,7 +80,8 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
                                       PartitionChangedListener {
 
     private static final HgStoreEngine INSTANCE = new HgStoreEngine();
-    private static final ConcurrentHashMap<Integer, Object> engineLocks = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Integer, EngineLocks> engineLocks =
+            new ConcurrentHashMap<>();
     private static ThreadPoolExecutor uninterruptibleJobs;
     // Partition raft engines, key is GraphName_PartitionID
     private final Map<Integer, PartitionEngine> partitionEngines = new ConcurrentHashMap<>();
@@ -96,6 +98,17 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
 
     private HgStoreEngine() {
 
+    }
+
+    private static final class EngineLocks {
+
+        private final Object creation = new Object();
+        // Destruction drains Raft callbacks, which may need the creation lock.
+        private final Object maintenance = new Object();
+    }
+
+    private static EngineLocks locksFor(int groupId) {
+        return engineLocks.computeIfAbsent(groupId, id -> new EngineLocks());
     }
 
     public static HgStoreEngine getInstance() {
@@ -338,9 +351,27 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
                       .anyMatch(s -> s.getStoreId() == partitionManager.getStore().getId())) {
                 restartPartitionEngine(engine, shards);
             } else {
-                destroyPartitionEngine(groupId, List.copyOf(engine.getPartitions().keySet()));
-                engine.getPartitions().forEach((g, p) -> engine.removePartition(g));
-                engine.shutdown();
+                withLocalPartition(groupId, engine, current -> leaveShardGroup(groupId, current));
+            }
+        }
+    }
+
+    private void leaveShardGroup(int groupId, PartitionEngine engine) {
+        var graphs = List.copyOf(engine.getPartitions().keySet());
+        destroyPartitionEngine(groupId, graphs, engine, true);
+        if (partitionEngines.get(groupId) != engine) {
+            return;
+        }
+
+        // A follower can apply more partition updates after the snapshot. Drain Raft
+        // before reading the remaining metadata, which is shared by group ID.
+        engine.shutdown();
+        if (partitionEngines.get(groupId) == engine) {
+            try {
+                engine.getPartitions().keySet().forEach(engine::removePartition);
+            } finally {
+                // Stop serving repairs on this retired engine, preserving the remaining data.
+                partitionEngines.remove(groupId, engine);
             }
         }
     }
@@ -385,8 +416,7 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
                                                  Configuration conf) {
         PartitionEngine engine;
         if ((engine = partitionEngines.get(groupId)) == null) {
-            engineLocks.computeIfAbsent(groupId, k -> new Object());
-            synchronized (engineLocks.get(groupId)) {
+            synchronized (locksFor(groupId).creation) {
                 // Special cases during partition splitting (different number of graph partitions
                 // in the cluster) can cause the splitting partition not to be on this machine.
                 if (conf != null) {
@@ -503,14 +533,40 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
     }
 
     /**
+     * Run maintenance while removal of this group waits. Return false without calling
+     * the action if the engine is absent or replaced. Close all borrowed resources in
+     * the action and avoid waiting for Raft or acquiring another partition's guard.
+     */
+    public <E extends Exception> boolean withLocalPartition(
+            int groupId, FailableConsumer<PartitionEngine, E> action) throws E {
+        return withLocalPartition(groupId, partitionEngines.get(groupId), action);
+    }
+
+    private <E extends Exception> boolean withLocalPartition(
+            int groupId, PartitionEngine engine, FailableConsumer<PartitionEngine, E> action) throws E {
+        if (engine == null) {
+            return false;
+        }
+        synchronized (locksFor(groupId).maintenance) {
+            // The group may have left and been recreated while we waited.
+            if (partitionEngines.get(groupId) != engine) {
+                return false;
+            }
+            action.accept(engine);
+            return true;
+        }
+    }
+
+    /**
      * Stop partitioning, and destroy data
      */
-    public synchronized void destroyPartitionEngine(Integer groupId, List<String> graphNames) {
+    public void destroyPartitionEngine(Integer groupId, List<String> graphNames) {
+        withLocalPartition(groupId, engine -> destroyPartitionEngine(groupId, graphNames, engine, false));
+    }
+
+    private synchronized void destroyPartitionEngine(Integer groupId, List<String> graphNames,
+                                                     PartitionEngine ptEngine, boolean leavingGroup) {
         log.info("Partition {} start to be destroyed", groupId);
-        if (!partitionEngines.containsKey(groupId)) {
-            return;
-        }
-        PartitionEngine ptEngine = partitionEngines.get(groupId);
         graphNames.forEach(graphName -> {
             ptEngine.removePartition(graphName);
             // Delete data
@@ -519,17 +575,34 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
 
         if (ptEngine.getPartitions().size() == 0) {
             ptEngine.destroy();
-            partitionEngines.remove(groupId);
-            // Delete the corresponding db folder
-            businessHandler.destroyGraphDB(graphNames.get(0), groupId);
-            // delete partition db location information
-            getPartitionManager().getStoreMetadata().removePartitionStore(groupId);
+            if (leavingGroup) {
+                if (partitionEngines.get(groupId) != ptEngine) {
+                    return;
+                }
+                try {
+                    // A final SYNC_PARTITION can land during destroy's Raft drain. Clear it
+                    // before closing the database and making the group ID available again.
+                    ptEngine.getPartitions().keySet().forEach(ptEngine::removePartition);
+                    destroyPartitionStorage(groupId, graphNames);
+                } finally {
+                    partitionEngines.remove(groupId, ptEngine);
+                }
+            } else {
+                partitionEngines.remove(groupId);
+                destroyPartitionStorage(groupId, graphNames);
+            }
         } else {
             graphNames.forEach(graphName -> {
                 businessHandler.dbCompaction(graphName, groupId);
             });
         }
         log.info("Partition {} has been destroyed", groupId);
+    }
+
+    private void destroyPartitionStorage(int groupId, List<String> graphNames) {
+        // The database belongs to the group even if its last graph was already removed.
+        businessHandler.destroyGraphDB(graphNames.isEmpty() ? "" : graphNames.get(0), groupId);
+        getPartitionManager().getStoreMetadata().removePartitionStore(groupId);
     }
 
     /**
@@ -661,8 +734,7 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
                             RaftClosure closure) {
         PartitionEngine engine = getPartitionEngine(graphName, partId);
         if (engine == null) {
-            engineLocks.computeIfAbsent(partId, k -> new Object());
-            synchronized (engineLocks.get(partId)) {
+            synchronized (locksFor(partId).creation) {
                 engine = getPartitionEngine(graphName, partId);
                 if (engine == null) {
                     Partition partition = partitionManager.findPartition(graphName, partId);
