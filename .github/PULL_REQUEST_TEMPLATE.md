@@ -14,22 +14,8 @@ Give one input or scenario. What happens today, why, and what should happen afte
 
 ## Main Changes
 
-<!--
-Show how the implementation works with an inline image.
-For flows, prefer a short looping GIF rendered from HTML or SVG. Keep the layout
-fixed, highlight each step and pause on the result. Check the first frame on its own.
-For static diagrams, prefer native image generation or render HTML or SVG to PNG.
-Use short labels, arrows and highlights.
-Keep explanations and test results in the body or a table, outside the image.
-Check the image against the diff. Upload the GIF or PNG to a GitHub Gist and
-embed its raw URL here with descriptive alt text. Keep PR-only images and their
-source files out of the PR commits.
-
-Where does the flow branch? What data moves or stays unchanged?
-To supplement the image, prefer compact Unicode in a fenced text block over Mermaid.
-Align fields for comparisons. Box only key steps in a flow. Use ASCII if needed for alignment.
-A small table can show supported, conditional and rejected cases.
--->
+<!-- Explain how the change works and include an inline image with descriptive alt text.
+See the writing guide linked above for examples and publishing steps. -->
 
 - [ ] I explained the before/after behavior and checked that the inline image renders and matches the diff.
 

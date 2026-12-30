@@ -94,16 +94,14 @@ Start the description with a lowercase verb, keep it under 50 characters, and in
 three to five core change points in the body. For example: `fix(server): handle missing vertices`.
 
 Prepare the description and inline image using the [PR template](../.github/PULL_REQUEST_TEMPLATE.md).
-If you cannot publish the image to a GitHub Gist, give the contributor the rendered
-file, alt text and draft description so they can publish it and insert the raw URL.
 Push your topic branch and open or update a PR against the intended upstream branch.
-Link the related issue when applicable. Before marking the PR ready for review,
-check that reviewers can see the image and that it matches the latest diff.
+Link the related issue when applicable.
 
 ### Write the PR description
 
-Start with a concrete case. What does the user see today, why does it happen, and what
-will they see after this change? Name the part of the system that makes the decision.
+Every PR needs a concrete before/after example and an inline image. Explain what
+the user sees today, why it happens and what changes. Name the part of the system
+that makes the decision.
 
 In **Main Changes**, include an inline image that explains how the change works.
 Give each image one question to answer. For a storage change, align the two record
@@ -123,21 +121,16 @@ reader has to read a paragraph inside a box to follow the flow, redraw that part
 - Check labels, values and arrows against the diff. State the takeaway in one sentence.
 - Use a small table if support varies by backend, topology or input.
 
-**Publishing the image.** Keep images made only for the PR description and their
-source files out of the PR commits. Upload the rendered GIF or PNG to a GitHub Gist.
-For binary files, create a gist with a short README, clone it, then commit and push
-the image to the gist's own repository. Copy the image's **Raw** URL for that revision
-and embed it in the PR body with descriptive alt text. For example, use
-`![Only the graph ID prefix changes](https://gist.githubusercontent.com/OWNER/GIST_ID/raw/REVISION/flow.gif)`.
-
-**Supporting text diagrams.** To explain a detail of the inline image, prefer a
-compact Unicode diagram in a fenced `text` block over Mermaid. Use ASCII if the
-characters fail to align. Choose the layout that answers the reviewer's question.
+**Optional text diagrams.** Use these to supplement the required image. Prefer
+compact Unicode in a fenced `text` block over Mermaid. Aim for 80 columns or fewer.
+Use ASCII if the characters fail to align. Choose either layout below or combine
+them when both questions matter.
 
 - For architecture, outline components as in the [HugeGraph README](../README.md#architecture).
   For records, draw field boundaries and align matching fields vertically.
 - For flows, keep short sequences on one line (`Check → Convert → Verify`).
   Reserve rounded boxes for key decisions or endpoints. Use a tree for simple branches.
+- For parallel paths, align equivalent steps side by side and join only at shared outcomes.
 
 **Which bytes change?** In this HStore example, a lookup using graph ID `0x0000`
 misses a key stored under `0xFFFE`. The offline converter rewrites the two-byte
@@ -173,11 +166,22 @@ Write copy → Verify value    Stop before writing
 | What if two graphs claim the record? | Check that conversion stops before writing the record. |
 | Is the cluster ready to switch over? | The offline check cannot establish this. Report cluster testing separately. |
 
+**Publishing the image.** Keep images made only for the PR description and their
+source files out of the PR commits. Upload the rendered GIF or PNG to a GitHub Gist.
+For binary files, create a gist with a short README, clone it, then commit and push
+the image to the gist's own repository. Copy the image's **Raw** URL for that revision
+and embed it in the PR body with descriptive alt text. For example, use
+`![Only the graph ID prefix changes](https://gist.githubusercontent.com/OWNER/GIST_ID/raw/REVISION/flow.gif)`.
+
+If you cannot publish the image, give the contributor the rendered file, alt text
+and draft PR body. Keep the PR in draft until the contributor embeds the Gist image
+and it loads in the GitHub preview.
+
 In **Verifying these changes**, give the setup, action and observed result for the
 main path and a boundary case. State what remains untested. For performance claims,
 include the baseline, workload, units and any regressions. Summarize results and link
-to detailed logs. Preview the PR on GitHub to check that the image loads and the
-text diagram stays aligned.
+to detailed logs. Before requesting review, check that the description and image
+match the latest diff, reviewers can see the image and any text diagrams stay aligned.
 
 ### Review the final diff
 
