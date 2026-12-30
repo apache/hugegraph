@@ -104,6 +104,7 @@ import com.alipay.sofa.jraft.entity.EnumOutter.EntryType;
 import com.alipay.sofa.jraft.entity.LogEntry;
 import com.alipay.sofa.jraft.entity.LogId;
 import com.alipay.sofa.jraft.entity.PeerId;
+import com.alipay.sofa.jraft.entity.RaftOutter;
 import com.alipay.sofa.jraft.entity.codec.v2.LogEntryV2CodecFactory;
 import com.alipay.sofa.jraft.option.LogStorageOptions;
 import com.alipay.sofa.jraft.option.RaftOptions;
@@ -504,6 +505,31 @@ public class PartitionRecoveryMembershipTest {
         assertFalse(manager.hasPartition("survivor", GROUP));
         assertFalse(manager.hasPartition("foreign", GROUP + 1));
         verify(wrapper, never()).delete(anyInt(), any(byte[].class));
+    }
+
+    @Test
+    public void rejectedSnapshotDoesNotAdvanceTheCommittedIndex() throws Exception {
+        manager.loadPartition();
+        PartitionEngine group = groupEngine(new PartitionStateMachine(GROUP, null));
+        setField(group, "taskManager", mock(TaskManager.class));
+        PartitionStateMachine machine = new PartitionStateMachine(GROUP, new SnapshotHandler(group));
+        Path snapshot = folder.newFolder().toPath();
+        Files.createDirectory(snapshot.resolve("data"));
+        SnapshotReader reader = mock(SnapshotReader.class);
+        when(reader.getPath()).thenReturn(snapshot.toString());
+        when(reader.load()).thenReturn(RaftOutter.SnapshotMeta.newBuilder()
+                                                 .setLastIncludedIndex(7).setLastIncludedTerm(1).build());
+        persisted.clear();
+        persisted.add(partition("foreign").toBuilder().setId(GROUP + 1).build());
+        assertFalse(machine.onSnapshotLoad(reader));
+        assertEquals(0L, machine.getCommittedIndex());
+        assertTrue(manager.hasPartition("graph", GROUP));
+        persisted.clear();
+        persisted.add(partition("survivor"));
+        when(wrapper.get(GROUP, MetadataKeyHelper.getPartitionLogIndexKey())).thenReturn(indexBytes(7));
+        assertTrue(machine.onSnapshotLoad(reader));
+        assertEquals(7L, machine.getCommittedIndex());
+        assertTrue(manager.hasPartition("survivor", GROUP));
     }
 
     @Test

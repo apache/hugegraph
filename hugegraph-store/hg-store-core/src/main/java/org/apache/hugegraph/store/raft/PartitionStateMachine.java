@@ -237,30 +237,24 @@ public class PartitionStateMachine extends StateMachineAdapter {
 
     @Override
     public boolean onSnapshotLoad(final SnapshotReader reader) {
-        try {
-            RaftOutter.SnapshotMeta meta = reader.load();
-            if (meta != null) {
-                this.committedIndex = meta.getLastIncludedIndex();
-                log.info("onSnapshotLoad committedIndex = {}", this.committedIndex);
-            } else {
-                log.error("onSnapshotLoad failed to get SnapshotMeta");
-                return false;
-            }
-        } catch (Exception e) {
-            log.error("onSnapshotLoad failed to get SnapshotMeta.", e);
-            return false;
-        }
-
         if (isLeader()) {
             log.warn("Leader is not supposed to load snapshot");
             return false;
         }
         try {
-            snapshotHandler.onSnapshotLoad(reader, this.committedIndex);
-            log.info("Raft {} onSnapshotLoad success", groupId);
+            RaftOutter.SnapshotMeta meta = reader.load();
+            if (meta == null) {
+                log.error("onSnapshotLoad failed to get SnapshotMeta");
+                return false;
+            }
+            long index = meta.getLastIncludedIndex();
+            snapshotHandler.onSnapshotLoad(reader, index);
+            // Only publish the boundary after both data and membership are installed.
+            this.committedIndex = index;
+            log.info("Raft {} loaded snapshot at {}", groupId, index);
             return true;
-        } catch (HgStoreException e) {
-            log.error(String.format("Raft %s  onSnapshotLoad failed. ", groupId), e);
+        } catch (Exception e) {
+            log.error("Raft {} onSnapshotLoad failed", groupId, e);
             return false;
         }
     }

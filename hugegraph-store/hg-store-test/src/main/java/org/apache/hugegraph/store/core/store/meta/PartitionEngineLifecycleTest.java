@@ -107,7 +107,7 @@ public class PartitionEngineLifecycleTest {
 
     @BeforeClass
     public static void startStore() throws IOException {
-        store = IsolatedStoreEngine.start(storage, 23);
+        store = IsolatedStoreEngine.start(storage, 25);
     }
 
     @AfterClass
@@ -249,6 +249,61 @@ public class PartitionEngineLifecycleTest {
             assertEquals(half, engine.getPartition(graph).getProtoObj());
             assertEquals(List.of(half), manager.loadPartitionsFromDb(group));
         }
+    }
+
+    @Test(timeout = 20000)
+    public void aLateRangeSyncCannotRestoreADroppedGraphOnUpgrade() throws Exception {
+        int group = 23;
+        String graph = "engine-dropped-before-upgrade";
+        String sibling = "engine-present-after-upgrade";
+        useNodeService();
+        PartitionManager manager = store.getPartitionManager();
+        PartitionEngine engine = create(graph, group);
+        assertSame(engine, create(sibling, group));
+        await(engine::isStartedLeader, "no started leader");
+        var old = engine.getPartition(graph).getProtoObj();
+        apply(graph, group, HgStoreNodeService.GRAPH_OP, drop(graph));
+        // A range notification queued before the drop may finish after it. Its
+        // leader has already saved the range and does not apply it a second time.
+        CompletableFuture<Status> synced = new CompletableFuture<>();
+        engine.addRaftTask(RaftOperation.create(RaftOperation.SYNC_PARTITION, old),
+                           synced::complete);
+        assertTrue(synced.get(5, TimeUnit.SECONDS).isOk());
+        applyBlank(engine);
+        assertFalse(engine.hasPartition(graph));
+        manager.getWrapper().delete(group, MetadataKeyHelper.getPartitionLogIndexKey());
+
+        engine.restartRaftNode();
+        await(engine::isStartedLeader, "no started leader");
+        applyBlank(engine);
+        assertTrue(engine.hasPartition(sibling));
+        assertFalse(engine.hasPartition(graph));
+        assertEquals(List.of(engine.getPartition(sibling).getProtoObj()), manager.loadPartitionsFromDb(group));
+    }
+
+    @Test(timeout = 20000)
+    public void firstSyncForAnotherGraphIsNotADelayedUpdateAfterADrop() throws Exception {
+        int group = 24;
+        String sibling = "engine-existing";
+        String graph = "engine-added";
+        PartitionEngine engine = create(sibling, group);
+        PartitionManager manager = store.getPartitionManager();
+        await(engine::isStartedLeader, "no started leader");
+        var incoming = engine.getPartition(sibling).getProtoObj().toBuilder().setGraphName(graph).build();
+        CompletableFuture<Status> synced = new CompletableFuture<>();
+        engine.addRaftTask(RaftOperation.create(RaftOperation.SYNC_PARTITION, incoming),
+                           synced::complete);
+        assertTrue(synced.get(5, TimeUnit.SECONDS).isOk());
+        applyBlank(engine);
+        // A peer can have an unapplied creation in the suffix with no local row yet.
+        assertFalse(engine.hasPartition(graph));
+        manager.getWrapper().delete(group, MetadataKeyHelper.getPartitionLogIndexKey());
+        engine.restartRaftNode();
+        await(engine::isStartedLeader, "no started leader");
+        applyBlank(engine);
+        assertTrue(engine.hasPartition(sibling));
+        assertTrue(engine.hasPartition(graph));
+        assertEquals(incoming, engine.getPartition(graph).getProtoObj());
     }
 
     @Test(timeout = 20000)
