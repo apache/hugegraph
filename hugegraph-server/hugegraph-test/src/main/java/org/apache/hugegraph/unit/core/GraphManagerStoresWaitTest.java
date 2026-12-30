@@ -26,11 +26,21 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
 import io.grpc.stub.StreamObserver;
 
+import org.apache.hugegraph.api.filter.AuthenticationFilter;
+import org.apache.hugegraph.api.profile.ReadinessAPI;
 import org.apache.hugegraph.exception.HugeException;
+import org.apache.hugegraph.store.grpc.state.HgStoreStateGrpc;
+import org.apache.hugegraph.store.grpc.state.ScanState;
+import org.apache.hugegraph.store.grpc.state.SubStateReq;
+import org.mockito.Mockito;
+
+import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.UriInfo;
 import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.core.GraphManager.Readiness;
 import org.apache.hugegraph.pd.client.PDConfig;
@@ -47,6 +57,77 @@ import org.junit.Test;
  * call's deadline bounded by the remaining budget.
  */
 public class GraphManagerStoresWaitTest extends BaseUnitTest {
+
+    @Test
+    public void readinessIsAnonymousAndRevealsOnlyStatus() {
+        var request = Mockito.mock(ContainerRequestContext.class);
+        UriInfo uri = Mockito.mock(UriInfo.class);
+        Mockito.when(request.getUriInfo()).thenReturn(uri);
+        Mockito.when(uri.getPath()).thenReturn("readiness", "readiness/private");
+        Assert.assertTrue(AuthenticationFilter.isWhiteAPI(request));
+        Assert.assertFalse(AuthenticationFilter.isWhiteAPI(request));
+        GraphManager manager = Mockito.mock(GraphManager.class);
+        Mockito.when(manager.storageReady()).thenReturn(false, true);
+        ReadinessAPI api = new ReadinessAPI();
+        var unavailable = api.readiness(manager);
+        Assert.assertEquals(503, unavailable.getStatus());
+        Assert.assertFalse(unavailable.hasEntity());
+        Assert.assertEquals(200, api.readiness(manager).getStatus());
+    }
+
+    @Test
+    public void servingNeedsLiveStoreEvenWhenPdReportsHealthy() throws Exception {
+        Server store = ServerBuilder.forPort(0).addService(new HgStoreStateGrpc.HgStoreStateImplBase() {
+            @Override
+            public void getScanState(SubStateReq request, StreamObserver<ScanState> observer) {
+                observer.onNext(ScanState.getDefaultInstance());
+                observer.onCompleted();
+            }
+        }).build().start();
+        var active = Metapb.Store.newBuilder().setAddress("127.0.0.1:" + store.getPort())
+                           .setState(Metapb.StoreState.Up).build();
+        Server pd = ServerBuilder.forPort(0).addService(new PDGrpc.PDImplBase() {
+            @Override
+            public void getClusterStats(Pdpb.GetClusterStatsRequest request,
+                                        StreamObserver<Pdpb.GetClusterStatsResponse> observer) {
+                observer.onNext(Pdpb.GetClusterStatsResponse.newBuilder()
+                        .setCluster(Metapb.ClusterStats.getDefaultInstance()).build());
+                observer.onCompleted();
+            }
+
+            @Override
+            public void getAllStores(Pdpb.GetAllStoresRequest request,
+                                     StreamObserver<Pdpb.GetAllStoresResponse> observer) {
+                observer.onNext(Pdpb.GetAllStoresResponse.newBuilder().addStores(active).build());
+                observer.onCompleted();
+            }
+        }).build().start();
+        try {
+            Class<?> clazz = Class.forName("org.apache.hugegraph.core.GraphManager$PdReadinessProbe");
+            var constructor = clazz.getDeclaredConstructor(PDConfig.class);
+            constructor.setAccessible(true);
+            var serving = clazz.getDeclaredMethod("serving");
+            serving.setAccessible(true);
+            try (var probe = (AutoCloseable) constructor.newInstance(
+                    PDConfig.of("127.0.0.1:" + pd.getPort()))) {
+                Assert.assertTrue((boolean) serving.invoke(probe));
+                var field = clazz.getDeclaredField("channels");
+                field.setAccessible(true);
+                var channels = (Map<?, ?>) field.get(probe);
+                var original = Map.copyOf(channels);
+                Assert.assertEquals(2, original.size());
+                Assert.assertTrue((boolean) serving.invoke(probe));
+                Assert.assertEquals(original, channels);
+                store.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+                Assert.assertFalse((boolean) serving.invoke(probe));
+                Assert.assertTrue(((ManagedChannel) original.get(active.getAddress())).isShutdown());
+                Assert.assertEquals(1, channels.size());
+            }
+        } finally {
+            pd.shutdownNow();
+            store.shutdownNow();
+        }
+    }
 
     private static Map.Entry<Readiness, String> answer(Readiness r, String m) {
         return new AbstractMap.SimpleImmutableEntry<>(r, m);

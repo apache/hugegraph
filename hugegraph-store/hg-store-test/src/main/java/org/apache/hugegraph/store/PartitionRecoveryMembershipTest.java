@@ -192,6 +192,9 @@ public class PartitionRecoveryMembershipTest {
         map.setAccessible(true);
         engines = (Map<Integer, PartitionEngine>) map.get(engine);
         assertTrue("Recovery tests require an isolated Store", engines.isEmpty());
+        Field restore = HgStoreEngine.class.getDeclaredField("restoreState");
+        restore.setAccessible(true);
+        originalFields.put("restoreState", restore.get(engine));
         replaceEngineField("partitionManager", manager);
         replaceEngineField("options", options);
         replaceEngineField("pdProvider", pd);
@@ -280,6 +283,35 @@ public class PartitionRecoveryMembershipTest {
         assertEquals(List.of(JRaftUtils.getPeerId(SELF_ADDRESS)), restored.getRaftNode().listPeers());
         assertTrue(manager.hasPartition("graph", GROUP));
         verify(wrapper, never()).delete(anyInt(), any(byte[].class));
+    }
+
+    @Test
+    public void unresolvedAssignmentCannotPassReadinessAsAnEmptyStore() throws Exception {
+        localGroup.set(null);
+        directGroup = null;
+        engine.restoreLocalPartitionEngine();
+        assertFalse(engine.isReady());
+        assertTrue(engine.needsRestoreRetry());
+        CountDownLatch retried = new CountDownLatch(1);
+        when(pd.getPartitionsByStore(SELF)).thenAnswer(call -> {
+            retried.countDown();
+            return List.of();
+        });
+        HeartbeatService service = new HeartbeatService(engine);
+        Store store = metadata.getStore();
+        store.setState(Metapb.StoreState.Up);
+        setField(service, "storeInfo", store);
+        setField(service, "pdProvider", pd);
+        setField(service, "options", options);
+        when(pd.storeHeartbeat(store)).thenReturn(Metapb.ClusterStats.getDefaultInstance());
+        try {
+            service.storeHeartbeat();
+            assertTrue(retried.await(5, TimeUnit.SECONDS));
+        } finally {
+            service.shutdown();
+        }
+        assertTrue(engine.isReady());
+        assertFalse(engine.needsRestoreRetry());
     }
 
     @Test

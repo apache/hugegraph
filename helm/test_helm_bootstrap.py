@@ -86,6 +86,31 @@ class BootstrapLifecycleTest(unittest.TestCase):
             with self.subTest(component=component):
                 self.assertEqual(self.template(before, component), self.template(after, component))
 
+    def test_storage_aware_readiness_only(self):
+        documents = self.render(stores=3)
+        for component, health, ready in (("store", "/v1/health", "/v1/ready"),
+                                         ("server", "/versions", "/readiness")):
+            template = self.template(documents, component)
+            for probe, path in (("startup", health), ("readiness", ready), ("liveness", health)):
+                self.assertRegex(template, rf"{probe}Probe:\s+httpGet:\s+path: {path}\s")
+
+    def test_pd_dns_cache(self):
+        documents = self.render(stores=3)
+        for component in ("pd", "store", "server"):
+            self.assertIn("-Dsun.net.inetaddr.ttl=3", self.template(documents, component))
+
+        server = self.template(documents, "server")
+        command = next(line.strip() for line in server.splitlines()
+                       if "sed -i" in line and "java-security.properties" in line)
+        with tempfile.TemporaryDirectory() as work:
+            policy = Path(work, "conf", "java-security.properties")
+            policy.parent.mkdir()
+            for ttl, expected in [(30, 3), (15, 15)]:
+                policy.write_text(f"networkaddress.cache.ttl={ttl}\nnetworkaddress.cache.negative.ttl=10\n")
+                subprocess.run(["bash", "-ec", command], cwd=work, check=True)
+                self.assertEqual(policy.read_text(),
+                                 f"networkaddress.cache.ttl={expected}\nnetworkaddress.cache.negative.ttl=10\n")
+
     def test_store_growth_only_changes_capacity_resources(self):
         self.assert_templates_unchanged(self.render(stores=3), self.render(stores=4))
 
