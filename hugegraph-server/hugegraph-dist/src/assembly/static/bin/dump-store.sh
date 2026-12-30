@@ -16,6 +16,7 @@
 # limitations under the License.
 #
 abs_path() {
+    local CDPATH=
     SOURCE="${BASH_SOURCE[0]}"
     while [ -h "$SOURCE" ]; do
         DIR="$( cd -P "$( dirname "$SOURCE" )" && pwd )"
@@ -26,7 +27,7 @@ abs_path() {
 }
 
 BIN=`abs_path`
-TOP="$(cd $BIN/../ && pwd)"
+TOP="$(cd "$BIN"/../ && pwd)"
 CONF=$TOP/conf
 LIB=$TOP/lib
 JVM_MODULE_OPTIONS="${BIN}/jvm-module.options"
@@ -51,7 +52,9 @@ if [ $# -eq 0 ]; then
 fi
 conf=$1
 
-cd $TOP
+# Relative Topling profiles are resolved from the caller, as in prepare-topling.sh.
+topling_launch_dir="$PWD"
+cd "${TOP}" || exit 1
 
 echo "Dumping HugeGraph Store($conf)..."
 

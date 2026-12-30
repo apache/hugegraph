@@ -16,6 +16,7 @@
 # limitations under the License.
 #
 function abs_path() {
+    local CDPATH=
     SOURCE="${BASH_SOURCE[0]}"
     while [[ -h "$SOURCE" ]]; do
         DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
@@ -43,7 +44,9 @@ else
     JAVA=java
 fi
 
-cd "${TOP}" || exit
+# Relative Topling profiles are resolved from the caller, as in prepare-topling.sh.
+topling_launch_dir="$PWD"
+cd "${TOP}" || exit 1
 
 if [[ ! -r ${JVM_MODULE_OPTIONS} ]]; then
     echo "Missing or unreadable JVM module options file: ${JVM_MODULE_OPTIONS}" >&2

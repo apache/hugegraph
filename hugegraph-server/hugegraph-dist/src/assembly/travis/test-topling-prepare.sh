@@ -61,7 +61,7 @@ TOPLING_JNI_SHA256=$(sha256sum "$TOPLING_JNI_JAR" | awk '{print $1}')
 export TOPLING_JNI_SHA256
 unset TOPLINGDB_EASY_MIGRATE_CONF
 
-for scenario in default invalid override relative cdpath symlink; do
+for scenario in default invalid override relative cdpath symlink inherited; do
     component="$test_root/$scenario"
     mkdir -p "$component/bin" "$component/conf"
     cp "$source_bin/prepare-topling.sh" "$component/bin/"
@@ -69,7 +69,11 @@ for scenario in default invalid override relative cdpath symlink; do
     export PROBE_LOG="$component/probes"
     export PROBE_ENV_LOG="$component/probe-env"
     unset TOPLINGDB_EASY_MIGRATE_CONF
-    if [[ "$scenario" != default ]]; then
+    unset TOPLING_AUTO_MIGRATE_CONF
+    if [[ "$scenario" == inherited ]]; then
+        export TOPLING_AUTO_MIGRATE_CONF="$test_root/default/conf/toplingdb.yaml"
+        export TOPLINGDB_EASY_MIGRATE_CONF="$TOPLING_AUTO_MIGRATE_CONF"
+    elif [[ "$scenario" != default ]]; then
         printf '%s\n' 'missing-plugin' > "$component/conf/toplingdb.yaml"
     fi
     if [[ "$scenario" == override || "$scenario" == relative ||
@@ -112,6 +116,7 @@ for scenario in default invalid override relative cdpath symlink; do
         [[ ! -e "$component/topling/ToplingRuntimeProbe.java" ]]
         expected="${TOPLINGDB_EASY_MIGRATE_CONF:-$component/conf/toplingdb.yaml}"
         case "$scenario" in
+            inherited) expected="$component/conf/toplingdb.yaml" ;;
             relative | cdpath) expected="$component/custom.yaml" ;;
             symlink) expected="$component/physical/custom.yaml" ;;
         esac

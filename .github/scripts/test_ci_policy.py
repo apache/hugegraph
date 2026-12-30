@@ -97,7 +97,8 @@ class PolicyTest(unittest.TestCase):
             self.assertIn("if: inputs.backend == 'rocksdb'", step)
         paths = [policy.TRAVIS + script for script in scripts]
         paths += ["hugegraph-server/hugegraph-dist/src/assembly/static/" + path for path in
-                  ("bin/prepare-topling.sh", "bin/preload-topling.sh", "conf/toplingdb.yaml")]
+                  ("bin/prepare-topling.sh", "bin/preload-topling.sh", "conf/toplingdb.yaml",
+                   "conf/toplingdb-legacy-cspp.yaml")]
         for path in paths:
             with self.subTest(path=path):
                 self.assertIn("server-rocksdb", self.coordinator_jobs(self.plan_for([path])))
