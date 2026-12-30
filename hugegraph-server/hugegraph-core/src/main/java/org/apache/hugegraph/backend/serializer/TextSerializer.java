@@ -403,7 +403,12 @@ public class TextSerializer extends AbstractSerializer {
 
         IndexLabel indexLabel = IndexLabel.label(graph, readId(indexLabelId));
         Index index = new Index(graph, indexLabel);
-        index.fieldValues(JsonUtil.fromJson(indexValues, Object.class));
+        Object value = JsonUtil.fromJson(indexValues, Object.class);
+        if (value instanceof String && indexLabel.indexType().isRange()) {
+            // NaN and infinite numbers are strings in JSON
+            value = Double.valueOf((String) value);
+        }
+        index.fieldValues(value);
         for (IdWithExpiredTime elemId : readElementIds(elemIds)) {
             long expiredTime = elemId.expiredTime();
             Id id;

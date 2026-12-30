@@ -333,7 +333,7 @@ public final class CachedGraphTransaction extends GraphTransaction {
     protected QueryResults<HugeVertex> fetchVertexBatch(Query query) {
         // Test the leaf: direct paging needs backend metadata, while index paging
         // takes its cursor from the IdHolder and can cache the ID lookup.
-        if (!this.enableCacheVertex() || query.paging() ||
+        if (!this.enableCacheVertex() || query.paging() || pagingByRangeIndex(query) ||
             query.idsSize() == 0 || query.conditionsSize() != 0) {
             return super.fetchVertexBatch(query);
         }
@@ -366,6 +366,15 @@ public final class CachedGraphTransaction extends GraphTransaction {
         }
         // Keep hits and misses in one logical batch for filtering and ID ordering.
         return this.filterExpiredBatches(new QueryResults<>(vertices.iterator(), context));
+    }
+
+    /**
+     * A page returns a vertex only by the index entry of its value, so an old
+     * vertex in the cache would be missing from all pages.
+     */
+    private static boolean pagingByRangeIndex(Query query) {
+        Query index = query.originQuery();
+        return index != null && index.paging() && index.resultType().isRangeIndex();
     }
 
     @Override

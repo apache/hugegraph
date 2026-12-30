@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.job.EphemeralJob;
 import org.apache.hugegraph.job.EphemeralJobBuilder;
 import org.apache.hugegraph.util.Log;
@@ -200,6 +201,22 @@ public class EphemeralJobQueue {
 
             graphTx.commit();
             systemTx.commit();
+
+            boolean interrupted = false;
+            for (EphemeralJob<?> job : jobs) {
+                try {
+                    job.committed();
+                } catch (Throwable e) {
+                    // Go on, the other jobs may have something to write again
+                    LOG.warn("Failed to finish the job '{}'", job.type(), e);
+                    interrupted |= HugeException.rootCause(e) instanceof InterruptedException;
+                }
+            }
+            graphTx.commit();
+            systemTx.commit();
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
 
             return result;
         }

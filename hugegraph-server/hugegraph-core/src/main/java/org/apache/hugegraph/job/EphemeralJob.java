@@ -25,6 +25,11 @@ public abstract class EphemeralJob<V> extends SysTaskCallable<V> {
 
     public abstract V execute() throws Exception;
 
+    /** Called by EphemeralJobQueue after it committed the job's changes. */
+    public void committed() {
+        // Do nothing by default
+    }
+
     @Override
     public V call() throws Exception {
         return this.execute();

@@ -17,10 +17,15 @@
 
 package org.apache.hugegraph.unit.core;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongPredicate;
 
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
@@ -33,8 +38,11 @@ import org.apache.hugegraph.backend.page.QueryList;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.IdQuery;
 import org.apache.hugegraph.query.Query;
+import org.apache.hugegraph.backend.query.QueryBatch.BatchIterator;
 import org.apache.hugegraph.backend.query.QueryResults;
+import org.apache.hugegraph.backend.serializer.BinaryBackendEntry;
 import org.apache.hugegraph.backend.store.BackendEntry;
+import org.apache.hugegraph.backend.BinaryId;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.util.InsertionOrderUtil;
@@ -75,6 +83,73 @@ public class IdHolderTest {
 
         Assert.assertTrue(holder.keepOrder());
         Assert.assertTrue(idQuery.mustSortByInput());
+    }
+
+    @Test
+    public void testBatchIndexQueryContinuesAfterLimitIfNeeded() {
+        // The first two ids are read up to the limit, the others by page
+        Assert.assertEquals(0, countPagesAfterLimit(id -> true, 1L, 2L));
+        Assert.assertEquals(1, countPagesAfterLimit(id -> id > 1L, 2L, 3L));
+        Assert.assertEquals(2, countPagesAfterLimit(id -> id > 4L, 5L, 6L));
+    }
+
+    private static int countPagesAfterLimit(LongPredicate valid, Long... expected) {
+        ConditionQuery parent = new ConditionQuery(HugeType.VERTEX);
+        parent.limit(2L);
+        ConditionQuery indexQuery = new ConditionQuery(HugeType.RANGE_INT_INDEX, parent);
+        indexQuery.limit(2L);
+        Iterator<BackendEntry> entries = new BatchIterator<>() {
+            private boolean read;
+
+            @Override
+            protected BackendEntry fetch() {
+                BackendEntry entry = this.read ? null :
+                                     new BinaryBackendEntry(HugeType.RANGE_INT_INDEX,
+                                                            new BinaryId(new byte[]{1}, null));
+                this.read = true;
+                return entry;
+            }
+
+            @Override
+            protected void closeResources() {
+                // pass
+            }
+
+            @Override
+            public Object metadata(String meta, Object... args) {
+                return new PageState(new byte[]{1}, 0, 2);
+            }
+        };
+        AtomicInteger pages = new AtomicInteger();
+        BatchIdHolder holder = new BatchIdHolder(indexQuery, entries, batch -> {
+            entries.next();
+            return ids(IdGenerator.of(1L), IdGenerator.of(2L));
+        }).continueAfterLimit(query -> {
+            Assert.assertTrue(query.paging());
+            long id = 1L + 2L * pages.incrementAndGet();
+            // The second page is the last one
+            return new PageIds(ids(IdGenerator.of(id), IdGenerator.of(id + 1L)),
+                               id == 3L ? new PageState(new byte[]{2}, 0, 2) : PageState.EMPTY);
+        });
+        QueryList<Id> queries = new QueryList<>(parent, query -> new QueryResults<>(
+                                                        query.ids().iterator(), query));
+        IdHolderList holders = new IdHolderList(false);
+        holders.add(holder);
+        queries.add(holders, Query.QUERY_BATCH);
+
+        List<Long> results = new ArrayList<>();
+        Iterator<Id> iter = queries.fetch(2).filter((context, id) -> valid.test(id.asLong()))
+                                   .iterator();
+        // Like the limit of GraphTransaction
+        while (iter.hasNext()) {
+            long id = iter.next().asLong();
+            if (parent.goOffset(1L) > parent.total()) {
+                break;
+            }
+            results.add(id);
+        }
+        Assert.assertEquals(Arrays.asList(expected), results);
+        return pages.get();
     }
 
     private static IdQuery fetchIdQuery(ConditionQuery parent,

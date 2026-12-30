@@ -23,6 +23,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Queue;
+import java.util.function.Function;
 
 import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
@@ -43,12 +45,15 @@ import org.apache.hugegraph.structure.BaseEdge;
 import org.apache.hugegraph.structure.HugeEdge;
 import org.apache.hugegraph.structure.HugeElement;
 import org.apache.hugegraph.structure.HugeVertex;
+import org.apache.hugegraph.task.EphemeralJobQueue;
+import org.apache.hugegraph.task.EphemeralJobQueue.BatchEphemeralJob;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.HugeKeys;
 import org.apache.hugegraph.type.define.SchemaStatus;
 import org.apache.hugegraph.unit.FakeObjects;
+import org.apache.tinkerpop.gremlin.process.traversal.P;
 import org.apache.tinkerpop.gremlin.structure.T;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
 import org.junit.Test;
@@ -78,6 +83,100 @@ public class GraphTransactionTest {
             process.setAccessible(true);
             Assert.assertEquals(0L, process.invoke(job, query, fixture.vertex));
             Mockito.verify(query).removeElementLeftIndex(fixture.vertex.id());
+        }
+    }
+
+    @Test
+    public void testRangeIndexCleanupKeepsValueOfNextBatch() throws Exception {
+        try (RangeFixture fixture = new RangeFixture(true)) {
+            fixture.write(1);
+            fixture.write(5);
+            RemoveLeftIndexJob job = fixture.jobForLeftValue(1);
+            // The same query reads the correct entry in its next batch
+            fixture.query.recordIndexValue(fixture.key, fixture.id, 5);
+            fixture.run(job);
+            fixture.assertIndexed(5);
+        }
+    }
+
+    @Test
+    public void testRangeIndexCleanupKeepsValueStoredAgain() throws Exception {
+        try (RangeFixture fixture = new RangeFixture(true)) {
+            fixture.write(1);
+            fixture.write(5);
+            RemoveLeftIndexJob job = fixture.jobForLeftValue(1);
+            fixture.write(1);
+            fixture.run(job);
+            fixture.assertIndexed(1);
+        }
+    }
+
+    @Test
+    public void testRangeIndexCleanupRestoresValueStoredDuringBatch() throws Exception {
+        for (boolean queryLabel : new boolean[]{true, false}) {
+            try (RangeFixture fixture = new RangeFixture(queryLabel)) {
+                fixture.write(1);
+                fixture.write(5);
+                RemoveLeftIndexJob job = fixture.jobForLeftValue(1);
+                fixture.run(new EphemeralJob<Void>() {
+                    @Override
+                    public String type() {
+                        return "failing";
+                    }
+
+                    @Override
+                    public Void execute() {
+                        return null;
+                    }
+
+                    @Override
+                    public void committed() {
+                        throw new IllegalStateException("Must not stop the next job");
+                    }
+                }, job, fixture.writerJob(1));
+                fixture.assertIndexed(1);
+            }
+        }
+    }
+
+    @Test
+    public void testRangeIndexCleanupRestoresBoundStoredDuringBatch() throws Exception {
+        // The clean-up also removes the entry of the value in the condition
+        try (RangeFixture fixture = new RangeFixture(true, key -> Condition.gt(key, 3))) {
+            fixture.write(6);
+            fixture.write(5);
+            RemoveLeftIndexJob job = fixture.jobForLeftValue(6);
+            fixture.run(job, fixture.writerJob(3));
+            fixture.assertIndexed(3);
+        }
+    }
+
+    @Test
+    public void testNestedConditionWithOldVertexInCache() throws Exception {
+        try (RangeFixture fixture = new RangeFixture(true)) {
+            fixture.write(1);
+            HugeVertex old = fixture.vertex();
+            fixture.write(5);
+            fixture.run(fixture.jobForLeftValue(1));
+            fixture.cache().update(fixture.id, old);
+            // Both the old and the new value match
+            Assert.assertEquals(1, fixture.graph.traversal().V().hasLabel("row")
+                                                .has("num", P.between(0, 10)).toList().size());
+            fixture.cache().clear();
+            fixture.assertIndexed(5);
+        }
+    }
+
+    @Test
+    public void testRangeIndexCleanupWithOldVertexInCache() throws Exception {
+        try (RangeFixture fixture = new RangeFixture(true)) {
+            fixture.write(1);
+            HugeVertex old = fixture.vertex();
+            fixture.write(5);
+            fixture.cache().update(fixture.id, old);
+            fixture.run(fixture.jobForLeftValue(5));
+            fixture.cache().clear();
+            fixture.assertIndexed(5);
         }
     }
 
@@ -240,6 +339,109 @@ public class GraphTransactionTest {
             Assert.assertEquals(fixture.vertex.id(), found.get(0).id());
             Assert.assertTrue(query.existLeftIndex(fixture.vertex.id()));
             fixture.assertCleanup(query);
+        }
+    }
+
+    private static final class RangeFixture implements AutoCloseable {
+
+        private final HugeGraph graph;
+        private final HugeGraphParams params;
+        private final Id id;
+        private final Id key;
+        private final ConditionQuery query;
+
+        private RangeFixture(boolean queryLabel) {
+            this(queryLabel, key -> Condition.gte(key, 0));
+        }
+
+        private RangeFixture(boolean queryLabel, Function<Id, Condition> condition) {
+            this.graph = HugeFactory.open(FakeObjects.newConfig());
+            this.params = Whitebox.getInternalState(this.graph, "params");
+            this.graph.schema().propertyKey("num").asInt().create();
+            // A query without label takes the index of "other", it's the first
+            for (String label : new String[]{"other", "row"}) {
+                this.graph.schema().vertexLabel(label).useCustomizeNumberId()
+                          .properties("num").create();
+                // No rebuild, its task needs a schema that clearBackend() removed
+                this.graph.schema().indexLabel(label + "ByNum").onV(label).range()
+                          .by("num").rebuild(false).create();
+            }
+            this.id = IdGenerator.of(1L);
+            this.key = this.graph.propertyKey("num").id();
+            this.query = new ConditionQuery(HugeType.VERTEX);
+            if (queryLabel) {
+                this.query.eq(HugeKeys.LABEL, this.graph.vertexLabel("row").id());
+            }
+            this.query.query(condition.apply(this.key));
+            this.query.optimized(OptimizedType.INDEX);
+        }
+
+        private void write(int num) {
+            this.graph.addVertex(T.label, "row", T.id, 1L, "num", num);
+            this.graph.tx().commit();
+        }
+
+        private HugeVertex vertex() {
+            return (HugeVertex) this.graph.vertex(1L);
+        }
+
+        private Cache<Id, Object> cache() {
+            return Whitebox.getInternalState(this.params.graphTransaction(),
+                                             "verticesCache");
+        }
+
+        private RemoveLeftIndexJob jobForLeftValue(int num) throws Exception {
+            HugeVertex vertex = this.vertex();
+            this.query.recordIndexValue(this.key, this.id, num);
+            Assert.assertFalse(this.query.test(vertex.element()));
+            Constructor<RemoveLeftIndexJob> constructor =
+                    RemoveLeftIndexJob.class.getDeclaredConstructor(
+                            ConditionQuery.class, HugeElement.class);
+            constructor.setAccessible(true);
+            return constructor.newInstance(this.query, vertex);
+        }
+
+        private EphemeralJob<?> writerJob(int num) {
+            return new EphemeralJob<Void>() {
+                @Override
+                public String type() {
+                    return "writer";
+                }
+
+                @Override
+                public Void execute() throws Exception {
+                    // Another thread, the batch isn't committed yet
+                    Thread thread = new Thread(() -> RangeFixture.this.write(num));
+                    thread.start();
+                    thread.join();
+                    return null;
+                }
+            };
+        }
+
+        private void run(EphemeralJob<?>... jobs) throws Exception {
+            EphemeralJobQueue queue = new EphemeralJobQueue(this.params);
+            Queue<EphemeralJob<?>> pending = Whitebox.getInternalState(queue, "pendingQueue");
+            pending.addAll(Arrays.asList(jobs));
+            // Run the batch in this thread
+            BatchEphemeralJob batch = new BatchEphemeralJob(queue);
+            Whitebox.setInternalState(batch, "graph", this.graph);
+            Whitebox.setInternalState(batch, "params", this.params);
+            batch.execute();
+        }
+
+        private void assertIndexed(int num) {
+            Assert.assertEquals(num, this.vertex().value("num"));
+            Assert.assertEquals(1L, this.graph.traversal().V().hasLabel("row")
+                                              .has("num", num).count().next());
+            Assert.assertEquals(1, this.graph.traversal().V()
+                                             .has("num", num).toList().size());
+        }
+
+        @Override
+        public void close() throws Exception {
+            this.graph.clearBackend();
+            this.graph.close();
         }
     }
 

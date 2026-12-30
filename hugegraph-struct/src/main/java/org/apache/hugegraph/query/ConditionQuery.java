@@ -29,6 +29,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.apache.hugegraph.exception.BackendException;
 import org.apache.hugegraph.id.Id;
@@ -903,18 +904,39 @@ public class ConditionQuery extends IdQuery {
          * so don't break early even if test() return false.
         */
         boolean valid = true;
-        Map<Id, Boolean> rangeIndexMatches = null;
-        if (this.element2IndexValueMap != null) {
-            rangeIndexMatches = new HashMap<>();
-        }
         for (Condition cond : this.conditions) {
             valid &= cond.test(element);
-            if (this.element2IndexValueMap != null) {
-                valid &= this.element2IndexValueMap.checkRangeIndex(
-                         element, cond, rangeIndexMatches);
+        }
+        // The value of a fresh (not committed) element isn't in the index yet
+        if (this.element2IndexValueMap == null || element.fresh()) {
+            return valid;
+        }
+
+        /*
+         * An element with a left index entry is found again by its right one.
+         * With a nested condition accept it the first time, the element may
+         * be an old one of the cache that has no right entry. Only paging
+         * waits for the right entry: each page is a new query.
+         */
+        boolean waitForRightIndex = this.paging() &&
+                                    this.userpropKeys().size() == 1;
+        Map<Id, Boolean> rangeIndexMatches = new HashMap<>();
+        /*
+         * A query with a limit may read the index more than once, an element
+         * that is changed in between can have a right entry each time.
+         */
+        boolean once = !this.paging() && !this.noLimit();
+        for (Condition cond : this.conditions) {
+            boolean matched = this.element2IndexValueMap.checkRangeIndex(
+                              element, cond, rangeIndexMatches);
+            if (cond.isRelation() || waitForRightIndex) {
+                valid &= matched;
+            } else {
+                once = true;
             }
         }
-        return valid;
+        return valid && (!once ||
+                         this.element2IndexValueMap.firstMatch(element.id()));
     }
 
     public void checkFlattened() {
@@ -1033,11 +1055,14 @@ public class ConditionQuery extends IdQuery {
 
         private final Map<Id, Set<LeftIndex>> leftIndexMap;
         private final Map<Id, Map<Id, Set<Object>>> filed2IndexValues;
+        private final Set<Id> matchedElements;
         private Id selectedIndexField;
 
         public Element2IndexValueMap() {
             this.filed2IndexValues = new HashMap<>();
-            this.leftIndexMap = new HashMap<>();
+            this.matchedElements = new HashSet<>();
+            // The clean-up job removes elements from it in another thread
+            this.leftIndexMap = new ConcurrentHashMap<>();
         }
 
         private static boolean removeFieldValue(Set<Object> values,
@@ -1086,6 +1111,10 @@ public class ConditionQuery extends IdQuery {
             this.selectedIndexField = indexField;
         }
 
+        public boolean firstMatch(Id elementId) {
+            return this.matchedElements.add(elementId);
+        }
+
         public Set<Object> toRemoveIndexValues(Id indexField, Id elementId) {
             if (!this.filed2IndexValues.containsKey(indexField)) {
                 return null;
@@ -1100,11 +1129,8 @@ public class ConditionQuery extends IdQuery {
         public void addLeftIndex(Id elementId, Id indexField,
                                  Set<Object> indexValues) {
             LeftIndex leftIndex = new LeftIndex(indexValues, indexField);
-            if (this.leftIndexMap.containsKey(elementId)) {
-                this.leftIndexMap.get(elementId).add(leftIndex);
-            } else {
-                this.leftIndexMap.put(elementId, Sets.newHashSet(leftIndex));
-            }
+            this.leftIndexMap.computeIfAbsent(elementId, id -> new HashSet<>())
+                             .add(leftIndex);
         }
 
         public Set<LeftIndex> getLeftIndex(Id elementId) {
@@ -1126,6 +1152,17 @@ public class ConditionQuery extends IdQuery {
 
         public boolean checkRangeIndex(BaseElement element, Condition cond,
                                        Map<Id, Boolean> rangeIndexMatches) {
+            if (cond instanceof Condition.BinCondition nested) {
+                /*
+                 * P.between(), P.outside(), P.and() and P.or() on a property.
+                 * The callers build them from one property, so an OR has the
+                 * same match on both sides.
+                 */
+                return this.checkRangeIndex(element, nested.left(),
+                                            rangeIndexMatches) &&
+                       this.checkRangeIndex(element, nested.right(),
+                                            rangeIndexMatches);
+            }
             // Not UserpropRelation
             if (!(cond instanceof Condition.UserpropRelation propRelation)) {
                 return true;
@@ -1194,7 +1231,8 @@ public class ConditionQuery extends IdQuery {
         private final Id indexField;
 
         public LeftIndex(Set<Object> indexFieldValues, Id indexField) {
-            this.indexFieldValues = indexFieldValues;
+            // Copy, the next batches of the query add values to the given set
+            this.indexFieldValues = new HashSet<>(indexFieldValues);
             this.indexField = indexField;
         }
 
