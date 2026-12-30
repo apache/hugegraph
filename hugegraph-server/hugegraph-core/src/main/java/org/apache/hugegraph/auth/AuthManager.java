@@ -47,8 +47,7 @@ public interface AuthManager {
 
     /**
      * Check the signed-in account version and read its grants in one
-     * manager call. Keep the account on the provider side of an RPC and
-     * use this result for the current decision only.
+     * manager call. Keep the account on the provider side of an RPC.
      */
     default RolePermission currentRole(String name, long created, long updated) {
         HugeUser user = this.findUser(name);

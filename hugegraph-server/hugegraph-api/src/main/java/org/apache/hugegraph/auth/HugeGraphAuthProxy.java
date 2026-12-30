@@ -2660,6 +2660,10 @@ public final class HugeGraphAuthProxy implements HugeGraph {
                    new UserWithRole(user.userId(), user.username(), user.role().copy());
         }
 
+        long roleCacheVersion() {
+            return HugeGraphAuthProxy.this.usersRoleCache.clearCount();
+        }
+
         private void invalidRoleCache() {
             HugeGraphAuthProxy.this.usersRoleCache.clear();
         }

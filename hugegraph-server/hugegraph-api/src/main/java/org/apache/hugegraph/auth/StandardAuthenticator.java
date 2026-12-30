@@ -26,6 +26,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Scanner;
 import java.util.Set;
+import java.util.function.LongSupplier;
 
 import org.apache.commons.lang.StringUtils;
 import org.apache.hugegraph.HugeGraph;
@@ -220,6 +221,12 @@ public class StandardAuthenticator implements HugeAuthenticator {
         }
     }
 
+    // Bind once at login. The event loop only reads the local invalidation counter.
+    LongSupplier roleCacheVersion(AuthManager manager) {
+        return manager instanceof HugeGraphAuthProxy.AuthManagerProxy proxy ?
+               proxy::roleCacheVersion : () -> 0L;
+    }
+
     final class TokenSaslAuthenticator implements SaslNegotiator {
 
         private static final byte NUL = 0;
@@ -227,6 +234,7 @@ public class StandardAuthenticator implements HugeAuthenticator {
         private String password;
         private String token;
         private User owner;
+        private LongSupplier version;
         private long created;
         private long updated;
 
@@ -270,6 +278,7 @@ public class StandardAuthenticator implements HugeAuthenticator {
                 } else if (!this.username.equals(user.username()) || !this.sameVersion(account)) {
                     throw new AuthenticationException("Account changed during authentication");
                 }
+                this.version = roleCacheVersion(manager);
                 this.owner = User.fromJson(user.toJson());
                 return user;
             } catch (RuntimeException failure) {
@@ -310,27 +319,35 @@ public class StandardAuthenticator implements HugeAuthenticator {
                    account.update().getTime() == this.updated;
         }
 
-        boolean isCurrent(User user) {
-            if (!user.equals(this.owner)) {
-                return false;
+        boolean owns(User user) {
+            return user.equals(this.owner);
+        }
+
+        boolean hasToken() {
+            return this.token != null;
+        }
+
+        long grantVersion() {
+            return this.version.getAsLong();
+        }
+
+        boolean tokenValid(User user) {
+            if (this.token == null) {
+                return true;
             }
+            UserWithRole login = authManager().validateUser(this.token);
+            return login != null && user.username().equals(login.username()) &&
+                   login.role() != null && !ROLE_NONE.equals(login.role()) &&
+                   (USER_ADMIN.equals(login.username()) || this.owner.role().equals(login.role()));
+        }
+
+        boolean grantCurrent(User user) {
             AuthManager manager = authManager();
-            if (this.token != null) {
-                UserWithRole login = manager.validateUser(this.token);
-                if (login == null || !user.username().equals(login.username()) ||
-                    login.role() == null || ROLE_NONE.equals(login.role())) {
-                    return false;
-                }
-                if (!USER_ADMIN.equals(login.username()) && !this.owner.role().equals(login.role())) {
-                    return false;
-                }
-            }
             if (USER_ADMIN.equals(user.username())) {
                 HugeUser account = manager.findUser(user.username());
                 return account != null && this.sameVersion(account) && ROLE_ADMIN.equals(this.owner.role());
             }
-            // A cached token result cannot establish that the account and
-            // grant are still current. Recheck both even on a token hit.
+            // A token hit alone never starts or extends a grant window.
             return this.owner.role().equals(manager.currentRole(user.username(), this.created, this.updated));
         }
 

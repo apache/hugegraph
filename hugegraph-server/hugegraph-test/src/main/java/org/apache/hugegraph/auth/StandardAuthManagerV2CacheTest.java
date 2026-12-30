@@ -135,6 +135,18 @@ public class StandardAuthManagerV2CacheTest {
     }
 
     @Test
+    public void testConnectionObservesRoleCacheInvalidation() {
+        var version = new StandardAuthenticator().roleCacheVersion(this.auth);
+        long initial = version.getAsLong();
+        this.changePassword("new");
+        Assert.assertTrue(version.getAsLong() > initial);
+
+        long afterWrite = version.getAsLong();
+        this.onStarted.run();
+        Assert.assertTrue(version.getAsLong() > afterWrite);
+    }
+
+    @Test
     public void testPasswordChangedByOtherServer() throws Exception {
         Assert.assertTrue(this.accepts("old"));
         Assert.assertFalse(this.accepts("new"));

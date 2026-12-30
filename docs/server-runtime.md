@@ -59,25 +59,31 @@ operation.
 
 ### Gremlin WebSocket authentication
 
-With the standard HugeGraph WebSocket and HTTP channelizer and
-`StandardAuthenticator`, the server rechecks the signed-in account and its
-permissions before dispatching each WebSocket request. This includes Bytecode
-and session requests. Password logins fail if the account changes between
-the reads before and after credential validation. Token logins also go
-through the configured token validator. A token match still requires a
-current account and grant.
+With the standard HugeGraph channelizer and `StandardAuthenticator`, the first
+Gremlin WebSocket request checks the signed-in account and its permissions.
+The connection can reuse a successful check for **10 seconds** from the start
+of that lookup. Requests within the window do not extend it. The first request
+at or after expiry waits for a fresh check. The same rules apply to scripts,
+Bytecode and session requests, including requests already waiting in the queue.
 
-Checks run in request order on each connection. Each request gets its own
-decision, including requests that arrived while an earlier check was in
-progress. For non-admin users, the auth manager checks the account version
-and reads the role in one call. With `auth.remote_url`, upgrade all remote
-authentication providers to support `AuthManager.currentRole` before
-upgrading the HugeGraph servers that call them. Token validation can
-require an additional call. The standalone manager reuses the account's
-role and invalidates it after account and grant writes. A user with access
-only to a business graph does not need a separate grant on the auth graph.
-For remote providers, changes take effect when the provider sees them.
-The connection handler does not cache decisions across requests.
+For example, if a check starts at 12:00:00 and a remote administrator revokes
+access at 12:00:01, the old grant can still be used at 12:00:09. A request at
+12:00:10 must recheck. Clearing the local role cache, including on a PD change
+notification, ends the window early. Without a notification, allow up to
+10 seconds of additional delay after the authentication provider sees a
+change. Provider replication and cache delays are separate.
+
+The window belongs to one connection and login. Every request still checks
+the connection identity. Token logins also call the configured token validator
+on every request. A token hit cannot extend the grant window. Password logins
+fail if the account changes during credential validation.
+
+Checks run in request order on each connection. For non-admin users,
+`AuthManager.currentRole` checks the account version and reads the role in
+one call. With `auth.remote_url`, upgrade all remote authentication providers
+to support this method before upgrading the servers that call them. A grant
+hit skips that RPC. Token validation can still require a separate call.
+Users with access only to a business graph need no grant on the auth graph.
 
 The server uses a dedicated pool of up to `gremlinPool` workers for these
 checks. `maxWorkQueueSize` (minimum one) limits both the pending requests
@@ -94,9 +100,10 @@ authentication deadline.
 
 - `TOO_MANY_REQUESTS` means a queue was full. The rejected request was not
   dispatched. Back off before retrying it on the same connection. A retry
-  must pass a fresh check.
-- `SERVER_ERROR_TIMEOUT` means the authentication deadline elapsed. The
-  server closes the connection and ignores late results. An in-flight
+  follows the same grant window and token checks.
+- `SERVER_ERROR_TIMEOUT` means the authentication deadline elapsed or a
+  fresh grant lookup took the entire 10-second window. The server closes
+  the connection and ignores late results. An in-flight
   provider call can continue until its own timeout.
 - `UNAUTHORIZED` means the account, token or permissions no longer match.
   `SERVER_ERROR` means the server could not complete the check. Both
