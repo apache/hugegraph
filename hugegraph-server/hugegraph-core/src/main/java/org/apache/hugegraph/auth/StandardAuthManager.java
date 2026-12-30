@@ -63,8 +63,6 @@ public class StandardAuthManager implements AuthManager {
     private final Cache<Id, HugeUser> usersCache;
     // Cache <userId, passwd>
     private final Cache<Id, String> pwdCache;
-    // Cache <token, username>
-    private final Cache<Id, String> tokenCache;
 
     private final EntityManager<HugeUser> users;
     private final EntityManager<HugeGroup> groups;
@@ -74,6 +72,8 @@ public class StandardAuthManager implements AuthManager {
     private final RelationshipManager<HugeBelong> belong;
     private final RelationshipManager<HugeAccess> access;
 
+    private final RevokedTokens revokedTokens;
+    private final TokenRevocationCache tokenChecks;
     private final TokenGenerator tokenGenerator;
     private final long tokenExpire;
 
@@ -93,7 +93,6 @@ public class StandardAuthManager implements AuthManager {
         this.graph = graph;
         this.usersCache = this.cache("users", capacity, expired);
         this.pwdCache = this.cache("users_pwd", capacity, expired);
-        this.tokenCache = this.cache("token", capacity, expired);
 
         this.users = new EntityManager<>(this.graph, HugeUser.P.USER,
                                          HugeUser::fromVertex);
@@ -109,6 +108,8 @@ public class StandardAuthManager implements AuthManager {
         this.access = new RelationshipManager<>(this.graph, HugeAccess.P.ACCESS,
                                                 HugeAccess::fromEdge);
 
+        this.revokedTokens = new RevokedTokens(this.graph);
+        this.tokenChecks = new TokenRevocationCache(capacity, expired, this.revokedTokens::contains);
         this.tokenGenerator = new TokenGenerator(config.get(AuthOptions.AUTH_TOKEN_SECRET));
         LOG.info("Randomly generate a JWT secret key now");
 
@@ -147,6 +148,7 @@ public class StandardAuthManager implements AuthManager {
         HugeBelong.schema(this.graph).initSchemaIfNeeded();
         HugeAccess.schema(this.graph).initSchemaIfNeeded();
         HugeProject.schema(this.graph).initSchemaIfNeeded();
+        this.revokedTokens.initSchemaIfNeeded();
     }
 
     @Override
@@ -160,8 +162,6 @@ public class StandardAuthManager implements AuthManager {
 
     private void invalidatePasswordCache(Id id) {
         this.pwdCache.invalidate(id);
-        // Clear all tokenCache because can't get userId in it
-        this.tokenCache.clear();
     }
 
     private void checkGraphSpace(String graphSpace) {
@@ -832,15 +832,26 @@ public class StandardAuthManager implements AuthManager {
                                                  username,
                                                  AuthConstant.TOKEN_USER_ID,
                                                  user.id.asString());
-        String token = this.tokenGenerator.create(payload, this.tokenExpire);
-
-        this.tokenCache.update(IdGenerator.of(token), username);
-        return token;
+        return this.tokenGenerator.create(payload, this.tokenExpire);
     }
 
     @Override
     public void logoutUser(String token) {
-        this.tokenCache.invalidate(IdGenerator.of(token));
+        Claims payload;
+        try {
+            // Record a token that expires right now too, another Server's clock may be behind
+            payload = this.tokenGenerator.verifySignature(token);
+        } catch (Throwable t) {
+            // An invalid token is already rejected
+            LOG.debug("Skip logout of an invalid token", t);
+            return;
+        }
+        String fingerprint = TokenGenerator.fingerprint(payload);
+        try {
+            this.revokedTokens.add(fingerprint, payload.getExpiration().getTime());
+        } finally {
+            this.tokenChecks.invalidate(fingerprint);
+        }
     }
 
     @Override
@@ -854,33 +865,35 @@ public class StandardAuthManager implements AuthManager {
 
     @Override
     public UserWithRole validateUser(String token) {
-        String username = this.tokenCache.get(IdGenerator.of(token));
-
-        Claims payload = null;
-        boolean needBuildCache = false;
-        if (username == null) {
-            try {
-                payload = this.tokenGenerator.verify(token);
-            } catch (Throwable t) {
-                LOG.error("Failed to verify token", t);
-                return new UserWithRole("");
-            }
-            username = (String) payload.get(AuthConstant.TOKEN_USER_NAME);
-            needBuildCache = true;
+        Claims payload = this.validClaims(token);
+        if (payload == null) {
+            return new UserWithRole("");
         }
 
+        String username = (String) payload.get(AuthConstant.TOKEN_USER_NAME);
         HugeUser user = this.findUser(username);
         if (user == null) {
             return new UserWithRole(username);
-        } else if (needBuildCache) {
-            long expireAt = payload.getExpiration().getTime();
-            long bornTime = this.tokenCache.expire() -
-                            (expireAt - System.currentTimeMillis());
-            this.tokenCache.update(IdGenerator.of(token), username,
-                                   Math.negateExact(bornTime));
         }
 
         return new UserWithRole(user.id(), username, this.cachedRole(user));
+    }
+
+    @Override
+    public boolean isTokenValid(String token) {
+        return this.validClaims(token) != null;
+    }
+
+    private Claims validClaims(String token) {
+        Claims payload;
+        try {
+            payload = this.tokenGenerator.verify(token);
+        } catch (Throwable t) {
+            LOG.error("Failed to verify token", t);
+            return null;
+        }
+        boolean revoked = this.tokenChecks.isRevoked(TokenGenerator.fingerprint(payload));
+        return revoked ? null : payload;
     }
 
     @Override

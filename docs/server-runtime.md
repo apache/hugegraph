@@ -1079,6 +1079,53 @@ A Server on an older version publishes nothing on update, so finish upgrading ev
 Server before relying on this. Index entries skipped by an older version stay missing:
 rebuild indexes that were created on a cluster with several Servers.
 
+## Logout across Servers
+
+Logout revokes one login. Other logins of the same user remain valid. HStore keeps the
+revocation in PD. Other backends use the auth graph (`auth.graph_store`). A fresh auth
+server checks that shared store on first use, including after a restart.
+
+Auth servers still check the signature and expiration on every token validation. After
+a successful lookup they can reuse the result for up to 30 seconds from the start of
+the lookup, or less if `auth.cache_expire` is shorter. Repeated requests do not extend
+the window. Set `auth.cache_capacity` or `auth.cache_expire` to zero to disable this
+reuse. Logout evicts the entry locally. Another server may continue to accept the
+login during the window. Storage lag can add to this delay.
+
+A cached check can remain usable during a storage outage. When a lookup is required,
+a failed read fails the request. If logout fails, retry it. A 401 can mean the login
+was already revoked. With `auth.remote_url`, the client Server still calls the remote
+auth server. Only the shared storage lookup is cached there.
+
+Set the same `auth.token_secret`, at least 32 bytes, on every Server that stores or reads the
+records, in the properties file of the auth graph (`conf/graphs/hugegraph.properties` by
+default). With the container image, set `HG_SERVER_AUTH_TOKEN_SECRET` instead, because the
+image writes that file at each start. Without a configured secret, each start creates a new
+random one, and all users have to log in again.
+
+Upgrade order:
+
+- A Server on an older version neither writes nor reads the records. During a rolling
+  upgrade, a logout can take effect on only some Servers. Finish the upgrade on every
+  Server before relying on it. Repeat a logout that an older Server handled, or set a new
+  secret.
+- With `auth.remote_url`, upgrade all auth servers first. Requests with a token can fail on
+  an upgraded Server while its auth server is on an older version. Even in this order, a
+  Server that uses the auth servers and is not upgraded yet can accept a token for up to
+  `auth.cache_expire` (10 minutes by default) after its logout.
+
+Operational limits:
+
+- PD leader changes and replica lag can delay propagation beyond the cache window.
+  With Raft, logout checks use the existing `raft.safe_read` setting. When it is off,
+  a lagging replica can return stale data. The cache lifetime does not bound that lag.
+- Logout does not close an open WebSocket connection.
+- HStore keeps logout records in PD, separate from graph data. Other backends keep
+  them in the auth graph (`hugegraph` by default). Clearing that graph deletes the
+  records. Restoring an older snapshot can also lose recent logouts. Treat either
+  operation as an authentication reset. Pause traffic, rotate `auth.token_secret`
+  on all Servers and restart them before resuming traffic. All users must log in again.
+
 ## Deleting a graph with local tasks
 
 Stop application writes before deletion and keep them stopped during retries. The local
