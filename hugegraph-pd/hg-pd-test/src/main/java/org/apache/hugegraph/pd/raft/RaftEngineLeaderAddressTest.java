@@ -317,6 +317,31 @@ public class RaftEngineLeaderAddressTest {
         return Status.fromThrowable(failure.getCause()).getCode();
     }
 
+    @Test
+    public void fallbackPreservesRaftHostname() throws Exception {
+        PeerId peer = new PeerId();
+        Assert.assertTrue(peer.parse("pd-2.pd.ns.svc:8610"));
+        when(mockNode.getLeaderId()).thenReturn(peer);
+        when(mockRpcClient.getGrpcAddress(anyString()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        Assert.assertEquals("pd-2.pd.ns.svc:" + GRPC_PORT,
+                            RaftEngine.getInstance().getLeaderGrpcAddress());
+    }
+
+    @Test
+    public void leaderDiscoveryDoesNotWaitForOfflineFollowers() throws Exception {
+        when(mockNode.isLeader(true)).thenReturn(true);
+        when(mockConfig.getAddress()).thenReturn("pd-0:8610");
+        when(mockConfig.getHost()).thenReturn("pd-0");
+        when(mockConfig.getDataPath()).thenReturn("/data");
+        CompletableFuture<Pdpb.GetMembersResponse> result = new CompletableFuture<>();
+        new PDService().getMembers(Pdpb.GetMembersRequest.newBuilder()
+                .setLeaderOnly(true).build(), response(result));
+        Assert.assertEquals(mockConfig.getGrpcAddress(),
+                            result.get(1, TimeUnit.SECONDS).getLeader().getGrpcUrl());
+        org.mockito.Mockito.verify(mockNode, org.mockito.Mockito.never()).listPeers();
+    }
+
     private static <T> StreamObserver<T> response(CompletableFuture<T> result) {
         return new StreamObserver<>() {
             private T value;

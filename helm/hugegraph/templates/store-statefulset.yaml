@@ -167,6 +167,7 @@ spec:
               value: "$(POD_NAME).{{ include "hugegraph.store.name" . }}.$(NAMESPACE).svc:{{ .Values.store.ports.raft }}"
             - name: HG_STORE_DATA_PATH
               value: {{ .Values.store.dataPath | quote }}
+            {{- include "hugegraph.dnsTtl" .Values.store.extraEnv | nindent 12 }}
             {{- with .Values.store.extraEnv }}{{ toYaml . | nindent 12 }}{{- end }}
             {{- with include "hugegraph.javaOptsEnv" .Values.store.javaOpts }}{{ . | trim | nindent 12 }}{{- end }}
           volumeMounts:

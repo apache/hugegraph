@@ -132,6 +132,7 @@ spec:
                 secretKeyRef:
                   name: {{ include "hugegraph.pd.authSecretName" . | quote }}
                   key: {{ include "hugegraph.pd.authSecretKey" . | quote }}
+            {{- include "hugegraph.dnsTtl" .Values.pd.extraEnv | nindent 12 }}
             {{- with .Values.pd.extraEnv }}{{ toYaml . | nindent 12 }}{{- end }}
             {{- with include "hugegraph.javaOptsEnv" (include "hugegraph.pd.effectiveJavaOpts" .) }}{{ . | trim | nindent 12 }}{{- end }}
           volumeMounts:

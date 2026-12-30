@@ -86,6 +86,11 @@ class BootstrapLifecycleTest(unittest.TestCase):
             with self.subTest(component=component):
                 self.assertEqual(self.template(before, component), self.template(after, component))
 
+    def test_pd_dns_cache(self):
+        documents = self.render(stores=3)
+        for component in ("pd", "store", "server"):
+            self.assertIn("-Dsun.net.inetaddr.ttl=3", self.template(documents, component))
+
     def test_store_growth_only_changes_capacity_resources(self):
         self.assert_templates_unchanged(self.render(stores=3), self.render(stores=4))
 

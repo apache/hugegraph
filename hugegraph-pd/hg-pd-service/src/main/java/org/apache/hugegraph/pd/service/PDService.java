@@ -37,7 +37,6 @@ import com.alipay.sofa.jraft.util.OnlyForTest;
 
 import io.grpc.CallOptions;
 import io.grpc.ClientCall;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.MethodDescriptor;
 
 import org.apache.commons.io.FileUtils;
@@ -55,6 +54,7 @@ import org.apache.hugegraph.pd.TaskScheduleService;
 import org.apache.hugegraph.pd.boot.ShutdownHook;
 import org.apache.hugegraph.pd.common.KVPair;
 import org.apache.hugegraph.pd.common.PDException;
+import org.apache.hugegraph.pd.common.PdChannels;
 import org.apache.hugegraph.pd.config.PDConfig;
 import org.apache.hugegraph.pd.grpc.MetaTask;
 import org.apache.hugegraph.pd.grpc.Metapb;
@@ -1001,10 +1001,11 @@ public class PDService extends PDGrpc.PDImplBase implements RaftStateListener {
         }
         Pdpb.GetMembersResponse response;
         try {
-            response = Pdpb.GetMembersResponse.newBuilder()
-                                              .addAllMembers(RaftEngine.getInstance().getMembers())
-                                              .setLeader(RaftEngine.getInstance().getLocalMember())
-                                              .build();
+            var builder = Pdpb.GetMembersResponse.newBuilder();
+            if (!request.getLeaderOnly()) {
+                builder.addAllMembers(RaftEngine.getInstance().getMembers());
+            }
+            response = builder.setLeader(RaftEngine.getInstance().getLocalMember()).build();
 
         } catch (Exception e) {
             log.error("getMembers exception: ", e);
@@ -1323,7 +1324,7 @@ public class PDService extends PDGrpc.PDImplBase implements RaftStateListener {
                     return existing;
                 }
                 log.info("Grpc get leader address {}", target);
-                return ManagedChannelBuilder.forTarget(target).usePlaintext().build();
+                return PdChannels.open(target, 4 * 1024 * 1024);
             });
             call = channel.newCall(method, CallOptions.DEFAULT.withDeadlineAfter(
                     ServiceGrpc.deadline, TimeUnit.SECONDS));

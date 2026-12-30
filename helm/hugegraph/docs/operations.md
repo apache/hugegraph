@@ -204,6 +204,11 @@ PD readiness requires a Raft leader. Images with the fatal-health fix return
 and temporary quorum loss remain healthy. Older images only check the listener.
 Store's own readiness does not prove every shard has recovered.
 
+The three JVMs default to a three-second positive OpenJDK DNS cache via
+`JDK_JAVA_OPTIONS`. When supplying that variable through `extraEnv`, include
+`-Dsun.net.inetaddr.ttl=3` yourself. Explicit Java security policy takes
+precedence. Negative DNS caching and CoreDNS settings are unchanged.
+
 Server waits for storage for `server.storageWaitTimeoutSeconds` (default 300),
 passed as `WAIT_STORAGE_TIMEOUT_S`. An unspecified startup threshold is derived
 from that wait plus a 150-second startup allowance. Explicit thresholds are
@@ -376,6 +381,23 @@ majority is unsupported. Before any Store restart or addition, verify that the
 recorded seed majority is reachable as well as checking actual PD quorum.
 Dynamic discovery and RF migration are separate work; this chart does not claim
 automatic scaling or failure recovery.
+
+## Verifying PD address changes
+
+In a disposable cluster with three replicas of each component, warm the clients
+by writing through each Server and reading from the others. Replace PDs 0, 1
+and 2 in order. Record the old and new Pod UID, IP, DNS answers, leader and
+readiness timestamps for each step. A replacement retaining its IP does not
+exercise address changes. Wait for quorum and readiness before the next step,
+without adding a DNS cooldown. Include a leader replacement.
+
+Keep a cross-Server workload running throughout. Use a unique key per write,
+a 30-second HTTP deadline and no automatic write retries. After each replacement,
+check the write on all three Servers and record the longest interruption, failed
+writes and time from PD readiness to the first successful read and write.
+Correlate stale-IP attempts on 8610 and 8686 with the DNS answers. Stop on
+timeouts, missing data or repeated connections to a retired IP after DNS converges.
+Retain the namespace and timestamped logs for diagnosis.
 
 ## Rolling Store updates and recovery
 

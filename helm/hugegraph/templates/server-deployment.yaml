@@ -295,6 +295,7 @@ spec:
               value: {{ include "hugegraph.server.startupTimeoutSeconds" . | quote }}
             - name: HG_SERVER_URLS_TO_PD
               value: {{ include "hugegraph.server.urlsToPd" . | quote }}
+            {{- include "hugegraph.dnsTtl" .Values.server.extraEnv | nindent 12 }}
             {{- with .Values.server.extraEnv }}{{ toYaml . | nindent 12 }}{{- end }}
             {{- with include "hugegraph.javaOptsEnv" .Values.server.javaOpts }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if .Values.server.auth.enabled }}

@@ -17,7 +17,6 @@
 
 package org.apache.hugegraph.pd.client;
 
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 import org.apache.hugegraph.pd.grpc.watch.HgPdWatchGrpc;
@@ -38,12 +37,13 @@ final class PDWatchImpl implements PDWatch {
     private HgPdWatchGrpc.HgPdWatchStub stub;
 
     private String pdServerAddress;
-    private static ConcurrentHashMap<String, ManagedChannel> chs = new ConcurrentHashMap<>();
+    private final ManagedChannel channel;
 
     // TODO: support several servers.
     PDWatchImpl(String pdServerAddress, PDConfig config) {
         this.pdServerAddress = pdServerAddress;
-        this.stub = AbstractClient.setAsyncParams(HgPdWatchGrpc.newStub(Channels.getChannel(pdServerAddress)), config);
+        this.channel = Channels.getChannel(pdServerAddress);
+        this.stub = AbstractClient.setAsyncParams(HgPdWatchGrpc.newStub(this.channel), config);
     }
 
     @Override
@@ -53,7 +53,7 @@ final class PDWatchImpl implements PDWatch {
 
     @Override
     public boolean checkChannel() {
-        return stub != null && ! Channels.getChannel(this.pdServerAddress).isShutdown();
+        return !this.channel.isShutdown();
     }
 
     /**

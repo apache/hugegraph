@@ -24,6 +24,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.hugegraph.pd.common.PDException;
+import org.apache.hugegraph.pd.common.PdChannels;
 import org.apache.hugegraph.pd.grpc.Pdpb;
 import org.apache.hugegraph.pd.raft.RaftEngine;
 import org.apache.hugegraph.pd.raft.RaftStateListener;
@@ -31,7 +32,6 @@ import org.apache.hugegraph.pd.raft.RaftStateListener;
 import io.grpc.CallOptions;
 import io.grpc.ClientCall;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.MethodDescriptor;
 import io.grpc.Status;
 
@@ -71,10 +71,7 @@ public interface ServiceGrpc extends RaftStateListener {
                 if (existingChannel != null && !existingChannel.isShutdown()) {
                     return existingChannel;
                 }
-                return ManagedChannelBuilder.forTarget(addr)
-                                            .maxInboundMessageSize(Integer.MAX_VALUE)
-                                            .usePlaintext()
-                                            .build();
+                return PdChannels.open(addr, Integer.MAX_VALUE);
             });
             call = channel.newCall(method, CallOptions.DEFAULT.withDeadlineAfter(
                     deadline, TimeUnit.SECONDS));

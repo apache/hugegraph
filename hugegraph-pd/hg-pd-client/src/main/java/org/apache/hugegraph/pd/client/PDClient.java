@@ -35,6 +35,7 @@ import org.apache.hugegraph.pd.client.interceptor.Authentication;
 import org.apache.hugegraph.pd.client.listener.PDEventListener;
 import org.apache.hugegraph.pd.common.KVPair;
 import org.apache.hugegraph.pd.common.PDException;
+import org.apache.hugegraph.pd.common.PdChannels;
 import org.apache.hugegraph.pd.common.PartitionUtils;
 import org.apache.hugegraph.pd.grpc.MetaTask;
 import org.apache.hugegraph.pd.grpc.Metapb;
@@ -61,10 +62,8 @@ import org.apache.hugegraph.pd.watch.PartitionEvent.ChangeType;
 import com.google.protobuf.ByteString;
 
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.MethodDescriptor;
 import io.grpc.StatusRuntimeException;
-import io.grpc.stub.AbstractBlockingStub;
 import lombok.extern.slf4j.Slf4j;
 
 import org.apache.hugegraph.pd.watch.NodeEvent.EventType;
@@ -75,7 +74,7 @@ import org.apache.hugegraph.pd.watch.NodeEvent.EventType;
 @Slf4j
 public class PDClient {
 
-    private static Map<String, ManagedChannel> channels = new ConcurrentHashMap();
+    private static final Map<String, ManagedChannel> channels = new ConcurrentHashMap<>();
     private static ManagedChannel channel = null;
     private final PDConfig config;
     private final Pdpb.RequestHeader header;
@@ -134,31 +133,18 @@ public class PDClient {
         this.connectionManager.forceReconnect();
     }
 
-    private synchronized void newBlockingStub() throws PDException {
-        if (proxy.get() != null) {
-            return;
-        }
-
-        String host = newLeaderStub();
-        if (host.isEmpty()) {
-            throw new PDException(ErrorType.PD_UNREACHABLE_VALUE,
-                                  "PD unreachable, pd.peers=" + config.getServerHost());
-        }
-        log.info("PDClient enable cache, init PDWatch object");
-        startWatch(host);
-        this.connectionManager.forceReconnect();
-    }
-
-    public void startWatch(String leader) {
+    public synchronized void startWatch(String leader) {
 
         if (pdWatch != null && Objects.equals(pdWatch.getCurrentHost(), leader) &&
             pdWatch.checkChannel()) {
             return;
         }
 
+        closeWatchers();
         log.info("PDWatch client connect host:{}", leader);
-        pdWatch = new PDWatchImpl(leader, this.config);
-        partitionWatcher = pdWatch.watchPartition(new PDWatch.Listener<>() {
+        PDWatch watch = new PDWatchImpl(leader, this.config);
+        pdWatch = watch;
+        partitionWatcher = watch.watchPartition(new PDWatch.Listener<>() {
             @Override
             public void onNext(PartitionEvent response) {
                 // log.info("PDClient receive partition event {}-{} {}",
@@ -174,11 +160,11 @@ public class PDClient {
             @Override
             public void onError(Throwable throwable) {
                 log.error("watchPartition exception {}", throwable.getMessage());
-                closeStub(false);
+                watchFailed(watch);
             }
         });
 
-        storeWatcher = pdWatch.watchNode(new PDWatch.Listener<>() {
+        storeWatcher = watch.watchNode(new PDWatch.Listener<>() {
             @Override
             public void onNext(NodeEvent response) {
                 log.info("PDClient receive store event {} {}",
@@ -187,10 +173,13 @@ public class PDClient {
                 if (response.getEventType() == EventType.NODE_PD_LEADER_CHANGE) {
                     // pd raft change
                     var leaderIp = response.getGraph();
-                    log.info("watchNode: pd leader changed to {}, current watch:{}",
-                             leaderIp, pdWatch.getCurrentHost());
-                    closeStub(!Objects.equals(pdWatch.getCurrentHost(), leaderIp));
-                    startWatch(leaderIp);
+                    synchronized (PDClient.this) {
+                        if (pdWatch != watch) {
+                            return;
+                        }
+                        closeStub(!Objects.equals(watch.getCurrentHost(), leaderIp));
+                        startWatch(leaderIp);
+                    }
                     PDClient.this.connectionManager.forceReconnect();
                 }
                 if (response.getEventType() == EventType.NODE_OFFLINE) {
@@ -210,12 +199,12 @@ public class PDClient {
             @Override
             public void onError(Throwable throwable) {
                 log.error("watchNode exception {}", throwable.getMessage());
-                closeStub(false);
+                watchFailed(watch);
             }
 
         });
 
-        graphWatcher = pdWatch.watchGraph(new PDWatch.Listener<>() {
+        graphWatcher = watch.watchGraph(new PDWatch.Listener<>() {
             @Override
             public void onNext(WatchResponse response) {
                 notifyListeners(WatchType.WATCH_TYPE_GRAPH_CHANGE,
@@ -225,10 +214,11 @@ public class PDClient {
             @Override
             public void onError(Throwable throwable) {
                 log.warn("graphWatcher exception {}", throwable.getMessage());
+                watchFailed(watch);
             }
         });
 
-        shardGroupWatcher = pdWatch.watchShardGroup(new PDWatch.Listener<>() {
+        shardGroupWatcher = watch.watchShardGroup(new PDWatch.Listener<>() {
             @Override
             public void onNext(WatchResponse response) {
                 var shardResponse = response.getShardGroupResponse();
@@ -257,6 +247,7 @@ public class PDClient {
             @Override
             public void onError(Throwable throwable) {
                 log.warn("shardGroupWatcher exception {}", throwable.getMessage());
+                watchFailed(watch);
             }
         });
 
@@ -273,39 +264,68 @@ public class PDClient {
         }
     }
 
+    private synchronized void watchFailed(PDWatch failed) {
+        if (pdWatch == failed) {
+            closeStub(true);
+        }
+    }
+
     private synchronized void closeStub(boolean closeWatcher) {
-        // TODO ManagedChannel  Did not close properly
         proxy.set(null);
         cache.reset();
 
         if (closeWatcher) {
-            if (partitionWatcher != null) {
-                partitionWatcher.close();
-                partitionWatcher = null;
-            }
-            if (storeWatcher != null) {
-                storeWatcher.close();
-                storeWatcher = null;
-            }
-            if (graphWatcher != null) {
-                graphWatcher.close();
-                graphWatcher = null;
-            }
-
-            if (shardGroupWatcher != null) {
-                shardGroupWatcher.close();
-                shardGroupWatcher = null;
-            }
-
-            pdWatch = null;
+            closeWatchers();
         }
     }
 
-    private PDBlockingStub getStub() throws PDException {
-        if (proxy.get() == null) {
-            newBlockingStub();
+    private void closeWatchers() {
+        pdWatch = null;
+        if (partitionWatcher != null) {
+            partitionWatcher.close();
+            partitionWatcher = null;
         }
-        return getStub(proxy.get());
+        if (storeWatcher != null) {
+            storeWatcher.close();
+            storeWatcher = null;
+        }
+        if (graphWatcher != null) {
+            graphWatcher.close();
+            graphWatcher = null;
+        }
+
+        if (shardGroupWatcher != null) {
+            shardGroupWatcher.close();
+            shardGroupWatcher = null;
+        }
+    }
+
+    private PDBlockingStub currentStub() throws PDException {
+        PDBlockingStub stub;
+        synchronized (this) {
+            stub = proxy.get();
+            if (stub != null && !(stub.getChannel() instanceof ManagedChannel current &&
+                                  current.isShutdown())) {
+                return stub;
+            }
+            if (stub != null) {
+                closeStub(true);
+            }
+            String host = newLeaderStub();
+            if (host.isEmpty()) {
+                throw new PDException(ErrorType.PD_UNREACHABLE_VALUE,
+                                      "PD unreachable, pd.peers=" + config.getServerHost());
+            }
+            stub = proxy.get();
+            startWatch(host);
+        }
+        // Pulse reconnect calls back into getLeaderIp() on another thread.
+        this.connectionManager.forceReconnect();
+        return stub;
+    }
+
+    private PDBlockingStub getStub() throws PDException {
+        return getStub(currentStub());
     }
 
     private PDBlockingStub getStub(PDBlockingStub stub) {
@@ -314,24 +334,23 @@ public class PDClient {
                    .withMaxInboundMessageSize(PDConfig.getInboundMessageSize());
     }
 
-    private PDBlockingStub newStub() throws PDException {
-        if (proxy.get() == null) {
-            newBlockingStub();
-        }
-        return getStub(PDGrpc.newBlockingStub(proxy.get().getChannel()));
-    }
-
     private String newLeaderStub() {
         String leaderHost = "";
-        for (int i = 0; i < proxy.getHostCount(); i++) {
+        int hosts = proxy.getHostCount();
+        int attempts = hosts;
+        for (int i = 0; i < attempts; i++) {
             String host = proxy.nextHost();
+            ManagedChannel cached = channels.get(host);
             ManagedChannel channel = getChannel(host);
-            PDBlockingStub stub = getStub(PDGrpc.newBlockingStub(channel));
+            PDBlockingStub stub = PDGrpc.newBlockingStub(channel);
             try {
-                var leaderIp = getLeaderIp(stub);
+                var leaderIp = getLeaderIp(getStub(stub));
+                if (leaderIp.isBlank()) {
+                    continue;
+                }
                 if (!leaderIp.equalsIgnoreCase(host)) {
                     leaderHost = leaderIp;
-                    proxy.set(getStub(PDGrpc.newBlockingStub(getChannel(leaderIp))));
+                    proxy.set(PDGrpc.newBlockingStub(getChannel(leaderIp)));
                 } else {
                     proxy.set(stub);
                     leaderHost = host;
@@ -341,6 +360,11 @@ public class PDClient {
                 log.info("PDClient connect to host = {} success", leaderHost);
                 break;
             } catch (Exception e) {
+                // All cached peers can be stale at once. Give discovery one
+                // fresh pass without replaying the caller's business RPC.
+                if (cached == channel && channel.isShutdown() && !Thread.currentThread().isInterrupted()) {
+                    attempts = hosts * 2;
+                }
                 log.error("PDClient connect to {} exception {}, {}", host, e.getMessage(),
                           e.getCause() != null ? e.getCause().getMessage() : "");
             }
@@ -349,21 +373,9 @@ public class PDClient {
     }
 
     private ManagedChannel getChannel(String host) {
-        ManagedChannel c;
-        if ((c = channels.get(host)) == null || c.isTerminated()) {
-            synchronized (channels) {
-                if ((c = channels.get(host)) == null || c.isTerminated()) {
-                    channel = ManagedChannelBuilder.forTarget(host)
-                                                   .maxInboundMessageSize(
-                                                           PDConfig.getInboundMessageSize())
-                                                   .usePlaintext().build();
-                    c = channel;
-                    channels.put(host, channel);
-                }
-            }
-        }
-        channel = c;
-        return channel;
+        return channels.compute(host, (target, current) ->
+                current == null || current.isShutdown() ?
+                PdChannels.open(target, PDConfig.getInboundMessageSize()) : current);
     }
 
     public String getLeaderIp() {
@@ -375,19 +387,12 @@ public class PDClient {
     }
 
     private String getLeaderIp(PDBlockingStub stub) {
-        if (stub == null) {
-            try {
-                getStub();
-                return proxy.getLeader();
-            } catch (PDException e) {
-                throw new RuntimeException(e);
-            }
-        }
-
-        Pdpb.GetMembersRequest request = Pdpb.GetMembersRequest.newBuilder()
+        Pdpb.GetMembersRequest request = Pdpb.GetMembersRequest.newBuilder().setLeaderOnly(true)
                                                                .setHeader(header)
                                                                .build();
-        Metapb.Member leader = stub.getMembers(request).getLeader();
+        long timeout = Math.min(config.getGrpcTimeOut(), PdChannels.DISCOVERY_TIMEOUT_MS);
+        Metapb.Member leader = stub.withDeadlineAfter(timeout, TimeUnit.MILLISECONDS)
+                                   .getMembers(request).getLeader();
         return leader.getGrpcUrl();
     }
 
@@ -943,6 +948,7 @@ public class PDClient {
 
     public Metapb.Member getLeader() throws PDException {
         Pdpb.GetMembersRequest request = Pdpb.GetMembersRequest.newBuilder()
+                                                               .setLeaderOnly(true)
                                                                .setHeader(header)
                                                                .build();
         Pdpb.GetMembersResponse response = blockingUnaryCall(PDGrpc.getGetMembersMethod(), request);
@@ -969,15 +975,15 @@ public class PDClient {
         return response.getCluster();
     }
 
-    private <ReqT, RespT, StubT extends AbstractBlockingStub<StubT>> RespT
+    private <ReqT, RespT> RespT
     blockingUnaryCall(MethodDescriptor<ReqT, RespT> method, ReqT req) throws PDException {
         return blockingUnaryCall(method, req, 1);
     }
 
-    private <ReqT, RespT, StubT extends AbstractBlockingStub<StubT>> RespT
-    blockingUnaryCall(MethodDescriptor<ReqT, RespT> method, ReqT req, int retry) throws
-                                                                                 PDException {
-        io.grpc.stub.AbstractBlockingStub<StubT> stub = (AbstractBlockingStub<StubT>) getStub();
+    private <ReqT, RespT> RespT blockingUnaryCall(MethodDescriptor<ReqT, RespT> method,
+                                                  ReqT req, int retry) throws PDException {
+        PDBlockingStub generation = currentStub();
+        PDBlockingStub stub = getStub(generation);
         try {
             RespT resp = io.grpc.stub.ClientCalls.blockingUnaryCall(stub.getChannel(), method,
                                                                     stub.getCallOptions(), req);
@@ -986,7 +992,11 @@ public class PDClient {
             log.error(method.getFullMethodName() + " exception, {}", e.getMessage());
             if (e instanceof StatusRuntimeException) {
                 if (retry < proxy.getHostCount()) {
-                    closeStub(true);
+                    synchronized (this) {
+                        if (proxy.get() == generation) {
+                            closeStub(true);
+                        }
+                    }
                     return blockingUnaryCall(method, req, ++retry);
                 }
             }
