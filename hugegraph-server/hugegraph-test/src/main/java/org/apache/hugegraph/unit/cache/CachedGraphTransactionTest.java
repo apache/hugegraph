@@ -964,6 +964,13 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
         Assert.assertNotNull(edgeByAge);
         Assert.assertEquals(tag, byAge.value("tag"));
         Assert.assertEquals(tag, edgeByAge.value("tag"));
+
+        ConditionQuery labeled = this.ageQuery(HugeType.EDGE);
+        labeled.eq(HugeKeys.LABEL, this.graph.edgeLabel("knows").id());
+        labeled.limit(500L);
+        Edge byLabelAndAge = QueryResults.one(tx.queryEdges(labeled));
+        Assert.assertNotNull(byLabelAndAge);
+        Assert.assertEquals(tag, byLabelAndAge.value("tag"));
     }
 
     private ConditionQuery ageQuery(HugeType type) {
