@@ -17,13 +17,11 @@
 
 package org.apache.hugegraph.store.core;
 
-import java.io.File;
 import java.util.HashMap;
 
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.store.HgStoreEngine;
 import org.apache.hugegraph.store.PartitionEngine;
-import org.apache.hugegraph.store.UnitTestBase;
 import org.apache.hugegraph.store.business.DataManagerImpl;
 import org.apache.hugegraph.store.meta.Partition;
 import org.apache.hugegraph.store.meta.ShardGroup;
@@ -33,6 +31,8 @@ import org.apache.hugegraph.store.options.RaftRocksdbOptions;
 import org.apache.hugegraph.store.pd.FakePdServiceProvider;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
+import org.junit.ClassRule;
+import org.junit.rules.TemporaryFolder;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -43,16 +43,18 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class StoreEngineTestBase {
 
-    private static final String DB_PATH = "/tmp/junit";
+    @ClassRule
+    public static final TemporaryFolder storage = new TemporaryFolder();
+
     private static int initCount = 0;
 
     @BeforeClass
     public static void initEngine() {
-        UnitTestBase.deleteDir(new File(DB_PATH));
+        String dbPath = storage.getRoot().getAbsolutePath();
 
         HgStoreEngineOptions options = new HgStoreEngineOptions();
-        options.setDataPath(DB_PATH);
-        options.setRaftPath(DB_PATH);
+        options.setDataPath(dbPath);
+        options.setRaftPath(dbPath);
         options.setFakePD(true);
         options.setRocksdbConfig(new HashMap<>() {{
             put("rocksdb.write_buffer_size", "1048576");

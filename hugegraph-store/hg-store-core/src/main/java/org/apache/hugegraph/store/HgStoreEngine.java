@@ -308,7 +308,8 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
             partitionManager.getPartitions().forEach((k, g) -> {
                 g.forEach((id, p) -> {
                     try {
-                        createPartitionEngine(p);
+                        // The partition is saved already, a newer one can be in the log
+                        createPartitionEngine(id, partitionManager.getShardGroup(id), null);
                     } catch (Exception e) {
                         log.error("Partition {}-{} restore  exception {}", p.getGraphName(),
                                   p.getId(), e);
@@ -609,16 +610,33 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
      * Delete graph data, delete local data, and delete partition information on PD.
      */
     public void deletePartition(Integer groupId, String graphName) {
+        PartitionEngine ptEngine = partitionEngines.get(groupId);
+        // A new leader does not tell PD about a drop that the last leader may have applied: the
+        // graph may have been created again since then, and PD would lose the new partition.
+        deletePartition(groupId, graphName, ptEngine != null && ptEngine.isStartedLeader());
+    }
+
+    public void deletePartition(Integer groupId, String graphName, boolean notifyPd) {
         log.info("Partition {}-{} deletePartition", graphName, groupId);
-        if (!partitionEngines.containsKey(groupId)) {
+        PartitionEngine ptEngine = partitionEngines.get(groupId);
+        if (ptEngine == null) {
             return;
         }
-        PartitionEngine ptEngine = partitionEngines.get(groupId);
+        if (ptEngine.isAppliedAgain()) {
+            // A checkpoint can already contain the drop while this follower still has the
+            // partition in memory. A graph created again has its own saved partition.
+            partitionManager.forgetDroppedPartition(graphName, groupId);
+            businessHandler.deletePartition(graphName, groupId);
+            return;
+        }
         ptEngine.removePartition(graphName);
+        // Deleting the data flushes this RocksDB. After a kill, a flush without the index would
+        // let this drop remove the partition of a graph that was created again.
+        ptEngine.savePartitionLogIndex();
         // Delete data
         businessHandler.deletePartition(graphName, groupId);
         // Notify PD to delete partition data
-        if (ptEngine.isLeader()) {
+        if (notifyPd) {
             synchronized (this) {
                 partitionManager.deletePartition(graphName, groupId);
             }
@@ -855,17 +873,25 @@ public class HgStoreEngine implements Lifecycle<HgStoreEngineOptions>, StoreStat
         PartitionEngine engine = getPartitionEngine(partition.getId());
 
         if (engine != null && engine.isLeader()) {
+            Metapb.Partition saved = partition.getProtoObj();
             try {
-                engine.addRaftTask(
-                        RaftOperation.create(RaftOperation.SYNC_PARTITION, partition.getProtoObj()),
+                RaftOperation operation = RaftOperation.create(RaftOperation.SYNC_PARTITION, saved);
+                engine.keepUntilStart(saved);
+                engine.addRaftTask(operation,
                         new RaftClosure() {
                             @Override
                             public void run(Status status) {
+                                if (!status.isOk()) {
+                                    engine.forgetUntilStart(saved);
+                                }
                                 log.info("Partition {}-{}-{} sync partition status is {}",
                                          partition.getGraphName(), partition.getId(),
                                          partition.getWorkState(), status);
                             }
                         });
+            } catch (RuntimeException e) {
+                engine.forgetUntilStart(saved);
+                throw e;
             } catch (IOException e) {
                 log.error("Partition {}-{} sync partition exception {}", partition.getGraphName(),
                           partition.getId(), e);

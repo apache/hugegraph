@@ -195,11 +195,7 @@ public class SnapshotHandler {
         businessHandler.loadSnapshot(graphSnapshotDir, "", partitionEngine.getGroupId(),
                                      committedIndex);
         log.info("Raft {} end loadSnapshot.", partitionEngine.getGroupId());
-
-        for (Metapb.Partition snapPartition : partitionEngine.loadPartitionsFromLocalDb()) {
-            log.info("onSnapshotLoad loaded partition from local db. Partition: {}", snapPartition);
-            partitionEngine.loadPartitionFromSnapshot(new Partition(snapPartition));
-
+        for (Metapb.Partition snapPartition : partitionEngine.restoreSnapshotPartitions(committedIndex)) {
             Partition partition = partitionEngine.getPartition(snapPartition.getGraphName());
             if (partition == null) {
                 log.warn("skip to load snapshot for {}-{}, it is not belong to this node",

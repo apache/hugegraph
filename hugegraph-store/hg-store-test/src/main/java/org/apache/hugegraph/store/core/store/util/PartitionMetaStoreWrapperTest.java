@@ -17,8 +17,11 @@
 
 package org.apache.hugegraph.store.core.store.util;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+
+import java.util.stream.IntStream;
 
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.store.core.StoreEngineTestBase;
@@ -82,6 +85,22 @@ public class PartitionMetaStoreWrapperTest extends StoreEngineTestBase {
         byte[] key = MetadataKeyHelper.getPartitionKey(partition.getGraphName(), partition.getId());
         var list = wrapper.scan(partition.getId(), Metapb.Partition.parser(), key);
         assertEquals(list.size(), 1);
+    }
+
+    @Test
+    public void testPutOfTwoGroupsAtTheSameTime() {
+        byte[] value = partition.toByteArray();
+        IntStream.of(1, 2).parallel().forEach(group -> {
+            for (int i = 0; i < 2000; i++) {
+                wrapper.put(group, ("SAME_TIME/" + group + "/" + i).getBytes(UTF_8), value);
+            }
+        });
+        for (int group : new int[]{1, 2}) {
+            byte[] prefix = "SAME_TIME/".getBytes(UTF_8);
+            byte[] own = ("SAME_TIME/" + group + "/").getBytes(UTF_8);
+            assertEquals(2000, wrapper.scan(group, Metapb.Partition.parser(), own).size());
+            assertEquals(2000, wrapper.scan(group, Metapb.Partition.parser(), prefix).size());
+        }
     }
 
 }
