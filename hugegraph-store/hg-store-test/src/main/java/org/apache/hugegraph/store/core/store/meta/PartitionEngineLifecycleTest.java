@@ -865,17 +865,28 @@ public class PartitionEngineLifecycleTest {
 
     @Test(timeout = 20000)
     public void deletesTheRowsOfARemovedPartitionAgain() throws Exception {
-        int group = 18;
-        String graph = "engine-merged";
+        verifyRemovedPartitionRows(18, false);
+    }
+
+    @Test(timeout = 20000)
+    public void deletesReplayedRowsWithoutAnInitialMembershipSync() throws Exception {
+        verifyRemovedPartitionRows(25, true);
+    }
+
+    private void verifyRemovedPartitionRows(int group, boolean firstMember) throws Exception {
+        String graph = "engine-merged-" + group;
+        String sibling = "engine-other-" + group;
         var handler = (BusinessHandlerImpl) store.getBusinessHandler();
         DataManagerImpl data = new DataManagerImpl();
         data.setBusinessHandler(handler);
         data.setMetaManager(store.getPartitionManager());
         Whitebox.setInternalState(store, "dataManager", data);
         useNodeService();
-        PartitionEngine engine = create("engine-other", group);
+        // The first member predates the engine, so its creation has no sync in the log.
+        PartitionEngine engine = create(firstMember ? graph : sibling, group);
         await(() -> engine.getLeaderTerm() > 0, "no started leader");
-        create(graph, group);
+        create(firstMember ? sibling : graph, group);
+        applyBlank(engine);
         Metapb.Partition whole = engine.getPartition(graph).getProtoObj();
         apply(graph, group, HgStoreNodeService.BATCH_OP,
               write(graph, Math.toIntExact(whole.getStartKey()) + 5));
@@ -893,16 +904,25 @@ public class PartitionEngineLifecycleTest {
             assertTrue(propose(graph, group, RaftOperation.create(RaftOperation.IN_CLEAN_OP, clean))
                                .get(5, TimeUnit.SECONDS).isOk());
             assertFalse(engine.hasPartition(graph));
-            engine.restartRaftNode();
-            await(() -> engine.getLeaderTerm() > 0, "the log was not applied again");
-            applyBlank(engine);
+            // Covered clean, first upgrade without a marker, then a second restart
+            // with the marker left by replay of the sibling's sync.
+            for (int restart = 0; restart < 3; restart++) {
+                if (restart == 1) {
+                    var wrapper = store.getPartitionManager().getWrapper();
+                    wrapper.delete(group, MetadataKeyHelper.getPartitionLogIndexKey());
+                }
+                engine.restartRaftNode();
+                await(engine::isStartedLeader, "the log was not applied again");
+                applyBlank(engine);
+                assertFalse(engine.hasPartition(graph));
+                assertTrue(engine.hasPartition(sibling));
+                try (RocksDBSession session = handler.getSession(group);
+                     var rows = session.sessionOp().scan(VERTEX_TABLE)) {
+                    assertFalse("replayed rows after restart " + restart, rows.hasNext());
+                }
+            }
         } finally {
             handler.unlockCompactionRange(group);
-        }
-        assertFalse(engine.hasPartition(graph));
-        try (RocksDBSession session = handler.getSession(group);
-             var rows = session.sessionOp().scan(VERTEX_TABLE)) {
-            assertFalse(rows.hasNext());
         }
     }
 
