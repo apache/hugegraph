@@ -42,9 +42,11 @@ Commons: shared utilities; independent compiler and test settings
 
 Follow the [PR writing guide](docs/CONTRIBUTING.md#write-the-pr-description) and the
 [template](.github/PULL_REQUEST_TEMPLATE.md). Start with a concrete before/after case.
-Include a diagram of the implementation in the PR body. Prefer native image generation
-when available. Otherwise, render HTML or SVG to PNG. Use alignment, arrows and
-highlights to show what changes. Keep labels short and paragraphs out of the image.
+Include a diagram of the implementation in the PR body. For flows and state changes,
+prefer a short looping GIF rendered from HTML or SVG. Keep the layout fixed, highlight
+the active step and pause on the outcome. Make the first frame useful on its own.
+For static diagrams, prefer native image generation or render HTML or SVG to PNG.
+Keep labels short and paragraphs out of the image.
 Check the diagram against the diff, add alt text and keep review-only assets out of the patch.
 Prefer a short ASCII diagram in a `text` block over Mermaid for supporting details.
 Show the decision point, what stays unchanged and which cases you actually tested.

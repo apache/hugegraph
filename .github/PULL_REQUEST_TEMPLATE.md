@@ -16,8 +16,10 @@ Give one input or scenario. What happens today, why, and what should happen afte
 
 <!--
 Attach an inline image with alt text showing how the implementation works.
-Prefer native image generation. Otherwise render HTML or SVG to PNG.
-Show the change with aligned fields, arrows or highlights. Use short labels only.
+For flows, prefer a short looping GIF rendered from HTML or SVG. Keep the layout
+fixed, highlight each step and pause on the result. Check the first frame on its own.
+For static diagrams, prefer native image generation or render HTML or SVG to PNG.
+Use short labels, arrows and highlights.
 Keep explanations and test results in the body or a table, outside the image.
 Check the image against the diff and keep review-only assets out of the patch.
 

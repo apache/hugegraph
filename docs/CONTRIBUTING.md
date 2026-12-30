@@ -110,11 +110,15 @@ Keep text inside the image to short labels, key values and branch conditions.
 Put explanations, exceptions and test results in the PR text or a table. If the
 reader has to read a paragraph inside a box to follow the flow, redraw that part.
 
-- When using a coding agent, prefer its native image generation if available.
-  Otherwise, draw the diagram in HTML or SVG and render it to a PNG. Check labels,
-  values and arrows against the diff.
-- Attach the image to the PR with descriptive alt text. Keep artwork and rendering
-  files used only for review out of the patch. State the takeaway in one sentence.
+- For a sequence of events, prefer a short looping GIF rendered from HTML or SVG.
+  Keep the layout fixed. Trace a request along the active path or highlight the
+  field that changes. Pause on the outcome before the loop restarts. Make the
+  first frame understandable on its own.
+- For a static comparison, prefer native image generation when available.
+  Otherwise, render HTML or SVG to PNG.
+- Check labels, values and arrows against the diff. Attach the image to the PR with
+  descriptive alt text and a one-sentence takeaway. Keep review-only images and
+  rendering files out of the patch.
 - For a closer look at a branch or record layout, add a compact ASCII diagram in a
   fenced `text` block. Prefer ASCII to Mermaid when the diagram fits in plain text.
   Use a small table if support varies by backend, topology or input.
