@@ -47,6 +47,7 @@ import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.meta.MetaDriver;
 import org.apache.hugegraph.meta.MetaManager;
 import org.apache.hugegraph.meta.lock.LockResult;
+import org.apache.hugegraph.meta.managers.AuthMetaManager;
 import org.apache.hugegraph.meta.managers.LockMetaManager;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
@@ -86,6 +87,7 @@ public class WhiteIpListTest {
     private final MetaManager meta = MetaManager.instance();
     private final Object originDriver = Whitebox.getInternalState(this.meta, "metaDriver");
     private final Object originLocks = Whitebox.getInternalState(this.meta, "lockMetaManager");
+    private final Object originAuth = Whitebox.getInternalState(this.meta, "authMetaManager");
     // The values and the locked key in PD, shared by all servers
     private final Map<String, String> store = new ConcurrentHashMap<>();
     private final AtomicReference<String> locked = new AtomicReference<>();
@@ -108,6 +110,7 @@ public class WhiteIpListTest {
         this.checker.close();
         Whitebox.setInternalState(this.meta, "metaDriver", this.originDriver);
         Whitebox.setInternalState(this.meta, "lockMetaManager", this.originLocks);
+        Whitebox.setInternalState(this.meta, "authMetaManager", this.originAuth);
         Whitebox.setInternalState(AuthenticationFilter.class, "enabledWhiteIpCheck", null);
     }
 
@@ -289,6 +292,7 @@ public class WhiteIpListTest {
         }).when(pd).unlock(Mockito.anyString(), Mockito.any());
         Whitebox.setInternalState(this.meta, "metaDriver", pd);
         Whitebox.setInternalState(this.meta, "lockMetaManager", new LockMetaManager(pd, "hg"));
+        Whitebox.setInternalState(this.meta, "authMetaManager", new AuthMetaManager(pd, "hg"));
         return pd;
     }
 

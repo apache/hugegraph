@@ -30,6 +30,7 @@ import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.meta.MetaDriver;
 import org.apache.hugegraph.meta.MetaManager;
+import org.apache.hugegraph.meta.managers.AuthMetaManager;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.junit.Test;
@@ -106,7 +107,10 @@ public class StandardAuthManagerV2Test {
         Mockito.doAnswer(call -> store.put(call.getArgument(0), call.getArgument(1)))
                .when(driver).put(Mockito.anyString(), Mockito.anyString());
         Object origin = Whitebox.getInternalState(MetaManager.instance(), "metaDriver");
+        Object originAuth = Whitebox.getInternalState(MetaManager.instance(), "authMetaManager");
         Whitebox.setInternalState(MetaManager.instance(), "metaDriver", driver);
+        Whitebox.setInternalState(MetaManager.instance(), "authMetaManager",
+                                  new AuthMetaManager(driver, "cluster"));
         try {
             AuthManager server1 = authManager();
             // Another server, or the same one after a restart
@@ -120,6 +124,7 @@ public class StandardAuthManagerV2Test {
             Assert.assertTrue(server2.getWhiteIpStatus());
         } finally {
             Whitebox.setInternalState(MetaManager.instance(), "metaDriver", origin);
+            Whitebox.setInternalState(MetaManager.instance(), "authMetaManager", originAuth);
         }
     }
 

@@ -46,6 +46,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.alipay.sofa.jraft.entity.PeerId;
 import com.alipay.sofa.jraft.util.Endpoint;
@@ -85,21 +86,7 @@ public class PartitionAPI {
             raft.setGroupId(engine.getGroupId());
             raft.setLeader(engine.getLeader());
             raft.setRole(engine.getRaftNode().getNodeState().name());
-            // jraft only lists peers and learners on the leader, and isLeader() does not
-            // hold the node lock, so leadership can still move before these calls
-            if (engine.isLeader()) {
-                try {
-                    String conf = engine.getCurrentConf().toString();
-                    List<PeerId> peers = engine.getRaftNode().listPeers();
-                    List<PeerId> learners = engine.getRaftNode().listLearners();
-                    raft.setConf(conf);
-                    raft.setPeers(peers);
-                    raft.setLearners(learners);
-                } catch (IllegalStateException e) {
-                    log.info("Raft {} is no longer leader, skip its conf: {}",
-                             engine.getGroupId(), e.getMessage());
-                }
-            }
+            this.readLeaderMembership(engine, raft, true);
             raft.setTerm(engine.getLeaderTerm());
             raft.setLogIndex(engine.getCommittedIndex());
             raft.setPartitionCount(engine.getPartitions().size());
@@ -122,20 +109,18 @@ public class PartitionAPI {
 
     @GetMapping(value = "/partition/{id}", produces = "application/json")
     public Raft getPartition(@PathVariable(value = "id") int id) {
-
         HgStoreEngine storeEngine = nodeService.getStoreEngine();
+        PartitionEngine engine = storeEngine.getPartitionEngine(id);
+        if (engine == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Partition " + id + " not found");
+        }
 
         BusinessHandler businessHandler = storeEngine.getBusinessHandler();
-        PartitionEngine engine = storeEngine.getPartitionEngine(id);
-
         Raft raft = new Raft();
         raft.setGroupId(engine.getGroupId());
         raft.setLeader(engine.getLeader());
         raft.setRole(engine.getRaftNode().getNodeState().name());
-        if (engine.isLeader()) {
-            raft.setPeers(engine.getRaftNode().listPeers());
-            raft.setLearners(engine.getRaftNode().listLearners());
-        }
+        this.readLeaderMembership(engine, raft, false);
         raft.setLogIndex(engine.getCommittedIndex());
         for (Map.Entry<String, Partition> partitionEntry : engine.getPartitions().entrySet()) {
             String graphName = partitionEntry.getKey();
@@ -147,8 +132,25 @@ public class PartitionAPI {
         }
 
         return raft;
-        // TODO: remove this dead return, the method already returns raft above
-        //return okMap("partition", rafts);
+    }
+
+    private void readLeaderMembership(PartitionEngine engine, Raft raft, boolean includeConf) {
+        if (!engine.isLeader()) {
+            return;
+        }
+        // jraft only lists peers and learners on the leader, which can change between calls.
+        try {
+            String conf = includeConf ? engine.getCurrentConf().toString() : null;
+            var node = engine.getRaftNode();
+            List<PeerId> peers = node.listPeers();
+            List<PeerId> learners = node.listLearners();
+            raft.setConf(conf);
+            raft.setPeers(peers);
+            raft.setLearners(learners);
+        } catch (IllegalStateException e) {
+            log.info("Raft {} is no longer leader, skip its membership: {}",
+                     engine.getGroupId(), e.getMessage());
+        }
     }
 
     /**

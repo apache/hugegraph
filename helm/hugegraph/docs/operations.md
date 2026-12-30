@@ -68,8 +68,10 @@ Do not log or commit these files; remove them when no longer needed.
 
 </details>
 
-Update the Secret and its source values to the same new password, then restart
-all Server replicas to clear cached credentials:
+Update the Secret and its source values to the same new password. The other
+Server replicas follow the change within seconds. Images of 1.7.0 and before, and
+older builds of `latest`, don't: restart all their replicas to clear cached
+credentials:
 
 ```bash
 kubectl -n hugegraph rollout restart deployment/hugegraph-server

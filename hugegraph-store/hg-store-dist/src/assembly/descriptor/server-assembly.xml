@@ -80,6 +80,17 @@
             <outputDirectory>conf</outputDirectory>
             <fileMode>644</fileMode>
         </file>
+        <file>
+            <source>${project.basedir}/../docs/graphid-upgrade-prompt.md</source>
+            <outputDirectory>.</outputDirectory>
+            <destName>PROMPT.md</destName>
+            <fileMode>644</fileMode>
+        </file>
+        <file>
+            <source>${project.basedir}/../docs/graphid-offline-upgrade.md</source>
+            <outputDirectory>docs</outputDirectory>
+            <fileMode>644</fileMode>
+        </file>
     </files>
 
     <dependencySets>
