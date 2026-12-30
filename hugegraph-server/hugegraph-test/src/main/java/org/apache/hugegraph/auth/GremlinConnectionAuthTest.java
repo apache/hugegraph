@@ -248,6 +248,38 @@ public class GremlinConnectionAuthTest {
     }
 
     @Test
+    public void testExpiredCheckCannotDispatchOrReviveTheConnection() {
+        login(false);
+        this.channel.pipeline().replace(GremlinConnectionAuth.class, "timed",
+                                        new GremlinConnectionAuth(this.tasks::add, 2, 5000L));
+        RequestMessage first = request(Tokens.OPS_BYTECODE);
+        this.channel.writeInbound(first, request(Tokens.OPS_EVAL));
+        Runnable delayed = this.tasks.remove();
+        this.channel.advanceTimeBy(6, TimeUnit.SECONDS);
+        this.channel.runScheduledPendingTasks();
+        assertRejected(first, ResponseStatusCode.SERVER_ERROR_TIMEOUT);
+        delayed.run();
+        this.channel.runPendingTasks();
+        Assert.assertNull(this.channel.readInbound());
+        Assert.assertNull(this.channel.readOutbound());
+    }
+
+    @Test
+    public void testCompletedCheckCancelsItsDeadline() {
+        login(false);
+        this.channel.pipeline().replace(GremlinConnectionAuth.class, "timed",
+                                        new GremlinConnectionAuth(this.tasks::add, 2, 5000L));
+        RequestMessage request = request(Tokens.OPS_BYTECODE);
+        this.channel.writeInbound(request);
+        check();
+        Assert.assertSame(request, this.channel.readInbound());
+        this.channel.advanceTimeBy(6, TimeUnit.SECONDS);
+        this.channel.runScheduledPendingTasks();
+        Assert.assertTrue(this.channel.isActive());
+        Assert.assertNull(this.channel.readOutbound());
+    }
+
+    @Test
     public void testQueuedRequestRechecksAfterRevocation() {
         login(false);
         Mockito.clearInvocations(this.manager);

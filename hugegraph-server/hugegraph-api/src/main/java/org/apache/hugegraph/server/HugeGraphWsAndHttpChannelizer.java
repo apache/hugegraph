@@ -79,7 +79,8 @@ public class HugeGraphWsAndHttpChannelizer extends AbstractChannelizer {
             // SASL removes itself and replays pending requests through this handler.
             pipeline.addAfter(PIPELINE_AUTHENTICATOR, "hugegraph-connection-auth",
                               new GremlinConnectionAuth(this.authWorkers,
-                                                        this.settings.maxWorkQueueSize));
+                                                        this.settings.maxWorkQueueSize,
+                                                        this.settings.evaluationTimeout));
         }
         pipeline.addAfter(PIPELINE_HTTP_REQUEST_DECODER,
                           "WsAndHttpChannelizerHandler", this.handler);

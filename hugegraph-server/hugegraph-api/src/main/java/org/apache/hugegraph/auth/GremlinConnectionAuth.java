@@ -22,6 +22,8 @@ import java.util.Queue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.hugegraph.auth.HugeAuthenticator.User;
 import org.apache.hugegraph.auth.StandardAuthenticator.TokenSaslAuthenticator;
@@ -48,10 +50,17 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
 
     private final Executor workers;
     private final int limit;
-    private final Queue<RequestMessage> pending = new ArrayDeque<>();
+    private final long timeoutNanos;
+    private final Queue<Pending> pending = new ArrayDeque<>();
+    private ScheduledFuture<?> timer;
     private boolean closed;
 
     public GremlinConnectionAuth(Executor workers, int limit) {
+        this(workers, limit, 0L);
+    }
+
+    public GremlinConnectionAuth(Executor workers, int limit, long timeoutMillis) {
+        this.timeoutNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         this.workers = workers;
         this.limit = Math.max(1, limit);
     }
@@ -75,7 +84,7 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
             busy(ctx, request);
             return;
         }
-        this.pending.add(request);
+        this.pending.add(new Pending(request, System.nanoTime() + this.timeoutNanos));
         if (this.pending.size() == 1) {
             this.checkNext(ctx);
         }
@@ -88,8 +97,23 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
             return;
         }
         HugeGraphAuthProxy.Context owner = new HugeGraphAuthProxy.Context(user);
+        Pending head = this.pending.element();
+        // Every request gets the same budget from arrival. Only the earliest
+        // deadline needs a timer, including while the worker pool is busy.
+        if (this.timeoutNanos > 0L) {
+            long remaining = head.deadline() - System.nanoTime();
+            if (remaining <= 0L) {
+                this.timeout(ctx);
+                return;
+            }
+            this.timer = ctx.executor().schedule(() -> this.timeout(ctx), remaining, TimeUnit.NANOSECONDS);
+        }
         try {
             this.workers.execute(() -> {
+                if (this.expired(head)) {
+                    ctx.executor().execute(() -> this.timeout(ctx));
+                    return;
+                }
                 try {
                     HugeGraphAuthProxy.runWithContext(owner, () -> {
                         boolean current = login.isCurrent(user);
@@ -104,8 +128,9 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
         } catch (RejectedExecutionException busy) {
             // Nothing in this queue was dispatched. Report each request
             // once and leave the connection ready for a fresh check.
+            this.cancelTimer();
             while (!this.pending.isEmpty()) {
-                busy(ctx, this.pending.remove());
+                busy(ctx, this.pending.remove().request());
             }
         }
     }
@@ -126,14 +151,35 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
         if (this.closed || !ctx.channel().isActive()) {
             return;
         }
+        // An overdue completion can run before the event loop processes its timer.
+        if (this.expired(this.pending.element())) {
+            this.timeout(ctx);
+            return;
+        }
+        this.cancelTimer();
         if (!current || ctx.channel().attr(StateKey.AUTHENTICATED_USER).get() != owner.user()) {
             this.reject(ctx);
             return;
         }
-        RequestMessage request = this.pending.remove();
+        RequestMessage request = this.pending.remove().request();
         HugeGraphAuthProxy.runWithContext(owner, () -> ctx.fireChannelRead(request));
         if (!this.pending.isEmpty()) {
             this.checkNext(ctx);
+        }
+    }
+
+    private boolean expired(Pending request) {
+        return this.timeoutNanos > 0L && System.nanoTime() - request.deadline() >= 0L;
+    }
+
+    private void timeout(ChannelHandlerContext ctx) {
+        this.close(ctx, ResponseStatusCode.SERVER_ERROR_TIMEOUT, "Authentication check timed out.");
+    }
+
+    private void cancelTimer() {
+        if (this.timer != null) {
+            this.timer.cancel(false);
+            this.timer = null;
         }
     }
 
@@ -145,7 +191,7 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
         if (this.closed || !ctx.channel().isActive()) {
             return;
         }
-        RequestMessage request = this.pending.element();
+        RequestMessage request = this.pending.element().request();
         this.clear(ctx);
         // Closing the bound channel also retires its TinkerPop sessions.
         ctx.writeAndFlush(ResponseMessage.build(request).code(status).statusMessage(message).create())
@@ -160,8 +206,12 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
 
     private void clear(ChannelHandlerContext ctx) {
         this.closed = true;
+        this.cancelTimer();
         this.pending.clear();
         ctx.channel().attr(StateKey.NEGOTIATOR).set(null);
         ctx.channel().attr(StateKey.AUTHENTICATED_USER).set(null);
+    }
+
+    private record Pending(RequestMessage request, long deadline) {
     }
 }

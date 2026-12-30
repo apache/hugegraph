@@ -73,9 +73,11 @@ progress. For non-admin users, the auth manager checks the account version
 and reads the role in one call. With `auth.remote_url`, upgrade all remote
 authentication providers to support `AuthManager.currentRole` before
 upgrading the HugeGraph servers that call them. Token validation can
-require an additional call. Changes take effect when the authentication
-store and its caches reflect them. The connection handler does not cache
-decisions across requests.
+require an additional call. The standalone manager reuses the account's
+role and invalidates it after account and grant writes. A user with access
+only to a business graph does not need a separate grant on the auth graph.
+For remote providers, changes take effect when the provider sees them.
+The connection handler does not cache decisions across requests.
 
 The server uses a dedicated pool of up to `gremlinPool` workers for these
 checks. `maxWorkQueueSize` (minimum one) limits both the pending requests
@@ -83,9 +85,19 @@ per connection, including the active check, and the checks waiting for a
 worker across connections. Only the first pending request on each connection
 competes for a worker.
 
+The effective server `evaluationTimeout` (milliseconds) also bounds the
+time from arrival in this queue through the authentication check. A queued
+request keeps its original deadline. Query execution has its own timeout
+after dispatch. Policy mode applies its normal time limit to nonpositive
+or oversized settings. In legacy mode a nonpositive setting disables the
+authentication deadline.
+
 - `TOO_MANY_REQUESTS` means a queue was full. The rejected request was not
   dispatched. Back off before retrying it on the same connection. A retry
   must pass a fresh check.
+- `SERVER_ERROR_TIMEOUT` means the authentication deadline elapsed. The
+  server closes the connection and ignores late results. An in-flight
+  provider call can continue until its own timeout.
 - `UNAUTHORIZED` means the account, token or permissions no longer match.
   `SERVER_ERROR` means the server could not complete the check. Both
   outcomes prevent dispatch and close the connection and its sessions.
