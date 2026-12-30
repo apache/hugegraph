@@ -39,6 +39,7 @@ import org.apache.tinkerpop.gremlin.process.traversal.step.map.VertexStep;
 import org.apache.tinkerpop.gremlin.process.traversal.step.util.HasContainer;
 import org.apache.tinkerpop.gremlin.structure.Edge;
 import org.apache.tinkerpop.gremlin.structure.Element;
+import org.apache.tinkerpop.gremlin.structure.T;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
 import org.apache.tinkerpop.gremlin.structure.util.StringFactory;
 import org.slf4j.Logger;
@@ -95,6 +96,9 @@ public class HugeVertexStep<E extends Element>
     }
 
     private Iterator<Edge> edges(Traverser.Admin<Vertex> traverser) {
+        if (!this.matchEdgeLabels(TraversalUtil.getGraph(this))) {
+            return QueryResults.emptyIterator();
+        }
         Query query = this.constructEdgesQuery(traverser);
         return this.queryEdges(query);
     }
@@ -144,25 +148,40 @@ public class HugeVertexStep<E extends Element>
         ConditionQuery query = GraphTransaction.constructEdgesQuery(vertex, direction, els);
         // Query by sort-keys
         if (withEdgeCond && els.length == 1) {
-            TraversalUtil.fillConditionQuery(query, this.hasContainers, graph);
-            if (!GraphTransaction.matchPartialEdgeSortKeys(query, graph)) {
-                // Can't query by sysprop and by index (HugeGraph-749)
-                query.resetUserpropConditions();
-            } else if (GraphTransaction.matchFullEdgeSortKeys(query, graph)) {
-                // All sysprop conditions are in sort-keys
-                withEdgeCond = false;
-            } else {
-                // Partial sysprop conditions are in sort-keys
-                assert !query.userpropKeys().isEmpty();
+            EdgeLabel edgeLabel = els[0];
+            List<HasContainer> userpropContainers = new ArrayList<>();
+            boolean hasUnpushedSysprop = false;
+            for (HasContainer has : this.hasContainers) {
+                if (T.label.getAccessor().equals(has.getKey())) {
+                    if (edgeLabel.isFather() ||
+                        !TraversalUtil.testLabelPredicate(has.getPredicate(),
+                                                          edgeLabel)) {
+                        hasUnpushedSysprop = true;
+                    }
+                } else if (TraversalUtil.isSysProp(has.getKey())) {
+                    hasUnpushedSysprop = true;
+                } else {
+                    userpropContainers.add(has);
+                }
             }
-        }
-
-        // Query by has(id)
-        if (query.idsSize() > 0) {
-            // Ignore conditions if query by edge id in has-containers
-            // FIXME: should check that the edge id matches the `vertex`
-            query.resetConditions();
-            LOG.warn("It's not recommended to query by has(id)");
+            if (userpropContainers.isEmpty()) {
+                if (!hasUnpushedSysprop) {
+                    withEdgeCond = false;
+                }
+            } else {
+                TraversalUtil.fillConditionQuery(query, userpropContainers, graph);
+                if (!GraphTransaction.matchPartialEdgeSortKeys(query, graph)) {
+                    // Can't query by sysprop and by index (HugeGraph-749)
+                    query.resetUserpropConditions();
+                } else if (!hasUnpushedSysprop &&
+                           GraphTransaction.matchFullEdgeSortKeys(query, graph)) {
+                    // All conditions are satisfied by edge label and sort-keys
+                    withEdgeCond = false;
+                } else {
+                    // Partial conditions are in sort-keys
+                    assert !query.userpropKeys().isEmpty();
+                }
+            }
         }
 
         /*
@@ -182,6 +201,42 @@ public class HugeVertexStep<E extends Element>
         query = this.injectQueryInfo(query);
 
         return query;
+    }
+
+    boolean matchEdgeLabels(HugeGraph graph) {
+        if (!this.withEdgeCondition() || !this.hasLabelCondition()) {
+            return true;
+        }
+        EdgeLabel[] els = graph.mapElName2El(this.getEdgeLabels());
+        if (els.length == 0) {
+            return true;
+        }
+        for (EdgeLabel el : els) {
+            if (el.isFather() || this.matchEdgeLabel(el)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasLabelCondition() {
+        for (HasContainer has : this.hasContainers) {
+            if (T.label.getAccessor().equals(has.getKey())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean matchEdgeLabel(EdgeLabel edgeLabel) {
+        for (HasContainer has : this.hasContainers) {
+            if (T.label.getAccessor().equals(has.getKey()) &&
+                !TraversalUtil.testLabelPredicate(has.getPredicate(),
+                                                  edgeLabel)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     protected boolean withVertexCondition() {

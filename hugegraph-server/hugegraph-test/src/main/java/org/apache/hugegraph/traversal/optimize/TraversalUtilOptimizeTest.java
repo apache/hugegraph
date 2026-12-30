@@ -34,12 +34,18 @@ import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.query.BatchConditionQuery;
+import org.apache.hugegraph.query.Condition;
+import org.apache.hugegraph.query.ConditionQuery;
+import org.apache.hugegraph.query.Query;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.BaseVertex;
 import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.type.define.DataType;
+import org.apache.hugegraph.type.define.EdgeLabelType;
 import org.apache.hugegraph.type.define.HugeKeys;
 import org.apache.tinkerpop.gremlin.process.traversal.GType;
 import org.apache.tinkerpop.gremlin.process.traversal.NotP;
@@ -61,8 +67,11 @@ import org.apache.tinkerpop.gremlin.process.traversal.step.map.GraphStep;
 import org.apache.tinkerpop.gremlin.process.traversal.step.map.VertexStep;
 import org.apache.tinkerpop.gremlin.process.traversal.step.util.HasContainer;
 import org.apache.tinkerpop.gremlin.process.traversal.strategy.optimization.InlineFilterStrategy;
+import org.apache.tinkerpop.gremlin.process.traversal.traverser.B_O_Traverser;
 import org.apache.tinkerpop.gremlin.process.traversal.util.ConnectiveP;
 import org.apache.tinkerpop.gremlin.process.traversal.util.TraversalHelper;
+import org.apache.tinkerpop.gremlin.structure.Edge;
+import org.apache.tinkerpop.gremlin.structure.Element;
 import org.apache.tinkerpop.gremlin.structure.T;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
 import org.apache.tinkerpop.gremlin.structure.VertexProperty;
@@ -1398,6 +1407,259 @@ public class TraversalUtilOptimizeTest {
 
         Assert.assertFalse(hasMarkedLocalChild(traversal, AndStep.class));
         Assert.assertFalse(hasMarkedLocalChild(traversal, OrStep.class));
+    }
+
+    @Test
+    public void testVertexStepEdgeLabelConditionsAndShortCircuit() {
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        PropertyKey ep0 = propertyKey(1L, "ep0", DataType.BOOLEAN);
+        PropertyKey ep1 = propertyKey(2L, "ep1", DataType.BOOLEAN);
+        EdgeLabel el0 = edgeLabel(10L, "el0", EdgeLabelType.NORMAL, null);
+        EdgeLabel el1 = edgeLabel(11L, "el1", EdgeLabelType.NORMAL, null);
+        EdgeLabel el2 = edgeLabel(12L, "el2", EdgeLabelType.NORMAL, null);
+        EdgeLabel elSk = edgeLabel(13L, "el_sk", EdgeLabelType.NORMAL, null, ep0.id());
+        Mockito.when(graph.propertyKey("ep0")).thenReturn(ep0);
+        Mockito.when(graph.propertyKey("ep1")).thenReturn(ep1);
+        Mockito.when(graph.edgeLabel("el0")).thenReturn(el0);
+        Mockito.when(graph.edgeLabel("el1")).thenReturn(el1);
+        Mockito.when(graph.edgeLabel("el2")).thenReturn(el2);
+        Mockito.when(graph.edgeLabel("el_sk")).thenReturn(elSk);
+        Mockito.when(graph.edgeLabel(el0.id())).thenReturn(el0);
+        Mockito.when(graph.edgeLabel(elSk.id())).thenReturn(elSk);
+        Mockito.when(graph.mapElName2El(Mockito.any())).thenCallRealMethod();
+        Mockito.when(graph.edges(Mockito.any(Query.class))).thenReturn(Collections.emptyIterator());
+
+        Vertex v1 = Mockito.mock(Vertex.class);
+        Mockito.when(v1.id()).thenReturn(IdGenerator.of(100L));
+        Traverser.Admin<Vertex> traverser = new B_O_Traverser<>(v1, 1L);
+
+        // Conflicting label in bothE('el0').has('el1', 'ep1', eq(true))
+        Traversal.Admin<?, ?> conflict = traversal(
+                __.V().bothE("el0").has("el1", "ep1", P.eq(true)), graph);
+        HugeVertexStep<?> conflictStep = replaceVertexStep(conflict);
+        TraversalUtil.extractHasContainer(conflictStep, conflict);
+        Assert.assertFalse(conflictStep.matchEdgeLabels(graph));
+        Assert.assertFalse(conflictStep.flatMap(traverser).hasNext());
+        Mockito.verify(graph, Mockito.never()).edges(Mockito.any(Query.class));
+
+        ConditionQuery conflictQuery = conflictStep.constructEdgesQuery(traverser);
+        Assert.assertEquals(1, labelConditionCount(conflictQuery));
+        Assert.assertEquals(el0.id(), conflictQuery.conditionValue(HugeKeys.LABEL));
+        Assert.assertTrue(conflictQuery.userpropKeys().isEmpty());
+
+        // Direct constructEdgesQuery on conflicting label unsets pushed limit
+        Traversal.Admin<?, ?> conflictLimit = traversal(
+                __.V().outE("el0").hasLabel("el1").limit(1), graph);
+        HugeVertexStep<?> conflictLimitStep = replaceVertexStep(conflictLimit);
+        TraversalUtil.extractHasContainer(conflictLimitStep, conflictLimit);
+        TraversalUtil.extractRange(conflictLimitStep, conflictLimit, true);
+        ConditionQuery conflictLimitQuery = conflictLimitStep.constructEdgesQuery(traverser);
+        Assert.assertEquals(1, labelConditionCount(conflictLimitQuery));
+        Assert.assertEquals(el0.id(), conflictLimitQuery.conditionValue(HugeKeys.LABEL));
+        Assert.assertEquals(Query.NO_LIMIT, conflictLimitQuery.limit());
+
+        // Non-label sysprop (T.id) unsets pushed limit both without and with sort-keys
+        Traversal.Admin<?, ?> idLimit = traversal(
+                __.V().outE("el0").hasId(IdGenerator.of("fake-edge-id")).limit(1), graph);
+        HugeVertexStep<?> idLimitStep = replaceVertexStep(idLimit);
+        TraversalUtil.extractHasContainer(idLimitStep, idLimit);
+        TraversalUtil.extractRange(idLimitStep, idLimit, true);
+        ConditionQuery idLimitQuery = idLimitStep.constructEdgesQuery(traverser);
+        Assert.assertEquals(0, idLimitQuery.idsSize());
+        Assert.assertEquals(1, labelConditionCount(idLimitQuery));
+        Assert.assertEquals(el0.id(), idLimitQuery.conditionValue(HugeKeys.LABEL));
+        Assert.assertEquals(Query.NO_LIMIT, idLimitQuery.limit());
+
+        Traversal.Admin<?, ?> sortKeyIdLimit = traversal(
+                __.V().outE("el_sk").has("ep0", P.eq(true))
+                  .hasId(IdGenerator.of("fake-edge-id")).limit(1), graph);
+        HugeVertexStep<?> sortKeyIdLimitStep = replaceVertexStep(sortKeyIdLimit);
+        TraversalUtil.extractHasContainer(sortKeyIdLimitStep, sortKeyIdLimit);
+        TraversalUtil.extractRange(sortKeyIdLimitStep, sortKeyIdLimit, true);
+        ConditionQuery sortKeyIdLimitQuery = sortKeyIdLimitStep.constructEdgesQuery(traverser);
+        Assert.assertEquals(0, sortKeyIdLimitQuery.idsSize());
+        Assert.assertEquals(1, labelConditionCount(sortKeyIdLimitQuery));
+        Assert.assertEquals(elSk.id(), sortKeyIdLimitQuery.conditionValue(HugeKeys.LABEL));
+        Assert.assertEquals(Collections.singleton(ep0.id()), sortKeyIdLimitQuery.userpropKeys());
+        Assert.assertEquals(Query.NO_LIMIT, sortKeyIdLimitQuery.limit());
+
+        // Same label does not duplicate LABEL or drop pushed limit
+        Traversal.Admin<?, ?> same = traversal(
+                __.V().outE("el0").hasLabel("el0").limit(1), graph);
+        HugeVertexStep<?> sameStep = replaceVertexStep(same);
+        TraversalUtil.extractHasContainer(sameStep, same);
+        TraversalUtil.extractRange(sameStep, same, true);
+        Assert.assertTrue(sameStep.matchEdgeLabels(graph));
+        ConditionQuery sameQuery = sameStep.constructEdgesQuery(traverser);
+        Assert.assertEquals(1, labelConditionCount(sameQuery));
+        Assert.assertEquals(el0.id(), sameQuery.conditionValue(HugeKeys.LABEL));
+        Assert.assertEquals(1L, sameQuery.limit());
+
+        // Multi-label VertexStep short-circuits when no label can match
+        Traversal.Admin<?, ?> multiConflict = traversal(
+                __.V().outE("el0", "el1").hasLabel("el2"), graph);
+        HugeVertexStep<?> multiStep = replaceVertexStep(multiConflict);
+        TraversalUtil.extractHasContainer(multiStep, multiConflict);
+        Assert.assertFalse(multiStep.matchEdgeLabels(graph));
+        Assert.assertFalse(multiStep.flatMap(traverser).hasNext());
+        Mockito.verify(graph, Mockito.never()).edges(Mockito.any(Query.class));
+
+        // Vertex-returning out('el0').hasLabel('vl0') filters vertices, not edges
+        Traversal.Admin<?, ?> vertexReturn = traversal(
+                __.V().out("el0").hasLabel("vl0"), graph);
+        HugeVertexStep<?> vertexReturnStep = replaceVertexStep(vertexReturn);
+        TraversalUtil.extractHasContainer(vertexReturnStep, vertexReturn);
+        Assert.assertTrue(vertexReturnStep.matchEdgeLabels(graph));
+    }
+
+    @Test
+    public void testVertexStepParentAndSubEdgeLabelQueryConstruction() {
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        PropertyKey ep0 = propertyKey(1L, "ep0", DataType.BOOLEAN);
+        EdgeLabel parent = edgeLabel(20L, "el_parent", EdgeLabelType.PARENT, null, ep0.id());
+        EdgeLabel sub1 = edgeLabel(21L, "el_sub1", EdgeLabelType.SUB, parent.id(), ep0.id());
+        Mockito.when(graph.propertyKey("ep0")).thenReturn(ep0);
+        Mockito.when(graph.edgeLabel("el_parent")).thenReturn(parent);
+        Mockito.when(graph.edgeLabel("el_sub1")).thenReturn(sub1);
+        Mockito.when(graph.edgeLabel(parent.id())).thenReturn(parent);
+        Mockito.when(graph.edgeLabel(sub1.id())).thenReturn(sub1);
+        Mockito.when(graph.mapElName2El(Mockito.any())).thenCallRealMethod();
+
+        Vertex v1 = Mockito.mock(Vertex.class);
+        Mockito.when(v1.id()).thenReturn(IdGenerator.of(100L));
+        Traverser.Admin<Vertex> traverser = new B_O_Traverser<>(v1, 1L);
+
+        // Sub-label matches itself, preserves father LABEL + SUB_LABEL + sort-key + limit
+        Traversal.Admin<?, ?> subTraversal = traversal(
+                __.V().outE("el_sub1").has("el_sub1", "ep0", P.eq(true)).limit(1), graph);
+        HugeVertexStep<?> subStep = replaceVertexStep(subTraversal);
+        TraversalUtil.extractHasContainer(subStep, subTraversal);
+        TraversalUtil.extractRange(subStep, subTraversal, true);
+        Assert.assertTrue(subStep.matchEdgeLabels(graph));
+        ConditionQuery subQuery = subStep.constructEdgesQuery(traverser);
+        Assert.assertEquals(1, labelConditionCount(subQuery));
+        Assert.assertEquals(parent.id(), subQuery.conditionValue(HugeKeys.LABEL));
+        Assert.assertEquals(sub1.id(), subQuery.conditionValue(HugeKeys.SUB_LABEL));
+        Assert.assertEquals(Collections.singleton(ep0.id()), subQuery.userpropKeys());
+        Assert.assertEquals(1L, subQuery.limit());
+
+        // Parent label with sub-label filter keeps sort-key but unsets limit for local label filter
+        Traversal.Admin<?, ?> parentTraversal = traversal(
+                __.V().outE("el_parent").has("el_sub1", "ep0", P.eq(true)).limit(1), graph);
+        HugeVertexStep<?> parentStep = replaceVertexStep(parentTraversal);
+        TraversalUtil.extractHasContainer(parentStep, parentTraversal);
+        TraversalUtil.extractRange(parentStep, parentTraversal, true);
+        Assert.assertTrue(parentStep.matchEdgeLabels(graph));
+        ConditionQuery parentQuery = parentStep.constructEdgesQuery(traverser);
+        Assert.assertEquals(1, labelConditionCount(parentQuery));
+        Assert.assertEquals(parent.id(), parentQuery.conditionValue(HugeKeys.LABEL));
+        Assert.assertEquals(Collections.singleton(ep0.id()), parentQuery.userpropKeys());
+        Assert.assertEquals(Query.NO_LIMIT, parentQuery.limit());
+    }
+
+    @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public void testVertexStepByBatchEdgeLabelAndIdQueries() {
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        PropertyKey ep1 = propertyKey(2L, "ep1", DataType.BOOLEAN);
+        EdgeLabel el0 = edgeLabel(10L, "el0", EdgeLabelType.NORMAL, null);
+        EdgeLabel el1 = edgeLabel(11L, "el1", EdgeLabelType.NORMAL, null);
+        Mockito.when(graph.propertyKey("ep1")).thenReturn(ep1);
+        Mockito.when(graph.edgeLabel("el0")).thenReturn(el0);
+        Mockito.when(graph.edgeLabel("el1")).thenReturn(el1);
+        Mockito.when(graph.edgeLabel(el0.id())).thenReturn(el0);
+        Mockito.when(graph.mapElName2El(Mockito.any())).thenCallRealMethod();
+        Mockito.when(graph.edges(Mockito.any(Query.class))).thenReturn(Collections.emptyIterator());
+
+        Vertex v1 = Mockito.mock(Vertex.class);
+        Vertex v2 = Mockito.mock(Vertex.class);
+        Id v1Id = IdGenerator.of(100L);
+        Id v2Id = IdGenerator.of(101L);
+        Mockito.when(v1.id()).thenReturn(v1Id);
+        Mockito.when(v2.id()).thenReturn(v2Id);
+
+        // Conflicting label short-circuits the whole batch without querying backend
+        Traversal.Admin<?, ?> conflict = traversal(
+                __.V().bothE("el0").has("el1", "ep1", P.eq(true)), graph);
+        HugeVertexStepByBatch<Edge> conflictStep = replaceVertexStepByBatch(conflict);
+        TraversalUtil.extractHasContainer(conflictStep, conflict);
+        conflictStep.addStarts(List.<Traverser.Admin<Vertex>>of(
+                new B_O_Traverser<>(v1, 1L), new B_O_Traverser<>(v2, 1L)).iterator());
+        Assert.assertFalse(conflictStep.hasNext());
+        Mockito.verify(graph, Mockito.never()).edges(Mockito.any(Query.class));
+
+        // Matching within-label merges cleanly into one BatchConditionQuery with one LABEL
+        List<Query> captured = new ArrayList<>();
+        Mockito.when(graph.edges(Mockito.any(Query.class))).thenAnswer(inv -> {
+            captured.add(inv.getArgument(0));
+            return Collections.emptyIterator();
+        });
+        Traversal.Admin<?, ?> within = traversal(
+                __.V().outE("el0").hasLabel("el0", "el1"), graph);
+        HugeVertexStepByBatch<Edge> withinStep = replaceVertexStepByBatch(within);
+        TraversalUtil.extractHasContainer(withinStep, within);
+        withinStep.addStarts(List.<Traverser.Admin<Vertex>>of(
+                new B_O_Traverser<>(v1, 1L), new B_O_Traverser<>(v2, 1L)).iterator());
+        Assert.assertFalse(withinStep.hasNext());
+        Assert.assertEquals(1, captured.size());
+        BatchConditionQuery batchQuery = (BatchConditionQuery) captured.get(0);
+        Assert.assertEquals(1, labelConditionCount(batchQuery));
+        Assert.assertEquals(el0.id(), batchQuery.conditionValue(HugeKeys.LABEL));
+        Assert.assertEquals(List.of(v1Id, v2Id), batchQuery.condition(HugeKeys.OWNER_VERTEX));
+
+        // hasId keeps OWNER_VERTEX and LABEL intact when merged into BatchConditionQuery
+        captured.clear();
+        Traversal.Admin<?, ?> byId = traversal(
+                __.V().outE("el0").hasId(IdGenerator.of("fake-edge-id")), graph);
+        HugeVertexStepByBatch<Edge> byIdStep = replaceVertexStepByBatch(byId);
+        TraversalUtil.extractHasContainer(byIdStep, byId);
+        byIdStep.addStarts(List.<Traverser.Admin<Vertex>>of(
+                new B_O_Traverser<>(v1, 1L), new B_O_Traverser<>(v2, 1L)).iterator());
+        Assert.assertFalse(byIdStep.hasNext());
+        Assert.assertEquals(1, captured.size());
+        BatchConditionQuery byIdBatch = (BatchConditionQuery) captured.get(0);
+        Assert.assertEquals(0, byIdBatch.idsSize());
+        Assert.assertEquals(el0.id(), byIdBatch.conditionValue(HugeKeys.LABEL));
+        Assert.assertEquals(List.of(v1Id, v2Id), byIdBatch.condition(HugeKeys.OWNER_VERTEX));
+    }
+
+    private static EdgeLabel edgeLabel(long id, String name, EdgeLabelType type,
+                                       Id fatherId, Id... sortKeys) {
+        EdgeLabel label = new EdgeLabel(null, IdGenerator.of(id), name);
+        label.edgeLabelType(type);
+        if (fatherId != null) {
+            label.fatherId(fatherId);
+        }
+        if (sortKeys.length > 0) {
+            label.sortKeys(sortKeys);
+        }
+        return label;
+    }
+
+    private static int labelConditionCount(ConditionQuery query) {
+        int count = 0;
+        for (Condition.Relation relation : query.relations()) {
+            if (HugeKeys.LABEL.equals(relation.key())) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static <E extends Element> HugeVertexStepByBatch<E> replaceVertexStepByBatch(
+            Traversal.Admin<?, ?> traversal) {
+        VertexStep<E> origin = null;
+        for (Step<?, ?> step : traversal.getSteps()) {
+            if (step instanceof VertexStep matchedVertexStep) {
+                origin = matchedVertexStep;
+                break;
+            }
+        }
+        Assert.assertNotNull(origin);
+        HugeVertexStepByBatch<E> newStep = new HugeVertexStepByBatch<>(origin);
+        replaceStep(origin, newStep, traversal);
+        return newStep;
     }
 
     private static PropertyKey propertyKey(long id, String name,

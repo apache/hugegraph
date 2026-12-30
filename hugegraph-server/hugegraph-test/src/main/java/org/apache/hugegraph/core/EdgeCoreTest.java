@@ -5033,6 +5033,83 @@ public class EdgeCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testQueryEdgesOfVertexWithLabelAndSyspropHasFilters() {
+        HugeGraph graph = graph();
+        SchemaManager schema = graph.schema();
+
+        schema.propertyKey("ep0").asBoolean().ifNotExist().create();
+        schema.propertyKey("ep1").asBoolean().ifNotExist().create();
+        schema.propertyKey("vp0").asBoolean().ifNotExist().create();
+        schema.vertexLabel("vl0").properties("vp0").nullableKeys("vp0").create();
+        schema.indexLabel("vl0Byvp0").onV("vl0").by("vp0").shard().ifNotExist().create();
+
+        schema.edgeLabel("el0").sourceLabel("vl0").targetLabel("vl0")
+              .properties("ep0").ifNotExist().create();
+        schema.edgeLabel("el1").sourceLabel("vl0").targetLabel("vl0")
+              .properties("ep1").ifNotExist().create();
+        schema.edgeLabel("el2").sourceLabel("vl0").targetLabel("vl0")
+              .properties("ep0").ifNotExist().create();
+        schema.indexLabel("el0Byep0").onE("el0").by("ep0").shard().ifNotExist().create();
+        schema.indexLabel("el1Byep1").onE("el1").by("ep1").shard().ifNotExist().create();
+
+        Vertex v1 = graph.addVertex(T.label, "vl0", "vp0", true);
+        Vertex v2 = graph.addVertex(T.label, "vl0", "vp0", false);
+        Vertex v3 = graph.addVertex(T.label, "vl0", "vp0", true);
+        Edge e1 = v1.addEdge("el0", v2, "ep0", true);
+        Edge e2 = v1.addEdge("el1", v3, "ep1", false);
+        graph.tx().commit();
+
+        GraphTraversalSource g = graph.traversal();
+        Assert.assertEquals(0, g.V().bothE("el0").has("el1", "ep1", P.eq(true)).toList().size());
+        Assert.assertEquals(0, g.V().outE("el0").has("el1", "ep1", P.eq(true)).toList().size());
+        Assert.assertEquals(0, g.V().bothE("el0").hasLabel("el1").toList().size());
+        Assert.assertEquals(0, g.V().outE("el0", "el1").hasLabel("el2").toList().size());
+
+        Assert.assertEquals(2, g.V().bothE("el0").has("el0", "ep0", P.eq(true)).toList().size());
+        Assert.assertEquals(2, g.V().bothE("el0").hasLabel("el0").toList().size());
+        Assert.assertEquals(ImmutableList.of(e1), g.V(v1.id()).outE("el0").hasLabel("el0").toList());
+        Assert.assertEquals(ImmutableList.of(e1),
+                            g.V(v1.id()).outE("el0").hasLabel("el0", "el1").toList());
+        Assert.assertEquals(ImmutableList.of(e2),
+                            g.V(v1.id()).outE("el0", "el1").hasLabel("el1").toList());
+        Assert.assertEquals(ImmutableList.of(v2), g.V(v1.id()).out("el0").hasLabel("vl0").toList());
+
+        Assert.assertEquals(ImmutableList.of(e1),
+                            g.V(v1.id()).outE("el0").hasId(e1.id()).toList());
+        Assert.assertEquals(0, g.V(v1.id()).outE("el0").hasId(e2.id()).toList().size());
+        Assert.assertEquals(ImmutableList.of(e1),
+                            g.V(v1.id()).outE("el0").hasId(P.within(e1.id(), e2.id())).toList());
+        Assert.assertEquals(0, g.V(v1.id()).outE("el0").hasId(P.neq(e1.id())).toList().size());
+        Assert.assertEquals(0, g.V(v1.id()).outE("el0").has(T.key, "ep0").toList().size());
+        Assert.assertEquals(0, g.V(v1.id()).outE("el0").has(T.value, true).toList().size());
+
+        Edge e1b = v1.addEdge("el0", v3, "ep0", false);
+        graph.tx().commit();
+        Assert.assertEquals(ImmutableList.of(e1),
+                            g.V(v1.id()).outE("el0").hasId(e1.id()).limit(1).toList());
+        Assert.assertEquals(ImmutableList.of(e1b),
+                            g.V(v1.id()).outE("el0").hasId(e1b.id()).limit(1).toList());
+
+        if (this.storeFeatures().supportsQueryByPage()) {
+            init18Edges();
+            Vertex louise = vertex("person", "name", "Louise");
+            Assert.assertEquals(2, traverseInPage(page -> {
+                return g.V(louise.id()).outE("look")
+                        .has("look", "time", P.eq("2017-5-27"))
+                        .has("~page", page).limit(1);
+            }));
+            Assert.assertEquals(0, g.V(v1.id()).outE("el0")
+                                    .has("el1", "ep1", P.eq(true))
+                                    .has("~page", "").toList().size());
+            Assert.assertThrows(IllegalArgumentException.class, () -> {
+                g.V(v1.id()).outE("el0").hasId(e1.id()).has("~page", "").toList();
+            }, e -> {
+                Assert.assertContains("Can't query by paging and filtering", e.getMessage());
+            });
+        }
+    }
+
+    @Test
     public void testQueryInEdgesOfVertexBySortkey() {
         HugeGraph graph = graph();
         init18Edges();

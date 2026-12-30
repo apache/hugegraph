@@ -24,6 +24,7 @@ import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.schema.SchemaManager;
 import org.apache.hugegraph.testutil.Assert;
+import org.apache.tinkerpop.gremlin.process.traversal.P;
 import org.apache.tinkerpop.gremlin.structure.Edge;
 import org.apache.tinkerpop.gremlin.structure.T;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
@@ -371,5 +372,57 @@ public class ParentAndSubEdgeCoreTest extends BaseCoreTest {
                                     .has("amount", 10.00)
                                     .toList().size();
         Assert.assertEquals(transferEdges, transfer1Edges + transfer2Edges);
+    }
+
+    @Test
+    public void testQueryParentAndSubEdgesWithVertexOutAndHasLabel() {
+        Assume.assumeTrue("Not support father and sub edge label",
+                          this.storeFeatures().supportsFatherAndSubEdgeLabel());
+
+        List<Vertex> list = init10Edges();
+        Vertex person2 = list.get(1);
+
+        Assert.assertEquals(2, graph().traversal().V(person2.id())
+                                      .outE("transfer-1")
+                                      .hasLabel("transfer-1")
+                                      .toList().size());
+        Assert.assertEquals(1, graph().traversal().V(person2.id())
+                                      .outE("transfer-1")
+                                      .has("transfer-1", "time", P.eq("2022-1-1"))
+                                      .toList().size());
+        Assert.assertEquals(1, graph().traversal().V(person2.id())
+                                      .bothE("transfer-1")
+                                      .has("transfer-1", "time", P.eq("2022-1-1"))
+                                      .toList().size());
+        Assert.assertEquals(2, graph().traversal().V(person2.id())
+                                      .outE("transfer-1")
+                                      .hasLabel("transfer-1", "transfer-2")
+                                      .toList().size());
+        Assert.assertEquals(0, graph().traversal().V(person2.id())
+                                      .outE("transfer-1")
+                                      .hasLabel("transfer-2")
+                                      .toList().size());
+        Assert.assertEquals(0, graph().traversal().V(person2.id())
+                                      .outE("transfer-1")
+                                      .hasLabel("transfer")
+                                      .toList().size());
+
+        Assert.assertEquals(2, graph().traversal().V(person2.id())
+                                      .outE("transfer")
+                                      .hasLabel("transfer-1")
+                                      .toList().size());
+        Assert.assertEquals(1, graph().traversal().V(person2.id())
+                                      .outE("transfer")
+                                      .has("transfer-1", "time", P.eq("2022-1-1"))
+                                      .toList().size());
+        Assert.assertEquals(1, graph().traversal().V(person2.id())
+                                      .outE("transfer")
+                                      .has("transfer-2", "time", P.eq("2022-1-1"))
+                                      .limit(1)
+                                      .toList().size());
+        Assert.assertEquals(5, graph().traversal().V(person2.id())
+                                      .outE("transfer")
+                                      .hasLabel("transfer-1", "transfer-2")
+                                      .toList().size());
     }
 }
