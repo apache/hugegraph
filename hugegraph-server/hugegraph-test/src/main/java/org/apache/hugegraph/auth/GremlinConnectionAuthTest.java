@@ -291,10 +291,10 @@ public class GremlinConnectionAuthTest {
     }
 
     @Test
-    public void testPasswordGrantHasFixedDeadlineAndHitsSkipWorkers() {
+    public void testUnchangedVersionSkipsWorkersRegardlessOfElapsedTime() {
         login(false);
         Mockito.clearInvocations(this.manager);
-        for (int second = 1; second < 10; second++) {
+        for (int second : new int[]{1, 10, 60, 3600}) {
             this.now.set(TimeUnit.SECONDS.toNanos(second));
             RequestMessage message = request(Tokens.OPS_BYTECODE);
             this.channel.writeInbound(message);
@@ -303,7 +303,7 @@ public class GremlinConnectionAuthTest {
             Assert.assertNull(HugeGraphAuthProxy.getContext());
         }
         Mockito.verifyNoInteractions(this.manager);
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+        this.version.incrementAndGet();
         RequestMessage next = request(Tokens.OPS_EVAL);
         this.channel.writeInbound(next);
         Assert.assertNull(this.channel.readInbound());
@@ -311,13 +311,13 @@ public class GremlinConnectionAuthTest {
         Assert.assertSame(next, this.channel.readInbound());
         Mockito.verify(this.manager).currentRole("reader", this.account.create().getTime(),
                                                 this.account.update().getTime());
-        this.now.set(TimeUnit.SECONDS.toNanos(20));
+        this.version.incrementAndGet();
         Mockito.when(this.manager.rolePermission(this.account)).thenReturn(RolePermission.NONE);
         rejectNext();
     }
 
     @Test
-    public void testLocalInvalidationForcesEarlyRecheck() {
+    public void testLocalInvalidationForcesRecheck() {
         login(false);
         Mockito.when(this.manager.rolePermission(this.account)).thenReturn(RolePermission.NONE);
         this.version.incrementAndGet();
@@ -325,7 +325,7 @@ public class GremlinConnectionAuthTest {
     }
 
     @Test
-    public void testLookupRacingInvalidationCannotPopulateWindow() {
+    public void testLookupRacingInvalidationCannotCacheStaleGrant() {
         RequestMessage first = request(Tokens.OPS_EVAL);
         challenge(first);
         authenticate("reader", "secret");
@@ -338,39 +338,57 @@ public class GremlinConnectionAuthTest {
     }
 
     @Test
-    public void testSlowLookupDoesNotExtendWindow() {
-        RequestMessage first = request(Tokens.OPS_EVAL);
-        challenge(first);
-        authenticate("reader", "secret");
-        this.tasks.remove().run();
-        this.now.set(TimeUnit.SECONDS.toNanos(9));
-        this.channel.runPendingTasks();
-        Assert.assertSame(first, this.channel.readInbound());
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+    public void testUnversionedProviderRechecksEveryRequest() {
+        this.version.set(new StandardAuthenticator().roleCacheVersion(this.manager).getAsLong());
+        login(false);
         Mockito.when(this.manager.rolePermission(this.account)).thenReturn(RolePermission.NONE);
         rejectNext();
+        Mockito.verify(this.manager, Mockito.times(2)).currentRole("reader", this.account.create().getTime(),
+                                                                  this.account.update().getTime());
     }
 
     @Test
-    public void testExpiredLookupNeverDispatchesEvenWithoutQueueTimeout() {
+    public void testSlowLookupWithinRequestDeadlineCanDispatch() {
+        this.channel.pipeline().replace(GremlinConnectionAuth.class, "timed",
+                                        new GremlinConnectionAuth(this.tasks::add, 2, 15000L, this.now::get));
         RequestMessage first = request(Tokens.OPS_EVAL);
         challenge(first);
         authenticate("reader", "secret");
         this.tasks.remove().run();
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+        this.now.set(TimeUnit.SECONDS.toNanos(11));
+        this.channel.runPendingTasks();
+        Assert.assertSame(first, this.channel.readInbound());
+        Assert.assertTrue(this.channel.isActive());
+        Assert.assertTrue(this.tasks.isEmpty());
+    }
+
+    @Test
+    public void testLookupRetainsRequestDeadlineAcrossInvalidations() {
+        this.channel.pipeline().replace(GremlinConnectionAuth.class, "timed",
+                                        new GremlinConnectionAuth(this.tasks::add, 2, 5000L, this.now::get));
+        RequestMessage first = request(Tokens.OPS_EVAL);
+        challenge(first);
+        authenticate("reader", "secret");
+        this.tasks.remove().run();
+        this.version.incrementAndGet();
+        this.now.set(TimeUnit.SECONDS.toNanos(4));
+        this.channel.runPendingTasks();
+        Assert.assertNull(this.channel.readInbound());
+        this.tasks.remove().run();
+        this.now.set(TimeUnit.SECONDS.toNanos(5));
         this.channel.runPendingTasks();
         assertRejected(first, ResponseStatusCode.SERVER_ERROR_TIMEOUT);
     }
 
     @Test
-    public void testTokenHitDoesNotRenewGrant() {
+    public void testTokenValidationDoesNotReplaceVersionCheck() {
         login(true);
-        this.now.set(TimeUnit.SECONDS.toNanos(9));
+        this.now.set(TimeUnit.HOURS.toNanos(1));
         RequestMessage next = request(Tokens.OPS_BYTECODE);
         this.channel.writeInbound(next);
         check();
         Assert.assertSame(next, this.channel.readInbound());
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+        this.version.incrementAndGet();
         Mockito.when(this.manager.rolePermission(this.account)).thenReturn(RolePermission.NONE);
         rejectNext();
     }
@@ -388,7 +406,7 @@ public class GremlinConnectionAuthTest {
         Mockito.verify(this.manager, Mockito.never()).currentRole(Mockito.anyString(),
                                                                 Mockito.anyLong(), Mockito.anyLong());
         Mockito.when(this.manager.rolePermission(this.account)).thenReturn(RolePermission.NONE);
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+        this.version.incrementAndGet();
         check();
         Assert.assertNull(this.channel.readInbound());
         reject(second);
@@ -399,7 +417,7 @@ public class GremlinConnectionAuthTest {
     @Test
     public void testReplacedNegotiatorCannotUseOrPublishAnotherLoginGrant() {
         login(false);
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+        this.version.incrementAndGet();
         RequestMessage request = request(Tokens.OPS_EVAL);
         this.channel.writeInbound(request);
         this.channel.attr(StateKey.NEGOTIATOR).set(this.authenticator.newSaslNegotiator(null));
@@ -409,7 +427,7 @@ public class GremlinConnectionAuthTest {
     @Test
     public void testTokenMatchDoesNotHideRevokedGrant() {
         login(true);
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+        this.version.incrementAndGet();
         Mockito.when(this.manager.rolePermission(this.account)).thenReturn(RolePermission.NONE);
         rejectNext();
     }
@@ -417,7 +435,7 @@ public class GremlinConnectionAuthTest {
     @Test
     public void testChangedOwnerWhileCheckingDropsRequest() {
         login(false);
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+        this.version.incrementAndGet();
         RequestMessage request = request(Tokens.OPS_BYTECODE);
         this.channel.writeInbound(request);
         this.channel.attr(StateKey.AUTHENTICATED_USER).set(new HugeAuthenticator.User("other", this.role));
@@ -436,7 +454,7 @@ public class GremlinConnectionAuthTest {
     @Test
     public void testRecreatedAccountRequiresNewLogin() {
         login(false);
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+        this.version.incrementAndGet();
         this.account.create(new Date(this.account.create().getTime() + 1L));
         rejectNext();
     }
@@ -481,7 +499,7 @@ public class GremlinConnectionAuthTest {
     @Test
     public void testSessionIsClosedOnPermissionChange() {
         login(false);
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+        this.version.incrementAndGet();
         Mockito.when(this.manager.rolePermission(this.account)).thenReturn(RolePermission.NONE);
         RequestMessage session = RequestMessage.build(Tokens.OPS_EVAL).processor("session")
                                                .addArg(Tokens.ARGS_SESSION, "test").create();
@@ -530,7 +548,7 @@ public class GremlinConnectionAuthTest {
     @Test
     public void testUpdatedAccountRequiresNewLogin() {
         login(false);
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+        this.version.incrementAndGet();
         this.account.update(new Date(this.account.update().getTime() + 1L));
         rejectNext();
     }
@@ -538,7 +556,7 @@ public class GremlinConnectionAuthTest {
     @Test
     public void testDeletedAccountCannotContinue() {
         login(false);
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+        this.version.incrementAndGet();
         Mockito.when(this.manager.findUser("reader")).thenReturn(null);
         rejectNext();
     }
@@ -546,7 +564,7 @@ public class GremlinConnectionAuthTest {
     @Test
     public void testUnavailableStoreFailsClosed() {
         login(false);
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+        this.version.incrementAndGet();
         Mockito.when(this.manager.findUser("reader")).thenThrow(new IllegalStateException());
         RequestMessage next = request(Tokens.OPS_EVAL);
         this.channel.writeInbound(next);
@@ -557,7 +575,7 @@ public class GremlinConnectionAuthTest {
     @Test
     public void testDisconnectWhileCheckingDropsPendingRequests() {
         login(false);
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+        this.version.incrementAndGet();
         this.channel.writeInbound(request(Tokens.OPS_BYTECODE));
         this.channel.close();
         check();
@@ -568,7 +586,7 @@ public class GremlinConnectionAuthTest {
     @Test
     public void testLateFailureAndQueuedRequestAfterDisconnect() {
         login(false);
-        this.now.set(TimeUnit.SECONDS.toNanos(10));
+        this.version.incrementAndGet();
         this.channel.writeInbound(request(Tokens.OPS_EVAL));
         Mockito.when(this.manager.findUser("reader")).thenThrow(new IllegalStateException());
         // An inactive channel may still have queued callbacks until its pipeline is removed.
@@ -636,6 +654,8 @@ public class GremlinConnectionAuthTest {
                 Assert.assertTrue(sessions.containsKey(id));
                 Mockito.when(this.manager.rolePermission(this.account)).thenReturn(RolePermission.NONE);
                 TestAuthenticator.VERSION.incrementAndGet();
+                Assert.assertEquals(3, evaluate(peer, "marker"));
+                Assert.assertTrue("Invalidation alone should leave idle sessions open", sessions.containsKey(id));
                 ExecutionException failure = Assert.assertThrows(ExecutionException.class,
                         () -> evaluate(session, "marker = 4"));
                 Assert.assertTrue(failure.toString(), failure.getCause() instanceof ResponseException);

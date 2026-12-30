@@ -61,28 +61,34 @@ operation.
 
 With the standard HugeGraph channelizer and `StandardAuthenticator`, the first
 Gremlin WebSocket request checks the signed-in account and its permissions.
-The connection can reuse a successful check for **10 seconds** from the start
-of that lookup. Requests within the window do not extend it. The first request
-at or after expiry waits for a fresh check. The same rules apply to scripts,
-Bytecode and session requests, including requests already waiting in the queue.
+For the standard local and PD-backed managers behind the auth proxy, the
+connection reuses a successful check while the local role-cache version
+stays the same. Elapsed time alone never triggers a recheck. Scripts,
+Bytecode and session requests follow the same rules.
 
-For example, if a check starts at 12:00:00 and a remote administrator revokes
-access at 12:00:01, the old grant can still be used at 12:00:09. A request at
-12:00:10 must recheck. Clearing the local role cache, including on a PD change
-notification, ends the window early. Without a notification, allow up to
-10 seconds of additional delay after the authentication provider sees a
-change. Provider replication and cache delays are separate.
+A local cache clear, including one triggered by a PD notification or a
+watch restart, advances the version. Each connection rechecks its own
+account and permissions on its next request. For example, if Alice loses
+read access, her next request fails and her connection closes. Bob's next
+request also triggers a check after the shared cache clear. If his account
+version and permissions are unchanged, he keeps his session.
 
-The window belongs to one connection and login. Every request still checks
-the connection identity. Token logins also call the configured token validator
-on every request. A token hit cannot extend the grant window. Password logins
-fail if the account changes during credential validation.
+There is no fixed time limit on reuse. If a PD notification is missed,
+a connection may keep its previous permissions until the cache is cleared,
+the watch restarts or the client reconnects. Expiring an individual cache
+entry does not advance the version. A remote provider (`auth.remote_url`)
+does not report its version to the local proxy. For this provider and
+other managers without a local version, every request rechecks the grant.
+
+Every request checks the connection identity. Token logins also call the
+configured token validator on every request. Password logins fail if the
+account changes during credential validation.
 
 Checks run in request order on each connection. For non-admin users,
 `AuthManager.currentRole` checks the account version and reads the role in
 one call. With `auth.remote_url`, upgrade all remote authentication providers
-to support this method before upgrading the servers that call them. A grant
-hit skips that RPC. Token validation can still require a separate call.
+to support this method before upgrading the servers that call them. Token
+validation can require a separate call.
 Users with access only to a business graph need no grant on the auth graph.
 
 The server uses a dedicated pool of up to `gremlinPool` workers for these
@@ -100,11 +106,10 @@ authentication deadline.
 
 - `TOO_MANY_REQUESTS` means a queue was full. The rejected request was not
   dispatched. Back off before retrying it on the same connection. A retry
-  follows the same grant window and token checks.
-- `SERVER_ERROR_TIMEOUT` means the authentication deadline elapsed or a
-  fresh grant lookup took the entire 10-second window. The server closes
-  the connection and ignores late results. An in-flight
-  provider call can continue until its own timeout.
+  follows the same version and token checks.
+- `SERVER_ERROR_TIMEOUT` means the authentication deadline elapsed. The server
+  closes the connection and ignores late results. An in-flight provider
+  call can continue until its own timeout.
 - `UNAUTHORIZED` means the account, token or permissions no longer match.
   `SERVER_ERROR` means the server could not complete the check. Both
   outcomes prevent dispatch and close the connection and its sessions.

@@ -49,8 +49,6 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
 
     private static final Logger LOG = Log.logger(GremlinConnectionAuth.class);
 
-    private static final long RECHECK_NANOS = TimeUnit.SECONDS.toNanos(10L);
-
     private final LongSupplier clock;
     private final Executor workers;
     private final int limit;
@@ -116,7 +114,7 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
             }
             HugeGraphAuthProxy.Context owner = new HugeGraphAuthProxy.Context(user);
             if (this.grant != null && (this.grant.login() != login || this.grant.user() != user ||
-                                       !this.grant.valid(this.clock.getAsLong()))) {
+                                       !this.grant.valid())) {
                 this.grant = null;
             }
             if (this.grant == null || login.hasToken()) {
@@ -147,10 +145,9 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
                 }
                 try {
                     HugeGraphAuthProxy.runWithContext(owner, () -> {
-                        // Start the window before the lookup. A slow RPC must not extend it.
+                        // Capture the version before the lookup so a concurrent clear invalidates the result.
                         CheckedGrant checked = cached != null ? cached :
-                                               new CheckedGrant(login, owner.user(), login.grantVersion(),
-                                                                this.clock.getAsLong() + RECHECK_NANOS);
+                                               new CheckedGrant(login, owner.user(), login.grantVersion());
                         boolean current = login.tokenValid(owner.user()) &&
                                           (cached != null || login.grantCurrent(owner.user()));
                         ctx.executor().execute(() -> this.complete(ctx, owner, checked, current));
@@ -200,20 +197,14 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
             this.reject(ctx);
             return;
         }
-        long now = this.clock.getAsLong();
-        if (checked != this.grant && now - checked.deadline() >= 0L) {
-            // A fresh lookup that exhausted its own window must not retry indefinitely.
-            this.timeout(ctx);
-            return;
-        }
-        if (!checked.valid(now)) {
-            // A token check may outlive the window, or a write may race a lookup.
-            // Recheck the same head without resetting its original queue deadline.
+        if (!checked.valid()) {
+            // A cache clear raced the lookup or token check. Keep the original queue deadline.
             this.grant = null;
             this.checkNext(ctx);
             return;
         }
-        this.grant = checked;
+        // A provider without a local invalidation signal can only authorize this request.
+        this.grant = checked.version() == StandardAuthenticator.UNVERSIONED ? null : checked;
         this.dispatch(ctx, owner);
         this.checkNext(ctx);
     }
@@ -268,10 +259,10 @@ public final class GremlinConnectionAuth extends ChannelInboundHandlerAdapter {
         ctx.channel().attr(StateKey.AUTHENTICATED_USER).set(null);
     }
 
-    private record CheckedGrant(TokenSaslAuthenticator login, User user, long version, long deadline) {
+    private record CheckedGrant(TokenSaslAuthenticator login, User user, long version) {
 
-        boolean valid(long now) {
-            return now - this.deadline < 0L && this.version == this.login.grantVersion();
+        boolean valid() {
+            return this.version == this.login.grantVersion();
         }
     }
 

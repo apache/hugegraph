@@ -46,6 +46,8 @@ import jakarta.ws.rs.core.SecurityContext;
 
 public class StandardAuthenticator implements HugeAuthenticator {
 
+    static final long UNVERSIONED = -1L;
+
     private static final String INITING_STORE = "initing_store";
 
     private HugeGraph graph = null;
@@ -224,7 +226,7 @@ public class StandardAuthenticator implements HugeAuthenticator {
     // Bind once at login. The event loop only reads the local invalidation counter.
     LongSupplier roleCacheVersion(AuthManager manager) {
         return manager instanceof HugeGraphAuthProxy.AuthManagerProxy proxy ?
-               proxy::roleCacheVersion : () -> 0L;
+               proxy::roleCacheVersion : () -> UNVERSIONED;
     }
 
     final class TokenSaslAuthenticator implements SaslNegotiator {
@@ -347,7 +349,6 @@ public class StandardAuthenticator implements HugeAuthenticator {
                 HugeUser account = manager.findUser(user.username());
                 return account != null && this.sameVersion(account) && ROLE_ADMIN.equals(this.owner.role());
             }
-            // A token hit alone never starts or extends a grant window.
             return this.owner.role().equals(manager.currentRole(user.username(), this.created, this.updated));
         }
 

@@ -147,6 +147,17 @@ public class StandardAuthManagerV2CacheTest {
     }
 
     @Test
+    public void testRemoteProviderCannotReuseLocalCacheVersion() {
+        HugeGraphAuthProxy graph = authProxy(AuthOptions.AUTH_CACHE_CAPACITY.defaultValue(), "REMOTE");
+        var version = new StandardAuthenticator().roleCacheVersion(graph.authManager());
+        Assert.assertTrue(version.getAsLong() >= 0L);
+        AuthManager remote = Mockito.mock(AuthManager.class);
+        graph.switchAuthManager(remote);
+        Assert.assertEquals(StandardAuthenticator.UNVERSIONED, version.getAsLong());
+        Mockito.verifyNoInteractions(remote);
+    }
+
+    @Test
     public void testPasswordChangedByOtherServer() throws Exception {
         Assert.assertTrue(this.accepts("old"));
         Assert.assertFalse(this.accepts("new"));

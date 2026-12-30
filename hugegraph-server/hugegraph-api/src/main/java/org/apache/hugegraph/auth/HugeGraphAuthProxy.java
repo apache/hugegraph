@@ -2661,6 +2661,10 @@ public final class HugeGraphAuthProxy implements HugeGraph {
         }
 
         long roleCacheVersion() {
+            // A remote provider can change independently of this server's login cache.
+            if (!StandardAuthManager.isLocal(this.authManager)) {
+                return StandardAuthenticator.UNVERSIONED;
+            }
             return HugeGraphAuthProxy.this.usersRoleCache.clearCount();
         }
 
