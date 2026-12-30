@@ -78,6 +78,7 @@ import org.apache.hugegraph.store.options.HgStoreEngineOptions;
 import org.apache.hugegraph.store.options.PartitionEngineOptions;
 import org.apache.hugegraph.store.pd.DefaultPdProvider;
 import org.apache.hugegraph.store.pd.PdProvider;
+import org.apache.hugegraph.store.raft.DefaultRaftClosure;
 import org.apache.hugegraph.store.raft.PartitionStateMachine;
 import org.apache.hugegraph.store.raft.RaftOperation;
 import org.apache.hugegraph.store.snapshot.SnapshotHandler;
@@ -105,6 +106,7 @@ import com.alipay.sofa.jraft.entity.LogEntry;
 import com.alipay.sofa.jraft.entity.LogId;
 import com.alipay.sofa.jraft.entity.PeerId;
 import com.alipay.sofa.jraft.entity.RaftOutter;
+import com.alipay.sofa.jraft.entity.Task;
 import com.alipay.sofa.jraft.entity.codec.v2.LogEntryV2CodecFactory;
 import com.alipay.sofa.jraft.option.LogStorageOptions;
 import com.alipay.sofa.jraft.option.RaftOptions;
@@ -533,6 +535,57 @@ public class PartitionRecoveryMembershipTest {
     }
 
     @Test
+    public void appliedRangeCannotQueueARegistrationBehindADrop() throws Exception {
+        manager.loadPartition();
+        manager.addPartitionChangedListener(engine);
+        PartitionStateMachine leader = new PartitionStateMachine(GROUP, null);
+        PartitionEngine group = groupEngine(leader);
+        Node node = mock(Node.class);
+        when(node.isLeader(false)).thenReturn(true);
+        setField(group, "raftNode", node);
+        leader.onLeaderStart(1);
+        List<RaftOperation> queued = new ArrayList<>();
+        doAnswer(call -> {
+            Task task = call.getArgument(0);
+            queued.add(((DefaultRaftClosure) task.getDone()).getOperation());
+            return null;
+        }).when(node).apply(any());
+
+        // A local registration must still propose a sync.
+        manager.updatePartition(partition("graph"), true);
+        assertEquals(RaftOperation.SYNC_PARTITION, queued.remove(0).getOp());
+        UpdatePartitionRequest change = new UpdatePartitionRequest();
+        change.setGraphName("graph");
+        change.setPartitionId(GROUP);
+        change.setEndKey(50);
+        apply(leader, 6, RaftOperation.create(RaftOperation.RAFT_UPDATE_PARTITION, change));
+        var changed = manager.getPartition("graph", GROUP).getProtoObj();
+        assertEquals(50, changed.getEndKey());
+        verify(wrapper).put(GROUP, MetadataKeyHelper.getPartitionLogIndexKey(), indexBytes(6));
+
+        // The drop was already queued at 7. A follower installs that checkpoint
+        // and receives whatever the leader proposed while applying entry 6.
+        PartitionStateMachine follower = new PartitionStateMachine(GROUP, null);
+        persisted.clear();
+        persisted.add(partition("survivor"));
+        installSnapshot(groupEngine(follower));
+        assertFalse(manager.hasPartition("graph", GROUP));
+        long index = 7;
+        for (RaftOperation operation : queued) {
+            apply(follower, ++index, operation);
+        }
+        assertFalse("late proposals after drop: " + queued.size(), manager.hasPartition("graph", GROUP));
+        assertTrue(queued.isEmpty());
+
+        // Recreating the graph can legitimately send exactly the same metadata.
+        apply(follower, 8, RaftOperation.create(RaftOperation.SYNC_PARTITION, changed));
+        apply(follower, 9, RaftOperation.create(RaftOperation.SYNC_PARTITION, partition("new")));
+        assertEquals(changed, manager.getPartition("graph", GROUP).getProtoObj());
+        assertTrue(manager.hasPartition("new", GROUP));
+        assertTrue(manager.hasPartition("survivor", GROUP));
+    }
+
+    @Test
     public void testSnapshotMarkerCannotCoverLaterEntries() throws Exception {
         PartitionEngine group = groupEngine(new PartitionStateMachine(GROUP, null));
         byte[] key = MetadataKeyHelper.getPartitionLogIndexKey();
@@ -564,6 +617,30 @@ public class PartitionRecoveryMembershipTest {
         apply(machine, 6, RaftOperation.create(RaftOperation.IN_CLEAN_OP, clean));
         verify(engine.getBusinessHandler()).deletePartition("graph", GROUP);
         verify(pd, never()).delPartition(anyString(), anyInt());
+    }
+
+    @Test
+    public void missingMemberDoesNotAuthorizeAnUnrelatedClean() throws Exception {
+        PartitionStateMachine machine = new PartitionStateMachine(GROUP, null);
+        PartitionEngine group = groupEngine(machine);
+        setField(group, "startupLogEnd", 7L);
+        CleanDataRequest clean = new CleanDataRequest();
+        clean.setGraphName("graph");
+        clean.setPartitionId(GROUP);
+        clean.setKeyEnd(50);
+        clean.setCleanType(CleanType.CLEAN_TYPE_EXCLUDE_RANGE);
+        apply(machine, 5, RaftOperation.create(RaftOperation.IN_CLEAN_OP, clean));
+        clean.setDeletePartition(true);
+        clean.setCleanType(CleanType.CLEAN_TYPE_KEEP_RANGE);
+        apply(machine, 6, RaftOperation.create(RaftOperation.IN_CLEAN_OP, clean));
+        clean.setCleanType(CleanType.CLEAN_TYPE_EXCLUDE_RANGE);
+        byte[] key = MetadataKeyHelper.getPartitionKey("graph", GROUP);
+        when(wrapper.get(GROUP, key)).thenReturn(partition("graph").toByteArray()).thenReturn(null);
+        apply(machine, 7, RaftOperation.create(RaftOperation.IN_CLEAN_OP, clean));
+        apply(machine, 8, RaftOperation.create(RaftOperation.IN_CLEAN_OP, clean));
+        verify(wrapper).get(GROUP, key);
+        verify(engine.getBusinessHandler(), never()).deletePartition(anyString(), anyInt());
+        verify(wrapper, never()).put(eq(GROUP), eq(MetadataKeyHelper.getPartitionLogIndexKey()), any());
     }
 
     @Test
