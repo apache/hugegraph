@@ -99,7 +99,8 @@ Link the related issue when applicable.
 
 ### Write the PR description
 
-Every PR needs a concrete before/after example and an inline image. Explain what
+Every PR (except typo-only fixes) needs a concrete before/after example and an
+inline image. Explain what
 the user sees today, why it happens and what changes. Name the part of the system
 that makes the decision.
 
