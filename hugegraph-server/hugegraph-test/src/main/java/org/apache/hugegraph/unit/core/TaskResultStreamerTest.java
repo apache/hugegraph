@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.hugegraph.id.IdGenerator;
@@ -31,10 +32,12 @@ import org.apache.hugegraph.task.TaskResultSnapshot;
 import org.apache.hugegraph.task.TaskResultStreamException;
 import org.apache.hugegraph.task.TaskResultStreamException.Reason;
 import org.apache.hugegraph.task.TaskResultStreamer;
+import org.apache.hugegraph.task.TaskResultStreamer.PreparedPage;
 import org.apache.hugegraph.task.TaskStatus;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.util.StringEncoding;
 import org.junit.Test;
+import org.mockito.Mockito;
 
 public class TaskResultStreamerTest {
 
@@ -51,19 +54,17 @@ public class TaskResultStreamerTest {
     @Test
     public void testStreamArrayPageAndContinuation() throws Exception {
         TaskResultSnapshot snapshot = snapshot("[1,{\"name\":\"marko\"},3,4]");
-        RootType rootType = TaskResultStreamer.preflight(
-                snapshot, 1L, 1024L, Long.MAX_VALUE);
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         AtomicReference<TaskResultPageCursor> cursor = new AtomicReference<>();
 
-        TaskResultStreamer.streamPage(snapshot, rootType, 1L, 2, 1024L,
-                                      Long.MAX_VALUE, output,
-                                      value -> {
-                                          cursor.set(value);
-                                          return "next-page";
-                                      });
+        PreparedPage page = TaskResultStreamer.preparePage(
+                snapshot, null, 1L, 2, 1024L, Long.MAX_VALUE, value -> {
+                    cursor.set(value);
+                    return "next-page";
+                });
+        page.writeTo(output, Long.MAX_VALUE);
 
-        Assert.assertEquals(RootType.ARRAY, rootType);
+        Assert.assertEquals(RootType.ARRAY, cursor.get().rootType());
         Assert.assertEquals("{\"root_type\":\"array\",\"items\":[" +
                             "{\"name\":\"marko\"},3]," +
                             "\"page\":\"next-page\"}", utf8(output));
@@ -90,9 +91,7 @@ public class TaskResultStreamerTest {
     public void testRejectTrailingRootAfterFinalArrayPage() {
         TaskResultStreamException exception = Assert.assertThrows(
                 TaskResultStreamException.class,
-                () -> TaskResultStreamer.preflight(
-                        snapshot("[1] [2]"), 0L, 2, 1024L,
-                        Long.MAX_VALUE));
+                () -> prepare(snapshot("[1] [2]"), 0L, 2, 1024L, Long.MAX_VALUE));
 
         Assert.assertEquals(Reason.INVALID_JSON, exception.reason());
     }
@@ -101,9 +100,7 @@ public class TaskResultStreamerTest {
     public void testRejectTrailingGarbageAfterFinalObjectPage() {
         TaskResultStreamException exception = Assert.assertThrows(
                 TaskResultStreamException.class,
-                () -> TaskResultStreamer.preflight(
-                        snapshot("{\"a\":1}garbage"), 0L, 1, 1024L,
-                        Long.MAX_VALUE));
+                () -> prepare(snapshot("{\"a\":1}garbage"), 0L, 1, 1024L, Long.MAX_VALUE));
 
         Assert.assertEquals(Reason.INVALID_JSON, exception.reason());
     }
@@ -127,11 +124,9 @@ public class TaskResultStreamerTest {
         TaskResultSnapshot snapshot = snapshot("[1]\r\n\t ");
         ByteArrayOutputStream output = new ByteArrayOutputStream();
 
-        RootType rootType = TaskResultStreamer.preflight(
-                snapshot, 0L, 2, 1024L, Long.MAX_VALUE);
-        TaskResultStreamer.streamPage(snapshot, rootType, 0L, 2,
-                                      1024L, Long.MAX_VALUE, output,
-                                      cursor -> "unexpected");
+        TaskResultStreamer.preparePage(snapshot, null, 0L, 2, 1024L,
+                                       Long.MAX_VALUE, cursor -> "unexpected")
+                          .writeTo(output, Long.MAX_VALUE);
 
         Assert.assertEquals("{\"root_type\":\"array\",\"items\":[1]," +
                             "\"page\":null}", utf8(output));
@@ -141,24 +136,18 @@ public class TaskResultStreamerTest {
     public void testStreamEmptyArrayAndObjectPages() throws Exception {
         TaskResultSnapshot array = snapshot("[]");
         ByteArrayOutputStream arrayOutput = new ByteArrayOutputStream();
-        RootType arrayRoot = TaskResultStreamer.preflight(
-                array, 0L, 1024L, Long.MAX_VALUE);
-
-        TaskResultStreamer.streamPage(array, arrayRoot, 0L, 2, 1024L,
-                                      Long.MAX_VALUE, arrayOutput,
-                                      cursor -> "unexpected");
+        TaskResultStreamer.preparePage(array, null, 0L, 2, 1024L,
+                                       Long.MAX_VALUE, cursor -> "unexpected")
+                          .writeTo(arrayOutput, Long.MAX_VALUE);
 
         Assert.assertEquals("{\"root_type\":\"array\",\"items\":[]," +
                             "\"page\":null}", utf8(arrayOutput));
 
         TaskResultSnapshot object = snapshot("{}");
         ByteArrayOutputStream objectOutput = new ByteArrayOutputStream();
-        RootType objectRoot = TaskResultStreamer.preflight(
-                object, 0L, 1024L, Long.MAX_VALUE);
-
-        TaskResultStreamer.streamPage(object, objectRoot, 0L, 2, 1024L,
-                                      Long.MAX_VALUE, objectOutput,
-                                      cursor -> "unexpected");
+        TaskResultStreamer.preparePage(object, null, 0L, 2, 1024L,
+                                       Long.MAX_VALUE, cursor -> "unexpected")
+                          .writeTo(objectOutput, Long.MAX_VALUE);
 
         Assert.assertEquals("{\"root_type\":\"object\",\"items\":[]," +
                             "\"page\":null}", utf8(objectOutput));
@@ -183,8 +172,7 @@ public class TaskResultStreamerTest {
     public void testRejectScalarPagination() {
         TaskResultStreamException exception = Assert.assertThrows(
                 TaskResultStreamException.class,
-                () -> TaskResultStreamer.preflight(snapshot("3"), 0L,
-                                                   1024L, Long.MAX_VALUE));
+                () -> prepare(snapshot("3"), 0L, 1, 1024L, Long.MAX_VALUE));
 
         Assert.assertEquals(Reason.NOT_PAGEABLE, exception.reason());
     }
@@ -193,8 +181,7 @@ public class TaskResultStreamerTest {
     public void testRejectOffsetPastEnd() {
         TaskResultStreamException exception = Assert.assertThrows(
                 TaskResultStreamException.class,
-                () -> TaskResultStreamer.preflight(snapshot("[1,2]"), 3L,
-                                                   1024L, Long.MAX_VALUE));
+                () -> prepare(snapshot("[1,2]"), 3L, 1, 1024L, Long.MAX_VALUE));
 
         Assert.assertEquals(Reason.INVALID_OFFSET, exception.reason());
     }
@@ -203,8 +190,7 @@ public class TaskResultStreamerTest {
     public void testRejectScanOverByteBudget() {
         TaskResultStreamException exception = Assert.assertThrows(
                 TaskResultStreamException.class,
-                () -> TaskResultStreamer.preflight(snapshot("[1,2,3]"), 2L,
-                                                   1L, Long.MAX_VALUE));
+                () -> prepare(snapshot("[1,2,3]"), 2L, 1, 1L, Long.MAX_VALUE));
 
         Assert.assertEquals(Reason.SCAN_LIMIT_EXCEEDED, exception.reason());
     }
@@ -216,9 +202,7 @@ public class TaskResultStreamerTest {
 
         TaskResultStreamException exception = Assert.assertThrows(
                 TaskResultStreamException.class,
-                () -> TaskResultStreamer.preflight(snapshot(json), 0L,
-                                                   maxScanBytes,
-                                                   Long.MAX_VALUE));
+                () -> prepare(snapshot(json), 0L, 1, maxScanBytes, Long.MAX_VALUE));
 
         Assert.assertEquals(Reason.SCAN_LIMIT_EXCEEDED, exception.reason());
     }
@@ -230,9 +214,7 @@ public class TaskResultStreamerTest {
 
         TaskResultStreamException exception = Assert.assertThrows(
                 TaskResultStreamException.class,
-                () -> TaskResultStreamer.preflight(snapshot(json), 0L, 2,
-                                                   maxScanBytes,
-                                                   Long.MAX_VALUE));
+                () -> prepare(snapshot(json), 0L, 2, maxScanBytes, Long.MAX_VALUE));
 
         Assert.assertEquals(Reason.SCAN_LIMIT_EXCEEDED, exception.reason());
     }
@@ -258,8 +240,7 @@ public class TaskResultStreamerTest {
     public void testRejectExpiredDeadline() {
         TaskResultStreamException exception = Assert.assertThrows(
                 TaskResultStreamException.class,
-                () -> TaskResultStreamer.preflight(snapshot("[1]"), 0L,
-                                                   1024L, 0L));
+                () -> prepare(snapshot("[1]"), 0L, 1, 1024L, 0L));
 
         Assert.assertEquals(Reason.TIMEOUT, exception.reason());
     }
@@ -270,9 +251,7 @@ public class TaskResultStreamerTest {
         try {
             TaskResultStreamException exception = Assert.assertThrows(
                     TaskResultStreamException.class,
-                    () -> TaskResultStreamer.preflight(
-                            snapshot("[1]"), 0L, 1024L,
-                            Long.MAX_VALUE));
+                    () -> prepare(snapshot("[1]"), 0L, 1, 1024L, Long.MAX_VALUE));
 
             Assert.assertEquals(Reason.TIMEOUT, exception.reason());
             Assert.assertTrue(Thread.currentThread().isInterrupted());
@@ -299,10 +278,56 @@ public class TaskResultStreamerTest {
     public void testRejectInvalidJsonDuringPreflight() {
         TaskResultStreamException exception = Assert.assertThrows(
                 TaskResultStreamException.class,
-                () -> TaskResultStreamer.preflight(snapshot("["), 0L,
-                                                   1024L, Long.MAX_VALUE));
+                () -> prepare(snapshot("["), 0L, 1, 1024L, Long.MAX_VALUE));
 
         Assert.assertEquals(Reason.INVALID_JSON, exception.reason());
+    }
+
+    @Test
+    public void testSmallPageReusesValidatedOutput() throws IOException {
+        TaskResultSnapshot snapshot = Mockito.spy(snapshot("[1,2,3]"));
+        PreparedPage page = TaskResultStreamer.preparePage(
+                snapshot, RootType.ARRAY, 1L, 1, 1024L, Long.MAX_VALUE, cursor -> "next");
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        page.writeTo(output, Long.MAX_VALUE);
+        Assert.assertEquals("{\"root_type\":\"array\",\"items\":[2],\"page\":\"next\"}", utf8(output));
+        Mockito.verify(snapshot).openResultStream();
+    }
+
+    @Test
+    public void testLargePageReopensSnapshotWithoutTruncating() throws IOException {
+        String large = repeat('x', 128 * 1024);
+        TaskResultSnapshot snapshot = Mockito.spy(snapshot("[1,\"" + large + "\",3]"));
+        AtomicInteger encodings = new AtomicInteger();
+        PreparedPage page = TaskResultStreamer.preparePage(
+                snapshot, RootType.ARRAY, 1L, 1, 256 * 1024L, Long.MAX_VALUE,
+                cursor -> {
+                    encodings.incrementAndGet();
+                    return "next";
+                });
+        Assert.assertEquals(1, encodings.get());
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        page.writeTo(output, Long.MAX_VALUE);
+        Assert.assertEquals("{\"root_type\":\"array\",\"items\":[\"" + large + "\"],\"page\":\"next\"}",
+                            utf8(output));
+        Mockito.verify(snapshot, Mockito.times(2)).openResultStream();
+        Assert.assertEquals(1, encodings.get());
+    }
+
+    @Test
+    public void testPreparedPageChecksDeadlineBeforeWriting() {
+        PreparedPage page = prepare(snapshot("[1,2,3]"), 0L, 2, 1024L, Long.MAX_VALUE);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        TaskResultStreamException failure = Assert.assertThrows(
+                TaskResultStreamException.class, () -> page.writeTo(output, 0L));
+        Assert.assertEquals(Reason.TIMEOUT, failure.reason());
+        Assert.assertEquals(0, output.size());
+    }
+
+    private static PreparedPage prepare(TaskResultSnapshot snapshot, long offset, int size,
+                                        long maxBytes, long deadline) {
+        return TaskResultStreamer.preparePage(snapshot, null, offset, size,
+                                              maxBytes, deadline, cursor -> "next");
     }
 
     private static TaskResultSnapshot snapshot(String json) {

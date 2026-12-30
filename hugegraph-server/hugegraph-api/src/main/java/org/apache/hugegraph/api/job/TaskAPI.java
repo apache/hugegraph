@@ -34,22 +34,22 @@ import org.apache.hugegraph.api.API;
 import org.apache.hugegraph.api.filter.CompressInterceptor;
 import org.apache.hugegraph.api.filter.CompressInterceptor.Compress;
 import org.apache.hugegraph.api.filter.StatusFilter.Status;
-import org.apache.hugegraph.id.Id;
-import org.apache.hugegraph.id.IdGenerator;
+import org.apache.hugegraph.api.job.TaskResultPageTokenCodec.Token;
 import org.apache.hugegraph.backend.page.PageInfo;
-import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.CoreOptions;
+import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.ServerOptions;
 import org.apache.hugegraph.core.GraphManager;
-import org.apache.hugegraph.api.job.TaskResultPageTokenCodec.Token;
+import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.task.HugeTask;
-import org.apache.hugegraph.task.TaskResultPageCursor;
-import org.apache.hugegraph.task.TaskResultPageCursor.RootType;
 import org.apache.hugegraph.task.TaskResultMetadata;
+import org.apache.hugegraph.task.TaskResultPageCursor.RootType;
 import org.apache.hugegraph.task.TaskResultSnapshot;
 import org.apache.hugegraph.task.TaskResultStreamException;
 import org.apache.hugegraph.task.TaskResultStreamException.Reason;
 import org.apache.hugegraph.task.TaskResultStreamer;
+import org.apache.hugegraph.task.TaskResultStreamer.PreparedPage;
 import org.apache.hugegraph.task.TaskScheduler;
 import org.apache.hugegraph.task.TaskStatus;
 import org.apache.hugegraph.util.E;
@@ -287,7 +287,7 @@ public class TaskAPI extends API {
         trace.offset(offset);
 
         if (pagination) {
-            checkPageRange(offset, pageSize, config.get(
+            checkPageOffset(offset, config.get(
                     ServerOptions.TASK_RESULT_PAGE_OFFSET_MAX));
         }
         checkRequestDeadline(requestDeadlineNanos);
@@ -324,31 +324,13 @@ public class TaskAPI extends API {
                             "The task result changed after the page token " +
                             "was issued");
                 }
-                RootType rootType = preflight(snapshot, offset, pageSize,
-                                               expectedRoot, config,
-                                               requestDeadlineNanos);
-
                 if (codec == null) {
                     codec = tokenCodec(config);
                 }
-                long issuedAt = nowSeconds();
-                long expiresAt = issuedAt + config.get(
-                        ServerOptions.TASK_RESULT_PAGE_TOKEN_TTL);
-                TaskResultPageTokenCodec pageCodec = codec;
-                int resultPageSize = pageSize;
-                long resultOffset = offset;
-                Token probe = pageToken(graphSpace, graph, id, rootType,
-                                        resultOffset + resultPageSize,
-                                        resultPageSize,
-                                        snapshot.fingerprint(), issuedAt,
-                                        expiresAt);
-                pageCodec.encode(probe);
                 output = streamPage(snapshot, limiter, config, connection,
-                                    responseCommitted, trace, rootType,
-                                    resultOffset,
-                                    resultPageSize, pageCodec, graphSpace,
-                                    graph, id, issuedAt, expiresAt,
-                                    requestDeadlineNanos);
+                                    responseCommitted, trace, expectedRoot,
+                                    offset, pageSize, codec, graphSpace,
+                                    graph, id, requestDeadlineNanos);
             }
 
             Response response = Response.ok(output,
@@ -469,27 +451,34 @@ public class TaskAPI extends API {
         }
     }
 
-    private static RootType preflight(TaskResultSnapshot snapshot,
-                                      long offset, int pageSize,
-                                      RootType expectedRoot,
-                                      HugeConfig config,
-                                      long requestDeadlineNanos) {
+    private static StreamingOutput streamPage(
+            TaskResultSnapshot snapshot, Semaphore limiter, HugeConfig config,
+            Connection<?> connection, BooleanSupplier responseCommitted,
+            TaskResultStreamMetrics.RequestTrace trace, RootType expectedRoot,
+            long offset, int pageSize, TaskResultPageTokenCodec codec,
+            String graphSpace, String graph, long taskId, long requestDeadlineNanos) {
+        long scanDeadline = Math.min(requestDeadlineNanos,
+                                     deadline(config.get(ServerOptions.TASK_RESULT_SCAN_TIME_MAX)));
+        long maxOffset = config.get(ServerOptions.TASK_RESULT_PAGE_OFFSET_MAX);
+        int tokenTtl = config.get(ServerOptions.TASK_RESULT_PAGE_TOKEN_TTL);
+        PreparedPage page;
         try {
-            RootType rootType = TaskResultStreamer.preflight(
-                    snapshot, offset, pageSize,
+            page = TaskResultStreamer.preparePage(
+                    snapshot, expectedRoot, offset, pageSize,
                     config.get(ServerOptions.TASK_RESULT_SCAN_BYTES_MAX),
-                    Math.min(requestDeadlineNanos,
-                             deadline(config.get(
-                                     ServerOptions.
-                                             TASK_RESULT_SCAN_TIME_MAX))));
-            if (expectedRoot != null && expectedRoot != rootType) {
-                throw new TaskResultChangedException(
-                        String.format("The task result root changed from " +
-                                      "'%s' to '%s'", expectedRoot.text(),
-                                      rootType.text()));
-            }
-            return rootType;
+                    scanDeadline, cursor -> {
+                        // Only a nonterminal page needs a continuation offset.
+                        checkPageOffset(cursor.nextOffset(), maxOffset);
+                        long issuedAt = nowSeconds();
+                        return codec.encode(new Token(graphSpace, graph, taskId,
+                                                      cursor.rootType(), cursor.nextOffset(),
+                                                      cursor.pageSize(), cursor.fingerprint(),
+                                                      issuedAt, issuedAt + tokenTtl));
+                    });
         } catch (TaskResultStreamException e) {
+            if (e.reason() == Reason.ROOT_MISMATCH) {
+                throw new TaskResultChangedException(e.getMessage());
+            }
             if (e.reason() == Reason.SCAN_LIMIT_EXCEEDED) {
                 throwStatus(Response.Status.REQUEST_ENTITY_TOO_LARGE
                                     .getStatusCode(), e.getMessage());
@@ -506,6 +495,11 @@ public class TaskAPI extends API {
             }
             throw new IllegalArgumentException(e.getMessage(), e);
         }
+        return new TaskResultStreamingOutput(
+                connection, responseCommitted,
+                config.get(ServerOptions.TASK_RESULT_STREAM_TIME_MAX),
+                requestDeadlineNanos, limiter, trace, snapshot.compressedSize(),
+                page::writeTo);
     }
 
     private static StreamingOutput streamComplete(TaskResultSnapshot snapshot,
@@ -524,30 +518,6 @@ public class TaskAPI extends API {
                 snapshot.compressedSize(),
                 (output, deadlineNanos) -> TaskResultStreamer.stream(
                         snapshot, output, deadlineNanos));
-    }
-
-    private static StreamingOutput streamPage(
-            TaskResultSnapshot snapshot, Semaphore limiter, HugeConfig config,
-            Connection<?> connection,
-            BooleanSupplier responseCommitted,
-            TaskResultStreamMetrics.RequestTrace trace, RootType rootType,
-            long offset, int pageSize,
-            TaskResultPageTokenCodec codec, String graphSpace, String graph,
-            long taskId, long issuedAt, long expiresAt,
-            long requestDeadlineNanos) {
-        int timeout = config.get(
-                ServerOptions.TASK_RESULT_STREAM_TIME_MAX);
-        return new TaskResultStreamingOutput(
-                connection, responseCommitted, timeout,
-                requestDeadlineNanos, limiter, trace,
-                snapshot.compressedSize(), (output, deadlineNanos) ->
-                TaskResultStreamer.streamPage(
-                        snapshot, rootType, offset, pageSize,
-                        config.get(ServerOptions.TASK_RESULT_SCAN_BYTES_MAX),
-                        deadlineNanos,
-                        output, cursor -> codec.encode(pageToken(
-                                graphSpace, graph, taskId, cursor,
-                                issuedAt, expiresAt))));
     }
 
     private static Connection<?> connection(Request request) {
@@ -583,27 +553,8 @@ public class TaskAPI extends API {
         return TaskResultPageTokenCodec.fromConfig(config);
     }
 
-    private static Token pageToken(String graphSpace, String graph,
-                                   long taskId,
-                                   TaskResultPageCursor cursor,
-                                   long issuedAt, long expiresAt) {
-        return pageToken(graphSpace, graph, taskId, cursor.rootType(),
-                         cursor.nextOffset(), cursor.pageSize(),
-                         cursor.fingerprint(), issuedAt, expiresAt);
-    }
-
-    private static Token pageToken(String graphSpace, String graph,
-                                   long taskId, RootType rootType,
-                                   long nextOffset, int pageSize,
-                                   String fingerprint, long issuedAt,
-                                   long expiresAt) {
-        return new Token(graphSpace, graph, taskId, rootType, nextOffset,
-                         pageSize, fingerprint, issuedAt, expiresAt);
-    }
-
-    private static void checkPageRange(long offset, int pageSize,
-                                       long maxOffset) {
-        if (offset > maxOffset || pageSize > maxOffset - offset) {
+    private static void checkPageOffset(long offset, long maxOffset) {
+        if (offset > maxOffset) {
             throwStatus(Response.Status.REQUEST_ENTITY_TOO_LARGE
                                 .getStatusCode(),
                         String.format("The task result page exceeds the " +

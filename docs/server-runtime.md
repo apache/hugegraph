@@ -57,6 +57,46 @@ component files. CI checks positive-test and startup logs for Java module-access
 errors and unsupported JVM options, including errors printed without failing the
 operation.
 
+### Reading persisted task results
+
+For a successful task, use the result resource to avoid loading the complete
+decompressed result into a task-details response. The existing task-details
+endpoint and the stored result format are unchanged.
+
+| Request to `/graphspaces/{graphspace}/graphs/{graph}/tasks/{id}/result` | Response |
+| --- | --- |
+| `HEAD` | Check whether a result is available without streaming it. |
+| `GET` | Stream the original JSON value. |
+| `GET` with `?limit=100` | Start a logical page of up to 100 array values or object entries. |
+| `GET` with `?page=<token>` | Continue with the same task and page size. Omit `limit`. |
+
+A page contains `root_type`, `items` and `page`. For objects, each item has
+a `key` and a `value`. Stop at `"page": null`. For example, requesting two
+items from `[1,2,3]` returns `[1,2]` and a token, then `[3]` with no further
+token. The default maximum page size is 1,000.
+
+The `restserver.task_result_page_offset_max` setting limits the starting
+offset in a continuation token, inclusively (default 100,000). A short final
+page can start at that offset. The server checks the next offset only when
+more items exist. If the next offset would exceed the limit, it returns 413
+before sending the page. Use the unpaged stream for results beyond this
+limit. A scan that exceeds the uncompressed byte budget also returns 413.
+
+Each request still loads one compressed blob and scans from its beginning.
+Deep pagination costs more as the offset grows. The server validates the
+selected page before starting the response. It reuses up to 64 KiB of
+encoded page data within that request. Larger pages stream from the same
+compressed snapshot in a second pass. This buffer never spans requests.
+Use the unpaged stream for sequential exports.
+
+Tokens expire after 900 seconds by default. For multi-node deployments or
+continuation across restarts, configure the same
+`restserver.task_result_page_token_key_id` and
+`restserver.task_result_page_token_secret` on every server. Use a Base64URL
+encoding of at least 32 random bytes and keep the secret private. The default
+key lasts only for the current JVM. Start over if the stored result changes
+between requests (409).
+
 ### Gremlin and HStore transport reconnection
 
 In legacy mode, the Gremlin security manager permits reads of the gRPC shaded Netty property

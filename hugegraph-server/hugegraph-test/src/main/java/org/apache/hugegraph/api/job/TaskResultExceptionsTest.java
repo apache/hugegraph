@@ -17,11 +17,8 @@
 
 package org.apache.hugegraph.api.job;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.api.filter.CompressInterceptor.Compress;
@@ -34,13 +31,9 @@ import org.apache.hugegraph.task.TaskResultMetadata;
 import org.apache.hugegraph.task.TaskScheduler;
 import org.apache.hugegraph.task.TaskStatus;
 import org.apache.hugegraph.testutil.Assert;
-import org.apache.hugegraph.testutil.Whitebox;
-import org.apache.tinkerpop.gremlin.structure.Graph;
 import org.glassfish.grizzly.http.server.Request;
 import org.junit.Test;
 import org.mockito.Mockito;
-
-import sun.misc.Unsafe;
 
 import jakarta.ws.rs.HEAD;
 import jakarta.ws.rs.QueryParam;
@@ -89,7 +82,8 @@ public class TaskResultExceptionsTest {
     @Test
     public void testHeadUsesMetadataWithoutLoadingResultSnapshot() {
         HugeGraph graph = Mockito.mock(HugeGraph.class);
-        GraphManager manager = graphManager(graph);
+        GraphManager manager = Mockito.mock(GraphManager.class);
+        Mockito.when(manager.graph("DEFAULT", "hugegraph")).thenReturn(graph);
         TaskScheduler scheduler = Mockito.mock(TaskScheduler.class);
         Id taskId = IdGenerator.of(123L);
         Mockito.when(graph.taskScheduler()).thenReturn(scheduler);
@@ -132,22 +126,6 @@ public class TaskResultExceptionsTest {
         String envelope = ExceptionFilter.formatException(exception, false);
         Assert.assertContains(exception.getClass().getSimpleName(), envelope);
         Assert.assertFalse(envelope.contains("\"reason\":"));
-    }
-
-    private static GraphManager graphManager(HugeGraph graph) {
-        try {
-            Field field = Unsafe.class.getDeclaredField("theUnsafe");
-            field.setAccessible(true);
-            Unsafe unsafe = (Unsafe) field.get(null);
-            GraphManager manager = (GraphManager)
-                    unsafe.allocateInstance(GraphManager.class);
-            Map<String, Graph> graphs = new ConcurrentHashMap<>();
-            graphs.put("DEFAULT-hugegraph", graph);
-            Whitebox.setInternalState(manager, "graphs", graphs);
-            return manager;
-        } catch (Exception e) {
-            throw new AssertionError(e);
-        }
     }
 
     private static Method getResultMethod() throws Exception {

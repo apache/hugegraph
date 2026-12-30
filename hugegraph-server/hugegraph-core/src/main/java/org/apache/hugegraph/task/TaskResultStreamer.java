@@ -20,6 +20,7 @@ package org.apache.hugegraph.task;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.util.function.Function;
 
 import org.apache.hugegraph.task.TaskResultPageCursor.RootType;
@@ -34,6 +35,7 @@ public final class TaskResultStreamer {
 
     private static final JsonFactory JSON_FACTORY = new JsonFactory();
     private static final int BUFFER_SIZE = 8192;
+    private static final int PAGE_BUFFER_SIZE = 64 * 1024;
 
     private TaskResultStreamer() {
     }
@@ -57,45 +59,89 @@ public final class TaskResultStreamer {
         }
     }
 
-    public static RootType preflight(TaskResultSnapshot snapshot, long offset,
-                                     long maxScanBytes, long deadlineNanos) {
-        return preflight(snapshot, offset, 1, maxScanBytes, deadlineNanos);
-    }
-
-    public static RootType preflight(TaskResultSnapshot snapshot, long offset,
-                                     int pageSize, long maxScanBytes,
-                                     long deadlineNanos) {
-        E.checkArgument(pageSize > 0, "The page size must be positive");
-        try (ScanCursor cursor = openAtOffset(snapshot, null, offset,
-                                              maxScanBytes, deadlineNanos)) {
-            int inspected = 0;
-            while (inspected < pageSize && cursor.hasCurrentItem()) {
-                cursor.skipCurrentItem();
-                cursor.moveNext();
-                inspected++;
-            }
-            if (!cursor.hasCurrentItem()) {
-                cursor.requireEndOfInput();
-            }
-            return cursor.rootType;
+    /**
+     * Validate the entire selected page before committing the response.
+     * Keep a small page only for this request so the HTTP writer need not
+     * decompress and parse the prefix a second time. For larger pages,
+     * discard the preview and stream again from the detached snapshot.
+     */
+    public static PreparedPage preparePage(TaskResultSnapshot snapshot,
+                                           RootType expectedRoot, long offset,
+                                           int pageSize, long maxScanBytes,
+                                           long deadlineNanos,
+                                           Function<TaskResultPageCursor, String> tokenEncoder) {
+        PageBuffer buffer = new PageBuffer();
+        String nextToken;
+        try {
+            nextToken = streamPage(snapshot, expectedRoot, offset, pageSize,
+                                   maxScanBytes, deadlineNanos, buffer, tokenEncoder);
         } catch (IOException e) {
             throw invalidJson(e);
         }
+        if (buffer.fits()) {
+            return buffer::writeTo;
+        }
+        return (output, deadline) -> streamPage(snapshot, expectedRoot, offset,
+                                                pageSize, maxScanBytes, deadline,
+                                                output, cursor -> nextToken);
     }
 
-    public static void streamPage(TaskResultSnapshot snapshot,
-                                  RootType rootType, long offset,
-                                  int pageSize, long maxScanBytes,
-                                  long deadlineNanos, OutputStream output,
-                                  Function<TaskResultPageCursor, String>
-                                  tokenEncoder) throws IOException {
+    @FunctionalInterface
+    public interface PreparedPage {
+
+        void writeTo(OutputStream output, long deadlineNanos) throws IOException;
+    }
+
+    private static final class PageBuffer extends OutputStream {
+
+        private ByteBuffer bytes = ByteBuffer.allocate(PAGE_BUFFER_SIZE);
+
+        @Override
+        public void write(int value) {
+            if (this.bytes != null && this.bytes.hasRemaining()) {
+                this.bytes.put((byte) value);
+            } else {
+                this.bytes = null;
+            }
+        }
+
+        @Override
+        public void write(byte[] data, int offset, int length) {
+            if (this.bytes != null && length <= this.bytes.remaining()) {
+                this.bytes.put(data, offset, length);
+            } else {
+                this.bytes = null;
+            }
+        }
+
+        private boolean fits() {
+            return this.bytes != null;
+        }
+
+        private void writeTo(OutputStream output, long deadlineNanos) throws IOException {
+            checkDeadline(deadlineNanos);
+            output.write(this.bytes.array(), 0, this.bytes.position());
+            output.flush();
+            checkDeadline(deadlineNanos);
+        }
+    }
+
+    public static String streamPage(TaskResultSnapshot snapshot,
+                                    RootType expectedRoot, long offset,
+                                    int pageSize, long maxScanBytes,
+                                    long deadlineNanos, OutputStream output,
+                                    Function<TaskResultPageCursor, String> tokenEncoder)
+                                    throws IOException {
         E.checkNotNull(output, "output");
         E.checkNotNull(tokenEncoder, "page token encoder");
         E.checkArgument(pageSize > 0, "The page size must be positive");
 
-        try (ScanCursor cursor = openAtOffset(snapshot, rootType, offset,
-                                              maxScanBytes, deadlineNanos)) {
-            JsonGenerator generator = JSON_FACTORY.createGenerator(output);
+        try (ScanCursor cursor = openAtOffset(snapshot, expectedRoot, offset,
+                                              maxScanBytes, deadlineNanos);
+             JsonGenerator generator = JSON_FACTORY.createGenerator(output)
+                                                   .disable(JsonGenerator.Feature.AUTO_CLOSE_TARGET)
+                                                   .disable(JsonGenerator.Feature.AUTO_CLOSE_JSON_CONTENT)) {
+            RootType rootType = cursor.rootType;
             generator.writeStartObject();
             generator.writeStringField("root_type", rootType.text());
             generator.writeArrayFieldStart("items");
@@ -120,12 +166,13 @@ public final class TaskResultStreamer {
             }
 
             generator.writeEndArray();
+            String nextToken = null;
             if (cursor.hasCurrentItem()) {
                 TaskResultPageCursor next = new TaskResultPageCursor(
                         rootType, nextOffset(offset, emitted), pageSize,
                         snapshot.fingerprint());
-                generator.writeStringField("page",
-                                           tokenEncoder.apply(next));
+                nextToken = tokenEncoder.apply(next);
+                generator.writeStringField("page", nextToken);
             } else {
                 cursor.requireEndOfInput();
                 generator.writeNullField("page");
@@ -134,6 +181,7 @@ public final class TaskResultStreamer {
             checkDeadline(deadlineNanos);
             generator.flush();
             checkDeadline(deadlineNanos);
+            return nextToken;
         }
     }
 

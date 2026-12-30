@@ -169,7 +169,16 @@ public class TaskApiTest extends BaseApiTest {
 
     @Test
     public void testGetArrayResultByPage() {
-        int taskId = this.gremlinJob("[1, 2, 3, 4]");
+        this.assertArrayPages("[1, 2, 3, 4]", List.of(3, 4));
+    }
+
+    @Test
+    public void testGetShortFinalArrayPage() {
+        this.assertArrayPages("[1, 2, 3]", List.of(3));
+    }
+
+    private void assertArrayPages(String result, List<Integer> lastPage) {
+        int taskId = this.gremlinJob(result);
         waitTaskSuccess(taskId);
 
         Response response = client().get(resultPath(taskId),
@@ -186,7 +195,7 @@ public class TaskApiTest extends BaseApiTest {
         Map<?, ?> second = JsonUtil.fromJson(
                 assertResponseStatus(200, response), Map.class);
         Assert.assertEquals("array", second.get("root_type"));
-        Assert.assertEquals(List.of(3, 4), second.get("items"));
+        Assert.assertEquals(lastPage, second.get("items"));
         Assert.assertNull(second.get("page"));
     }
 

@@ -50,10 +50,12 @@ public class TaskResultGrizzlyIntegrationTest {
     private static final String METRIC_PREFIX = "task-result-stream-";
     private static final String WRITE_TIMEOUT_MESSAGE =
             "Write timeout exceeded when trying to flush the data";
+    private static final int STREAM_TIMEOUT_SECONDS = 10;
     private static final byte[] CHUNK = new byte[8192];
 
     @Test
     public void testSlowReaderTriggersWriteTimeout() throws Exception {
+        // Force the transport write timeout before the application deadline.
         Scenario scenario = new Scenario(1);
         long active = counter("active").getCount();
         long timeout = meter("timeout").getCount();
@@ -67,6 +69,8 @@ public class TaskResultGrizzlyIntegrationTest {
             server.request(client);
 
             Assert.assertTrue(scenario.finished.await(8L, TimeUnit.SECONDS));
+            // The slow-reader phase is over. Drain already queued TCP data promptly.
+            client.setReceiveBufferSize(128 * 1024);
             Assert.assertTrue(connectionTerminated(client));
         }
 
@@ -87,7 +91,7 @@ public class TaskResultGrizzlyIntegrationTest {
 
     @Test
     public void testClientDisconnectReleasesPermit() throws Exception {
-        Scenario scenario = new Scenario(10);
+        Scenario scenario = new Scenario(30);
         long active = counter("active").getCount();
         long timeout = meter("timeout").getCount();
         long disconnected = meter("disconnected").getCount();
@@ -156,7 +160,7 @@ public class TaskResultGrizzlyIntegrationTest {
 
     private static final class Scenario extends HttpHandler {
 
-        private final int timeoutSeconds;
+        private final int writeTimeoutSeconds;
         private final Semaphore limiter;
         private final CountDownLatch finished;
         private final AtomicReference<Throwable> error;
@@ -165,8 +169,8 @@ public class TaskResultGrizzlyIntegrationTest {
         private final AtomicLong restoredTimeout;
         private final AtomicLong elapsedMillis;
 
-        private Scenario(int timeoutSeconds) {
-            this.timeoutSeconds = timeoutSeconds;
+        private Scenario(int writeTimeoutSeconds) {
+            this.writeTimeoutSeconds = writeTimeoutSeconds;
             this.limiter = new Semaphore(0);
             this.finished = new CountDownLatch(1);
             this.error = new AtomicReference<>();
@@ -193,7 +197,7 @@ public class TaskResultGrizzlyIntegrationTest {
             TaskResultStreamingOutput streaming =
                     new TaskResultStreamingOutput(
                             connection, response::isCommitted,
-                            this.timeoutSeconds, this.limiter, trace,
+                            STREAM_TIMEOUT_SECONDS, this.limiter, trace,
                             CHUNK.length, Scenario::writeUntilFailure);
             long start = System.nanoTime();
             try {
@@ -229,13 +233,15 @@ public class TaskResultGrizzlyIntegrationTest {
         private final HttpServer server;
         private final int port;
 
-        private ServerHarness(HttpHandler handler) throws IOException {
+        private ServerHarness(Scenario handler) throws IOException {
             this.server = new HttpServer();
             NetworkListener listener = new NetworkListener(
                     "task-result-stream-test", "127.0.0.1",
                     new PortRange(20000, 50000));
             listener.setMaxPendingBytes(1024);
             listener.getTransport().setWriteBufferSize(1024);
+            listener.getTransport().setWriteTimeout(handler.writeTimeoutSeconds,
+                                                    TimeUnit.SECONDS);
             listener.getTransport().setSelectorRunnersCount(1);
             listener.getTransport().setWorkerThreadPoolConfig(
                     ThreadPoolConfig.defaultConfig()
