@@ -266,8 +266,8 @@ public abstract class AbstractClient implements Closeable {
                                                   req);
             return resp;
         } catch (Exception e) {
-            if (e instanceof StatusRuntimeException) {
-                if (retry < proxy.getHostCount() && channel != null && channel.isShutdown()) {
+            if (e instanceof StatusRuntimeException failure) {
+                if (retry < proxy.getHostCount() && PdChannels.retryable(failure, channel)) {
                     return blockingUnaryCall(method, req, retry + 1);
                 }
             } else {

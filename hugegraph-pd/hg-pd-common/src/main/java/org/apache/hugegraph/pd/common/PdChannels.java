@@ -30,6 +30,7 @@ import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.netty.shaded.io.netty.channel.ChannelOption;
 
@@ -38,6 +39,15 @@ public final class PdChannels {
     public static final long DISCOVERY_TIMEOUT_MS = 3000L;
 
     private PdChannels() {
+    }
+
+    // UNAVAILABLE may arrive before shutdown or through a decorated Channel.
+    // A deadline alone does not establish that a healthy transport failed.
+    public static boolean retryable(StatusRuntimeException failure, Channel channel) {
+        Status.Code code = failure.getStatus().getCode();
+        return code == Status.Code.UNAVAILABLE ||
+               (code == Status.Code.DEADLINE_EXCEEDED &&
+                channel instanceof ManagedChannel managed && managed.isShutdown());
     }
 
     public static ManagedChannel open(String target, int inboundBytes) {

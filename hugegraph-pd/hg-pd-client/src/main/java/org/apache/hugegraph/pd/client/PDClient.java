@@ -306,7 +306,8 @@ public class PDClient {
     }
 
     private static boolean usable(PDBlockingStub stub) {
-        return stub != null && !((ManagedChannel) stub.getChannel()).isShutdown();
+        return stub != null && !(stub.getChannel() instanceof ManagedChannel channel &&
+                                 channel.isShutdown());
     }
 
     private PDBlockingStub getStub() throws PDException {
@@ -963,8 +964,8 @@ public class PDClient {
                                                               stub.getCallOptions(), req);
         } catch (Exception e) {
             log.error(method.getFullMethodName() + " exception, {}", e.getMessage());
-            if (e instanceof StatusRuntimeException && retry < proxy.getHostCount() &&
-                !usable(generation)) {
+            if (e instanceof StatusRuntimeException failure && retry < proxy.getHostCount() &&
+                PdChannels.retryable(failure, generation.getChannel())) {
                 return blockingUnaryCall(method, req, retry + 1);
             }
             throw new PDException(ErrorType.PD_UNREACHABLE_VALUE,
