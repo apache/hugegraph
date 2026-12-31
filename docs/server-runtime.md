@@ -1004,6 +1004,53 @@ compatibility evidence. Run the read-only application examples against represent
 existing data and validate the serializers, client versions and authentication
 combinations actually used by the application.
 
+## Vertex and edge caches across HStore Servers
+
+Each Server can keep vertices and edge query results in its own cache. A commit updates
+only the caches of the Server that made it. On a backend with shared storage, such as
+HStore or HBase, another Server could then work with an old copy until its own entry
+expires. `vertex.cache_expire` and `edge.cache_expire` are 600 seconds by default. An old
+copy has three effects:
+
+- A lost update. A Server that changes one property writes the whole vertex or edge back.
+  If it starts from an old copy in its cache, the change that another Server made before is
+  lost in the shared storage, although both requests succeeded.
+- A lost index entry. When a query by property finds the new index entry but the cached
+  vertex still has the old value, the Server takes the entry for a leftover and removes it
+  from the shared storage. Queries by that property then miss the vertex on every Server
+  until the index is rebuilt.
+- An old read. The Server returns the old value of an updated or deleted element.
+
+For these reasons each of the two caches is off on such a backend, unless its capacity
+(`vertex.cache_capacity`, `edge.cache_capacity`) is set. Every read then goes to storage.
+RocksDB and the memory backend keep their defaults.
+
+Older versions have both caches on by default. If several Servers of such a version used
+the same graph, rebuild its indexes after all Servers are upgraded. This is also needed if
+only one of them wrote to it, because the others remove entries when they query by an
+index. A lost update cannot be restored.
+
+During a rolling upgrade the old Servers can still keep old copies. Cache RPC does not help
+with 1.7.0, because a 1.7.0 Server cannot read the ids in the messages of this version. Set
+both capacities to 0 on the old Servers and restart them before the upgrade, or stop all
+Servers first. The place is the properties file of each graph, and `rest-server.properties`
+for graphs created through the API.
+
+Set the capacities and restart the Server to turn the caches on again when only one Server
+uses the storage. With several Servers keep them off. The following settings only shorten
+the time in which an old value can be read, and an index entry or an update can still be
+lost in that time:
+
+- `vertex.cache_expire` and `edge.cache_expire`: an entry is dropped this many seconds
+  after it was cached, or up to 30 seconds later, because expired entries are removed
+  every 30 seconds. 0 means that it never expires.
+- `rpc.server_host`, `rpc.server_port` and `rpc.remote_url`: with cache RPC between all
+  Servers a commit also clears the entries on the others. These messages are asynchronous
+  and are not acknowledged, so an old value can still be read for a short time. It stays
+  until the entry expires if a message is lost, or if it arrives while the other Server
+  puts an older read into its cache. A Server sends the messages also when its own caches
+  are off, because another Server can have them on.
+
 ## Cache RPC graph lifecycle
 
 When cache RPC is enabled and a backend declares shared storage, Server registers both

@@ -553,7 +553,9 @@ public class CoreOptions extends OptionHolder {
     public static final ConfigOption<Long> VERTEX_CACHE_CAPACITY =
             new ConfigOption<>(
                     "vertex.cache_capacity",
-                    "The max cache size(items) of vertex cache.",
+                    "The max cache size(items) of vertex cache, 0 disables it. " +
+                    "If not set, it is 0 for a backend with shared storage " +
+                    "like hstore, else the default value.",
                     rangeInt(0L, Long.MAX_VALUE),
                     (1000 * 1000 * 10L)
             );
@@ -574,7 +576,9 @@ public class CoreOptions extends OptionHolder {
     public static final ConfigOption<Long> EDGE_CACHE_CAPACITY =
             new ConfigOption<>(
                     "edge.cache_capacity",
-                    "The max cache size(items) of edge cache.",
+                    "The max cache size(items) of edge cache, 0 disables it. " +
+                    "If not set, it is 0 for a backend with shared storage " +
+                    "like hstore, else the default value.",
                     rangeInt(0L, Long.MAX_VALUE),
                     ((long) 1000 * 1000)
             );

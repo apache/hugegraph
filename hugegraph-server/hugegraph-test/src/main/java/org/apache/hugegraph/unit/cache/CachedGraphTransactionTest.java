@@ -26,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -33,6 +34,7 @@ import org.apache.hugegraph.HugeFactory;
 import org.apache.hugegraph.HugeGraph;
 import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.backend.cache.Cache;
+import org.apache.hugegraph.backend.cache.CacheManager;
 import org.apache.hugegraph.backend.cache.CachedBackendStore.QueryId;
 import org.apache.hugegraph.backend.cache.CachedGraphTransaction;
 import org.apache.hugegraph.backend.cache.OffheapCache;
@@ -46,9 +48,13 @@ import org.apache.hugegraph.query.IdQuery;
 import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.backend.query.QueryResultContext;
 import org.apache.hugegraph.backend.query.QueryResults;
+import org.apache.hugegraph.backend.store.BackendFeatures;
 import org.apache.hugegraph.backend.store.BackendStore;
 import org.apache.hugegraph.backend.store.BackendStoreProvider;
 import org.apache.hugegraph.backend.store.ram.RamTable;
+import org.apache.hugegraph.backend.tx.GraphTransaction;
+import org.apache.hugegraph.config.CoreOptions;
+import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.event.EventHub;
 import org.apache.hugegraph.event.EventListener;
 import org.apache.hugegraph.struct.schema.VertexLabel;
@@ -66,6 +72,7 @@ import org.apache.hugegraph.type.define.SchemaStatus;
 import org.apache.hugegraph.unit.BaseUnitTest;
 import org.apache.hugegraph.unit.FakeObjects;
 import org.apache.hugegraph.util.Events;
+import org.apache.commons.configuration2.PropertiesConfiguration;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
@@ -109,6 +116,8 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
                 this.graph.close();
                 this.graph = null;
             }
+            // Caches outlive a graph and are kept by its name
+            CacheManager.instance().clearCache();
         }
     }
 
@@ -648,6 +657,143 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
         Assert.assertEquals(0L,
                             Whitebox.invoke(cache, "edgesCache", "size"));
         Assert.assertFalse(cache.queryEdgesByVertex(IdGenerator.of(2)).hasNext());
+    }
+
+    @Test
+    public void testSharedStorageReadsWritesOfOtherServers() {
+        CachedGraphTransaction reader = this.newTransaction(
+                true, new PropertiesConfiguration());
+        // Like a commit of another Server: it changes the storage, not these caches
+        GraphTransaction other = new GraphTransaction(
+                this.params, this.params.loadGraphStore());
+        try {
+            HugeVertex v1 = this.newVertex(IdGenerator.of(1L), "old");
+            HugeVertex v2 = this.newVertex(IdGenerator.of(2L), "old");
+            HugeEdge edge = this.newEdge(v1, v2);
+            other.addVertex(v1);
+            other.addVertex(v2);
+            other.addEdge(edge);
+            other.commit();
+            Assert.assertEquals("old", nameOf(reader, v1.id()));
+            Assert.assertTrue(reader.queryEdgesByVertex(v1.id()).hasNext());
+
+            other.addVertex(this.newVertex(IdGenerator.of(1L), "new"));
+            other.commit();
+            Assert.assertEquals("new", nameOf(reader, v1.id()));
+
+            other.removeEdge(edge);
+            other.commit();
+            Assert.assertFalse(reader.queryEdgesByVertex(v1.id()).hasNext());
+
+            other.removeVertex(v2);
+            other.commit();
+            Assert.assertFalse(reader.queryVertices(v2.id()).hasNext());
+
+            Assert.assertEquals(0L, Whitebox.invoke(reader, "verticesCache", "capacity"));
+            Assert.assertEquals(0L, Whitebox.invoke(reader, "edgesCache", "capacity"));
+        } finally {
+            other.close();
+            reader.close();
+        }
+    }
+
+    @Test
+    public void testSharedStorageKeepsConfiguredCacheCapacity() {
+        PropertiesConfiguration conf = new PropertiesConfiguration();
+        conf.setProperty(CoreOptions.VERTEX_CACHE_CAPACITY.name(), 20000L);
+        CachedGraphTransaction tx = this.newTransaction(true, conf);
+        try {
+            Assert.assertTrue((long) Whitebox.invoke(tx, "verticesCache", "capacity") > 0L);
+            Assert.assertEquals(0L, Whitebox.invoke(tx, "edgesCache", "capacity"));
+        } finally {
+            tx.close();
+        }
+    }
+
+    @Test
+    public void testLocalStorageKeepsDefaultCacheCapacity() {
+        CachedGraphTransaction tx = this.newTransaction(
+                false, new PropertiesConfiguration());
+        try {
+            Assert.assertTrue((long) Whitebox.invoke(tx, "verticesCache", "capacity") > 0L);
+            Assert.assertTrue((long) Whitebox.invoke(tx, "edgesCache", "capacity") > 0L);
+        } finally {
+            tx.close();
+        }
+    }
+
+    @Test
+    public void testSharedStorageNotifiesOtherServersWithCachesOff() throws Exception {
+        CachedGraphTransaction tx = this.newTransaction(
+                true, new PropertiesConfiguration());
+        // The cache RPC listens like this to send the changes to other Servers
+        LinkedBlockingQueue<Object[]> events = new LinkedBlockingQueue<>();
+        EventListener listener = event -> events.add(event.args());
+        this.params.graphEventHub().listen(Events.CACHE, listener);
+        try {
+            Assert.assertEquals(0L, Whitebox.invoke(tx, "verticesCache", "capacity"));
+            Assert.assertEquals(0L, Whitebox.invoke(tx, "edgesCache", "capacity"));
+            HugeVertex vertex1 = this.newVertex(IdGenerator.of(1L), "old");
+            tx.addVertex(vertex1);
+            tx.commit();
+            assertNotified(events, vertex1.id());
+
+            tx.removeVertex(vertex1);
+            tx.commit();
+            assertNotified(events, vertex1.id());
+
+            // A failed commit may still have reached the storage
+            HugeVertex vertex2 = this.newVertex(IdGenerator.of(2L), "new");
+            BackendStore store = Whitebox.getInternalState(tx, "store");
+            Mockito.doThrow(new IllegalStateException("timeout")).when(store).commitTx();
+            Mockito.doNothing().when(store).rollbackTx();
+            tx.addVertex(vertex2);
+            tx.removeVertex(vertex1);
+            Assert.assertThrows(IllegalStateException.class, tx::commit);
+            tx.rollback();
+            assertNotified(events, vertex2.id(), vertex1.id());
+        } finally {
+            this.params.graphEventHub().unlisten(Events.CACHE, listener);
+            tx.close();
+        }
+    }
+
+    private static void assertNotified(LinkedBlockingQueue<Object[]> events,
+                                       Id... ids) throws Exception {
+        Object[] first = events.poll(5L, TimeUnit.SECONDS);
+        Object[] second = events.poll(5L, TimeUnit.SECONDS);
+        Assert.assertTrue("No event for other Servers", first != null && second != null);
+        // The two events can come in any order
+        Object[] vertices = first[1] == HugeType.VERTEX ? first : second;
+        Object[] edges = vertices == first ? second : first;
+        Assert.assertEquals(Cache.ACTION_INVALID, vertices[0]);
+        Assert.assertEquals(HugeType.VERTEX, vertices[1]);
+        Assert.assertArrayEquals(ids, (Id[]) vertices[2]);
+        Assert.assertEquals(Cache.ACTION_CLEAR, edges[0]);
+        Assert.assertEquals(HugeType.EDGE, edges[1]);
+    }
+
+    private CachedGraphTransaction newTransaction(boolean sharedStorage,
+                                                  PropertiesConfiguration conf) {
+        BackendStore store = Mockito.spy(this.params.loadGraphStore());
+        BackendFeatures features = Mockito.spy(store.features());
+        Mockito.doReturn(sharedStorage).when(features).supportsSharedStorage();
+        Mockito.doReturn(features).when(store).features();
+        HugeGraphParams params = Mockito.spy(this.params);
+        Mockito.doReturn(new HugeConfig(conf)).when(params).configuration();
+        // Drop the caches that setup() created for the same graph name
+        CacheManager.instance().clearCache();
+        return new CachedGraphTransaction(params, store);
+    }
+
+    private HugeVertex newVertex(Id id, String name) {
+        HugeVertex vertex = this.newVertex(id);
+        vertex.addProperty(vertex.graph().propertyKey("name"), name);
+        return vertex;
+    }
+
+    private static String nameOf(GraphTransaction tx, Id id) {
+        return tx.queryVertices(id).next().value("name");
     }
 
     @Test

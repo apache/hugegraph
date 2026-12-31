@@ -3331,8 +3331,10 @@ public class EdgeCoreTest extends BaseCoreTest {
         vertices = graph.traversal().V(james.id()).outE().otherV().toList();
         Assert.assertEquals(1, vertices.size());
         adjacent = (HugeVertex) vertices.get(0);
-        Assert.assertTrue(adjacent.isPropLoaded());
-        Assert.assertTrue(adjacent.schemaLabel().undefined());
+        // The edge cache returns the vertex that was loaded above
+        boolean cached = edgeCacheEnabled();
+        Assert.assertEquals(cached, adjacent.isPropLoaded());
+        Assert.assertEquals(cached, adjacent.schemaLabel().undefined());
         adjacent.forceLoad();
         Assert.assertTrue(adjacent.schemaLabel().undefined());
         Assert.assertEquals("~undefined", adjacent.label());
@@ -3361,8 +3363,8 @@ public class EdgeCoreTest extends BaseCoreTest {
                         .has("score", 3).otherV().toList();
         Assert.assertEquals(1, vertices.size());
         adjacent = (HugeVertex) vertices.get(0);
-        Assert.assertTrue(adjacent.schemaLabel().undefined());
-        Assert.assertEquals("~undefined", adjacent.label());
+        Assert.assertEquals(cached, adjacent.schemaLabel().undefined());
+        Assert.assertEquals(cached ? "~undefined" : "book", adjacent.label());
 
         Whitebox.setInternalState(params().graphTransaction(),
                                   "checkAdjacentVertexExist", true);
@@ -3558,8 +3560,10 @@ public class EdgeCoreTest extends BaseCoreTest {
                             .has("score", 3).otherV().toList();
             Assert.assertEquals(1, vertices.size());
             adjacent = (HugeVertex) vertices.get(0);
-            Assert.assertTrue(adjacent.schemaLabel().undefined());
-            Assert.assertEquals("~undefined", adjacent.label());
+            // The edge cache returns the vertex that was loaded above
+            boolean cached = edgeCacheEnabled();
+            Assert.assertEquals(cached, adjacent.schemaLabel().undefined());
+            Assert.assertEquals(cached ? "~undefined" : "book", adjacent.label());
         } finally {
             Whitebox.setInternalState(params().graphTransaction(),
                                       "lazyLoadAdjacentVertex", true);
@@ -8241,5 +8245,11 @@ public class EdgeCoreTest extends BaseCoreTest {
 
     private int superNodeSize() {
         return params().configuration().get(CoreOptions.EDGE_TX_CAPACITY);
+    }
+
+    private boolean edgeCacheEnabled() {
+        long capacity = Whitebox.invoke(params().graphTransaction(),
+                                        "edgesCache", "capacity");
+        return capacity > 0L;
     }
 }
