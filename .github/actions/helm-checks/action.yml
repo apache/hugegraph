@@ -20,6 +20,12 @@ description: Lint, render, validate and package the HugeGraph Helm chart
 runs:
   using: composite
   steps:
+  - name: install Java for the Server configuration regression
+    uses: actions/setup-java@v6
+    with:
+      distribution: zulu
+      java-version-file: .github/workflows/.java-version
+
   # azure/setup-helm is not on the ASF-approved actions allowlist, which
   # fails the workflow at startup; install the pinned release directly.
   - name: install helm
@@ -65,6 +71,28 @@ runs:
   - name: Shared metadata namespace regression
     shell: 'bash -e {0}'
     run: python3 -m unittest discover -s helm -p 'test_helm_metadata_cluster.py' -v
+
+  - name: Server local cache regression
+    shell: 'bash -e {0}'
+    run: |
+      mvn -q -pl hugegraph-commons/hugegraph-common -am install -DskipTests -Dmaven.javadoc.skip=true
+      mvn -q -pl hugegraph-commons/hugegraph-common dependency:build-classpath \
+        -Dmdep.outputFile=/tmp/hugegraph-common.classpath
+      if [[ ! -s /tmp/hugegraph-common.classpath ]]; then
+        echo "hugegraph-common classpath is empty" >&2
+        exit 1
+      fi
+      export LOCAL_CACHE_TEST_CLASSPATH="$(cat /tmp/hugegraph-common.classpath)"
+      export LOCAL_CACHE_TEST_LIB=/tmp/server-local-cache-lib
+      rm -rf "$LOCAL_CACHE_TEST_LIB"
+      mkdir -p "$LOCAL_CACHE_TEST_LIB"
+      # The generated classpath has no trailing newline, so `while read` would
+      # skip its body and leave the wrapper's lib/* empty.
+      IFS=: read -ra jars <<<"$LOCAL_CACHE_TEST_CLASSPATH"
+      for jar in "${jars[@]}"; do
+        ln -sf "$jar" "$LOCAL_CACHE_TEST_LIB/$(basename "$jar")"
+      done
+      python3 -m unittest discover -s helm -p 'test_helm_server_local_cache.py' -v
 
   - name: Stable bootstrap topology regression
     shell: 'bash -e {0}'

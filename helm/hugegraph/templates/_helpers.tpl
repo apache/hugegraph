@@ -737,6 +737,28 @@ maximum rather than rendered into a Pod that refuses to start.
 {{- end }}
 
 {{/*
+With several Server Pods and no cache RPC (this chart configures none), a
+commit only updates the cache of the Server that handled it, so zero
+capacities disable both caches. auto follows the values' replica ceiling,
+disabled always adds 0, enabled keeps the image defaults; a defined capacity
+is kept.
+*/}}
+{{- define "hugegraph.server.localCacheDisabled" -}}
+{{- $mode := .Values.server.localCache | default "auto" -}}
+{{- if not (has $mode (list "auto" "disabled" "enabled")) -}}
+{{- fail (printf "server.localCache must be auto, disabled or enabled, got '%s'" $mode) -}}
+{{- end -}}
+{{- if eq $mode "disabled" -}}
+true
+{{- else if and (eq $mode "auto") (gt (int (ternary .Values.server.hpa.maxReplicas
+    .Values.server.replicas .Values.server.hpa.enabled)) 1) -}}
+true
+{{- else -}}
+false
+{{- end -}}
+{{- end }}
+
+{{/*
 Optional probe tunables, emitted only when explicitly set. Kubernetes defaults
 timeoutSeconds to 1 second, which a garbage-collection pause can exceed on a
 loaded Server; operators need a supported way to raise it without forking the
@@ -998,6 +1020,9 @@ keys for releases stored before the values existed.
 {{- if and $advertiseUrl (not (or (hasPrefix "http://" $advertiseUrl) (hasPrefix "https://" $advertiseUrl))) -}}
 {{- fail "server.advertiseUrl must be an absolute http:// or https:// URL when set" -}}
 {{- end -}}
+{{- if and $advertiseUrl (or (not (regexMatch "^[\\x21-\\x7e]+$" $advertiseUrl)) (contains "\\" $advertiseUrl)) -}}
+{{- fail "server.advertiseUrl must be an ASCII URL without whitespace, control characters or backslashes" -}}
+{{- end -}}
 {{- $pdSvc := get .Values.pd "service" | default dict -}}
 {{- $pdSvcType := get $pdSvc "type" | default "ClusterIP" -}}
 {{- if and (or (get $pdSvc "restNodePort") (get $pdSvc "grpcNodePort")) (not (has $pdSvcType (list "NodePort" "LoadBalancer"))) -}}
@@ -1025,13 +1050,73 @@ start-hugegraph-pd.sh, start-hugegraph-store.sh, and hugegraph-server.sh).
 {{- $reservedEnv := dict
       "pd" (list "HG_PD_GRPC_HOST" "HG_PD_GRPC_PORT" "HG_PD_REST_PORT" "HG_PD_RAFT_ADDRESS" "HG_PD_RAFT_PEERS_LIST" "HG_PD_INITIAL_STORE_LIST" "HG_PD_INITIAL_STORE_COUNT" "HG_PD_DATA_PATH" "HG_PD_AUTH_SECRET_KEY" "JAVA_OPTS" "JAVA_OPTIONS")
       "store" (list "PD_CLUSTER" "HG_STORE_PD_ADDRESS" "HG_STORE_GRPC_HOST" "HG_STORE_GRPC_PORT" "HG_STORE_REST_PORT" "HG_STORE_RAFT_ADDRESS" "HG_STORE_DATA_PATH" "JAVA_OPTS" "JAVA_OPTIONS")
-      "server" (list "HG_SERVER_CLUSTER" "POD_IP" "HG_SERVER_SERVICE_ID" "HG_SERVER_GRAPHSPACE" "SERVICE_ID" "GRAPH_SPACE" "HG_SERVER_BACKEND" "HG_SERVER_PD_PEERS" "HG_SERVER_PD_REST_ENDPOINT" "STORE_REST" "HG_SERVER_INIT_STORE_ENABLED" "HG_SERVER_URLS_TO_PD" "HG_SERVER_DEPLOY_IN_K8S" "HG_SERVER_STARTUP_TIMEOUT_S" "WAIT_STORAGE_TIMEOUT_S" "PD_AUTH_PASSWORD" "PASSWORD" "HG_SERVER_AUTH_TOKEN_SECRET" "JAVA_OPTS" "JAVA_OPTIONS")
+      "server" (list "HG_SERVER_CLUSTER" "POD_IP" "HG_SERVER_SERVICE_ID" "HG_SERVER_GRAPHSPACE" "SERVICE_ID" "GRAPH_SPACE" "HG_SERVER_BACKEND" "HG_SERVER_PD_PEERS" "BACKEND" "PD_PEERS" "HG_SERVER_PD_REST_ENDPOINT" "STORE_REST" "HG_SERVER_INIT_STORE_ENABLED" "HG_SERVER_URLS_TO_PD" "HG_SERVER_DEPLOY_IN_K8S" "HG_SERVER_STARTUP_TIMEOUT_S" "WAIT_STORAGE_TIMEOUT_S" "PD_AUTH_PASSWORD" "PASSWORD" "HG_SERVER_AUTH_TOKEN_SECRET" "JAVA_OPTS" "JAVA_OPTIONS")
       "hubble" (list "HG_HUBBLE_PD_PEERS" "HG_HUBBLE_PD_SERVER" "HG_HUBBLE_PD_PASSWORD" "HG_HUBBLE_STORE_TARGETS" "HG_HUBBLE_SERVER_URL" "HG_HUBBLE_VERMEER_URL" "HG_HUBBLE_VERMEER_TOKEN_FILE" "HG_HUBBLE_TEXT2GQL_MASTER_KEY_FILE" "SPRING_DATASOURCE_URL") -}}
+{{- $localCacheDisabled := eq (include "hugegraph.server.localCacheDisabled" .) "true" -}}
+{{- $localCacheConfigure := or $localCacheDisabled (eq (.Values.server.localCache | default "auto") "enabled") -}}
+{{- $serverAuth := get (get $.Values.server "auth" | default dict) "enabled" | default false -}}
+{{- $serverEnvValidate := or $localCacheConfigure $serverAuth -}}
+{{- $serverJavaOpts := get (.Values.server | default dict) "javaOpts" | default "" | toString -}}
+{{- if and $serverEnvValidate (or (contains "\n" $serverJavaOpts) (contains "\r" $serverJavaOpts)) -}}
+{{- fail "server.javaOpts must not contain a newline or carriage return: wait-storage.sh reads the environment line by line and would map the extra lines into the graph configuration" -}}
+{{- end -}}
 {{- range $component, $reserved := $reservedEnv -}}
 {{- $componentValues := get $.Values $component | default dict -}}
 {{- range $entry := get $componentValues "extraEnv" | default list -}}
 {{- if has (get $entry "name") $reserved -}}
 {{- fail (printf "%s.extraEnv must not set the chart-managed variable %s" $component (get $entry "name")) -}}
+{{- end -}}
+{{- $entryName := get $entry "name" | default "" | toString -}}
+{{- if and (eq $component "server") $serverEnvValidate -}}
+{{- $entryValue := get $entry "value" | default "" | toString -}}
+{{- if or (contains "\n" $entryValue) (contains "\r" $entryValue) -}}
+{{- fail (printf "server.extraEnv entry %s must not contain a newline or carriage return: wait-storage.sh reads the environment line by line and would map the extra lines into the graph configuration" $entryName) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (eq $component "server") $serverEnvValidate (contains "hugegraph." $entryName) -}}
+{{- $suffix := trimPrefix "hugegraph." $entryName -}}
+{{- if not (regexMatch "^[A-Za-z0-9_.-]+$" $suffix) -}}
+{{- fail (printf "server.extraEnv name %s is not a valid hugegraph property name" $entryName) -}}
+{{- end -}}
+{{- $suffixLower := lower $suffix -}}
+{{- if or (eq $suffixLower "include") (eq $suffixLower "includeoptional") -}}
+{{- fail (printf "server.extraEnv must not set %s: Commons Configuration resolves it as an include directive when the Server loads the graph file" $entryName) -}}
+{{- end -}}
+{{- $entryValue := get $entry "value" | default "" | toString -}}
+{{- if regexMatch "[[:space:][:cntrl:]\\p{Z}\\\\#&*?\\[\\]]" $entryValue -}}
+{{- fail (printf "server.extraEnv entry %s must not contain whitespace, control characters, backslashes, #, & or glob characters: wait-storage.sh writes the value into the graph configuration" $entryName) -}}
+{{- end -}}
+{{- $suffixLen := len $suffix -}}
+{{- if $localCacheConfigure -}}
+{{- range $capacity := list "vertex.cache_capacity" "edge.cache_capacity" -}}
+{{- $keyLen := len $capacity -}}
+{{- if ge $suffixLen $keyLen -}}
+{{- range $pad := until (int (add1 (sub $suffixLen $keyLen))) -}}
+{{- $probe := printf "%s%s%s" (repeat (int $pad) " ") $capacity (repeat (int (sub (sub $suffixLen $keyLen) $pad)) " ") -}}
+{{- if regexMatch (printf "^%s$" $suffix) $probe -}}
+{{- if $localCacheDisabled -}}
+{{- fail (printf "server.extraEnv must not set %s while server.localCache is disabled" $entryName) -}}
+{{- else if ne $suffix $capacity -}}
+{{- fail (printf "server.extraEnv must set the literal capacity name while server.localCache is enabled: wait-storage.sh matches the suffix of %s as an ERE" $entryName) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $serverAuth -}}
+{{- range $authKey := list "gremlin.graph" "auth.token_secret" -}}
+{{- $authLen := len $authKey -}}
+{{- if ge $suffixLen $authLen -}}
+{{- range $pad := until (int (add1 (sub $suffixLen $authLen))) -}}
+{{- $probe := printf "%s%s%s" (repeat (int $pad) " ") $authKey (repeat (int (sub (sub $suffixLen $authLen) $pad)) " ") -}}
+{{- if regexMatch (printf "^%s$" $suffix) $probe -}}
+{{- fail (printf "server.extraEnv must not set %s while authentication is enabled: wait-storage.sh runs after enable-auth.sh and would rewrite the %s key in the graph configuration" $entryName $authKey) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
