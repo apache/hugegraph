@@ -3722,6 +3722,44 @@ public class EdgeCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testPageBothEdgesAcrossDirections() {
+        Assume.assumeTrue("Not support paging", storeFeatures().supportsQueryByPage());
+        HugeGraph graph = graph();
+        graph.schema().vertexLabel("pageVertex").useCustomizeNumberId().create();
+        graph.schema().edgeLabel("pageEdge").link("pageVertex", "pageVertex").create();
+        Vertex center = graph.addVertex(T.label, "pageVertex", T.id, 1);
+        Set<Object> expected = new HashSet<>();
+        for (int i = 0; i < 6; i++) {
+            Vertex other = graph.addVertex(T.label, "pageVertex", T.id, i + 2);
+            Edge edge = i < 3 ? center.addEdge("pageEdge", other) :
+                        other.addEdge("pageEdge", center);
+            expected.add(edge.id());
+        }
+        this.commitTx();
+
+        // Cross directions with a partial page, at a boundary, and on the first page.
+        for (int limit : new int[]{2, 3, 4}) {
+            Set<Object> actual = new HashSet<>();
+            String page = PageInfo.PAGE_NONE;
+            do {
+                GraphTraversal<Vertex, Edge> traversal = graph.traversal().V(center.id())
+                                                             .bothE("pageEdge").has("~page", page)
+                                                             .limit(limit);
+                List<Edge> edges = traversal.toList();
+                Assert.assertTrue(edges.size() <= limit);
+                for (Edge edge : edges) {
+                    Assert.assertTrue("Duplicate edge across pages", actual.add(edge.id()));
+                }
+                page = TraversalUtil.page(traversal);
+                if (page != null && !page.isEmpty()) {
+                    Assert.assertFalse(edges.isEmpty());
+                }
+            } while (page != null && !page.isEmpty());
+            Assert.assertEquals("Missing edges with limit " + limit, expected, actual);
+        }
+    }
+
+    @Test
     public void testPageOutEdgesWithNegativeLabelBeforeLimit() {
         this.assertOutEdgeNegativeLabelPages(true);
     }

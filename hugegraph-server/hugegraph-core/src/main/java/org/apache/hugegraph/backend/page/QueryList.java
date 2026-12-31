@@ -117,7 +117,7 @@ public final class QueryList<R> implements AutoCloseable {
         QueryBatch.closeAll(resources.toArray());
     }
 
-    PageResults<R> fetchNext(PageInfo pageInfo, long pageSize) {
+    PageResults<R> fetchNext(PageInfo pageInfo, long pageSize, long remaining) {
         FlattenQuery<R> query = null;
         int offset = pageInfo.offset();
         int visited = 0;
@@ -135,7 +135,7 @@ public final class QueryList<R> implements AutoCloseable {
         }
         E.checkNotNull(query, "query");
         assert offset >= visited;
-        return query.iterator(offset - visited, pageInfo.page(), pageSize);
+        return query.iterator(offset - visited, pageInfo.page(), pageSize, remaining);
     }
 
     /**
@@ -155,10 +155,11 @@ public final class QueryList<R> implements AutoCloseable {
          *
          * @param index    position IdHolder(Query)
          * @param page     set query page
-         * @param pageSize set query page size
+         * @param pageSize internal fetch size for index and unbounded queries
+         * @param remaining number of results still allowed on the current page
          * @return BackendEntry iterator with page
          */
-        PageResults<R> iterator(int index, String page, long pageSize);
+        PageResults<R> iterator(int index, String page, long pageSize, long remaining);
 
         int total();
     }
@@ -181,15 +182,14 @@ public final class QueryList<R> implements AutoCloseable {
         }
 
         @Override
-        public PageResults<R> iterator(int index, String page, long pageSize) {
+        public PageResults<R> iterator(int index, String page, long pageSize, long remaining) {
             // Iterate by paging
             assert index == 0;
             Query query = this.query.copy();
             query.page(page);
-            // Not set limit to pageSize due to PageEntryIterator.remaining
-            if (this.query.noLimit()) {
-                query.limit(pageSize);
-            }
+            // Materializing more than the remaining rows advances the cursor past unseen results.
+            long limit = query.noLimit() ? pageSize : query.limit();
+            query.limit(Math.min(limit, remaining));
 
             QueryResults<R> results = fetcher().apply(query);
 
@@ -281,13 +281,13 @@ public final class QueryList<R> implements AutoCloseable {
         }
 
         @Override
-        public PageResults<R> iterator(int index, String page, long pageSize) {
+        public PageResults<R> iterator(int index, String page, long pageSize, long remaining) {
             // Iterate by paging
             E.checkArgument(0 <= index && index <= this.holders.size(),
                             "Invalid page index %s", index);
             IdHolder holder = this.holders.get(index);
             Query bindQuery = holder.query();
-            PageIds pageIds = holder.fetchNext(page, pageSize);
+            PageIds pageIds = holder.fetchNext(page, Math.min(pageSize, remaining));
             if (pageIds.empty()) {
                 return PageResults.emptyIterator();
             }
