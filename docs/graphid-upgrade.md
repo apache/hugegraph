@@ -24,6 +24,9 @@ an addition already present in the database a second time.
 From the 1.8 Store distribution, point the checker at the stopped Store's
 effective 1.7 configuration and absolute data paths. Keep the roots in their
 original order. Store reads `hgstore-metadata` under the first root.
+If only a later root contains that directory, the offline check exits with
+code 2. Verify the stopped Store's original `app.data-path` and rerun the
+check with that order. Do not move metadata between roots.
 
 ```bash
 bin/hugegraph-store-check.sh --check \

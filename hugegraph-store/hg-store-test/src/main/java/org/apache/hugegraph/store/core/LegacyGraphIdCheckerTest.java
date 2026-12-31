@@ -483,6 +483,23 @@ public class LegacyGraphIdCheckerTest {
     }
 
     @Test
+    public void testOfflineRejectsMetadataOnlyInLaterRoot() throws Exception {
+        Path first = this.temporary.newFolder().toPath();
+        Path second = this.temporary.newFolder().toPath();
+        write(second.resolve("db/00008"), "g+v", LEGAL_KEY, VALUE);
+        assertFalse(LegacyGraphIdChecker.checkOffline(second + "," + first, config).metadata());
+
+        storeLocation(first, second, 8);
+        Map<String, String> before = hashes(this.temporary.getRoot().toPath());
+
+        assertTrue(LegacyGraphIdChecker.checkOffline(first + "," + second, config).metadata());
+        IOException failure = assertThrows(IOException.class,
+                () -> LegacyGraphIdChecker.checkOffline(second + "," + first, config));
+        assertTrue(failure.getMessage(), failure.getMessage().contains(first.toString()));
+        assertEquals(before, hashes(this.temporary.getRoot().toPath()));
+    }
+
+    @Test
     public void testOfflineRefusesStoredRootWithoutMatchingDatabase() throws Exception {
         Path root = this.temporary.newFolder().toPath();
         Path stored = this.temporary.newFolder().toPath();

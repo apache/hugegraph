@@ -168,6 +168,16 @@ public final class LegacyGraphIdChecker {
             if (metadataExists) {
                 requireCurrent(metadata);
                 locks.add(metadata);
+            } else if (offline) {
+                // Store only reads metadata from the first configured data root.
+                for (int i = 1; i < roots.size(); i++) {
+                    Path other = roots.get(i).resolve("hgstore-metadata");
+                    if (entryExists(other)) {
+                        throw new IOException("Found Store metadata at " + other +
+                                              " but not at " + metadata +
+                                              ". Check the original app.data-path order.");
+                    }
+                }
             }
             Set<Path> databases = new LinkedHashSet<>();
             Set<Path> snapshots = new LinkedHashSet<>();
