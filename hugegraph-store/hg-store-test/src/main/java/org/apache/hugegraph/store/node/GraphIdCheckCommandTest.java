@@ -93,6 +93,17 @@ public class GraphIdCheckCommandTest {
     }
 
     @Test
+    public void testRefusesIncompleteRootEvenBeforeDatabasesAreCreated() throws Exception {
+        Path config = this.temporary.newFolder("conf").toPath();
+        Path root = this.temporary.newFolder("storage.graphid-1.8").toPath();
+        Files.writeString(config.resolve("application.yml"), "app: {}\n");
+        Path marker = Files.createFile(root.resolve("INCOMPLETE"));
+        assertEquals(2, GraphIdCheckCommand.run("--check", "--config", config.toString(),
+                                              "--data-path", root.toString()));
+        assertTrue(Files.exists(marker));
+    }
+
+    @Test
     public void testEmptyRootReportsZeroInspection() throws Exception {
         Path config = this.temporary.newFolder("empty-conf").toPath();
         Path root = this.temporary.newFolder("empty-data").toPath();

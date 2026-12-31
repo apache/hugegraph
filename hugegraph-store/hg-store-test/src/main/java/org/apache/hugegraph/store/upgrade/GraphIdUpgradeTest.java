@@ -581,6 +581,12 @@ public class GraphIdUpgradeTest {
         Assume.assumeTrue(System.getProperty("os.name").equals("Linux"));
         this.run("--stage");
         assertFalse(Files.exists(this.output.resolve("INCOMPLETE")));
+        var config = LegacyGraphIdChecker.configuration(Map.of("rocksdb.optimize_mode", false));
+        var inspected = LegacyGraphIdChecker.checkOffline(this.output.toString(), config);
+        assertEquals(1, inspected.databases());
+        assertEquals(1, inspected.snapshots());
+        assertTrue(inspected.metadata());
+        LegacyGraphIdChecker.checkStore(this.output.toString(), config);
         assertThrows(IOException.class, () -> this.run("--stage"));
         assertThrows(IOException.class, () -> this.run("--check"));
         this.verify(this.source.resolve("db/00000"), false);

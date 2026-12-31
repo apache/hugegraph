@@ -440,6 +440,43 @@ public class LegacyGraphIdCheckerTest {
     }
 
     @Test
+    public void testIncompleteUpgradeRootRefusedBeforeActivation() throws Exception {
+        Path empty = this.temporary.newFolder().toPath();
+        Path staged = this.temporary.newFolder().toPath();
+        Path owner = this.temporary.newFolder().toPath();
+        write(staged.resolve("db/00007"), "g+v", LEGAL_KEY, VALUE);
+        storeLocation(owner, staged, 7);
+        List<String> inputs = List.of(staged.toString(), empty + "," + staged, owner.toString());
+        for (String paths : inputs) {
+            assertEquals(1, LegacyGraphIdChecker.checkOffline(paths, config).databases());
+            LegacyGraphIdChecker.checkStore(paths, config);
+        }
+
+        Path marker = Files.createFile(staged.resolve("INCOMPLETE"));
+        Map<String, String> before = hashes(this.temporary.getRoot().toPath());
+        for (String paths : inputs) {
+            IOException offline = assertThrows(IOException.class,
+                    () -> LegacyGraphIdChecker.checkOffline(paths, config));
+            LegacyGraphIdChecker.StartupPreflightException startup = assertThrows(
+                    LegacyGraphIdChecker.StartupPreflightException.class,
+                    () -> LegacyGraphIdChecker.checkStore(paths, config));
+            assertTrue(offline.getMessage(), offline.getMessage().contains(marker.toString()));
+            assertTrue(startup.getMessage(), startup.getMessage().contains(marker.toString()));
+        }
+        assertEquals(before, hashes(this.temporary.getRoot().toPath()));
+    }
+
+    @Test
+    public void testUnrelatedIncompleteMarkerIsIgnored() throws Exception {
+        Path root = this.temporary.newFolder().toPath();
+        Files.createFile(Files.createDirectory(root.resolve("other")).resolve("INCOMPLETE"));
+        Map<String, String> before = hashes(root);
+        LegacyGraphIdChecker.checkStore(root.toString(), config);
+        assertEquals(0, LegacyGraphIdChecker.checkOffline(root.toString(), config).databases());
+        assertEquals(before, hashes(root));
+    }
+
+    @Test
     public void testAllConfiguredDataRootsAreChecked() throws Exception {
         Path first = this.temporary.newFolder().toPath();
         Path second = this.temporary.newFolder().toPath();

@@ -69,6 +69,7 @@ or any other incomplete database directory.
 | Exit 0 with inspected data | No reserved-prefix rows or invalid GraphID mappings were found in the persisted databases and latest snapshots inspected | Keep the backups and follow the normal release upgrade procedure; this check does not certify the entire upgrade |
 | Exit 0 with zero inspected databases and snapshots | The supplied roots may be empty or incorrect | Verify the data paths and repeat the check; no business databases or snapshots were inspected |
 | Exit 2 with `Legacy GraphID 0xFFFE` | The reported database/column family contains incompatible historical rows | Use the recovery path below before starting 1.8 on this data |
+| Exit 2 with `Incomplete GraphID upgrade` | A Store data root contains an `INCOMPLETE` marker from staging | Keep the marker and the original data. Quarantine the entire output set and repeat the [offline upgrade](../hugegraph-store/docs/graphid-offline-upgrade.md) on fresh copies. |
 | Exit 2 with an invalid mapping, lock, configuration or I/O error | Inspection could not establish a clean persisted state | Resolve the reported problem and run the check again; do not treat this as a clean result |
 
 A launcher or JVM failure can return another nonzero status. Treat every nonzero
