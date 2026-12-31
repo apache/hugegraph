@@ -27,7 +27,7 @@ import org.apache.hugegraph.store.grpc.state.NodeStateType;
 @ThreadSafe
 public final class HgStoreNodeState {
 
-    private static NodeStateType curState = NodeStateType.STARTING;
+    private static volatile NodeStateType curState = NodeStateType.STARTING;
 
     public static NodeStateType getState() {
         return curState;

@@ -47,19 +47,15 @@ fi
 
 # Keep caller preloads visible to the runtime selector, including conflicting JNI.
 function preload_jemalloc() {
-    local inherited="${LD_PRELOAD//:/ }" entry
-    local -a preloads
-    read -r -a preloads <<< "${inherited//$'\n'/ }"
-    for entry in "${preloads[@]-}"; do
-        [ "$entry" != "$1" ] || return 0
-    done
     export LD_PRELOAD="$1${LD_PRELOAD:+:$LD_PRELOAD}"
 }
 
 arch=$(uname -m)
 echo "Current arch: $arch"
 
-if [[ $arch == "aarch64" || $arch == "arm64" ]]; then
+if [[ "${LD_PRELOAD:-}" == *libjemalloc* ]]; then
+    echo "LD_PRELOAD already contains jemalloc, skip the download"
+elif [[ $arch == "aarch64" || $arch == "arm64" ]]; then
     lib_file="$TOP/bin/libjemalloc_aarch64.so"
     download_url="${GITHUB}/apache/hugegraph-doc/raw/binary-1.5/dist/server/libjemalloc_aarch64.so"
     expected_md5="2a631d2f81837f9d5864586761c5e380"

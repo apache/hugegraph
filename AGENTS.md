@@ -38,6 +38,14 @@ Commons: shared utilities; independent compiler and test settings
   in module files. Keep key relationships, common commands and non-obvious pitfalls inline;
   reference existing sources for versions, configuration details and lengthy procedures.
 
+## PR descriptions
+
+Use the [template](.github/PULL_REQUEST_TEMPLATE.md) and [writing guide](docs/CONTRIBUTING.md#write-the-pr-description)
+for every PR to describe the before/after behavior, report verification results and
+include an inline image with descriptive alt text under **Main Changes** (except
+typo-only fixes). Before requesting review, check that the image loads and that both
+the description and image match the latest diff.
+
 ## Build and validation
 
 Commands run from the repository root. Java 17 and Maven 3.6.3+;
@@ -45,7 +53,7 @@ versions come from [pom.xml](pom.xml), including `${revision}`.
 
 ```bash
 mvn clean install -DskipTests
-mvn clean install -pl hugegraph-server -am -DskipTests
+mvn clean install -pl hugegraph-server/hugegraph-dist -am -DskipTests
 ```
 
 For separate distributed-module builds, install `hugegraph-struct` first,

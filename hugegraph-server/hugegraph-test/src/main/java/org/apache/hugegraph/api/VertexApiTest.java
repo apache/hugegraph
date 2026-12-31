@@ -18,7 +18,14 @@
 package org.apache.hugegraph.api;
 
 import java.io.IOException;
+import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
+import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -97,5 +104,56 @@ public class VertexApiTest extends BaseApiTest {
         id = String.format("\"%s\"", id);
         r = client().delete(PATH, id);
         assertResponseStatus(204, r);
+    }
+
+    @Test
+    public void testConcurrentBatchSum() throws Exception {
+        String vertex = """
+                {"label":"person","properties":{"name":"%s","city":"Beijing","age":%d}}
+                """;
+        String first = parseId(assertResponseStatus(201, client().post(PATH, vertex.formatted("A", 0))));
+        String second = parseId(assertResponseStatus(201, client().post(PATH, vertex.formatted("B", 0))));
+        // Both clients increment A twice and B once, in opposite order.
+        String batch = """
+                {"vertices":[%s,%s,%s],"update_strategies":{"age":"SUM"}}
+                """;
+        String a = vertex.formatted("A", 1);
+        String b = vertex.formatted("B", 1);
+        int rounds = 10;
+        CyclicBarrier start = new CyclicBarrier(2);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> left = pool.submit(() -> {
+                addBatch(batch.formatted(a, a, b), start, rounds);
+                return null;
+            });
+            Future<?> right = pool.submit(() -> {
+                addBatch(batch.formatted(b, a, a), start, rounds);
+                return null;
+            });
+            left.get(60, TimeUnit.SECONDS);
+            right.get(60, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        for (String id : new String[]{first, second}) {
+            String body = assertResponseStatus(200, client().get(PATH, "\"" + id + "\""));
+            Map<?, ?> properties = assertJsonContains(body, "properties");
+            int expected = id.equals(first) ? 4 * rounds : 2 * rounds;
+            Assert.assertEquals(expected, properties.get("age"));
+        }
+    }
+
+    private static void addBatch(String batch, CyclicBarrier start, int rounds) throws Exception {
+        RestClient writer = newClient();
+        try {
+            for (int i = 0; i < rounds; i++) {
+                start.await(10, TimeUnit.SECONDS);
+                assertResponseStatus(200, writer.put(PATH, "batch", batch, Map.of()));
+            }
+        } finally {
+            writer.close();
+        }
     }
 }

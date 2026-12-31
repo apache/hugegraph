@@ -30,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.security.sasl.AuthenticationException;
 
@@ -56,7 +57,7 @@ import com.google.common.collect.ImmutableMap;
 import io.jsonwebtoken.Claims;
 
 //only use in pd mode
-public class StandardAuthManagerV2 implements AuthManager {
+public class StandardAuthManagerV2 implements AuthManager, Cloneable {
 
     @Override
     public boolean supportsGraphSpaceAuth() {
@@ -74,18 +75,20 @@ public class StandardAuthManagerV2 implements AuthManager {
     private static final String DEFAULT_ADMIN_ROLE_KEY = "DEFAULT_ADMIN_ROLE";
     private static final String DEFAULT_ADMIN_TARGET_KEY = "DEFAULT_ADMIN_TARGET";
     private static final String SCOPED_GROUP_PREFIX = "~hubble_role:v1:";
+    private static final String USERS_CACHE = "users";
+    // Cache of the users with their roles, one per graph, see HugeGraphAuthProxy
+    public static final String ROLES_CACHE = "users-role";
+    // The caches are shared by all graphs, so one listener is enough
+    private static final AtomicBoolean LISTENING = new AtomicBoolean(false);
     // Cache <username, HugeUser>
     private final Cache<Id, HugeUser> usersCache;
-    // Cache <userId, passwd>
+    // Cache <hashed passwd, passwd>
     private final Cache<Id, String> pwdCache;
-    // Cache <token, username>
-    private final Cache<Id, String> tokenCache;
+    private final TokenRevocationCache tokenChecks;
     private final TokenGenerator tokenGenerator;
     private final long tokenExpire;
-    private Set<String> ipWhiteList;
-    private Boolean ipWhiteListEnabled;
     private final MetaManager metaManager = MetaManager.instance();
-    private final String graphSpace;
+    private String graphSpace;
 
     static void checkGraphSpace(String graphSpace, String entityGraphSpace) {
         E.checkArgument(graphSpace != null &&
@@ -99,6 +102,26 @@ public class StandardAuthManagerV2 implements AuthManager {
                                .encodeToString(graphSpace.getBytes(
                                        StandardCharsets.UTF_8));
         return SCOPED_GROUP_PREFIX + encoded + ":";
+    }
+
+    /**
+     * Get the graph space from the name of a scoped group, null for others
+     */
+    public static String scopedGroupSpace(String group) {
+        if (group == null || !group.startsWith(SCOPED_GROUP_PREFIX)) {
+            return null;
+        }
+        String encoded = group.substring(SCOPED_GROUP_PREFIX.length())
+                              .split(":", 2)[0];
+        String graphSpace;
+        try {
+            graphSpace = new String(Base64.getUrlDecoder().decode(encoded),
+                                    StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        return isScopedGroup(graphSpace, new HugeGroup(group)) ?
+               graphSpace : null;
     }
 
     public static boolean isScopedGroup(String graphSpace, HugeGroup group) {
@@ -155,16 +178,57 @@ public class StandardAuthManagerV2 implements AuthManager {
 
         this.graphSpace = graph.graph().graphSpace();
 
-        this.usersCache = this.cache("users", capacity, expired);
+        this.usersCache = this.cache(USERS_CACHE, capacity, expired);
         this.pwdCache = this.cache("users_pwd", capacity, expired);
-        this.tokenCache = this.cache("token", capacity, expired);
 
+        this.tokenChecks = new TokenRevocationCache(capacity, expired, this.metaManager::tokenRevoked);
         this.tokenGenerator = new TokenGenerator(config.get(AuthOptions.AUTH_TOKEN_SECRET));
         LOG.info("Randomly generate a JWT secret key now");
 
-        this.ipWhiteList = new HashSet<>();
+        this.listenChanges();
+    }
 
-        this.ipWhiteListEnabled = false;
+    /**
+     * Follow the changes made by other Servers on the same PD. A change that
+     * is missed while the watch is down is covered by clearing the caches when
+     * the watch is live again. Without a working watch, an entry stays until it
+     * expires.
+     */
+    private void listenChanges() {
+        if (!LISTENING.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            this.metaManager.listenAuthEvent(event -> clearUserCaches(null),
+                                             () -> clearUserCaches(null));
+        } catch (Throwable e) {
+            LISTENING.set(false);
+            throw e;
+        }
+    }
+
+    // A local write can commit before PD publishes its event. Clear the
+    // writer's cache even if publication fails or a cascade stops partway.
+    private void invalidateGrants() {
+        clearUserCaches(this.usersCache);
+    }
+
+    private static void clearUserCaches(Cache<Id, ?> writer) {
+        Map<String, Cache<Id, Object>> caches = CacheManager.instance().caches();
+        // A watch has no writer. Look up the current shared cache on each event.
+        Cache<Id, ?> shared = caches.get(USERS_CACHE + "-auth");
+        if (writer != null && writer != shared) {
+            writer.clear();
+        }
+        if (shared != null) {
+            shared.clear();
+        }
+        // Publish the new versions only after clearing the source of the roles.
+        caches.forEach((name, cache) -> {
+            if (name.startsWith(ROLES_CACHE + "-")) {
+                cache.clear();
+            }
+        });
     }
 
     /**
@@ -172,6 +236,20 @@ public class StandardAuthManagerV2 implements AuthManager {
      */
     public static boolean isLocal(AuthManager authManager) {
         return authManager instanceof StandardAuthManager;
+    }
+
+    /**
+     * Get this auth manager, with the same data and caches, for a graph in
+     * another graph space
+     */
+    public StandardAuthManagerV2 withGraphSpace(String graphSpace) {
+        try {
+            StandardAuthManagerV2 copy = (StandardAuthManagerV2) this.clone();
+            copy.graphSpace = graphSpace;
+            return copy;
+        } catch (CloneNotSupportedException e) {
+            throw new AssertionError(e);
+        }
     }
 
     /**
@@ -251,18 +329,6 @@ public class StandardAuthManagerV2 implements AuthManager {
         this.usersCache.clear();
     }
 
-    private void invalidatePasswordCache(Id id) {
-        // TODO: invalidate the password and token caches on every Server replica, not only on the
-        // one that handled updateUser. AuthMetaManager.updateUser publishes no AuthEvent and
-        // nothing calls MetaManager.listenAuthEvent, so the other replicas on the shared PD catalog
-        // accept the old password until auth.cache_expire elapses. Publish a USER update event and
-        // listen for it here. The Helm chart (helm/hugegraph) documents the per-replica expiry as a
-        // limitation of admin password rotation; drop that note once fixed.
-        this.pwdCache.invalidate(id);
-        // Clear all tokenCache because can't get userId in it
-        this.tokenCache.clear();
-    }
-
     @Override
     public Id createUser(HugeUser user) {
         Id username = IdGenerator.of(user.name());
@@ -276,12 +342,11 @@ public class StandardAuthManagerV2 implements AuthManager {
             user.create(user.update());
             updateCreator(user);
             this.metaManager.createUser(user);
-
-            // Update cache after successful creation
-            this.usersCache.update(username, user);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "serialize user", e);
+        } finally {
+            this.invalidateGrants();
         }
 
         return username;
@@ -289,15 +354,14 @@ public class StandardAuthManagerV2 implements AuthManager {
 
     @Override
     public Id updateUser(HugeUser user) {
-        HugeUser result = null;
         try {
-            result = this.metaManager.updateUser(user);
-            this.invalidateUserCache();
-            this.invalidatePasswordCache(user.id());
-            return result.id();
+            return this.metaManager.updateUser(user).id();
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "serialize user", e);
+        } finally {
+            // Don't rely on the event, sending it may fail after the user is stored
+            this.invalidateGrants();
         }
     }
 
@@ -378,9 +442,35 @@ public class StandardAuthManagerV2 implements AuthManager {
             E.checkArgument(!"admin".equals(user.name()),
                             "Delete user '%s' is forbidden", user.name());
             this.deleteBelongsByUserOrGroup(id);
-            this.invalidateUserCache();
-            this.invalidatePasswordCache(id);
             return this.metaManager.deleteUser(id);
+        } catch (IOException e) {
+            throw new HugeException("IOException occurs when " +
+                                    "deserialize user", e);
+        } catch (ClassNotFoundException e) {
+            throw new HugeException("ClassNotFoundException occurs when " +
+                                    "deserialize user", e);
+        } finally {
+            this.invalidateGrants();
+        }
+    }
+
+    @Override
+    public HugeUser findUser(String name) {
+        HugeUser user = this.cachedUser(name);
+        return user == null ? null : user.copy();
+    }
+
+    private HugeUser cachedUser(String name) {
+        if (this.usersCache.capacity() <= 0L) {
+            // Without a cache, getOrFetch() returns null and loads nothing
+            return this.loadUser(name);
+        }
+        return this.usersCache.getOrFetch(IdGenerator.of(name), id -> this.loadUser(name));
+    }
+
+    private HugeUser loadUser(String name) {
+        try {
+            return this.metaManager.findUser(name);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "deserialize user", e);
@@ -391,30 +481,9 @@ public class StandardAuthManagerV2 implements AuthManager {
     }
 
     @Override
-    public HugeUser findUser(String name) {
-        Id username = IdGenerator.of(name);
-        HugeUser user = this.usersCache.get(username);
-        if (user == null) {
-            try {
-                user = this.metaManager.findUser(name);
-                if (user != null) {
-                    this.usersCache.update(username, user);
-                }
-            } catch (IOException e) {
-                throw new HugeException("IOException occurs when " +
-                                        "deserialize user", e);
-            } catch (ClassNotFoundException e) {
-                throw new HugeException("ClassNotFoundException occurs when " +
-                                        "deserialize user", e);
-            }
-        }
-
-        return user;
-    }
-
-    @Override
     public HugeUser getUser(Id id) {
-        HugeUser user = this.findUser(id.asString());
+        // The caller may edit the user and write it back, so don't use the cached one
+        HugeUser user = this.loadUser(id.asString());
         E.checkArgument(user != null, "The user is not existed");
         return user;
     }
@@ -453,11 +522,12 @@ public class StandardAuthManagerV2 implements AuthManager {
             this.metaManager.createGroup(group);
             Id result = IdGenerator.of(group.name());
             group.id(result);
-            this.invalidateUserCache();
             return result;
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "serialize group", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -465,12 +535,12 @@ public class StandardAuthManagerV2 implements AuthManager {
     public Id updateGroup(HugeGroup group) {
         try {
             group.create(group.update());
-            HugeGroup result = this.metaManager.updateGroup(group);
-            this.invalidateUserCache();
-            return result.id();
+            return this.metaManager.updateGroup(group).id();
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "serialize group", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -478,15 +548,15 @@ public class StandardAuthManagerV2 implements AuthManager {
     public HugeGroup deleteGroup(Id id) {
         try {
             this.deleteBelongsByUserOrGroup(id);
-            HugeGroup result = this.metaManager.deleteGroup(id);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.deleteGroup(id);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "deserialize group", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "deserialize group", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -496,15 +566,15 @@ public class StandardAuthManagerV2 implements AuthManager {
         checkScopedGroup(graphSpace, group);
         deleteGroupRelations(this, graphSpace, id);
         try {
-            HugeGroup result = this.metaManager.deleteGroup(id);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.deleteGroup(id);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "deserialize group", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "deserialize group", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -562,12 +632,12 @@ public class StandardAuthManagerV2 implements AuthManager {
         try {
             target.create(target.update());
             updateCreator(target);
-            Id result = this.metaManager.createTarget(graphSpace, target);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.createTarget(graphSpace, target);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "serialize target", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -580,12 +650,12 @@ public class StandardAuthManagerV2 implements AuthManager {
     public Id updateTarget(String graphSpace, HugeTarget target) {
         checkGraphSpace(graphSpace, target.graphSpace());
         try {
-            HugeTarget result = this.metaManager.updateTarget(graphSpace, target);
-            this.invalidateUserCache();
-            return result.id();
+            return this.metaManager.updateTarget(graphSpace, target).id();
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "serialize target", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -602,15 +672,15 @@ public class StandardAuthManagerV2 implements AuthManager {
             for (HugeAccess access : accesses) {
                 this.deleteAccess(graphSpace, access.id());
             }
-            HugeTarget target = this.metaManager.deleteTarget(graphSpace, id);
-            this.invalidateUserCache();
-            return target;
+            return this.metaManager.deleteTarget(graphSpace, id);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "deserialize target", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "deserialize target", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -674,7 +744,6 @@ public class StandardAuthManagerV2 implements AuthManager {
         try {
             belong.create(belong.update());
             updateCreator(belong);
-            this.invalidateUserCache();
             return this.metaManager.createBelong(graphSpace, belong);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
@@ -682,6 +751,8 @@ public class StandardAuthManagerV2 implements AuthManager {
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "create belong", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -694,15 +765,15 @@ public class StandardAuthManagerV2 implements AuthManager {
     public Id updateBelong(String graphSpace, HugeBelong belong) {
         checkGraphSpace(graphSpace, belong.graphSpace());
         try {
-            HugeBelong result = this.metaManager.updateBelong(graphSpace, belong);
-            this.invalidateUserCache();
-            return result.id();
+            return this.metaManager.updateBelong(graphSpace, belong).id();
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "update belong", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "update belong", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -714,15 +785,15 @@ public class StandardAuthManagerV2 implements AuthManager {
     @Override
     public HugeBelong deleteBelong(String graphSpace, Id id) {
         try {
-            HugeBelong result = this.metaManager.deleteBelong(graphSpace, id);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.deleteBelong(graphSpace, id);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "delete belong", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "delete belong", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -826,15 +897,15 @@ public class StandardAuthManagerV2 implements AuthManager {
         try {
             access.create(access.update());
             updateCreator(access);
-            Id result = this.metaManager.createAccess(graphSpace, access);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.createAccess(graphSpace, access);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "create access", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "create access", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -846,17 +917,16 @@ public class StandardAuthManagerV2 implements AuthManager {
     @Override
     public Id updateAccess(String graphSpace, HugeAccess access) {
         checkGraphSpace(graphSpace, access.graphSpace());
-        HugeAccess result = null;
         try {
-            result = this.metaManager.updateAccess(graphSpace, access);
-            this.invalidateUserCache();
-            return result.id();
+            return this.metaManager.updateAccess(graphSpace, access).id();
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "update access", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "update access", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -868,15 +938,15 @@ public class StandardAuthManagerV2 implements AuthManager {
     @Override
     public HugeAccess deleteAccess(String graphSpace, Id id) {
         try {
-            HugeAccess result = this.metaManager.deleteAccess(graphSpace, id);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.deleteAccess(graphSpace, id);
         } catch (IOException e) {
             throw new HugeException("IOException occurs when " +
                                     "delete access", e);
         } catch (ClassNotFoundException e) {
             throw new HugeException("ClassNotFoundException occurs when " +
                                     "delete access", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1031,6 +1101,8 @@ public class StandardAuthManagerV2 implements AuthManager {
         } catch (Exception e) {
             LOG.error("Exception occurred when trying to create project", e);
             throw new HugeException("Exception occurs when create project", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1053,16 +1125,19 @@ public class StandardAuthManagerV2 implements AuthManager {
             return project;
         } catch (Exception e) {
             throw new HugeException("Exception occurs when delete project", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
     @Override
     public Id updateProject(HugeProject project) {
         try {
-            HugeProject result = this.metaManager.updateProject(this.graphSpace, project);
-            return result.id();
+            return this.metaManager.updateProject(this.graphSpace, project).id();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when update project", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1080,10 +1155,11 @@ public class StandardAuthManagerV2 implements AuthManager {
                 return id;
             }
             project.graphs(sourceGraphs);
-            HugeProject result = this.metaManager.updateProject(this.graphSpace, project);
-            return result.id();
+            return this.metaManager.updateProject(this.graphSpace, project).id();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when add graphs to project", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1104,10 +1180,11 @@ public class StandardAuthManagerV2 implements AuthManager {
                 return id;
             }
             project.graphs(sourceGraphs);
-            HugeProject result = this.metaManager.updateProject(this.graphSpace, project);
-            return result.id();
+            return this.metaManager.updateProject(this.graphSpace, project).id();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when remove graphs from project", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1139,13 +1216,15 @@ public class StandardAuthManagerV2 implements AuthManager {
             return null;
         }
 
-        if (password.equals(this.pwdCache.get(user.id()))) {
+        // A new password has a new hash, so an old entry can't match it
+        Id hash = IdGenerator.of(user.password());
+        if (password.equals(this.pwdCache.get(hash))) {
             return user;
         }
 
         if (StringEncoding.checkPassword(password, user.password())) {
             // TODO: rehash password if bcrypt work factor is lower than expected
-            this.pwdCache.update(user.id(), password);
+            this.pwdCache.update(hash, password);
             return user;
         }
         return null;
@@ -1161,7 +1240,8 @@ public class StandardAuthManagerV2 implements AuthManager {
 
         List<HugeAccess> accesses = new ArrayList<>();
         if (element instanceof HugeBelong belong) {
-            accesses.addAll(this.listAccessByGroup(belong.target(), -1));
+            accesses.addAll(this.listAccessByGroup(belong.graphSpace(),
+                                                   belong.target(), -1));
         } else if (element instanceof HugeGroup group) {
             accesses.addAll(this.listAccessByGroup(group.id(), -1));
         } else if (element instanceof HugeAccess access) {
@@ -1175,6 +1255,15 @@ public class StandardAuthManagerV2 implements AuthManager {
     }
 
     private RolePermission rolePermission(HugeUser user) {
+        // The role stays with the cached user until a change clears the cache
+        HugeUser cached = this.cachedUser(user.name());
+        if (cached == null || !cached.id().equals(user.id())) {
+            return this.loadRole(user);
+        }
+        return this.loadRole(cached).copy();
+    }
+
+    private RolePermission loadRole(HugeUser user) {
         if (user.role() != null && user.role().map() != null &&
             user.role().map().size() != 0) {
             // Return cached role (40ms => 10ms)
@@ -1187,7 +1276,6 @@ public class StandardAuthManagerV2 implements AuthManager {
         // If user is admin, return admin role directly
         if (isAdminManager(user.name())) {
             user.role(role);
-            this.usersCache.update(IdGenerator.of(user.name()), user);
             return role;
         }
 
@@ -1299,9 +1387,7 @@ public class StandardAuthManagerV2 implements AuthManager {
                                 username,
                                 AuthConstant.TOKEN_USER_ID,
                                 user.id.asString());
-        String token = this.tokenGenerator.create(payload, this.tokenExpire);
-        this.tokenCache.update(IdGenerator.of(token), username);
-        return token;
+        return this.tokenGenerator.create(payload, this.tokenExpire);
     }
 
     // TODO: the expire haven't been implemented yet
@@ -1318,15 +1404,26 @@ public class StandardAuthManagerV2 implements AuthManager {
                                                  username,
                                                  AuthConstant.TOKEN_USER_ID,
                                                  user.id.asString());
-        String token = this.tokenGenerator.create(payload, this.tokenExpire);
-
-        this.tokenCache.update(IdGenerator.of(token), username);
-        return token;
+        return this.tokenGenerator.create(payload, this.tokenExpire);
     }
 
     @Override
     public void logoutUser(String token) {
-        this.tokenCache.invalidate(IdGenerator.of(token));
+        Claims payload;
+        try {
+            // Record a token that expires right now too, another Server's clock may be behind
+            payload = this.tokenGenerator.verifySignature(token);
+        } catch (Throwable t) {
+            // An invalid token is already rejected
+            LOG.debug("Skip logout of an invalid token", t);
+            return;
+        }
+        String fingerprint = TokenGenerator.fingerprint(payload);
+        try {
+            this.metaManager.revokeToken(fingerprint, payload.getExpiration().getTime());
+        } finally {
+            this.tokenChecks.invalidate(fingerprint);
+        }
     }
 
     @Override
@@ -1340,53 +1437,55 @@ public class StandardAuthManagerV2 implements AuthManager {
 
     @Override
     public UserWithRole validateUser(String token) {
-        String username = this.tokenCache.get(IdGenerator.of(token));
-
-        Claims payload = null;
-        boolean needBuildCache = false;
-        if (username == null) {
-            try {
-                payload = this.tokenGenerator.verify(token);
-            } catch (Throwable t) {
-                LOG.error("Failed to verify token", t);
-                return new UserWithRole("");
-            }
-            username = (String) payload.get(AuthConstant.TOKEN_USER_NAME);
-            needBuildCache = true;
+        Claims payload = this.validClaims(token);
+        if (payload == null) {
+            return new UserWithRole("");
         }
 
+        String username = (String) payload.get(AuthConstant.TOKEN_USER_NAME);
         HugeUser user = this.findUser(username);
         if (user == null) {
             return new UserWithRole(username);
-        } else if (needBuildCache) {
-            long expireAt = payload.getExpiration().getTime();
-            long bornTime = this.tokenCache.expire() -
-                            (expireAt - System.currentTimeMillis());
-            this.tokenCache.update(IdGenerator.of(token), username,
-                                   Math.negateExact(bornTime));
         }
 
         return new UserWithRole(user.id(), username, this.rolePermission(user));
     }
 
     @Override
+    public boolean isTokenValid(String token) {
+        return this.validClaims(token) != null;
+    }
+
+    private Claims validClaims(String token) {
+        Claims payload;
+        try {
+            payload = this.tokenGenerator.verify(token);
+        } catch (Throwable t) {
+            LOG.error("Failed to verify token", t);
+            return null;
+        }
+        boolean revoked = this.tokenChecks.isRevoked(TokenGenerator.fingerprint(payload));
+        return revoked ? null : payload;
+    }
+
+    @Override
     public Set<String> listWhiteIPs() {
-        return ipWhiteList;
+        return new HashSet<>(this.metaManager.getWhiteIpList());
     }
 
     @Override
     public void setWhiteIPs(Set<String> ipWhiteList) {
-        this.ipWhiteList = ipWhiteList;
+        this.metaManager.setWhiteIpList(new ArrayList<>(ipWhiteList));
     }
 
     @Override
     public boolean getWhiteIpStatus() {
-        return this.ipWhiteListEnabled;
+        return this.metaManager.getWhiteIpStatus();
     }
 
     @Override
     public void enabledWhiteIpList(boolean status) {
-        this.ipWhiteListEnabled = status;
+        this.metaManager.setWhiteIpStatus(status);
     }
 
     @Override
@@ -1412,12 +1511,12 @@ public class StandardAuthManagerV2 implements AuthManager {
             // Set creator from current context
             this.updateCreator(belong);
             belong.create(belong.update());
-            Id result = this.metaManager.createBelong(graphSpace, belong);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.createBelong(graphSpace, belong);
         } catch (Exception e) {
             throw new HugeException("Exception occurs when " +
                                     "create space manager", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1429,10 +1528,11 @@ public class StandardAuthManagerV2 implements AuthManager {
                             user, HugeDefaultRole.SPACE.toString());
             this.metaManager.deleteBelong(graphSpace,
                                           IdGenerator.of(belongId));
-            this.invalidateUserCache();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when " +
                                     "delete space manager", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1516,11 +1616,11 @@ public class StandardAuthManagerV2 implements AuthManager {
             // Set creator from current context
             this.updateCreator(belong);
             belong.create(belong.update());
-            Id result = this.metaManager.createBelong(graphSpace, belong);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.createBelong(graphSpace, belong);
         } catch (Exception e) {
             throw new HugeException("Exception occurs when create space member", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1530,9 +1630,10 @@ public class StandardAuthManagerV2 implements AuthManager {
             String belongId =
                     this.metaManager.belongId(user, HugeDefaultRole.SPACE_MEMBER.toString());
             this.metaManager.deleteBelong(graphSpace, IdGenerator.of(belongId));
-            this.invalidateUserCache();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when delete space member", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1579,12 +1680,12 @@ public class StandardAuthManagerV2 implements AuthManager {
             this.tryInitAdminRole();
             this.updateCreator(belong);
             belong.create(belong.update());
-            Id result = this.metaManager.createBelong(ALL_GRAPH_SPACES, belong);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.createBelong(ALL_GRAPH_SPACES, belong);
         } catch (Exception e) {
             throw new HugeException("Exception occurs when " +
                                     "create space op manager", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1596,10 +1697,11 @@ public class StandardAuthManagerV2 implements AuthManager {
                                               DEFAULT_ADMIN_ROLE_KEY);
             this.metaManager.deleteBelong(ALL_GRAPH_SPACES,
                                           IdGenerator.of(belongId));
-            this.invalidateUserCache();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when " +
                                     "delete space op manager", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1723,10 +1825,11 @@ public class StandardAuthManagerV2 implements AuthManager {
             this.updateCreator(belong);
             belong.create(belong.update());
             this.metaManager.createBelong(graphSpace, belong);
-            this.invalidateUserCache();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when " +
                                     "set default graph", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1742,10 +1845,11 @@ public class StandardAuthManagerV2 implements AuthManager {
         }
         try {
             this.metaManager.deleteBelong(graphSpace, id);
-            this.invalidateUserCache();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when unset default " +
                                     "graph", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1800,12 +1904,12 @@ public class StandardAuthManagerV2 implements AuthManager {
             this.tryInitDefaultRole(graphSpace, roleName, graph);
             this.updateCreator(belong);
             belong.create(belong.update());
-            Id result = this.metaManager.createBelong(graphSpace, belong);
-            this.invalidateUserCache();
-            return result;
+            return this.metaManager.createBelong(graphSpace, belong);
         } catch (Exception e) {
             throw new HugeException("Exception occurs when " +
                                     "create " + role + ".", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 
@@ -1899,10 +2003,11 @@ public class StandardAuthManagerV2 implements AuthManager {
                 return;
             }
             this.metaManager.deleteBelong(graphSpace, id);
-            this.invalidateUserCache();
         } catch (Exception e) {
             throw new HugeException("Exception occurs when " +
                                     "delete " + role + ".", e);
+        } finally {
+            this.invalidateGrants();
         }
     }
 

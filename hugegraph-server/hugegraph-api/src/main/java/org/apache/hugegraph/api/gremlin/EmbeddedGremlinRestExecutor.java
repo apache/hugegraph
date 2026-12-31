@@ -40,8 +40,10 @@ import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.http.impl.client.HttpClientBuilder;
 import org.apache.http.util.VersionInfo;
 import org.apache.hugegraph.auth.HugeGraphAuthProxy;
+import org.apache.hugegraph.auth.ScriptRequestGuard;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.ServerOptions;
+import org.apache.hugegraph.security.script.ScriptPolicyRuntime;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.JsonUtil;
 import org.apache.hugegraph.util.Log;
@@ -79,6 +81,7 @@ import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpVersion;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.ProcessingException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -103,6 +106,7 @@ public final class EmbeddedGremlinRestExecutor implements GremlinRestExecutor {
     private final Settings settings;
     private final GraphManager graphs;
     private final GremlinExecutor executor;
+    private final ScriptRequestGuard guard;
     private final Semaphore admission;
     private final long waitMillis;
     private final URI target;
@@ -115,6 +119,8 @@ public final class EmbeddedGremlinRestExecutor implements GremlinRestExecutor {
         this.settings = server.getSettings();
         this.graphs = server.getGraphManager();
         this.executor = server.getGremlinExecutor();
+        this.guard = ScriptPolicyRuntime.enabled() ?
+                     new ScriptRequestGuard(this.settings.evaluationTimeout, this.graphs, this.settings) : null;
         this.admission = new Semaphore(config.get(ServerOptions.GREMLIN_SERVER_MAX_ROUTE), true);
         this.waitMillis = TimeUnit.SECONDS.toMillis(config.get(ServerOptions.GREMLIN_SERVER_TIMEOUT));
         this.target = URI.create(config.get(ServerOptions.GREMLIN_SERVER_URL));
@@ -208,12 +214,23 @@ public final class EmbeddedGremlinRestExecutor implements GremlinRestExecutor {
             final RequestMessage request;
             FullHttpRequest http = new DefaultFullHttpRequest(
                     HttpVersion.HTTP_1_1, method, uri, Unpooled.wrappedBuffer(body));
+            RequestMessage decoded = null;
             try {
-                request = HttpHandlerUtil.getRequestMessageFromHttpRequest(http);
-            } catch (IllegalArgumentException e) {
-                return error(400, null, e.getMessage(), null);
+                decoded = HttpHandlerUtil.getRequestMessageFromHttpRequest(http);
+                request = this.guard == null ? decoded : this.guard.validateHttp(decoded);
+                if (this.guard != null) {
+                    HugeGraphAuthProxy.Context caller = HugeGraphAuthProxy.getContext();
+                    this.guard.authorize(request, caller == null ? null : caller.user());
+                }
+            } catch (ForbiddenException denied) {
+                UUID id = decoded == null ? UUID.randomUUID() : decoded.getRequestId();
+                return error(403, id, ScriptRequestGuard.ACCESS_DENIED, null);
             } catch (RuntimeException e) {
-                return error(500, null, e.getMessage(), null);
+                if (this.guard != null) {
+                    UUID id = decoded == null ? UUID.randomUUID() : decoded.getRequestId();
+                    return error(400, id, ScriptRequestGuard.httpError(e), null);
+                }
+                return error(e instanceof IllegalArgumentException ? 400 : 500, null, e.getMessage(), null);
             } finally {
                 http.release();
             }
@@ -286,7 +303,8 @@ public final class EmbeddedGremlinRestExecutor implements GremlinRestExecutor {
         if (!AllowAllAuthenticator.class.getName().equals(this.settings.authentication.authenticator)) {
             return Response.status(401).build();
         }
-        return error(400, null, "no gremlin script supplied", null);
+        return this.guard == null ? error(400, null, "no gremlin script supplied", null) :
+               error(400, UUID.randomUUID(), "SCRIPT_REQUEST_DENIED", null);
     }
 
     private static String userAgent() {

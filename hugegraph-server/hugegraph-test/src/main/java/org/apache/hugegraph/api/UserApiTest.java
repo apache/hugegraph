@@ -17,6 +17,8 @@
 
 package org.apache.hugegraph.api;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 
@@ -33,12 +35,19 @@ import jakarta.ws.rs.core.Response;
 public class UserApiTest extends BaseApiTest {
 
     private static final String PATH = "graphspaces/DEFAULT/auth/users";
+    private static final String AUTH_PATH = "graphspaces/DEFAULT/auth/";
     private static final int NO_LIMIT = -1;
+
+    private final Deque<String[]> auths = new ArrayDeque<>();
 
     @Override
     @After
     public void teardown() throws Exception {
         super.teardown();
+        while (!this.auths.isEmpty()) {
+            String[] auth = this.auths.pop();
+            this.client().delete(auth[0], auth[1]);
+        }
         Response r = this.client().get(PATH, ImmutableMap.of("limit", NO_LIMIT));
         String result = r.readEntity(String.class);
         Map<String, List<Map<String, Object>>> resultMap =
@@ -71,13 +80,13 @@ public class UserApiTest extends BaseApiTest {
         String result2 = assertResponseStatus(201, r2);
 
         assertJsonContains(result, "user_name");
-        assertJsonContains(result, "user_password");
+        Assert.assertFalse(result.contains("user_password"));
         assertJsonContains(result, "user_email");
         assertJsonContains(result, "user_phone");
         assertJsonContains(result, "user_avatar");
 
         assertJsonContains(result2, "user_name");
-        assertJsonContains(result2, "user_password");
+        Assert.assertFalse(result2.contains("user_password"));
         assertJsonContains(result2, "user_email");
         assertJsonContains(result2, "user_phone");
         assertJsonContains(result2, "user_avatar");
@@ -114,6 +123,7 @@ public class UserApiTest extends BaseApiTest {
             Response r = client().get(PATH, (String) user.get("id"));
             String result = assertResponseStatus(200, r);
             assertJsonContains(result, "user_name");
+            Assert.assertFalse(result.contains("user_password"));
         }
     }
 
@@ -157,6 +167,76 @@ public class UserApiTest extends BaseApiTest {
         boolean containsExpected = message.contains("Invalid user") ||
                                    message.contains("not exist");
         Assert.assertTrue(containsExpected);
+    }
+
+    @Test
+    public void testNonAdminUser() {
+        createUser("test1");
+        createUser("test2");
+        String test1 = listUsers().stream()
+                                  .filter(u -> "test1".equals(u.get("user_name")))
+                                  .map(u -> (String) u.get("id"))
+                                  .findFirst().orElseThrow();
+
+        // In standalone mode even the own user can't be read without any role
+        if (!"hstore".equals(System.getProperty("backend"))) {
+            String groupId = this.createAuth(
+                    "auth/groups", "{\"group_name\":\"user_api_group\"}");
+            String targetId = this.createAuth(
+                    AUTH_PATH + "targets",
+                    "{\"target_name\":\"user_api_target\"," +
+                    "\"target_graph\":\"hugegraph\"," +
+                    "\"target_resources\":[{\"type\":\"VERTEX\"}]}");
+            for (String permission : new String[]{"READ", "WRITE"}) {
+                this.createAuth(AUTH_PATH + "accesses", String.format(
+                        "{\"group\":\"%s\",\"target\":\"%s\"," +
+                        "\"access_permission\":\"%s\"}",
+                        groupId, targetId, permission));
+            }
+            this.createAuth(AUTH_PATH + "belongs", String.format(
+                    "{\"user\":\"%s\",\"group\":\"%s\"}", test1, groupId));
+        }
+
+        RestClient test1Client = new RestClient(BASE_URL, "test1", "p1");
+        try {
+            String user = "{\"user_name\":\"test3\"," +
+                          "\"user_password\":\"p1\"}";
+            assertResponseStatus(403, test1Client.post(PATH, user));
+
+            for (String name : new String[]{"test2", "admin"}) {
+                Response r = test1Client.get(PATH, ImmutableMap.of("name", name));
+                String content = assertResponseStatus(403, r);
+                Assert.assertFalse(content.contains("user_password"));
+            }
+
+            Response r = test1Client.get(PATH, ImmutableMap.of("name", "test1"));
+            String content = assertResponseStatus(200, r);
+            Assert.assertFalse(content.contains("user_password"));
+            assertResponseStatus(200, test1Client.get(PATH, test1));
+
+            // Users can still change their own password and log in with it
+            r = test1Client.put(PATH, test1, "{\"user_password\":\"p2\"}",
+                                ImmutableMap.of());
+            content = assertResponseStatus(200, r);
+            Assert.assertFalse(content.contains("user_password"));
+        } finally {
+            test1Client.close();
+        }
+
+        test1Client = new RestClient(BASE_URL, "test1", "p2");
+        try {
+            assertResponseStatus(200, test1Client.get(PATH, test1));
+        } finally {
+            test1Client.close();
+        }
+        Assert.assertEquals(3, listUsers().size());
+    }
+
+    private String createAuth(String path, String body) {
+        Response r = client().post(path, body);
+        String id = assertJsonContains(assertResponseStatus(201, r), "id");
+        this.auths.push(new String[]{path, id});
+        return id;
     }
 
     protected void createUser(String name) {

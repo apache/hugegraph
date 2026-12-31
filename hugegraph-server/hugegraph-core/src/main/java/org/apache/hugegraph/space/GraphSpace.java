@@ -316,6 +316,11 @@ public class GraphSpace {
         return this.auth;
     }
 
+    // Older clusters persisted DEFAULT with auth=false regardless of server authentication.
+    public boolean requiresAuthorization(boolean serverAuth) {
+        return DEFAULT_GRAPH_SPACE_SERVICE_NAME.equals(this.name) ? serverAuth : this.auth;
+    }
+
     public void auth(boolean auth) {
         this.auth = auth;
     }

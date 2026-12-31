@@ -97,8 +97,8 @@ RUNTIME_PARTS = {"src", "resources", "fixtures", "templates", "static", "bin", "
 # These build files declare native JNI dependencies/classifiers or the RISC-V protobuf profile.
 PLATFORM_POMS = {"pom.xml", "hugegraph-server/pom.xml", "hugegraph-server/hugegraph-core/pom.xml",
                  "hugegraph-server/hugegraph-rocksdb/pom.xml", "hugegraph-server/hugegraph-dist/pom.xml",
-                 "hugegraph-pd/hg-pd-grpc/pom.xml"}
-RISCV_PROTO_ROOTS = ("hugegraph-server/hugegraph-core/", "hugegraph-pd/hg-pd-grpc/")
+                 "hugegraph-pd/hg-pd-grpc/pom.xml", "hugegraph-store/hg-store-grpc/pom.xml"}
+RISCV_PROTO_ROOTS = ("hugegraph-server/hugegraph-core/", "hugegraph-pd/hg-pd-grpc/", "hugegraph-store/hg-store-grpc/")
 TRAVIS = "hugegraph-server/hugegraph-dist/src/assembly/travis/"
 # Contract tests follow their executing suites, without runtime consumer fan-out.
 CONTRACT_SUITES = {

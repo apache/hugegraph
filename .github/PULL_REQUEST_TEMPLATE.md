@@ -1,57 +1,41 @@
-<!-- 
-  Thank you very much for contributing to Apache HugeGraph, we are happy that you want to help us improve it!
-
-  Here are some tips for you:
-    1. If this is your first time, please read the [contributing guidelines](https://github.com/apache/hugegraph/blob/master/docs/CONTRIBUTING.md)
-
-    2. If a PR fix/close an issue, type the message "close xxx" (xxx is the link of related 
-issue) in the content, GitHub will auto link it (Required)
-
-    3. Name the PR title in "Google Commit Format", start with "feat | fix | perf | refactor | doc | chore", 
-      such like: "feat(core): support the PageRank algorithm" or "fix: wrong break in the compute loop" (module is optional)
-      skip it if you are unsure about which is the best component.
-
-    4. One PR address one issue, better not to mix up multiple issues.
-
-    5. Put an `x` in the `[ ]` to mark the item as CHECKED. `[x]` (or click it directly after 
-published)
+<!--
+Keep the PR focused on one issue. Use type(scope): description, e.g. "fix(server): handle missing vertices".
+The scope is optional. Mark applicable boxes with [x].
+See https://github.com/apache/hugegraph/blob/master/docs/CONTRIBUTING.md#write-the-pr-description
 -->
 
 ## Purpose of the PR
 
-- close #xxx <!-- or use "fix #xxx", "xxx" is the ID-link of related issue, e.g: close #1024 -->
-
 <!--
-Please explain more context in this section, clarify why the changes are needed. 
-e.g:
-- If you propose a new API, clarify the use case for a new API.
-- If you fix a bug, you can clarify why it is a bug, and should be associated with an issue.
+Link any related issue. Use "Closes #1234" only if this PR resolves it.
+Link any related design or mailing list discussion.
+Give one input or scenario. What happens today, why, and what should happen after this change?
 -->
 
 ## Main Changes
 
-<!-- Please clarify what changes you are proposing. The purpose of this section is to outline the changes and how this PR fixes the issue. These change logs are helpful for better and faster reviews.)
+<!-- Explain how the change works and include an inline image with descriptive alt text.
+See the writing guide linked above for examples and publishing steps. -->
 
-For example:
-
-- If you introduce a new feature, please show detailed design here or add the link of design documentation.
-- If you refactor some codes with changing classes, showing the class hierarchy will help reviewers.
-- If there is a discussion in the mailing list, please add the link. -->
+- [ ] I explained the before/after behavior and checked that the inline image renders and matches the diff.
 
 ## Verifying these changes
 
-<!-- Please pick the proper options below -->
+<!--
+Select the applicable option. Give the setup and observed results for the main path
+and a boundary case. Note untested cases. For benchmarks, include the baseline and workload.
+-->
 
 - [ ] Trivial rework / code cleanup without any test coverage. (No Need)
-- [ ] Already covered by existing tests, such as *(please modify tests here)*.
+- [ ] Covered by existing tests. <!-- Name them here. -->
 - [ ] Need tests and can be verified as follows:
-    - xxx
+<!-- Add the command or steps and what you observed. -->
 
 ## Does this PR potentially affect the following parts?
 
 <!-- DO NOT REMOVE THIS SECTION. CHECK THE PROPER BOX ONLY. -->
 
-- [ ]  Dependencies ([add/update license](https://hugegraph.apache.org/docs/contribution-guidelines/contribute/#321-check-licenses) info & [regenerate_known_dependencies.sh](../install-dist/scripts/dependency/regenerate_known_dependencies.sh)) <!-- Don't forget to add/update the info in "LICENSE" & "NOTICE" files (both in root & dist module) -->
+- [ ]  Dependencies ([add/update license](https://hugegraph.apache.org/docs/contribution-guidelines/contribute/#make-and-verify-changes) info & [regenerate_known_dependencies.sh](../install-dist/scripts/dependency/regenerate_known_dependencies.sh)) <!-- Don't forget to add/update the info in "LICENSE" & "NOTICE" files (both in root & dist module) -->
 - [ ]  Modify configurations
 - [ ]  The public API
 - [ ]  Other affects (typed here)

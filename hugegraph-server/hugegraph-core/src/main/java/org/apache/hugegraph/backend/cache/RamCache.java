@@ -178,6 +178,7 @@ public class RamCache extends AbstractCache<Id, Object> {
     @Override
     public void clear() {
         // TODO: synchronized
+        this.markCleared();
         if (this.capacity() <= 0 || this.map.isEmpty()) {
             return;
         }

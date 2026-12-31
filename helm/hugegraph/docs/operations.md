@@ -68,8 +68,10 @@ Do not log or commit these files; remove them when no longer needed.
 
 </details>
 
-Update the Secret and its source values to the same new password, then restart
-all Server replicas to clear cached credentials:
+Update the Secret and its source values to the same new password. The other
+Server replicas follow the change within seconds. Images of 1.7.0 and before, and
+older builds of `latest`, don't: restart all their replicas to clear cached
+credentials:
 
 ```bash
 kubectl -n hugegraph rollout restart deployment/hugegraph-server
@@ -200,7 +202,25 @@ Store's init container waits for a majority of PD peers on `store.waitPath`
 PD readiness requires a Raft leader. Images with the fatal-health fix return
 `503` from `/v1/health` for terminal Raft errors or shutdown, while elections
 and temporary quorum loss remain healthy. Older images only check the listener.
-Store's own readiness does not prove every shard has recovered.
+Store readiness uses `/v1/ready` after application startup, PD registration
+and local restore. Each assigned group needs an active Raft node with a known
+leader. This does not establish replica catch-up. Keep the manual rollout barrier.
+Server `/readiness` returns only 200 or 503. With PD enabled it checks loaded
+graphs, PD cluster state and a read-only gRPC call to at least one active Store.
+It does not verify every graph binding. Startup and liveness remain on
+`/v1/health` (Store) and `/versions` (Server). For older images override
+`store.readinessPath=/v1/health` and `server.readinessPath=/versions`.
+
+Upgrade PD first so leader discovery can skip the per-peer Raft queries.
+The three JVMs default to a three-second positive OpenJDK DNS cache. The
+Server startup script also changes the bundled 30-second security property
+to three seconds because it overrides the JDK fallback. Supplying
+`JDK_JAVA_OPTIONS` through a component's `extraEnv` opts out of both defaults
+for that component. Negative DNS caching and CoreDNS settings are unchanged.
+
+The Server reuses probe connections and caches the result for one second.
+A failed Store restore is retried after a successful heartbeat. Readiness
+requests themselves never initiate a restore.
 
 Server waits for storage for `server.storageWaitTimeoutSeconds` (default 300),
 passed as `WAIT_STORAGE_TIMEOUT_S`. An unspecified startup threshold is derived
@@ -375,6 +395,23 @@ recorded seed majority is reachable as well as checking actual PD quorum.
 Dynamic discovery and RF migration are separate work; this chart does not claim
 automatic scaling or failure recovery.
 
+## Verifying PD address changes
+
+In a disposable cluster with three replicas of each component, warm the clients
+by writing through each Server and reading from the others. Replace PDs 0, 1
+and 2 in order. Record the old and new Pod UID, IP, DNS answers, leader and
+readiness timestamps for each step. A replacement retaining its IP does not
+exercise address changes. Wait for quorum and readiness before the next step,
+without adding a DNS cooldown. Include a leader replacement.
+
+Keep a cross-Server workload running throughout. Use a unique key per write,
+a 30-second HTTP deadline and no automatic write retries. After each replacement,
+check the write on all three Servers and record the longest interruption, failed
+writes and time from PD readiness to the first successful read and write.
+Correlate stale-IP attempts on 8610 and 8686 with the DNS answers. Stop on
+timeouts, missing data or repeated connections to a retired IP after DNS converges.
+Retain the namespace and timestamped logs for diagnosis.
+
 ## Rolling Store updates and recovery
 
 Use `store.updateStrategy.type=OnDelete` for a controlled rollout. Replace one
@@ -516,6 +553,38 @@ and `q=1.` are equivalent to `q=0` and `q=1`. Explicit gzip exclusion overrides
 Older images can still force gzip; use a Server image built from current source.
 Updating chart values alone does not change an existing image's behavior.
 
+## Gremlin job timeouts
+
+In policy mode, `task.gremlin_timeout` controls asynchronous jobs in seconds
+(default 300, range 1–86400). Select the setting by the source of the graph
+configuration, even on HStore. This example sets the file-backed default
+graph to 600 seconds and the Server fallback for PD-managed graphs to 900.
+
+```yaml
+server:
+  extraEnv:
+    - name: hugegraph.task.gremlin_timeout
+      value: "600"
+    - name: HG_SERVER_TASK_GREMLIN_TIMEOUT
+      value: "900"
+```
+
+- `hugegraph.task.gremlin_timeout` updates only `conf/graphs/hugegraph.properties`
+  during storage initialization. If the image's initialization marker already
+  exists, that step is skipped. Update the active graph file in that case and
+  for any other file-backed graph.
+- `HG_SERVER_TASK_GREMLIN_TIMEOUT` sets `task.gremlin_timeout` in
+  `conf/rest-server.properties` on startup. Only PD-managed graphs missing
+  the key inherit this fallback. An explicit PD value, even 300, wins. Without
+  either setting a PD-managed graph uses 300. The fallback leaves PD metadata
+  unchanged. The graph update API cannot edit an explicit timeout in place.
+
+Keep existing entries when setting `server.extraEnv` because Helm replaces
+the list. Use a Server image that supports these settings and roll out the
+same configuration to every Server replica. See the
+[script policy guide](../../../docs/security/groovy-script-policies.md#check-timeouts)
+for synchronous limits and job deadline semantics.
+
 ## Business query assertions
 
 The default `helm test` checks the `server.testGraphAlias` binding (`DEFAULT-hugegraph` by default)
@@ -535,15 +604,20 @@ it does not cover the limits listed under
 An index created before this behavior on a cluster with several Server Pods may
 miss entries; rebuild it after the upgrade.
 
+Upgrade every Server Pod before running this chart's hook. The hook calls
+`graph.schema().checkAttachedIndexesReady()` on each Pod. Both the default
+check and `server.testGremlin` bind `graph` to the selected alias and `g` to
+its traversal source (`__g_<alias>`). Use `g.V()` in existing assertions in
+place of `graph.traversal().V()` when migrating to policy mode.
+
 For a graph with existing test data, provide a read-only Gremlin script that
 asserts the expected result. For example, with 40 existing `person` vertices
 (ages 0–39), save this as `assertions.groovy`, adapting names/results to your data:
 
 ```groovy
-def n = graph.traversal().V().hasLabel('person')
-             .has('age', org.apache.tinkerpop.gremlin.process.traversal.P.gte(20))
-             .count().next()
-assert n == 20 : "Expected 20 adults, got ${n}"
+def n = g.V().hasLabel('person').has('age', gte(20)).count().next()
+assert n == 20L
+true
 ```
 
 ```bash

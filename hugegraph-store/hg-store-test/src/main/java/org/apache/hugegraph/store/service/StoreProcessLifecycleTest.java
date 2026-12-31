@@ -18,17 +18,26 @@
 package org.apache.hugegraph.store.service;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.hugegraph.pd.grpc.Metapb;
+import org.apache.hugegraph.store.HgStoreEngine;
+import org.apache.hugegraph.store.PartitionEngine;
+import org.apache.hugegraph.store.meta.Partition;
+import org.apache.hugegraph.store.meta.PartitionManager;
 import org.apache.hugegraph.store.node.controller.HgStoreStatusController;
+import org.apache.hugegraph.store.options.HgStoreEngineOptions;
+import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.store.node.grpc.HgStoreNodeState;
 import org.apache.hugegraph.store.node.listener.StoreProcessLifecycle;
 import org.junit.Test;
@@ -39,11 +48,41 @@ import org.springframework.context.ApplicationListener;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.event.ContextClosedEvent;
 
+import com.alipay.sofa.jraft.Node;
+import com.alipay.sofa.jraft.core.State;
+import com.alipay.sofa.jraft.entity.PeerId;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.grpc.Server;
 
 public class StoreProcessLifecycleTest {
+
+    @Test
+    public void readinessTracksRestoreAndRaftLeadership() throws Exception {
+        var constructor = HgStoreEngine.class.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        HgStoreEngine engine = constructor.newInstance();
+        PartitionManager manager = mock(PartitionManager.class);
+        HgStoreEngineOptions options = mock(HgStoreEngineOptions.class);
+        when(options.isFakePD()).thenReturn(true);
+        Whitebox.setInternalState(engine, "partitionManager", manager);
+        Whitebox.setInternalState(engine, "options", options);
+        assertFalse(engine.isReady());
+        engine.stateChanged(null, Metapb.StoreState.Unknown, Metapb.StoreState.Up);
+        assertTrue(engine.isReady());
+        when(manager.getPartitions()).thenReturn(Map.of("g", Map.of(1, mock(Partition.class))));
+        assertFalse(engine.isReady());
+        PartitionEngine partition = mock(PartitionEngine.class);
+        Node node = mock(Node.class);
+        when(partition.getRaftNode()).thenReturn(node);
+        engine.getPartitionEngines().put(1, partition);
+        assertFalse(engine.isReady());
+        when(node.getLeaderId()).thenReturn(new PeerId("127.0.0.1", 8610));
+        when(node.getNodeState()).thenReturn(State.STATE_FOLLOWER);
+        assertTrue(engine.isReady());
+        engine.stateChanged(null, Metapb.StoreState.Up, Metapb.StoreState.Offline);
+        assertFalse(engine.isReady());
+    }
 
     @Test
     public void endpointReportsOnlyThisProcessLifecycle() throws Exception {
@@ -56,6 +95,7 @@ public class StoreProcessLifecycleTest {
         Server server = mock(Server.class);
         HgStoreNodeState.goStarting();
         try {
+            assertEquals("", controller.checkHealthy());
             JsonNode initial = mapper.valueToTree(controller.getLifecycle());
             assertEquals(0, initial.get("status").asInt());
             assertEquals("STARTING", initial.get("text").asText());

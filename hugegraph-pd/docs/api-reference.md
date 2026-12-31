@@ -173,11 +173,16 @@ Main service for cluster management.
 
 #### GetMembers
 
-Retrieve all PD members in the cluster.
+Retrieve all PD members by default. For discovery, set `leader_only` to
+skip the per-peer Raft queries and read `leader` directly. Older PDs ignore the
+field and may still return the full list.
 
 **Request**:
 ```protobuf
-message GetMembersRequest {}
+message GetMembersRequest {
+    RequestHeader header = 1;
+    bool leader_only = 2;
+}
 ```
 
 **Response**:

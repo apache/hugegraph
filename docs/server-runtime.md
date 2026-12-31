@@ -11,6 +11,14 @@ The runtime uses TinkerPop 3.8.1 and Groovy 4.0.25. Build and run every module w
 17. Applications migrating from TinkerPop 3.5.1 must review the full version interval,
 including the configuration changes below.
 
+### Upgrading Gremlin scripts
+
+Server queries, jobs, schema templates and Store scan filters now use
+[Groovy script policies](security/groovy-script-policies.md) by default.
+Test scripts and serializers before upgrading. Use the REST management APIs for
+account and role administration. The Server startup flag `-s` does not select
+the script mode.
+
 ### Server example data
 
 Runnable Server examples load `hugegraph-example.properties` from their classpath. Each JVM
@@ -20,6 +28,15 @@ a reset reuses that JVM's example data. The default reset clears only the exampl
 Each new JVM run leaves its own directory for inspection. For repeated runs, set
 `-Djava.io.tmpdir` to a dedicated scratch directory. Inspect or remove the
 `hugegraph-example-*` directories after the JVMs using them have exited.
+
+### Preloading example data
+
+`bin/start-hugegraph.sh -p true` regenerates `conf/gremlin-server-preload.yaml` and
+`scripts/example-preload.groovy` on each start. The source templates can be
+read-only, but both directories must be writable so the launcher can replace
+generated files on subsequent starts.
+If copying or editing either file fails, the launcher exits with a nonzero status
+before starting the server, even if files from an earlier run exist.
 
 ### Required JVM module options
 
@@ -40,9 +57,82 @@ component files. CI checks positive-test and startup logs for Java module-access
 errors and unsupported JVM options, including errors printed without failing the
 operation.
 
+### Gremlin WebSocket authentication
+
+With the standard HugeGraph channelizer and `StandardAuthenticator`, the first
+Gremlin WebSocket request checks the signed-in account and its permissions.
+For the standard local and PD-backed managers behind the auth proxy, the
+connection reuses a successful check while the local role-cache version
+stays the same. Elapsed time alone never triggers a recheck. Scripts,
+Bytecode and session requests follow the same rules.
+
+The following changes advance the local role-cache version.
+
+- With local auth, the writing Server clears its caches on auth changes.
+  Each Raft peer also clears the graph's auth caches when it commits
+  replicated auth records or restores a snapshot. Ordinary graph writes
+  and server heartbeats leave the version unchanged.
+- With PD-backed auth, the writing Server clears cached users and roles
+  after changes such as project deletion, even if publishing the event
+  fails. Other Servers clear their caches on notification or watch restart.
+
+Each connection rechecks its own account and permissions on its next
+request after the version changes. For example, if Alice loses
+read access, her next request fails and her connection closes. Bob's next
+request also triggers a check after the shared cache clear. If his account
+version and permissions are unchanged, he keeps his session.
+
+There is no fixed time limit on reuse. On a Server that misses a PD
+notification, a connection may keep its permissions until the cache is cleared,
+the watch restarts or the client reconnects. Expiring an individual cache
+entry does not advance the version. A remote provider (`auth.remote_url`)
+does not report its version to the local proxy. For this provider and
+other managers without a local version, every request rechecks the grant.
+
+Every request checks the connection identity. Token logins also call the
+configured token validator on every request. Password logins fail if the
+account changes during credential validation.
+
+Checks run in request order on each connection. For non-admin users,
+`AuthManager.currentRole` checks the account version and reads the role in
+one call. With `auth.remote_url`, upgrade all remote authentication providers
+to support this method before upgrading the servers that call them. Token
+validation can require a separate call.
+Users with access only to a business graph need no grant on the auth graph.
+
+The server uses a dedicated pool of up to `gremlinPool` workers for these
+checks. `maxWorkQueueSize` (minimum one) limits both the pending requests
+per connection, including the active check, and the checks waiting for a
+worker across connections. Only the first pending request on each connection
+competes for a worker.
+
+The effective server `evaluationTimeout` (milliseconds) also bounds the
+time from arrival in this queue through the authentication check. A queued
+request keeps its original deadline. Query execution has its own timeout
+after dispatch. Policy mode applies its normal time limit to nonpositive
+or oversized settings. In legacy mode a nonpositive setting disables the
+authentication deadline.
+
+- `TOO_MANY_REQUESTS` means a queue was full. The rejected request was not
+  dispatched. Back off before retrying it on the same connection. A retry
+  follows the same version and token checks.
+- `SERVER_ERROR_TIMEOUT` means the authentication deadline elapsed. The server
+  closes the connection and ignores late results. An in-flight provider
+  call can continue until its own timeout.
+- `UNAUTHORIZED` means the account, token or permissions no longer match.
+  `SERVER_ERROR` means the server could not complete the check. Both
+  outcomes prevent dispatch and close the connection and its sessions.
+
+An account or permission update alone does not close idle connections or
+cancel work already dispatched. In policy mode, session cleanup can interrupt
+work still running. After a disconnect, reconnect with valid credentials
+and start a new session. Check outstanding transactions before retrying
+writes. HTTP requests continue to use per-request authentication. Custom
+authentication handlers must implement their own revalidation.
+
 ### Gremlin and HStore transport reconnection
 
-The Gremlin security manager permits reads of the gRPC shaded Netty boolean property
+In legacy mode, the Gremlin security manager permits reads of the gRPC shaded Netty property
 `io.grpc.netty.shaded.io.grpc.netty.useCustomAllocator` and the DNS cache setting
 `networkaddress.cache.ttl`. gRPC reads these settings when it builds a DNS resolver or
 rebuilds a transport, including after a PD or Store restart during a Gremlin request.
@@ -415,6 +505,19 @@ validation of HugeGraph's schema list path.
 
 ## Query semantics
 
+### Algorithm job permissions
+
+With authentication enabled, submitting an algorithm job requires read access
+on the target graph and both `WRITE` and `EXECUTE` on its `TASK` resource.
+The Server checks the target graph space and graph before allocating a task
+ID. A `GREMLIN` execution grant alone does not authorize algorithm jobs.
+The task records the authenticated submitter even when the graph uses a
+scheduler without the login proxy. When the Server requires authentication,
+these checks also apply to the default graph space and PD graph spaces with
+`auth=false`. This flag defaults to false and does not grant permission to
+submit a background task. Submission on a Server with authentication disabled
+is unchanged.
+
 ### First query after startup
 
 Server initializes the condition-query serializer on its trusted startup thread before
@@ -433,6 +536,14 @@ direct records; their indexes can cover sub-labels. An explicit sub-label query
 also uses a compatible query-visible parent index when no compatible direct index
 exists, while still filtering out sibling sub-labels. Shared OLAP indexes follow the graph read
 mode.
+
+With the binary serializer, RocksDB stores each edge label's type and each
+sub-label's parent ID. After a restart, a sub-label can still use the parent's
+index. Older schema records without a label type load as ordinary edge labels.
+Upgrading cannot recover a parent relationship that was never stored.
+
+A parent edge label cannot be removed while a sub-label still refers to it.
+This also applies after a schema reload from RocksDB or PD.
 
 | Candidate state | Query behavior |
 | --- | --- |
@@ -460,7 +571,64 @@ To fix incomplete coverage, specify an indexed label, for example
 query predicates to every candidate label. Explicit-ID lookups and adjacency
 filtering do not introduce a global property-index coverage requirement.
 
+For an indexed edge query with disjoint ranges, `range(low, high)` skips
+`low` matches once across the combined results. For example,
+`g.E().hasLabel("look").has("score", P.outside(20, 60)).range(15, 40)`
+returns up to 25 edges even when the window crosses from one range to the
+other. The same offset applies when a branch filters edges after fetching
+them and the next branch skips entries in an index.
+
+When a multi-label scan splits into label-only branches, the offset
+counts individual edges even when one backend entry stores several.
+For example, `g.E().hasLabel("friend", "look").range(4, 11)` skips four
+matches across both labels and returns up to seven edges. Use an explicit
+order when the result order matters.
+
+### Negative label filters
+
+A root query such as `g.V().hasLabel(P.neq("author")).has("city", "Beijing")`
+can use property indexes on the remaining visible labels that declare `city`.
+The excluded label needs no index. The same rule applies to `g.E()`,
+`P.without(...)` and repeated exclusions. The order of adjacent filters does
+not matter. Gremlin keeps the filters in place and applies the requested
+range or limit after filtering. For paged queries, the backend first limits
+the raw page. Filtering can leave a short or empty page. Follow the returned
+page token until it is absent or empty.
+
+The planner checks the current schema on each execution. If any eligible
+label lacks a compatible index, a non-paged query can use the existing scan
+up to its query capacity. This bound counts candidates before filtering,
+including rows that do not match. A paged query or a query with capacity disabled
+raises `NoIndexException` for incomplete coverage. Paging requires one
+compatible index per candidate label. Intersecting multiple indexes for a
+single label raises `NotSupportException` during paging. For example, a
+query on both `city` and `name` can use a composite secondary index on
+those two properties. A backend failure does not trigger a scan retry.
+
+This optimization covers adjacent equality and numeric range comparisons
+on distinct single-valued properties. Label-only queries, explicit IDs,
+adjacency steps, nested filters and disjunctions retain their existing
+behavior. Child edge labels need their own compatible indexes. Shared
+parent indexes can include excluded siblings. Hidden or deleting labels
+outside the query's visibility do not block paging on other labels.
+
+The capacity bound applies across all index cursors. Each vertex or edge
+returned by the backend counts before the Server filters expired records.
+The planner skips rebuilding indexes. For a SHARD index, range comparisons
+must come last in the matched prefix. For example, an equality on `name`
+and a range on `score` can use `(name, score)`. The reverse order cannot
+cover both conditions. Pending writes or a lack of usable coverage require
+a bounded, non-paged scan. Gremlin jobs with capacity disabled need a
+complete index plan and no pending writes to run these queries.
+
 ### Predicate and value compatibility
+
+For a SHARD index on `(city, age)` with an integer `age`,
+`.has("city", "Beijing").has("age", P.gt(9))` returns the same matches
+as a lower bound of `P.gte(10)`. Older versions could skip ages 10 through
+36. Inclusive upper bounds on edges could include extra matches from the
+same range. For a long edge property, `P.lte(9L)` now matches `P.lt(10L)`.
+The correction changes the scan bounds and requires no index rebuild.
 
 Version-specific handling retains negated predicates and filtering barriers where
 pushdown would change their meaning. For UUID IDs, local negated filters such as
@@ -592,6 +760,50 @@ admission rejects it. Requests on the allowlist and requests stopped before
 admission leave the counter unchanged. The
 `restserver.max_worker_threads` and `restserver.min_free_memory` settings continue
 to control admission rejections with HTTP 503.
+
+## White IP list
+
+With authentication enabled, `white_ip.status=enable` in `rest-server.properties` makes the
+Server check the address of each REST request against the white IP list. An administrator fills
+the list and turns it on or off with the `/whiteiplist` API. While it is on, requests from other
+addresses get HTTP 403, except for `/versions`, `/openapi.json` and `/whiteiplist` itself. The
+last one still needs the administrator login, so the list can be corrected from any address.
+
+- HStore: the list and its status are kept in PD and shared by all Servers. A change applies at
+  once on the Server that receives it and within about 5 seconds on the others. While PD is
+  unreachable, each Server goes on with the last list it read, and changes fail.
+  Several Servers can change the list at the same time. A change waits up to 10 seconds for
+  another one to end, then it fails and the list stays as it is. If a Server stops in the middle
+  of a change, the others can change the list again after at most 30 seconds.
+- Other backends: each Server keeps its list in memory, so a change lasts until it restarts.
+  `white_ip.list=10.0.0.1,10.0.0.2` sets the list a Server starts with and turns it on.
+- `auth.remote_url`: the list of the auth Server applies, whatever the backend. Change it through
+  one Server at a time.
+
+The list holds single IPv4 addresses. Behind a proxy or load balancer the Server sees the address
+of the proxy instead of the client's. The Gremlin Server port and the static `/swagger-ui` pages
+aren't covered.
+
+### Upgrade with HStore
+
+HStore Servers up to 1.7.0 each keep their own list and status in memory. Neither is moved to PD.
+An upgraded Server finds no list in PD and doesn't check addresses until the list is set and turned
+on again, so Servers can apply different rules during the upgrade.
+
+1. Before the upgrade, save the list of every Server with `GET /whiteiplist` and decide on one list
+   for the cluster. The response doesn't say whether the list is on. If it is, a request from an
+   address outside the list gets HTTP 403.
+2. Check that `rest-server.properties` of every Server has the same value for `white_ip.status`. A
+   Server without `white_ip.status=enable` never checks addresses.
+3. Upgrade all Servers.
+4. Add the addresses with `POST /whiteiplist` and the body
+   `{"action": "load", "ips": ["10.0.0.1", "10.0.0.2"]}`. If the list should be on, turn it on with
+   `PUT /whiteiplist?status=true` afterwards. Send each request once, to any Server. The others
+   follow within about 5 seconds.
+
+Step 4 can also come right after the first Server is upgraded, if both requests go directly to that
+Server. Each Server upgraded later then uses the list from its first request on. A Server on the
+older version keeps its own list until it restarts.
 
 ## Cypher HTTP contracts
 
@@ -871,6 +1083,20 @@ connection or delivery failures are logged. This lifecycle handling does not pro
 acknowledged delivery or a distributed cache consistency protocol. Validate actual DML
 and cache behavior against the deployment's shared backend and topology.
 
+Peer addresses may use host names. Server checks them again every 10 seconds, so it uses a
+changed address once the DNS cache of the JVM (30 seconds by default) expires. When a lookup
+fails, it keeps the last known addresses. It connects to every address of a name, so give each
+peer a name that resolves only to that Server.
+
+## HStore index lookups
+
+When a Server fetches vertices or edges by IDs returned from an index, it reads
+the batch from HStore. This keeps a stale local value from triggering cleanup
+of a valid shared index entry. A warm index query may therefore read more data
+from Store. Direct ID and adjacency queries still use local caches and can
+return older values after another Server commits. Rebuild affected indexes
+if entries were already lost before the upgrade.
+
 ## Schema caches across HStore Servers
 
 With HStore, each Server keeps the schema of a graph in memory and never expires it.
@@ -949,6 +1175,53 @@ What it does not provide:
 A Server on an older version publishes nothing on update, so finish upgrading every
 Server before relying on this. Index entries skipped by an older version stay missing:
 rebuild indexes that were created on a cluster with several Servers.
+
+## Logout across Servers
+
+Logout revokes one login. Other logins of the same user remain valid. HStore keeps the
+revocation in PD. Other backends use the auth graph (`auth.graph_store`). A fresh auth
+server checks that shared store on first use, including after a restart.
+
+Auth servers still check the signature and expiration on every token validation. After
+a successful lookup they can reuse the result for up to 30 seconds from the start of
+the lookup, or less if `auth.cache_expire` is shorter. Repeated requests do not extend
+the window. Set `auth.cache_capacity` or `auth.cache_expire` to zero to disable this
+reuse. Logout evicts the entry locally. Another server may continue to accept the
+login during the window. Storage lag can add to this delay.
+
+A cached check can remain usable during a storage outage. When a lookup is required,
+a failed read fails the request. If logout fails, retry it. A 401 can mean the login
+was already revoked. With `auth.remote_url`, the client Server still calls the remote
+auth server. Only the shared storage lookup is cached there.
+
+Set the same `auth.token_secret`, at least 32 bytes, on every Server that stores or reads the
+records, in the properties file of the auth graph (`conf/graphs/hugegraph.properties` by
+default). With the container image, set `HG_SERVER_AUTH_TOKEN_SECRET` instead, because the
+image writes that file at each start. Without a configured secret, each start creates a new
+random one, and all users have to log in again.
+
+Upgrade order:
+
+- A Server on an older version neither writes nor reads the records. During a rolling
+  upgrade, a logout can take effect on only some Servers. Finish the upgrade on every
+  Server before relying on it. Repeat a logout that an older Server handled, or set a new
+  secret.
+- With `auth.remote_url`, upgrade all auth servers first. Requests with a token can fail on
+  an upgraded Server while its auth server is on an older version. Even in this order, a
+  Server that uses the auth servers and is not upgraded yet can accept a token for up to
+  `auth.cache_expire` (10 minutes by default) after its logout.
+
+Operational limits:
+
+- PD leader changes and replica lag can delay propagation beyond the cache window.
+  With Raft, logout checks use the existing `raft.safe_read` setting. When it is off,
+  a lagging replica can return stale data. The cache lifetime does not bound that lag.
+- Logout does not close an open WebSocket connection.
+- HStore keeps logout records in PD, separate from graph data. Other backends keep
+  them in the auth graph (`hugegraph` by default). Clearing that graph deletes the
+  records. Restoring an older snapshot can also lose recent logouts. Treat either
+  operation as an authentication reset. Pause traffic, rotate `auth.token_secret`
+  on all Servers and restart them before resuming traffic. All users must log in again.
 
 ## Deleting a graph with local tasks
 

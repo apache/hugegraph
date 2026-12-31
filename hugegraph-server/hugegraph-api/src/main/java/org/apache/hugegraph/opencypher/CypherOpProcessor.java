@@ -35,6 +35,10 @@ import java.util.Optional;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.hugegraph.auth.ContextGremlinServer;
+import org.apache.hugegraph.security.script.PolicyScriptEngines;
+import org.apache.hugegraph.security.script.ScriptExecutionBudget;
+import org.apache.hugegraph.security.script.ScriptPolicyRuntime;
 import org.apache.tinkerpop.gremlin.process.traversal.P;
 import org.apache.tinkerpop.gremlin.process.traversal.TraversalSource;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.DefaultGraphTraversal;
@@ -57,15 +61,18 @@ import org.opencypher.gremlin.translation.groovy.GroovyPredicate;
 import org.opencypher.gremlin.translation.ir.TranslationWriter;
 import org.opencypher.gremlin.translation.ir.model.GremlinStep;
 import org.opencypher.gremlin.translation.translator.Translator;
+import org.opencypher.gremlin.translation.translator.TranslatorFeature;
 import org.opencypher.gremlin.translation.traversal.TraversalGremlinBindings;
 import org.opencypher.gremlin.translation.traversal.TraversalGremlinSteps;
 import org.opencypher.gremlin.traversal.ParameterNormalizer;
 import org.opencypher.gremlin.traversal.ProcedureContext;
 import org.opencypher.gremlin.traversal.ReturnNormalizer;
 import org.opencypher.v9_0.expressions.Parameter;
+import org.opencypher.v9_0.util.symbols.CypherType;
 import org.slf4j.Logger;
 
 import io.netty.channel.ChannelHandlerContext;
+
 import scala.Product;
 import scala.collection.Seq;
 
@@ -189,6 +196,27 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
     }
 
     private void evalCypher(Context context) throws OpProcessorException {
+        try {
+            this.translateAndSubmit(context);
+        } catch (Error error) {
+            // OpExecutorHandler only catches OpProcessorException and Exception.
+            // Send a terminal response before rethrowing so clients and REST
+            // worker threads do not hang waiting for a response that never arrives.
+            logger.error("Fatal error during Cypher evaluation", error);
+            this.writeError(context, error);
+            throw error;
+        }
+    }
+
+    private void writeError(Context context, Error error) {
+        context.writeAndFlush(ResponseMessage.build(context.getRequestMessage())
+                                             .code(SERVER_ERROR)
+                                             .statusMessage(error.toString())
+                                             .statusAttributeException(error)
+                                             .create());
+    }
+
+    private void translateAndSubmit(Context context) throws OpProcessorException {
         Map<String, Object> args = context.getRequestMessage().getArgs();
         String cypher = (String) args.get(Tokens.ARGS_GREMLIN);
         logger.trace("Cypher: {}", cypher.replaceAll("\n", " "));
@@ -196,7 +224,10 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
         GraphTraversalSource gts = traversal(context);
         DefaultGraphTraversal g = new DefaultGraphTraversal(gts.clone());
         Map<String, Object> parameters = ParameterNormalizer.normalize(getParameters(args));
-        ProcedureContext procedureContext = ProcedureContext.global();
+        // The translator is trusted code; deployment plugin procedures are not
+        // part of the script policy. Keep ordinary Cypher and its native predicates.
+        ProcedureContext procedureContext = ScriptPolicyRuntime.enabled() ?
+                                            ProcedureContext.empty() : ProcedureContext.global();
         CypherAst ast = CypherAst.parse(cypher, parameters, procedureContext.getSignatures());
         validateParameters(ast, parameters);
         // The translator has no temporal functions; fold the supported
@@ -218,6 +249,11 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
         Seq<GremlinStep> ir = ast.translate(strTranslator.flavor(),
                                             strTranslator.features(), procedureContext);
 
+        Map<String, CypherType> returnTypes = ast.getReturnTypes();
+        if (strTranslator.isEnabled(TranslatorFeature.CYPHER_EXTENSIONS)) {
+            ir = CypherPathProjection.rewrite(ir, returnTypes.values());
+        }
+
         Map<String, Object> explainParameters =
                 CypherTemporalFunctions.explainParameters(parameters);
         String gremlin = TranslationWriter.write(ir, strTranslator, explainParameters);
@@ -230,7 +266,7 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
 
         GraphTraversal<?, ?> traversal = TranslationWriter.write(ir, traversalTranslator,
                                                                  parameters);
-        ReturnNormalizer returnNormalizer = ReturnNormalizer.create(ast.getReturnTypes());
+        ReturnNormalizer returnNormalizer = ReturnNormalizer.create(returnTypes);
         Iterator normalizedTraversal = returnNormalizer.normalize(traversal);
         handleTraversal(context, normalizedTraversal, traversal);
     }
@@ -267,6 +303,14 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
     }
 
     private GraphTraversalSource traversal(Context context) throws OpProcessorException {
+        GraphTraversalSource source = this.resolveTraversal(context);
+        if (ScriptPolicyRuntime.enabled()) {
+            ContextGremlinServer.validatePolicyBinding(source, context.getSettings());
+        }
+        return source;
+    }
+
+    private GraphTraversalSource resolveTraversal(Context context) throws OpProcessorException {
         RequestMessage msg = context.getRequestMessage();
         GraphManager graphManager = context.getGraphManager();
 
@@ -311,34 +355,23 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
                              ? ((Number) msg.getArgs().get(Tokens.ARGS_EVAL_TIMEOUT)).longValue()
                              : context.getSettings().evaluationTimeout;
 
+        long deadline = ScriptExecutionBudget.deadline();
         FutureTask<Void> evalFuture = new FutureTask<>(() -> {
             try (GraphTraversal<?, ?> ignored = source) {
                 // The parent commits before sending the terminal success response. Both
                 // iteration and failure rollback must run on this transaction-owning thread.
-                super.handleIterator(context, traversal);
+                Iterator checked = ScriptPolicyRuntime.enabled() ?
+                                   (Iterator) PolicyScriptEngines.prepareResult(traversal, deadline) : traversal;
+                super.handleIterator(context, checked);
             } catch (Error error) {
-                try {
-                    attemptRollback(msg, context.getGraphManager(),
-                                    context.getSettings().strictTransactionManagement);
-                } catch (Exception rollbackFailure) {
-                    error.addSuppressed(rollbackFailure);
-                }
+                this.rollback(context, error);
                 // FutureTask retains the error, so send a terminal response here as well.
                 // This also covers errors raised after a timeout has cancelled the task.
                 logger.error("Fatal error during traversal iteration", error);
-                context.writeAndFlush(ResponseMessage.build(msg)
-                                                     .code(SERVER_ERROR)
-                                                     .statusMessage(error.getMessage())
-                                                     .statusAttributeException(error)
-                                                     .create());
+                this.writeError(context, error);
                 throw error;
             } catch (Exception ex) {
-                try {
-                    attemptRollback(msg, context.getGraphManager(),
-                                    context.getSettings().strictTransactionManagement);
-                } catch (Exception rollbackFailure) {
-                    ex.addSuppressed(rollbackFailure);
-                }
+                this.rollback(context, ex);
                 String errorMessage = getErrorMessage(msg, ex);
 
                 logger.error("Error during traversal iteration", ex);
@@ -359,6 +392,18 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
                     , timeout, TimeUnit.MILLISECONDS);
         }
 
+    }
+
+    private void rollback(Context context, Throwable failure) {
+        try {
+            attemptRollback(context.getRequestMessage(), context.getGraphManager(),
+                            context.getSettings().strictTransactionManagement);
+        } catch (Throwable rollbackFailure) {
+            // Also catch an Error, the request must still get its response
+            if (rollbackFailure != failure) {
+                failure.addSuppressed(rollbackFailure);
+            }
+        }
     }
 
     private String getErrorMessage(RequestMessage msg, Exception ex) {
