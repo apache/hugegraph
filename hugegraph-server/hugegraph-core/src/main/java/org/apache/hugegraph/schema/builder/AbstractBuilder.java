@@ -73,7 +73,8 @@ public abstract class AbstractBuilder {
         try {
             locks.lockWrites(LockUtil.hugeType2Group(type),
                              IdGenerator.of(name));
-            return callback.apply(name);
+            return this.transaction.createLocked(type, name,
+                                                 () -> callback.apply(name));
         } finally {
             locks.unlock();
         }
@@ -84,6 +85,7 @@ public abstract class AbstractBuilder {
      * id, which is also the lock that the schema transaction saves it under.
      * The element comes from the schema cache and is shared by all threads,
      * so the checks, the changes and the save must all be done in the lock.
+     * Servers that share the schema also lock the element between each other.
      *
      * @param type    the schema type
      * @param name    the schema name
@@ -98,12 +100,18 @@ public abstract class AbstractBuilder {
         LockUtil.Locks locks = new LockUtil.Locks(spaceGraph);
         V schema = loadSchema(type, name, loader);
         while (true) {
+            V locked = schema;
             try {
-                locks.lockWrites(LockUtil.hugeType2Group(type), schema.id());
-                // It may have been changed or replaced while waiting
-                V current = loadSchema(type, name, loader);
-                if (current.id().equals(schema.id())) {
-                    updater.accept(current);
+                locks.lockWrites(LockUtil.hugeType2Group(type), locked.id());
+                V current = this.transaction.updateLocked(locked, () -> {
+                    // It may have been changed or replaced while waiting
+                    V latest = loadSchema(type, name, loader);
+                    if (latest.id().equals(locked.id())) {
+                        updater.accept(latest);
+                    }
+                    return latest;
+                });
+                if (current.id().equals(locked.id())) {
                     return current;
                 }
                 // Recreated with another id, so another lock is needed

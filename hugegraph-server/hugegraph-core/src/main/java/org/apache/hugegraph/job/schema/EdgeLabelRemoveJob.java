@@ -55,12 +55,17 @@ public class EdgeLabelRemoveJob extends SchemaJob {
                      "please check if it's expected to delete it again",
                      edgeLabel, edgeLabel.status());
         }
-        // Remove index related data(include schema) of this edge label
-        Set<Id> indexIds = ImmutableSet.copyOf(edgeLabel.indexLabels());
         LockUtil.Locks locks = new LockUtil.Locks(graph.graph().spaceGraphName());
         try {
             locks.lockWrites(LockUtil.EDGE_LABEL_DELETE, id);
             schemaTx.updateSchemaStatus(edgeLabel, SchemaStatus.DELETING);
+            // Another Server may have added an index label or removed the label
+            EdgeLabel latest = schemaTx.getEdgeLabel(id);
+            if (latest == null) {
+                return;
+            }
+            // Remove index related data(include schema) of this edge label
+            Set<Id> indexIds = ImmutableSet.copyOf(latest.indexLabels());
             try {
                 for (Id indexId : indexIds) {
                     IndexLabelRemoveJob.removeIndexLabel(graph, indexId);

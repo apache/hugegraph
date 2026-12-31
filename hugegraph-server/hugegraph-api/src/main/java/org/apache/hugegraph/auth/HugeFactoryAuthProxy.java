@@ -392,7 +392,7 @@ public final class HugeFactoryAuthProxy {
                                            "checkProperties", "checkNullableKeys", "checkSortKeys",
                                            "checkRelation", "hasSameProperties", "checkTtl",
                                            "checkUserdata", "mapPkId2Name", "mapPkId2Name");
-        Reflection.registerFieldsToFilter(IndexLabelBuilder.class, "id", "name", "baseType",
+        Reflection.registerFieldsToFilter(IndexLabelBuilder.class, "LOG", "id", "name", "baseType",
                                           "baseValue", "indexType", "indexFields", "userdata",
                                           "checkExist", "rebuild", "$assertionsDisabled",
                                           "$SWITCH_TABLE$com$baidu$hugegraph$type$define$DataType",
@@ -406,8 +406,9 @@ public final class HugeFactoryAuthProxy {
                                            "checkPrimaryKeyIndex", "checkRepeatRangeIndex",
                                            "checkRepeatSearchIndex", "checkRepeatSecondaryIndex",
                                            "checkRepeatShardIndex", "checkRepeatUniqueIndex",
-                                           "removeSubIndex", "hasSubIndex", "allStringIndex",
-                                           "oneNumericField", "hasSameProperties");
+                                           "collectSubIndex", "removeSubIndex", "hasSubIndex",
+                                           "allStringIndex", "oneNumericField",
+                                           "hasSameProperties");
         Reflection.registerFieldsToFilter(JobBuilder.class, "context");
         Reflection.registerMethodsToFilter(JobBuilder.class, "context");
         Reflection.registerFieldsToFilter(TaskManager.class, "LOG", "SCHEDULE_PERIOD", "THREADS",

@@ -213,6 +213,29 @@ public class PdMetaDriver implements MetaDriver {
         }
     }
 
+    /**
+     * Take a lock that ends after 'ttl' milliseconds. Unlike tryLock() nothing
+     * keeps it alive, and the Server that has the lock gets it again.
+     */
+    public boolean acquireLease(String key, long ttl) {
+        try {
+            return this.client.lock(key, ttl).getSucceed();
+        } catch (PDException e) {
+            throw new HugeException("Failed to lock '%s' to pd", e, key);
+        }
+    }
+
+    /**
+     * @return false if the lock has ended and another Server has it now
+     */
+    public boolean releaseLease(String key) {
+        try {
+            return this.client.unlock(key).getSucceed();
+        } catch (PDException e) {
+            throw new HugeException("Failed to unlock '%s' to pd", e, key);
+        }
+    }
+
     public boolean keepTTLAlive(String key) {
         try {
             TTLResponse response = this.client.keepTTLAlive(key);

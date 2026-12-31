@@ -148,7 +148,7 @@ public class GraphSchemaCloneTest {
 
     @Test
     public void testSingleParentCreateIgnoresDerivedFields() {
-        ISchemaTransaction transaction = Mockito.mock(ISchemaTransaction.class);
+        ISchemaTransaction transaction = mockTransaction();
         HugeGraph graph = Mockito.mock(HugeGraph.class);
         Mockito.when(graph.spaceGraphName()).thenReturn(PARENT_COPY_GRAPH);
 
@@ -185,7 +185,7 @@ public class GraphSchemaCloneTest {
 
     @Test
     public void testMultiParentCreateIgnoresOnlyDerivedLinks() {
-        ISchemaTransaction transaction = Mockito.mock(ISchemaTransaction.class);
+        ISchemaTransaction transaction = mockTransaction();
         HugeGraph graph = Mockito.mock(HugeGraph.class);
         Mockito.when(graph.spaceGraphName()).thenReturn(PARENT_COPY_GRAPH);
 
@@ -224,6 +224,13 @@ public class GraphSchemaCloneTest {
         builder.ifNotExist();
 
         Assert.assertSame(existed, createWithLocks(builder));
+    }
+
+    private static ISchemaTransaction mockTransaction() {
+        ISchemaTransaction transaction = Mockito.mock(ISchemaTransaction.class);
+        Mockito.doCallRealMethod().when(transaction)
+               .createLocked(Mockito.any(), Mockito.anyString(), Mockito.any());
+        return transaction;
     }
 
     private static EdgeLabel createWithLocks(EdgeLabelBuilder builder) {

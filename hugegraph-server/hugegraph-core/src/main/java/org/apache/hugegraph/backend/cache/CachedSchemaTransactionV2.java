@@ -34,7 +34,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiConsumer;
-import java.util.function.Consumer;
 
 import org.apache.hugegraph.HugeGraphParams;
 import org.apache.hugegraph.id.Id;
@@ -49,9 +48,11 @@ import org.apache.hugegraph.meta.MetaManager;
 import org.apache.hugegraph.meta.MetaManager.SchemaCacheClearEvent;
 import org.apache.hugegraph.perf.PerfUtil;
 import org.apache.hugegraph.struct.schema.SchemaElement;
+import org.apache.hugegraph.struct.schema.Userdata;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.Events;
+import org.apache.hugegraph.util.JsonUtil;
 
 import com.google.common.collect.ImmutableSet;
 
@@ -525,12 +526,64 @@ public class CachedSchemaTransactionV2 extends SchemaTransactionV2 {
         }
     }
 
+    /**
+     * Put the stored version of an element into the caches. Its lock is held,
+     * so no other Server replaces it before the change is done. The clear
+     * event of an earlier change by another Server may not be here yet.
+     * <p>
+     * An object that is still up to date stays cached: vertices and edges in
+     * their own cache use it too, and must see the change that comes next.
+     */
     @Override
-    protected void updateSchema(SchemaElement schema,
-                                Consumer<SchemaElement> updateCallback) {
+    protected void refreshSchema(SchemaElement schema) {
+        SchemaElement stored = super.getSchema(schema.type(), schema.id());
+        if (stored == null) {
+            this.invalidateCache(schema.type(), schema.id(), schema.name(),
+                                 false);
+            return;
+        }
+        SchemaElement cached = (SchemaElement) this.idCache.get(
+                                               generateId(schema.type(), schema.id()));
+        boolean current = cached != null && sameContent(cached, stored);
+        Lock lock = this.arrayCaches.writeLock();
+        lock.lock();
+        try {
+            this.putIntoCaches(current ? cached : stored);
+        } finally {
+            // Last, see SchemaCaches
+            this.arrayCaches.advanceGeneration();
+            lock.unlock();
+        }
+    }
+
+    private static boolean sameContent(SchemaElement cached, SchemaElement stored) {
+        Map<String, Object> content = cached.asMap();
+        // Compare the types that JSON keeps, for example a Long becomes an Integer
+        String userdata = JsonUtil.toJson(cached.userdata());
+        content.put(SchemaElement.P.USERDATA,
+                    new Userdata(JsonUtil.fromJson(userdata, Map.class)));
+        return content.equals(stored.asMap());
+    }
+
+    // Drop a cached element that another Server removed or created again
+    @Override
+    protected void refreshSchema(HugeType type, String name) {
+        SchemaElement cached = (SchemaElement) this.nameCache.get(
+                                               generateId(type, name));
+        if (cached == null) {
+            return;
+        }
+        SchemaElement stored = super.getSchema(type, name);
+        if (stored == null || !stored.id().equals(cached.id())) {
+            this.invalidateCache(type, cached.id(), name, false);
+        }
+    }
+
+    @Override
+    protected void updateSchema(SchemaElement schema) {
         long generation = this.arrayCaches.generation();
         try {
-            super.updateSchema(schema, updateCallback);
+            super.updateSchema(schema);
         } catch (Throwable e) {
             this.writeFailed(schema);
             throw e;

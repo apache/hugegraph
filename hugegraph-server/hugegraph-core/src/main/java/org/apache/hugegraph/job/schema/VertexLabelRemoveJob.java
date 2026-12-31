@@ -70,15 +70,20 @@ public class VertexLabelRemoveJob extends SchemaJob {
             }
         }
 
-        /*
-         * Copy index label ids because removeIndexLabel will mutate
-         * vertexLabel.indexLabels()
-         */
-        Set<Id> indexLabelIds = ImmutableSet.copyOf(vertexLabel.indexLabels());
         LockUtil.Locks locks = new LockUtil.Locks(graph.graph().spaceGraphName());
         try {
             locks.lockWrites(LockUtil.VERTEX_LABEL_DELETE, id);
             schemaTx.updateSchemaStatus(vertexLabel, SchemaStatus.DELETING);
+            // Another Server may have added an index label or removed the label
+            VertexLabel latest = schemaTx.getVertexLabel(id);
+            if (latest == null) {
+                return;
+            }
+            /*
+             * Copy index label ids because removeIndexLabel will mutate
+             * vertexLabel.indexLabels()
+             */
+            Set<Id> indexLabelIds = ImmutableSet.copyOf(latest.indexLabels());
             try {
                 for (Id ilId : indexLabelIds) {
                     IndexLabelRemoveJob.removeIndexLabel(graph, ilId);

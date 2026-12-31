@@ -18,6 +18,7 @@
 package org.apache.hugegraph.MultiClusterTest;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -41,12 +42,11 @@ import jakarta.ws.rs.core.Response;
 
 /**
  * Schema changes made through one Server must reach the schema caches of the
- * other Servers (apache/hugegraph#3235). Every test changes the schema through
- * one Server and then asks the other two, which have the old schema cached.
+ * other Servers (apache/hugegraph#3235), and changes of the same element
+ * through several Servers must all be kept.
  * <p>
- * Not covered here, because the code does not provide it: two Servers changing
- * the same schema element at the same moment, and a write that is in flight on
- * another Server at the instant an index is created.
+ * Not covered here, because the code does not provide it: a write that is in
+ * flight on another Server at the instant an index is created.
  */
 public class MultiClusterSchemaCacheTest extends BaseMultiClusterTest {
 
@@ -117,6 +117,50 @@ public class MultiClusterSchemaCacheTest extends BaseMultiClusterTest {
         ok(put(clients.get(1), VLS + "/" + vl, "append", appendBody(vl, p2)));
         waitFor(p1 + " and " + p2 + " on every Server", VISIBLE_SECONDS,
                 () -> everyServerHasProperties(vl, a, p1, p2));
+    }
+
+    @Test
+    public void testAppendsThroughEveryServerAreKept() throws Exception {
+        String a = "sc_all_a";
+        String vl = "sc_all_person";
+        int rounds = 3;
+        List<String> expected = new ArrayList<>(List.of(a));
+        createPropertyKey(0, a, "TEXT");
+        for (int i = 0; i < 2 * rounds * clients.size(); i++) {
+            expected.add("sc_all_p" + i);
+            createPropertyKey(0, "sc_all_p" + i, "TEXT");
+        }
+        createVertexLabel(0, vl, a);
+        waitFor(vl + " on every Server", VISIBLE_SECONDS,
+                () -> everyServerHasProperties(vl, a));
+
+        Iterator<String> properties = expected.subList(1, expected.size()).iterator();
+        ExecutorService writers = Executors.newFixedThreadPool(clients.size());
+        try {
+            for (int round = 0; round < rounds; round++) {
+                // One after the other, without waiting until the change is visible
+                for (RestClient client : clients) {
+                    ok(put(client, VLS + "/" + vl, "append",
+                           appendBody(vl, properties.next())));
+                }
+                // At the same time
+                List<Future<?>> appends = new ArrayList<>();
+                for (RestClient client : clients) {
+                    String property = properties.next();
+                    appends.add(writers.submit(() -> {
+                        ok(put(client, VLS + "/" + vl, "append", appendBody(vl, property)));
+                    }));
+                }
+                for (Future<?> append : appends) {
+                    append.get();
+                }
+            }
+        } finally {
+            writers.shutdown();
+        }
+
+        waitFor("all appended properties on every Server", VISIBLE_SECONDS,
+                () -> everyServerHasProperties(vl, expected.toArray(new String[0])));
     }
 
     @Test

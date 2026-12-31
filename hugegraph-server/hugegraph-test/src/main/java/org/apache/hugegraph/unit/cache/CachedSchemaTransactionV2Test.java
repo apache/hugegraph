@@ -1715,6 +1715,10 @@ public class CachedSchemaTransactionV2Test extends BaseUnitTest {
         private volatile Consumer<String> beforePut;
 
         FakeStore() {
+            // No other Server takes a lock here, see SchemaUpdateLockTest
+            Mockito.doReturn(true).when(this.driver)
+                   .acquireLease(Mockito.anyString(), Mockito.anyLong());
+            Mockito.doReturn(true).when(this.driver).releaseLease(Mockito.anyString());
             Mockito.doAnswer(invocation -> {
                 String key = invocation.getArgument(0);
                 Consumer<String> before = this.beforePut;
