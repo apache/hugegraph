@@ -45,7 +45,6 @@ import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.space.GraphSpace;
 import org.apache.hugegraph.type.define.GraphMode;
 import org.apache.hugegraph.type.define.GraphReadMode;
-import org.apache.hugegraph.util.ConfigUtil;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.JsonUtil;
 import org.apache.hugegraph.util.Log;
@@ -186,10 +185,9 @@ public class GraphsAPI extends API {
             }
             try {
                 HugeGraph hg = graph(manager, graphSpace, graph);
-                HugeConfig config = (HugeConfig) hg.configuration();
-                String configResp = ConfigUtil.writeConfigToString(config);
-                Map<String, Object> profile =
-                        JsonUtil.fromJson(configResp, Map.class);
+                Map<String, Object> profile = new HashMap<>();
+                profile.put("graphspace", graphSpace);
+                profile.put("backend", hg.backend());
                 profile.put("name", graph);
                 profile.put("nickname", hg.nickname());
                 if (!isPrefix(profile, prefix)) {
@@ -242,7 +240,7 @@ public class GraphsAPI extends API {
     @Timed
     @Path("{name}")
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    @RolesAllowed({"space_member", "$owner=$name"})
+    @RolesAllowed("$graphspace=$graphspace $owner=$name $action=read")
     public Object get(@Context GraphManager manager,
                       @Parameter(description = "The graph space name")
                       @PathParam("graphspace") String graphSpace,

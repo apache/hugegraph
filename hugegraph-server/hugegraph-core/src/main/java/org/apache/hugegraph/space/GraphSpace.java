@@ -376,6 +376,40 @@ public class GraphSpace {
     }
 
     public Map<String, Object> info() {
+        Map<String, Object> infos = this.limits();
+        infos.put("oltp_namespace", this.oltpNamespace);
+        infos.put("olap_namespace", this.olapNamespace);
+        infos.put("storage_namespace", this.storageNamespace);
+
+        infos.put("max_graph_number", this.maxGraphNumber);
+        infos.put("max_role_number", this.maxRoleNumber);
+
+        infos.putAll(this.configs);
+        this.addUsage(infos);
+        infos.put("auth", this.auth);
+
+        infos.put("operator_image_path", this.operatorImagePath);
+        infos.put("internal_algorithm_image_url", this.internalAlgorithmImageUrl);
+
+        infos.put("create_time", this.createTime);
+        infos.put("update_time", this.updateTime);
+        infos.put("creator", this.creator);
+        return infos;
+    }
+
+    // Member-facing metadata is built from typed values, never from configs.
+    public Map<String, Object> displayInfo(boolean serverAuth) {
+        Map<String, Object> infos = this.limits();
+        infos.put("max_graph_number", this.maxGraphNumber);
+        infos.put("max_role_number", this.maxRoleNumber);
+        this.addUsage(infos);
+        infos.put("auth", this.requiresAuthorization(serverAuth));
+        infos.put("create_time", this.createTime);
+        infos.put("update_time", this.updateTime);
+        return infos;
+    }
+
+    private Map<String, Object> limits() {
         Map<String, Object> infos = new LinkedHashMap<>();
         infos.put("name", this.name);
         infos.put("nickname", this.nickname);
@@ -387,15 +421,10 @@ public class GraphSpace {
 
         infos.put("compute_cpu_limit", this.computeCpuLimit);
         infos.put("compute_memory_limit", this.computeMemoryLimit);
+        return infos;
+    }
 
-        infos.put("oltp_namespace", this.oltpNamespace);
-        infos.put("olap_namespace", this.olapNamespace);
-        infos.put("storage_namespace", this.storageNamespace);
-
-        infos.put("max_graph_number", this.maxGraphNumber);
-        infos.put("max_role_number", this.maxRoleNumber);
-
-        infos.putAll(this.configs);
+    private void addUsage(Map<String, Object> infos) {
         // sources used info is not automatically updated, it could be
         // updated by pdClient of GraphManager
         infos.put("cpu_used", this.cpuUsed);
@@ -407,16 +436,6 @@ public class GraphSpace {
         infos.put("storage_percent", (float) (usedKb / (this.storageLimit * 1024.0 * 1024.0)));
         infos.put("graph_number_used", this.graphNumberUsed);
         infos.put("role_number_used", this.roleNumberUsed);
-
-        infos.put("auth", this.auth);
-
-        infos.put("operator_image_path", this.operatorImagePath);
-        infos.put("internal_algorithm_image_url", this.internalAlgorithmImageUrl);
-
-        infos.put("create_time", this.createTime);
-        infos.put("update_time", this.updateTime);
-        infos.put("creator", this.creator);
-        return infos;
     }
 
     private synchronized void incrCpuUsed(int acquiredCount) {
