@@ -21,10 +21,13 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+
+import yaml
 
 spec = importlib.util.spec_from_file_location("policy", Path(__file__).with_name("ci-policy.py"))
 policy = importlib.util.module_from_spec(spec)
@@ -72,7 +75,7 @@ class PolicyTest(unittest.TestCase):
         event = event or {"before": "base"}
         if event_name == "pull_request":
             event = {"pull_request": {"number": 7, "head": {"sha": "head", "ref": "feature",
-                     "repo": {"full_name": "alice/server"}}, "base": {"sha": "base"}}}
+                     "repo": {"full_name": "alice/server"}}, "base": {"sha": "base", "ref": "master"}}}
         with patch.object(policy, "git", side_effect=git), patch.object(
                 policy, "unsafe_documentation", return_value=False), patch.object(
                 policy, "require_current_pr"), patch.dict(os.environ, {"GITHUB_SHA": "merge"}):
@@ -127,7 +130,8 @@ class PolicyTest(unittest.TestCase):
         for path in [".github/scripts/dependency-snapshot.py", ".github/scripts/dependency-inventory.py",
                      ".github/workflows/submit-dependencies.yml"]:
             self.assertEqual({"dependency_license"}, set(self.plan_for([path])["selected"]))
-            self.assertEqual({"dependency_license"}, self.coordinator_jobs(self.plan_for([path])))
+            self.assertEqual({"dependency_license", "result"},
+                             self.coordinator_jobs(self.plan_for([path])))
         fixture = ".github/scripts/test_dependency_snapshot.py"
         self.assertEqual([], self.plan_for([fixture])["expected"])
         runtime = "hugegraph-server/hugegraph-core/src/main/A.java"
@@ -285,12 +289,14 @@ class PolicyTest(unittest.TestCase):
 
     def test_toolchain_gate_keeps_summary_current_pr_and_cli_all(self):
         plan = {"schema": 1, "repository": "apache/toolchain", "project": "toolchain", "pr": 7,
-                "source": "alice/toolchain", "branch": "feature", "base": "base", "head": "head",
+                "source": "alice/toolchain", "branch": "feature", "base_ref": "master",
+                "base": "base", "head": "head",
                 "testedMergeSHA": "merge", "selected": ["client"], "expected": ["client"]}
         live = {"state": "open", "head": {"sha": "head", "ref": "feature", "repo": {"full_name": "alice/toolchain"}},
-                "base": {"repo": {"full_name": "apache/toolchain"}}}
+                "base": {"sha": "base", "ref": "master", "repo": {"full_name": "apache/toolchain"}}}
         results = {"plan": {"result": "success"}, "client": {"result": "success"}, "fixture": {"result": "success"}}
-        with tempfile.TemporaryDirectory() as directory, patch("builtins.print"):
+        with tempfile.TemporaryDirectory() as directory, patch("builtins.print"), patch.object(
+                policy, "git", return_value=""):
             root = Path(directory)
             summary = root / "summary.md"
             with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
@@ -346,16 +352,17 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual("check-license", re.search(r"^    name: (.+)$", preflight, re.M).group(1))
         full = self.plan_for([], "workflow_dispatch", {"inputs": {"test-set": "full"}})
         expected = {"build-server", "server-rocksdb", "commons", "pd_store", "cluster", "docker",
-                    "dependency_license", "compatibility", "codeql"}
+                    "dependency_license", "compatibility", "codeql", "result"}
         self.assertEqual(expected, self.coordinator_jobs(full))
-        self.assertEqual(expected, self.coordinator_jobs(full, result="failure"))
+        self.assertEqual(expected - {"result"}, self.coordinator_jobs(full, result="failure"))
         docs = self.plan_for(["hugegraph-pd/docs/guide.txt", "docker/README.md"])
         self.assertEqual(set(), self.coordinator_jobs(docs, result="failure"))
         source = self.plan_for(["hugegraph-server/hugegraph-core/src/main/A.java"])
-        self.assertEqual({"build-server", "server-rocksdb", "compatibility"}, self.coordinator_jobs(source))
+        self.assertEqual({"build-server", "server-rocksdb", "compatibility", "result"},
+                         self.coordinator_jobs(source))
         master = self.plan_for(["hugegraph-server/hugegraph-core/src/main/A.java"], "push",
                                {"before": "base", "ref": "refs/heads/master"})
-        self.assertEqual({"docker", "compatibility"}, self.coordinator_jobs(master))
+        self.assertEqual({"docker", "compatibility", "result"}, self.coordinator_jobs(master))
 
     def test_real_coordinator_blocks_selection_runtime_failure_and_cancellation(self):
         full = self.plan_for([], "schedule")
@@ -383,7 +390,7 @@ class PolicyTest(unittest.TestCase):
                 self.assertEqual(suites, set(plan["selected"]))
                 callers = self.coordinator_jobs(plan)
                 if "struct" in suites or "store" in suites:
-                    self.assertEqual({"pd_store"}, callers)
+                    self.assertEqual({"pd_store", "result"}, callers)
                     root = (workflows / "server-ci.yml").read_text()
                     caller = re.search(r"^  pd_store:\n(.*?)(?=^  [\w-]+:|\Z)", root, re.M | re.S).group(1)
                     inputs = {}
@@ -422,7 +429,8 @@ class PolicyTest(unittest.TestCase):
         mixed = self.plan_for([policy.TRAVIS + "test-stop-hugegraph-store.sh", "hugegraph-pd/src/A.java"])
         self.assertTrue({"struct", "pd", "store", "hstore", "cluster"}.issubset(mixed["selected"]))
         checker = self.plan_for([policy.TRAVIS + "check-java-runtime-logs.sh"])
-        self.assertEqual({"build-server", "server-rocksdb", "commons", "pd_store", "cluster", "compatibility"},
+        self.assertEqual({"build-server", "server-rocksdb", "commons", "pd_store", "cluster",
+                          "compatibility", "result"},
                          self.coordinator_jobs(checker))
         self.assertTrue(checker["hbase"] and checker["riscv64"] and checker["macos_full"])
         master = {"ref": "refs/heads/master"}
@@ -441,7 +449,8 @@ class PolicyTest(unittest.TestCase):
         expression = expression.replace("&&", "and").replace("||", "or")
         expression = re.sub(r"!(?!=)", "not ", expression)
         return eval(expression, {"__builtins__": {}}, {"true": True, "false": False,
-                    "cancelled": lambda: False, "format": lambda pattern, value: pattern.format(value)})
+                    "cancelled": lambda: False, "format": lambda pattern, value: pattern.format(value),
+                    "contains": lambda text, value: value in text})
 
     def test_shared_dependency_install_preserves_inventory_build_arguments(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/check-dependencies.yml").read_text()
@@ -494,7 +503,8 @@ class PolicyTest(unittest.TestCase):
             "github.event_name": "workflow_dispatch", "inputs.test-set": "dependencies"})))
         plan = self.plan_for(["README.md"], "push", {"ref": "refs/heads/master"})
         plan["dependency_baseline"] = True
-        self.assertEqual({"dependency_license", "dependency_baseline"}, self.coordinator_jobs(plan))
+        self.assertEqual({"dependency_license", "dependency_baseline", "result"},
+                         self.coordinator_jobs(plan))
         self.assertEqual(set(), self.coordinator_jobs(plan, result="failure"))
 
     def test_new_master_push_replaces_queued_work_without_cancelling_manual_or_weekly_runs(self):
@@ -502,9 +512,10 @@ class PolicyTest(unittest.TestCase):
         template = re.search(r"^  group: (.+)$", workflow, re.M).group(1)
         cancellation = re.search(r"^  cancel-in-progress: (.+)$", workflow, re.M).group(1)
 
-        def context(event, run, ref="refs/heads/master"):
+        def context(event, run, ref="refs/heads/master", action=""):
             return {"github.workflow": "HugeGraph-Server CI", "github.event_name": event,
                     "github.ref": ref, "github.run_id": run, "github.run_attempt": 1,
+                    "github.event.action": action,
                     "github.event.pull_request.number": 42 if event == "pull_request" else ""}
 
         def group(values):
@@ -522,6 +533,482 @@ class PolicyTest(unittest.TestCase):
         release = context("push", 100, "refs/heads/release-1.7")
         self.assertFalse(self.workflow_expression(cancellation, release))
         self.assertNotEqual(group(release), group(context("push", 101, "refs/heads/release-1.7")))
+
+    def test_pr_edits_stay_out_of_the_server_workflow(self):
+        workflow = (Path(__file__).resolve().parents[1] / "workflows/server-ci.yml").read_text()
+        types = re.search(r"^  pull_request:\n    types: \[(.+)\]$", workflow, re.M).group(1)
+        self.assertEqual({"opened", "synchronize", "reopened"},
+                         {value.strip() for value in types.split(",")})
+        preflight = re.search(r"^  preflight:\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S).group(1)
+        # Skipping preflight on an edit would re-create every Server check as skipped.
+        self.assertNotRegex(preflight, r"(?m)^    if:")
+        self.assertRegex(workflow, r"(?m)^run-name: .*PR #\{0\}.*github\.event\.pull_request\.number")
+
+    def test_target_guard_revalidates_retargets_under_its_own_check_name(self):
+        workflows = Path(__file__).resolve().parents[1] / "workflows"
+        guard = (workflows / "pr-target-guard.yml").read_text()
+        types = re.search(r"^on:\n  pull_request:\n    types: \[(.+)\]$", guard, re.M).group(1)
+        self.assertEqual(["opened", "synchronize", "reopened", "edited"],
+                         [value.strip() for value in types.split(",")])
+        self.assertIn("name: ${{ github.event_name == 'workflow_run' && 'recheck-pr-target' || 'check-pr-target' }}", guard)
+        self.assertIn("actions: read", guard)
+        self.assertIn("pull-requests: read", guard)
+        self.assertIn("statuses: write", guard)
+        self.assertIn("ci-policy.py verify", guard)
+        self.assertIn('--name ci-plan', guard)
+        self.assertIn("workflows/server-ci.yml/runs", guard)
+        self.assertIn("workflow_run:", guard)
+        self.assertIn('workflows: ["HugeGraph-Server CI"]', guard)
+        self.assertIn("types: [completed]", guard)
+        self.assertIn("display_title", guard)
+        self.assertIn("contains(github.event.workflow_run.display_title, ' PR #')",
+                      yaml.safe_load(guard)["jobs"]["target"]["if"])
+        self.assertIn('endswith("PR #" + $pr)', guard)
+        self.assertIn("legacy runs", guard)
+        self.assertIn("Report recheck result on the PR head", guard)
+        self.assertIn("repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA", guard)
+        self.assertIn("context=\"check-pr-target\"", guard)
+        self.assertIn("pulls/$pr", guard)
+        self.assertIn(".head.sha", guard)
+        self.assertIn('.conclusion // "none"', guard)
+        self.assertIn("Push a commit (or reopen the PR)", guard)
+        # The guard must not borrow the Server CI check names, or an edit would shadow them.
+        self.assertNotRegex(guard, r"(?m)^    name: (check-license|server-result|preflight)$")
+        self.assertEqual(set(), policy.select("server", [".github/workflows/pr-target-guard.yml"]))
+
+    def run_target_guard(self, runs, plans=None, verify_exit=0, env=None):
+        workflows = Path(__file__).resolve().parents[1] / "workflows"
+        guard = (workflows / "pr-target-guard.yml").read_text()
+        step = next(step for step in guard.split("\n      - ") if step.startswith(
+            "name: Revalidate the recorded Server CI plan\n"))
+        code = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "bin"
+            binary.mkdir()
+            runner = root / "runner"
+            runner.mkdir()
+            calls = root / "gh-calls.jsonl"
+            verify_calls = root / "verify-calls.txt"
+            gh = binary / "gh"
+            gh.write_text(
+                f"#!{sys.executable}\n"
+                "import json, os, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "with open(os.environ['GH_CALLS'], 'a') as output:\n"
+                "    output.write(json.dumps(args) + '\\n')\n"
+                "if args[0] == 'api':\n"
+                "    sys.stdout.write(os.environ['RUNS_JSON'])\n"
+                "elif args[0] == 'run' and args[1] == 'download':\n"
+                "    plans = json.loads(os.environ['PLANS'])\n"
+                "    if args[2] not in plans or plans[args[2]] is None:\n"
+                "        sys.exit(1)\n"
+                "    directory = pathlib.Path(args[args.index('--dir') + 1])\n"
+                "    directory.mkdir(parents=True, exist_ok=True)\n"
+                "    (directory / 'ci-plan.json').write_text(plans[args[2]])\n"
+                "else:\n"
+                "    sys.exit(2)\n")
+            gh.chmod(0o755)
+            python = binary / "python3"
+            python.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\n' \"$*\" >> \"$VERIFY_CALLS\"\n"
+                "if [ -n \"${VERIFY_OUTPUT:-}\" ]; then printf '%s\\n' \"$VERIFY_OUTPUT\" >&2; fi\n"
+                "exit \"${VERIFY_EXIT:-0}\"\n")
+            python.chmod(0o755)
+            environment = {**os.environ,
+                "PATH": str(binary) + os.pathsep + os.environ["PATH"],
+                "GH_TOKEN": "token", "GITHUB_REPOSITORY": "apache/hugegraph",
+                "HEAD_SHA": "head", "PR_NUMBER": "7",
+                "HEAD_REPO": "alice/hugegraph", "HEAD_REF": "feature",
+                "RUN_PR_NUMBER": "",
+                "RUNNER_TEMP": str(runner), "RUNS_JSON": json.dumps({"workflow_runs": runs}),
+                "PLANS": json.dumps(plans or {}), "GH_CALLS": str(calls),
+                "VERIFY_CALLS": str(verify_calls), "VERIFY_EXIT": str(verify_exit),
+                "VERIFY_OUTPUT": "", **(env or {})}
+            result = subprocess.run(["bash", "-c", code], capture_output=True, text=True, env=environment)
+            gh_calls = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+            verifies = verify_calls.read_text().splitlines() if verify_calls.exists() else []
+            return result, gh_calls, verifies
+
+    def test_target_guard_matches_pr_head_runs_and_fails_closed_without_fallback(self):
+        def run(run_id, **fields):
+            value = {"id": run_id, "status": "completed", "conclusion": "success",
+                     "event": "pull_request", "head_branch": "feature",
+                     "display_title": "HugeGraph-Server CI PR #7",
+                     "head_repository": {"full_name": "alice/hugegraph"},
+                     "pull_requests": [], "created_at": "2026-12-13T00:00:00Z"}
+            value.update(fields)
+            return value
+        plan7 = json.dumps({"pr": 7})
+        later = "2026-12-13T01:00:00Z"
+
+        # Fork runs have an empty pull_requests list and still match this PR's head.
+        result, gh_calls, verifies = self.run_target_guard([run(100)], {"100": plan7})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn("ci-policy.py verify --plan", verifies[0])
+        self.assertIn("--pr 7", verifies[0])
+        self.assertIn("head_sha=head", gh_calls[0][1])
+
+        # Same-repo PR runs match the PR number recorded in the run name as well.
+        same_repo = run(101, head_branch="shared", pull_requests=[{"number": 7}])
+        result, _, verifies = self.run_target_guard([same_repo], {"101": plan7})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+
+        # A pending run of this PR has a null conclusion and must not shift fields.
+        pending = run(102, status="in_progress", conclusion=None, created_at=later)
+        result, gh_calls, verifies = self.run_target_guard([pending])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([], verifies)
+        self.assertFalse(any(call[:2] == ["run", "download"] for call in gh_calls))
+        self.assertIn("run 102 for this PR is in_progress", result.stdout)
+        self.assertIn("runs again when the workflow completes", result.stdout)
+
+        # Another PR's pending run on the same head branch cannot skip this PR's stale plan.
+        other_pending = run(103, status="queued", conclusion=None, head_branch="shared",
+                            display_title="HugeGraph-Server CI PR #8",
+                            created_at="2026-12-13T02:00:00Z")
+        stale = run(104, created_at="2026-12-13T01:00:00Z")
+        retarget = "ci_policy.StaleInputError: PR inputs changed; refresh the branch and start a new PR run"
+        result, _, verifies = self.run_target_guard(
+            [other_pending, stale], {"103": plan7, "104": plan7}, verify_exit=3,
+            env={"VERIFY_OUTPUT": retarget})
+        self.assertEqual(3, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn("plan-104", verifies[0])
+        self.assertIn("PR inputs changed", result.stdout)
+        self.assertIn("Push a commit (or reopen the PR)", result.stdout)
+
+        # Two PRs from one head branch are separated by the PR number in the run name.
+        shared_stale = run(110, head_branch="shared", created_at="2026-12-13T05:00:00Z")
+        other_pr_pending = run(111, status="in_progress", conclusion=None, head_branch="shared",
+                               display_title="HugeGraph-Server CI PR #8",
+                               created_at="2026-12-13T06:00:00Z")
+        result, _, verifies = self.run_target_guard(
+            [other_pr_pending, shared_stale], {"111": plan7, "110": plan7}, verify_exit=3,
+            env={"VERIFY_OUTPUT": retarget})
+        self.assertEqual(3, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn("plan-110", verifies[0])
+
+        # A newer completed run for another PR with the same head cannot shadow this PR's run.
+        other_pr_newer = run(112, head_branch="shared", display_title="HugeGraph-Server CI PR #8",
+                             created_at="2026-12-13T07:00:00Z")
+        result, gh_calls, verifies = self.run_target_guard(
+            [other_pr_newer, shared_stale], {"112": json.dumps({"pr": 8}), "110": plan7})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn("plan-110", verifies[0])
+        self.assertEqual(["110"], [call[2] for call in gh_calls if call[:2] == ["run", "download"]])
+
+        # A pending run for another PR only is not this PR's run at all.
+        result, _, verifies = self.run_target_guard([other_pending], {"103": plan7})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([], verifies)
+        self.assertIn("No HugeGraph-Server CI plan is recorded", result.stdout)
+
+        # The newest completed plan is authoritative; never fall back to an older one.
+        missing_plan = run(105, created_at="2026-12-13T02:00:00Z")
+        result, gh_calls, verifies = self.run_target_guard(
+            [missing_plan, stale], {"104": plan7})
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([], verifies)
+        self.assertEqual(["105"], [call[2] for call in gh_calls if call[:2] == ["run", "download"]])
+        self.assertIn("has no readable ci-plan artifact", result.stdout)
+        self.assertIn("Push a commit (or reopen the PR)", result.stdout)
+
+        wrong_pr = run(106, created_at="2026-12-13T03:00:00Z")
+        result, _, verifies = self.run_target_guard(
+            [wrong_pr, stale], {"106": json.dumps({"pr": 8}), "104": plan7})
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([], verifies)
+
+        # An unapproved fork run has not produced a plan yet and does not false-fail.
+        waiting = run(107, conclusion="action_required", created_at="2026-12-13T04:00:00Z")
+        result, gh_calls, verifies = self.run_target_guard([waiting, stale], {"104": plan7})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([], verifies)
+        self.assertFalse(any(call[:2] == ["run", "download"] for call in gh_calls))
+        self.assertIn("run 107 for this PR awaits approval", result.stdout)
+
+        # Push events and unrelated heads are ignored.
+        push_run = run(108, event="push", created_at="2026-12-13T05:00:00Z")
+        result, _, verifies = self.run_target_guard([push_run], {"108": plan7})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([], verifies)
+
+        # A retarget or rewrite rejected by verify includes the verify message and remedy.
+        result, _, verifies = self.run_target_guard(
+            [run(109)], {"109": plan7}, verify_exit=1, env={"VERIFY_OUTPUT": retarget})
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn(retarget, result.stdout)
+        self.assertIn("Push a commit (or reopen the PR)", result.stdout)
+
+        # A transient verify failure reports its own error instead of asking for a push.
+        transient = "ci_policy.StaleInputError: PR target branch could not be fetched; retry when it is available"
+        result, _, verifies = self.run_target_guard(
+            [run(113)], {"113": plan7}, verify_exit=1, env={"VERIFY_OUTPUT": transient})
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn(transient, result.stdout)
+        self.assertNotIn("Push a commit (or reopen the PR)", result.stdout)
+
+        # A workflow_run completion resolves the PR number from the run name and revalidates.
+        result, _, verifies = self.run_target_guard(
+            [run(114)], {"114": plan7},
+            env={"PR_NUMBER": "", "RUN_TITLE": "HugeGraph-Server CI PR #7",
+                 "RUN_PR_NUMBER": "177"})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn("plan-114", verifies[0])
+        self.assertIn("--pr 7", verifies[0])
+
+        # The pull_requests fallback applies only when the title has no PR suffix.
+        result, _, verifies = self.run_target_guard(
+            [run(115)], {"115": plan7},
+            env={"PR_NUMBER": "", "RUN_TITLE": "HugeGraph-Server CI",
+                 "RUN_PR_NUMBER": "7"})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn("plan-115", verifies[0])
+        self.assertIn("--pr 7", verifies[0])
+
+    def test_target_guard_handles_legacy_runs_and_reports_on_the_pr_head(self):
+        def run(run_id, **fields):
+            value = {"id": run_id, "status": "completed", "conclusion": "success",
+                     "event": "pull_request", "head_branch": "feature",
+                     "display_title": "HugeGraph-Server CI PR #7",
+                     "head_repository": {"full_name": "alice/hugegraph"},
+                     "pull_requests": [], "created_at": "2026-12-13T00:00:00Z"}
+            value.update(fields)
+            return value
+
+        # A fresh PR with no Server CI run yet passes without needing a plan.
+        result, _, verifies = self.run_target_guard([])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([], verifies)
+        self.assertIn("No HugeGraph-Server CI plan is recorded", result.stdout)
+
+        # A legacy run without the PR suffix cannot be attributed to a PR; fail closed.
+        legacy = run(120, display_title="fix table: keep legacy run title")
+        result, gh_calls, verifies = self.run_target_guard([legacy], {"120": json.dumps({"pr": 7})})
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([], verifies)
+        self.assertFalse(any(call[:2] == ["run", "download"] for call in gh_calls))
+        self.assertIn("legacy runs", result.stdout)
+        self.assertIn("Push a commit (or reopen the PR)", result.stdout)
+
+        # A matching run newer than a legacy run remains usable.
+        matching = run(121, created_at="2026-12-13T01:00:00Z")
+        result, _, verifies = self.run_target_guard(
+            [matching, legacy], {"121": json.dumps({"pr": 7})})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(verifies))
+        self.assertIn("plan-121", verifies[0])
+
+        guard = (Path(__file__).resolve().parents[1] / "workflows/pr-target-guard.yml").read_text()
+        # Read the value GitHub sees: a regex on the text misses that YAML cuts
+        # an unquoted value at " #".
+        job_if = yaml.safe_load(guard)["jobs"]["target"]["if"]
+        base = {"github.event_name": "workflow_run",
+                "github.event.pull_request.state": "open",
+                "github.event.workflow_run.event": "pull_request"}
+        self.assertFalse(self.workflow_expression(job_if, {
+            **base, "github.event.workflow_run.display_title": "fix table: keep legacy run title"}))
+        self.assertFalse(self.workflow_expression(job_if, {
+            **base, "github.event.workflow_run.display_title": "PR # note before title"}))
+        self.assertTrue(self.workflow_expression(job_if, {
+            **base, "github.event.workflow_run.display_title": "HugeGraph-Server CI PR #7"}))
+        self.assertIn("workflow_dispatch:", guard)
+        self.assertIn("pr_number:", guard)
+        self.assertIn("if: ${{ always() && github.event_name != 'pull_request' }}", guard)
+        for outcome, state in (("success", "success"), ("failure", "failure")):
+            result, logged, statuses = self.run_target_guard_report(outcome, "7", [])
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            lookups = [call for call in logged
+                       if call[:2] == ["api", "repos/apache/hugegraph/pulls/7"]]
+            self.assertEqual(1, len(lookups))
+            posts = [call for call in logged if call[:2] == ["api", "-X"]]
+            self.assertEqual(2, len(posts))
+            per_pr, aggregate = posts
+            self.assertEqual(["api", "-X", "POST", "repos/apache/hugegraph/statuses/head"],
+                             per_pr[:4])
+            self.assertIn(f"state={state}", per_pr)
+            self.assertIn("context=check-pr-target/pr-7", per_pr)
+            self.assertIn("target_url=https://github.com/apache/hugegraph/actions/runs/99", per_pr)
+            self.assertIn(f"state={state}", aggregate)
+            self.assertIn("context=check-pr-target", aggregate)
+            self.assertEqual(state, statuses[-1]["state"])
+            self.assertEqual("check-pr-target", statuses[-1]["context"])
+
+    def run_target_guard_report(self, outcome, pr_number, statuses, pulls=None):
+        result, logged, statuses = self.run_target_guard_step(
+            "target", "Report recheck result on the PR head", statuses, pulls,
+            {"PR_NUMBER": pr_number, "VERIFY_OUTCOME": outcome})
+        if result.returncode != 0:
+            return result, logged, statuses
+        result, more, statuses = self.run_target_guard_aggregate(statuses, pulls)
+        return result, logged + more, statuses
+
+    def run_target_guard_aggregate(self, statuses, pulls=None, after_read=None):
+        return self.run_target_guard_step(
+            "aggregate", "Report the aggregate result on the PR head", statuses, pulls,
+            {"GH_AFTER_READ": json.dumps(after_read or [])})
+
+    def run_target_guard_step(self, job, name, statuses, pulls, env):
+        workflows = Path(__file__).resolve().parents[1] / "workflows"
+        guard = yaml.safe_load((workflows / "pr-target-guard.yml").read_text())
+        code = next(step["run"] for step in guard["jobs"][job]["steps"] if step["name"] == name)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "bin"
+            binary.mkdir()
+            calls = root / "gh-calls.jsonl"
+            state = root / "statuses.json"
+            state.write_text(json.dumps(statuses))
+            gh = binary / "gh"
+            gh.write_text(
+                f"#!{sys.executable}\n"
+                "import json, os, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "with open(os.environ['GH_CALLS'], 'a') as output:\n"
+                "    output.write(json.dumps(args) + '\\n')\n"
+                "path = pathlib.Path(os.environ['GH_STATUSES'])\n"
+                "items = json.loads(path.read_text())\n"
+                "if args[0] == 'api' and 'POST' in args:\n"
+                "    fields = {args[i + 1].split('=', 1)[0]: args[i + 1].split('=', 1)[1]\n"
+                "              for i in range(len(args) - 1) if args[i] == '-f'}\n"
+                "    next_id = max([item.get('id', 0) for item in items] + [0]) + 1\n"
+                "    items.append({'context': fields['context'], 'state': fields['state'],\n"
+                "                  'id': next_id, 'created_at': '2026-12-20T00:00:%02dZ' % next_id,\n"
+                "                  'description': fields.get('description', ''),\n"
+                "                  'target_url': fields.get('target_url', '')})\n"
+                "    path.write_text(json.dumps(items))\n"
+                "elif args[0] == 'api' and '/pulls/' in args[1]:\n"
+                "    pulls = json.loads(os.environ['GH_PULLS'])\n"
+                "    pr = args[1].rsplit('/', 1)[1]\n"
+                "    if pr not in pulls:\n"
+                "        value = {'state': 'open', 'head': {'sha': 'head'}}\n"
+                "    elif pulls[pr] is None:\n"
+                "        sys.exit(1)\n"
+                "    else:\n"
+                "        value = pulls[pr]\n"
+                "    if '--jq' in args:\n"
+                "        sys.stdout.write('%s\\t%s' % (value['state'], value['head']['sha']))\n"
+                "    else:\n"
+                "        sys.stdout.write(json.dumps(value))\n"
+                "elif args[0] == 'api':\n"
+                "    newest = items[::-1]\n"
+                "    pages = [newest[i:i + 100] for i in range(0, len(newest), 100)] or [[]]\n"
+                "    for page in pages if '--paginate' in args else pages[:1]:\n"
+                "        sys.stdout.write(json.dumps(page))\n"
+                "    path.write_text(json.dumps(items + json.loads(os.environ['GH_AFTER_READ'])))\n"
+                "else:\n"
+                "    sys.exit(2)\n")
+            gh.chmod(0o755)
+            environment = {
+                **os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"],
+                "GH_TOKEN": "token", "GITHUB_REPOSITORY": "apache/hugegraph",
+                "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "99",
+                "HEAD_SHA": "head", "RUN_TITLE": "", "RUN_PR_NUMBER": "",
+                "GITHUB_OUTPUT": str(root / "output"), "GH_AFTER_READ": "[]",
+                "GH_CALLS": str(calls), "GH_STATUSES": str(state),
+                "GH_PULLS": json.dumps(pulls or {}), **env}
+            result = subprocess.run(["bash", "-c", code], capture_output=True, text=True,
+                                    env=environment)
+            logged = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+            return result, logged, json.loads(state.read_text())
+
+    def test_target_guard_keeps_shared_head_aggregate_failed_until_fixed(self):
+        # PR 7 fails on a shared head: the aggregate required status fails.
+        result, _, statuses = self.run_target_guard_report("failure", "7", [])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        aggregate = next(s for s in reversed(statuses) if s["context"] == "check-pr-target")
+        self.assertEqual("failure", aggregate["state"])
+
+        # PR 8 then passes on the same head: its success must not clear PR 7's failure.
+        result, _, statuses = self.run_target_guard_report("success", "8", statuses)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        aggregate = next(s for s in reversed(statuses) if s["context"] == "check-pr-target")
+        self.assertEqual("failure", aggregate["state"])
+        pr8 = next(s for s in reversed(statuses) if s["context"] == "check-pr-target/pr-8")
+        self.assertEqual("success", pr8["state"])
+
+        # A later successful check for PR 7 clears the failed status on both contexts.
+        result, _, statuses = self.run_target_guard_report("success", "7", statuses)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        aggregate = next(s for s in reversed(statuses) if s["context"] == "check-pr-target")
+        self.assertEqual("success", aggregate["state"])
+        pr7 = next(s for s in reversed(statuses) if s["context"] == "check-pr-target/pr-7")
+        self.assertEqual("success", pr7["state"])
+
+    def test_target_guard_serializes_the_aggregate_per_head(self):
+        workflows = Path(__file__).resolve().parents[1] / "workflows"
+        jobs = yaml.safe_load((workflows / "pr-target-guard.yml").read_text())["jobs"]
+        self.assertEqual({"group": "pr-target-aggregate-${{ needs.target.outputs.head_sha }}",
+                          "cancel-in-progress": False}, jobs["aggregate"]["concurrency"])
+        self.assertEqual("target", jobs["aggregate"]["needs"])
+        self.assertNotIn('context="check-pr-target"',
+                         "".join(step.get("run", "") for step in jobs["target"]["steps"]))
+
+        # PR 7 records its failure after PR 8's aggregate has read the statuses.
+        passed = {"context": "check-pr-target/pr-8", "state": "success", "id": 1,
+                  "created_at": "2026-12-20T00:00:01Z"}
+        failed = {"context": "check-pr-target/pr-7", "state": "failure", "id": 2,
+                  "created_at": "2026-12-20T00:00:02Z"}
+        result, _, statuses = self.run_target_guard_aggregate([passed], after_read=[failed])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn(failed, statuses)
+
+        # PR 7's own aggregate runs after it, and its failure is the last word.
+        result, _, statuses = self.run_target_guard_aggregate(statuses)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(("check-pr-target", "failure"),
+                         (statuses[-1]["context"], statuses[-1]["state"]))
+
+    def test_target_guard_aggregate_reads_every_status_page(self):
+        failed = {"context": "check-pr-target/pr-7", "state": "failure", "id": 1,
+                  "created_at": "2026-12-19T00:00:00Z"}
+        newer = [{"context": "check-pr-target/pr-8", "state": "success", "id": 2 + i,
+                  "created_at": "2026-12-20T00:%02d:%02dZ" % divmod(i, 60)} for i in range(150)]
+        result, _, statuses = self.run_target_guard_report("success", "8", [failed] + newer)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(("check-pr-target", "failure"),
+                         (statuses[-1]["context"], statuses[-1]["state"]))
+
+    def test_target_guard_ignores_closed_and_retargeted_pr_statuses(self):
+        # PR 7 fails on the shared head, then closes; PR 8 passing clears the aggregate.
+        result, _, statuses = self.run_target_guard_report("failure", "7", [])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        result, _, statuses = self.run_target_guard_report(
+            "success", "8", statuses,
+            {"7": {"state": "closed", "head": {"sha": "head"}}})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        aggregate = next(s for s in reversed(statuses) if s["context"] == "check-pr-target")
+        self.assertEqual("success", aggregate["state"])
+
+        # A failure from another PR no longer on this head does not block this head.
+        result, _, statuses = self.run_target_guard_report("failure", "7", [])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        result, _, statuses = self.run_target_guard_report(
+            "success", "8", statuses,
+            {"7": {"state": "open", "head": {"sha": "old-head"}}})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        aggregate = next(s for s in reversed(statuses) if s["context"] == "check-pr-target")
+        self.assertEqual("success", aggregate["state"])
+
+        # If a PR lookup fails, the aggregate fails closed instead of dropping it.
+        result, _, statuses = self.run_target_guard_report("failure", "7", [])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        result, _, statuses = self.run_target_guard_report(
+            "success", "8", statuses,
+            {"7": None})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        aggregate = next(s for s in reversed(statuses) if s["context"] == "check-pr-target")
+        self.assertEqual("failure", aggregate["state"])
 
     def test_distributed_checks_keep_exactly_one_host_and_preserve_struct_fallback(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/pd-store-ci.yml").read_text()
@@ -656,12 +1143,14 @@ class PolicyTest(unittest.TestCase):
                                 "-p", base, "-p", head, "-m", "PR merge")
             fixture.git("checkout", "--detach", "-q", merge)
             live = {"number": 7, "state": "open", "head": {"sha": head, "ref": "feature",
-                    "repo": {"full_name": "alice/server"}}, "base": {"sha": base, "repo": {"full_name": "apache/server"}}}
+                    "repo": {"full_name": "alice/server"}},
+                    "base": {"sha": base, "ref": "master", "repo": {"full_name": "apache/server"}}}
             calls = []
             def fetch(path):
                 calls.append(path)
                 return live
-            plan = fixture.plan({"pull_request": live}, fetch)
+            with patch.object(policy, "target_tip", return_value=base):
+                plan = fixture.plan({"pull_request": live}, fetch)
             self.assertEqual(["repos/apache/server/pulls/7"], calls)
             self.assertTrue(plan["server"])
             self.assertFalse(plan["pd_store"])
@@ -669,19 +1158,139 @@ class PolicyTest(unittest.TestCase):
             self.assertIn("hugegraph-server/A.java", plan["changedPaths"])
             for section, field, value in [("head", "sha", "new-head"), ("head", "ref", "other"),
                                           ("head", "repo", {"full_name": "other/fork"}),
+                                          ("base", "ref", "other"),
                                           ("base", "repo", {"full_name": "other/target"})]:
                 changed = dict(live, **{section: dict(live[section], **{field: value})})
                 with self.subTest(section=section, field=field), self.assertRaises(policy.StaleInputError):
                     fixture.plan({"pull_request": live}, lambda _: changed)
+            advanced = fixture.git("commit-tree", fixture.git("rev-parse", f"{base}^{{tree}}"),
+                                   "-p", base, "-m", "target advanced")
+            with patch.object(policy, "target_tip", return_value=advanced):
+                advanced_plan = fixture.plan({"pull_request": live},
+                                             lambda _: dict(live, base=dict(live["base"], sha=advanced)))
+            self.assertEqual(base, advanced_plan["base"])
+            rewritten = fixture.git("commit-tree", fixture.git("rev-parse", f"{base}^{{tree}}"),
+                                    "-m", "target rewritten")
+            with patch.object(policy, "target_tip", return_value=rewritten), \
+                    self.assertRaises(policy.StaleInputError):
+                fixture.plan({"pull_request": live},
+                             lambda _: dict(live, base=dict(live["base"], sha=rewritten)))
             with self.assertRaises(policy.StaleInputError):
                 fixture.plan({"pull_request": live}, lambda _: dict(live, state="closed"))
             fixture.git("checkout", "--detach", "-q", head)
             with self.assertRaises(policy.StaleInputError):
                 fixture.plan({"pull_request": live}, fetch)
 
+    def test_verify_target_fetches_advanced_target_and_rejects_rewrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "remote").mkdir()
+            (root / "local").mkdir()
+            remote = GitFixture(root / "remote")
+            remote.git("symbolic-ref", "HEAD", "refs/heads/master")
+            base = remote.commit("README.md", "base", "base")
+            local = GitFixture(root / "local")
+            local.git("remote", "add", "origin", str(root / "remote"))
+            local.git("fetch", "--quiet", "origin", "master")
+
+            advanced = remote.commit("README.md", "advanced", "target advanced")
+            plan = {"base": base, "base_ref": "master", "pr": 7}
+            live = {"base": {"sha": advanced, "ref": "master"}}
+            with patch.object(policy, "git", side_effect=local.git):
+                policy.verify_target(plan, live)
+                self.assertTrue(policy.is_ancestor(base, advanced))
+
+            rewritten = remote.git("commit-tree",
+                                   remote.git("rev-parse", "master^{tree}"),
+                                   "-m", "target rewritten")
+            remote.git("update-ref", "refs/heads/master", rewritten)
+            live = {"base": {"sha": rewritten, "ref": "master"}}
+            with patch.object(policy, "git", side_effect=local.git), \
+                    self.assertRaises(policy.StaleInputError):
+                policy.verify_target(plan, live)
+
+    def test_verify_target_ignores_stale_recorded_base_sha(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "remote").mkdir()
+            (root / "local").mkdir()
+            remote = GitFixture(root / "remote")
+            remote.git("symbolic-ref", "HEAD", "refs/heads/master")
+            base = remote.commit("README.md", "base", "base")
+            advanced = remote.commit("README.md", "advanced", "target advanced")
+            local = GitFixture(root / "local")
+            local.git("remote", "add", "origin", str(root / "remote"))
+            local.git("fetch", "--quiet", "origin", "master")
+
+            # The API keeps the PR's recorded base, which can be older than the tested tip.
+            plan = {"base": advanced, "base_ref": "master", "pr": 7}
+            live = {"base": {"sha": base, "ref": "master"}}
+            with patch.object(policy, "git", side_effect=local.git):
+                policy.verify_target(plan, live)
+
+    def test_verify_target_fails_closed_when_the_target_cannot_be_fetched(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = GitFixture(Path(directory))
+            base = fixture.commit("README.md", "base", "base")
+            advanced = fixture.commit("README.md", "advanced", "target advanced")
+
+            def git(*args):
+                if args[0] == "fetch":
+                    raise subprocess.CalledProcessError(1, args)
+                return fixture.git(*args)
+
+            plan = {"base": advanced, "base_ref": "master", "pr": 7}
+            live = {"base": {"sha": base, "ref": "master"}}
+            with patch.object(policy, "git", side_effect=git), \
+                    self.assertRaises(policy.StaleInputError):
+                policy.verify_target(plan, live)
+
+    def test_is_ancestor_does_not_report_a_git_error_as_rewrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = GitFixture(Path(directory))
+            base = fixture.commit("README.md", "base", "base")
+            with patch.object(policy, "git", side_effect=fixture.git), \
+                    self.assertRaises(subprocess.CalledProcessError):
+                policy.is_ancestor(base, "0" * 40)
+
+    def test_verify_current_rejects_changed_target_ref(self):
+        plan = {"pr": 7, "repository": "apache/server", "source": "alice/server",
+                "branch": "feature", "base_ref": "master", "base": "base", "head": "head"}
+        live = {"state": "open", "head": {"sha": "head", "ref": "feature",
+                "repo": {"full_name": "alice/server"}},
+                "base": {"sha": "base", "ref": "master",
+                         "repo": {"full_name": "apache/server"}}}
+        with patch.object(policy, "git", return_value=""):
+            self.assertEqual(plan, policy.verify_current(plan, lambda _: live))
+            changed = dict(live, base=dict(live["base"], ref="other"))
+            with self.assertRaises(policy.StaleInputError):
+                policy.verify_current(plan, lambda _: changed)
+
+    def test_verify_current_rejects_a_plan_for_another_pr(self):
+        plan = {"pr": 7, "repository": "apache/server", "source": "alice/server",
+                "branch": "feature", "base_ref": "master", "base": "base", "head": "head"}
+        live = {"state": "open", "head": {"sha": "head", "ref": "feature",
+                "repo": {"full_name": "alice/server"}},
+                "base": {"sha": "base", "ref": "master",
+                         "repo": {"full_name": "apache/server"}}}
+        with patch.object(policy, "git", return_value=""), \
+                self.assertRaises(policy.StaleInputError):
+            policy.verify_current(plan, lambda _: live, expected_pr=8)
+
+    def test_verify_current_rejects_a_plan_without_base_ref(self):
+        plan = {"pr": 7, "repository": "apache/server", "source": "alice/server",
+                "branch": "feature", "base": "base", "head": "head"}
+        live = {"state": "open", "head": {"sha": "head", "ref": "feature",
+                "repo": {"full_name": "alice/server"}},
+                "base": {"sha": "base", "ref": "master",
+                         "repo": {"full_name": "apache/server"}}}
+        with self.assertRaises(policy.StaleInputError):
+            policy.verify_current(plan, lambda _: live)
+
     def test_queued_merge_uses_actual_target_parent_and_api_outage_keeps_pr_identity(self):
         live = {"number": 7, "state": "open", "head": {"sha": "head", "ref": "feature",
-                "repo": {"full_name": "alice/server"}}, "base": {"sha": "event-base", "repo": {"full_name": "apache/server"}}}
+                "repo": {"full_name": "alice/server"}},
+                "base": {"sha": "event-base", "ref": "master", "repo": {"full_name": "apache/server"}}}
         def git(*args):
             if args[0] == "show":
                 return "current-base head"
