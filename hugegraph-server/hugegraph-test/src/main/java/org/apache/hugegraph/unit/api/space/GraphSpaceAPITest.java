@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.net.URI;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -54,6 +55,7 @@ import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.type.define.GraphMode;
 import org.apache.hugegraph.unit.BaseUnitTest;
 import org.apache.hugegraph.unit.FakeObjects;
+import org.apache.hugegraph.util.JsonUtil;
 import org.apache.tinkerpop.gremlin.structure.Graph;
 import org.junit.After;
 import org.junit.Test;
@@ -348,22 +350,22 @@ public class GraphSpaceAPITest extends BaseUnitTest {
                 continue;
             }
             endpoints++;
-            authorizeLoadingOwnerRoute(method, role, GRAPHSPACE, GRAPH);
-            authorizeLoadingOwnerRoute(method, RolePermission.admin(), GRAPHSPACE, GRAPH);
-            authorizeLoadingOwnerRoute(method, RolePermission.role(GRAPHSPACE, GRAPH, HugePermission.SPACE),
+            authorizeRoute(method, role, GRAPHSPACE, GRAPH);
+            authorizeRoute(method, RolePermission.admin(), GRAPHSPACE, GRAPH);
+            authorizeRoute(method, RolePermission.role(GRAPHSPACE, GRAPH, HugePermission.SPACE),
                                        GRAPHSPACE, GRAPH);
             Assert.assertThrows(ForbiddenException.class,
-                    () -> authorizeLoadingOwnerRoute(method, role, "other_space", GRAPH));
+                    () -> authorizeRoute(method, role, "other_space", GRAPH));
             Assert.assertThrows(ForbiddenException.class,
-                    () -> authorizeLoadingOwnerRoute(method, role, GRAPHSPACE, "other_graph"));
+                    () -> authorizeRoute(method, role, GRAPHSPACE, "other_graph"));
             Assert.assertThrows(ForbiddenException.class,
-                    () -> authorizeLoadingOwnerRoute(method, RolePermission.none(), GRAPHSPACE, GRAPH));
+                    () -> authorizeRoute(method, RolePermission.none(), GRAPHSPACE, GRAPH));
         }
         Assert.assertEquals(2, endpoints);
     }
 
-    private static void authorizeLoadingOwnerRoute(Method method, RolePermission role,
-                                                   String space, String graph) throws IOException {
+    private static void authorizeRoute(Method method, RolePermission role,
+                                        String space, String graph) throws IOException {
         GraphSpace graphSpace = new GraphSpace(space);
         graphSpace.auth(true);
         GraphManager manager = Mockito.mock(GraphManager.class);
@@ -378,7 +380,7 @@ public class GraphSpaceAPITest extends BaseUnitTest {
         Mockito.when(request.getSecurityContext()).thenReturn(authorizer);
         ResourceInfo resource = Mockito.mock(ResourceInfo.class);
         Mockito.when(resource.getResourceMethod()).thenReturn(method);
-        Mockito.doReturn(GraphsAPI.class).when(resource).getResourceClass();
+        Mockito.doReturn(method.getDeclaringClass()).when(resource).getResourceClass();
         FeatureContext feature = Mockito.mock(FeatureContext.class);
         new RolesAllowedDynamicFeature().configure(resource, feature);
         ArgumentCaptor<Object> registered = ArgumentCaptor.forClass(Object.class);
@@ -489,6 +491,166 @@ public class GraphSpaceAPITest extends BaseUnitTest {
         ClientErrorException modeConflict = org.junit.Assert.assertThrows(ClientErrorException.class,
                 () -> api.mode(manager, "DEFAULT", "hugegraph", GraphMode.NONE));
         Assert.assertEquals(409, modeConflict.getResponse().getStatus());
+    }
+
+    @Test
+    public void testMetadataReadRoles() throws Exception {
+        Method space = GraphSpaceAPI.class.getMethod("get", GraphManager.class, String.class);
+        Method graph = GraphsAPI.class.getMethod("get", GraphManager.class,
+                                                 String.class, String.class);
+        RolePermission member = new RolePermission();
+        member.roles().put(GRAPHSPACE, Map.of(GRAPH,
+                                             Map.of(HugePermission.SPACE_MEMBER, Map.of())));
+        authorizeRoute(space, member, GRAPHSPACE, GRAPH);
+        authorizeRoute(graph, RolePermission.role(GRAPHSPACE, GRAPH, HugePermission.READ),
+                       GRAPHSPACE, GRAPH);
+        for (Method route : List.of(space, graph)) {
+            authorizeRoute(route, RolePermission.admin(), GRAPHSPACE, GRAPH);
+            authorizeRoute(route, RolePermission.role(GRAPHSPACE, "*", HugePermission.SPACE),
+                           GRAPHSPACE, GRAPH);
+        }
+    }
+
+    @Test
+    public void testMemberSpaceMetadataProjection() {
+        setContext(TARGET);
+        GraphManager manager = Mockito.mock(GraphManager.class);
+        AuthManager auth = Mockito.mock(AuthManager.class);
+        GraphSpace gs = new GraphSpace(GRAPHSPACE);
+        gs.auth(true);
+        gs.nickname("sample");
+        gs.description("example");
+        gs.configs(Map.of("custom", "fixture", "cpu_limit", 99));
+        Mockito.when(manager.isPDEnabled()).thenReturn(true);
+        Mockito.when(manager.requireAuthentication()).thenReturn(true);
+        Mockito.when(manager.authManager()).thenReturn(auth);
+        Mockito.when(manager.graphSpaces()).thenReturn(Set.of(GRAPHSPACE));
+        Mockito.when(manager.graphSpace(GRAPHSPACE)).thenReturn(gs);
+        Mockito.when(auth.isSpaceMember(GRAPHSPACE, TARGET)).thenReturn(true);
+        GraphSpaceAPI api = new GraphSpaceAPI();
+        Assert.assertEquals(Map.of("graphSpaces", Set.of(GRAPHSPACE)),
+                            api.list(manager, Mockito.mock(SecurityContext.class)));
+        Mockito.verify(auth).isSpaceMember(GRAPHSPACE, TARGET);
+        gs.cpuLimit(8);
+        gs.memoryLimit(16);
+        gs.storageLimit(4);
+        gs.computeCpuLimit(3);
+        gs.computeMemoryLimit(7);
+        gs.maxGraphNumber(30);
+        gs.maxRoleNumber(40);
+        gs.graphNumberUsed(5);
+        gs.roleNumberUsed(6);
+        gs.createTime(new java.util.Date(1234L));
+        gs.updateTime(new java.util.Date(2345L));
+        Mockito.doAnswer(invocation -> {
+            gs.setStorageUsedKb(524288L);
+            return null;
+        }).when(manager).getSpaceStorage(GRAPHSPACE);
+        Map<?, ?> info = (Map<?, ?>) api.get(manager, GRAPHSPACE);
+        Mockito.verify(manager).getSpaceStorage(GRAPHSPACE);
+        Assert.assertEquals(Set.of("name", "nickname", "description", "auth",
+                                   "cpu_limit", "memory_limit", "storage_limit",
+                                   "compute_cpu_limit", "compute_memory_limit",
+                                   "max_graph_number", "max_role_number", "cpu_used",
+                                   "memory_used", "storage_used", "storage_used_kb",
+                                   "storage_percent", "graph_number_used", "role_number_used",
+                                   "create_time", "update_time"), info.keySet());
+        Assert.assertEquals(GRAPHSPACE, info.get("name"));
+        Assert.assertEquals("sample", info.get("nickname"));
+        Assert.assertEquals("example", info.get("description"));
+        Assert.assertEquals(true, info.get("auth"));
+        Assert.assertEquals(8, info.get("cpu_limit"));
+        Assert.assertEquals(16, info.get("memory_limit"));
+        Assert.assertEquals(4, info.get("storage_limit"));
+        Assert.assertEquals(3, info.get("compute_cpu_limit"));
+        Assert.assertEquals(7, info.get("compute_memory_limit"));
+        Assert.assertEquals(30, info.get("max_graph_number"));
+        Assert.assertEquals(40, info.get("max_role_number"));
+        Assert.assertEquals(5, info.get("graph_number_used"));
+        Assert.assertEquals(6, info.get("role_number_used"));
+        Assert.assertEquals(0, info.get("cpu_used"));
+        Assert.assertEquals(0, info.get("memory_used"));
+        Assert.assertEquals(0, info.get("storage_used"));
+        Assert.assertEquals(524288, info.get("storage_used_kb"));
+        Assert.assertEquals(0.125D, info.get("storage_percent"));
+        java.time.format.DateTimeFormatter format = java.time.format.DateTimeFormatter
+                .ofPattern("yyyy-MM-dd HH:mm:ss.SSS").withZone(java.time.ZoneId.systemDefault());
+        Assert.assertEquals(format.format(gs.createTime().toInstant()), info.get("create_time"));
+        Assert.assertEquals(format.format(gs.updateTime().toInstant()), info.get("update_time"));
+    }
+
+    @Test
+    public void testSpaceWideMetadataReaders() {
+        setContext(TARGET);
+        for (HugeDefaultRole role : List.of(HugeDefaultRole.ANALYST, HugeDefaultRole.OBSERVER)) {
+            GraphManager manager = Mockito.mock(GraphManager.class);
+            AuthManager auth = Mockito.mock(AuthManager.class);
+            GraphSpace gs = new GraphSpace(GRAPHSPACE);
+            gs.auth(true);
+            Mockito.when(manager.isPDEnabled()).thenReturn(true);
+            Mockito.when(manager.requireAuthentication()).thenReturn(true);
+            Mockito.when(manager.authManager()).thenReturn(auth);
+            Mockito.when(manager.graphSpaces()).thenReturn(Set.of(GRAPHSPACE));
+            Mockito.when(manager.graphSpace(GRAPHSPACE)).thenReturn(gs);
+            Mockito.when(auth.isDefaultRole(GRAPHSPACE, TARGET, role)).thenReturn(true);
+            GraphSpaceAPI api = new GraphSpaceAPI();
+            Assert.assertEquals(Map.of("graphSpaces", Set.of(GRAPHSPACE)),
+                                api.list(manager, Mockito.mock(SecurityContext.class)));
+            Map<?, ?> info = (Map<?, ?>) api.get(manager, GRAPHSPACE);
+            Assert.assertEquals(GRAPHSPACE, info.get("name"));
+            Mockito.verify(auth, Mockito.times(2)).isDefaultRole(GRAPHSPACE, TARGET, role);
+        }
+    }
+
+    @Test
+    public void testDefaultSpaceMetadataUsesServerPolicy() {
+        GraphManager manager = Mockito.mock(GraphManager.class);
+        GraphSpace gs = new GraphSpace("DEFAULT");
+        gs.auth(false);
+        gs.createTime(new java.util.Date(1000L));
+        gs.setStorageUsed(2);
+        gs.computeCpuLimit(0);
+        gs.computeMemoryLimit(0);
+        setContext(ADMIN);
+        AuthManager auth = Mockito.mock(AuthManager.class);
+        Mockito.when(manager.authManager()).thenReturn(auth);
+        Mockito.when(auth.isAdminManager(ADMIN)).thenReturn(true);
+        Mockito.when(manager.isPDEnabled()).thenReturn(true);
+        Mockito.when(manager.requireAuthentication()).thenReturn(true);
+        Mockito.when(manager.graphSpace("DEFAULT")).thenReturn(gs);
+        Object info = new GraphSpaceAPI().get(manager, "DEFAULT");
+        Map<?, ?> metadata = JsonUtil.fromJson(JsonUtil.toJson(info), Map.class);
+        Assert.assertEquals(Boolean.TRUE, metadata.get("auth"));
+        Assert.assertNotNull(metadata.get("create_time"));
+        Assert.assertEquals(2, metadata.get("storage_used"));
+        Assert.assertEquals(2097152, metadata.get("storage_used_kb"));
+        Assert.assertEquals(0, metadata.get("compute_cpu_limit"));
+        Assert.assertEquals(0, metadata.get("compute_memory_limit"));
+    }
+
+    @Test
+    public void testReadGraphProfileProjection() {
+        setContext(TARGET);
+        GraphManager manager = Mockito.mock(GraphManager.class);
+        AuthManager auth = Mockito.mock(AuthManager.class);
+        HugeGraph graph = Mockito.mock(HugeGraph.class);
+        GraphSpace gs = new GraphSpace(GRAPHSPACE);
+        gs.nickname("sample");
+        Mockito.when(manager.graphSpace(GRAPHSPACE)).thenReturn(gs);
+        Mockito.when(manager.graphs(GRAPHSPACE)).thenReturn(Set.of(GRAPH));
+        Mockito.when(manager.graph(GRAPHSPACE, GRAPH)).thenReturn(graph);
+        Mockito.when(manager.authManager()).thenReturn(auth);
+        Mockito.when(graph.nickname()).thenReturn("demo");
+        Mockito.when(graph.backend()).thenReturn("rocksdb");
+        SecurityContext member = Mockito.mock(SecurityContext.class);
+        String read = HugeAuthenticator.RequiredPerm.roleFor(GRAPHSPACE, GRAPH,
+                                                             HugePermission.READ);
+        Mockito.when(member.isUserInRole(read)).thenReturn(true);
+        Object profiles = new GraphsAPI().listProfile(manager, GRAPHSPACE, "dem", member);
+        Assert.assertEquals(List.of(Map.of("name", GRAPH, "nickname", "demo",
+                                           "backend", "rocksdb", "graphspace", GRAPHSPACE,
+                                           "graphspace_nickname", "sample", "default", false)),
+                            JsonUtil.fromJson(JsonUtil.toJson(profiles), List.class));
     }
 
     @Test

@@ -117,9 +117,21 @@ This example assumes a range index on the `age` property of `person` vertices.
 
 ## Create another graph
 
-In PD mode, list graph spaces with `GET /graphspaces`. This listing is not
-supported in standalone mode; skip it and use `GET /graphs` to list configured
-graphs. Create a graph using
+In PD mode, `GET /graphspaces` lists visible spaces. The same visibility
+rules apply to `GET /graphspaces/{name}`. For a protected space, administrators,
+space managers, members and holders of the space-wide analyst or observer role
+can read its display metadata. Graph reads still require the corresponding
+graph permissions.
+
+Space details include names, description, timestamps, effective authorization
+status, quotas and usage. The raw compute limit `0` preserves inheritance.
+Use `storage_used_kb` for sub-GB precision and `storage_used` for whole GB.
+The [runtime guide](server-runtime.md) describes the quota units and update rules.
+Graph profiles return display fields and default selections. Clients should
+use these views for display and keep configuration management separate.
+
+In standalone mode use `GET /graphs` to list configured graphs.
+Create a graph using
 `POST /graphspaces/DEFAULT/graphs/{graph}` with the graph configuration expected
 by the backend. `POST /graphs` is not the graph-creation contract. Creating a
 graph requires the corresponding Server permissions and backend configuration.

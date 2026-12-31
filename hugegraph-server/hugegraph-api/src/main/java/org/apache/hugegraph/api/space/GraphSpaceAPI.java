@@ -21,12 +21,12 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import org.apache.hugegraph.api.API;
@@ -80,32 +80,54 @@ public class GraphSpaceAPI extends API {
     @GET
     @Timed
     @Produces(APPLICATION_JSON_WITH_CHARSET)
+    @RolesAllowed("$dynamic")
     public Object list(@Context GraphManager manager,
                        @Context SecurityContext sc) {
         ensurePdModeEnabled(manager);
         Set<String> spaces = manager.graphSpaces();
-        return ImmutableMap.of("graphSpaces", spaces);
+        boolean serverAuth = manager.requireAuthentication();
+        if (!serverAuth) {
+            return ImmutableMap.of("graphSpaces", spaces);
+        }
+
+        AuthManager auth = manager.authManager();
+        String user = HugeGraphAuthProxy.username();
+        Set<String> visible = new HashSet<>();
+        for (String name : spaces) {
+            GraphSpace gs = manager.graphSpace(name);
+            if (gs != null && (!gs.requiresAuthorization(serverAuth) ||
+                               canReadMetadata(user, auth, name))) {
+                visible.add(name);
+            }
+        }
+        return ImmutableMap.of("graphSpaces", visible);
     }
 
     @GET
     @Timed
     @Path("{graphspace}")
     @Produces(APPLICATION_JSON_WITH_CHARSET)
+    @RolesAllowed("$dynamic")
     public Object get(@Context GraphManager manager,
                       @Parameter(description = "The name of the graph space")
                       @PathParam("graphspace") String graphSpace) {
         ensurePdModeEnabled(manager);
-        manager.getSpaceStorage(graphSpace);
         GraphSpace gs = space(manager, graphSpace);
+        boolean serverAuth = manager.requireAuthentication();
+        if (serverAuth && gs.requiresAuthorization(serverAuth)) {
+            String user = HugeGraphAuthProxy.username();
+            validPermission(canReadMetadata(user, manager.authManager(), graphSpace),
+                            user, "graphspace.read");
+        }
+        manager.getSpaceStorage(graphSpace);
+        // Preserve the string timestamps used by the Java client.
+        return JsonUtil.fromJson(JsonUtil.toJson(gs.displayInfo(serverAuth)), Map.class);
+    }
 
-        String json = JsonUtil.toJson(gs);
-        Map<Object, Object> gsInfo = JsonUtil.fromJson(json, Map.class);
-        gsInfo.put("auth", gs.requiresAuthorization(manager.requireAuthentication()));
-        // add department user info
-        String dpUserName = getDpUserName(graphSpace);
-        gsInfo.put("dp_username", dpUserName);
-        gsInfo.put("dp_password", getDpPassWord(dpUserName));
-        return gsInfo;
+    private boolean canReadMetadata(String user, AuthManager auth, String name) {
+        return verifyPermission(user, auth, name) ||
+               auth.isDefaultRole(name, user, HugeDefaultRole.ANALYST) ||
+               auth.isDefaultRole(name, user, HugeDefaultRole.OBSERVER);
     }
 
     @POST
@@ -484,17 +506,6 @@ public class GraphSpaceAPI extends API {
                        @PathParam("name") String name) {
         ensurePdModeEnabled(manager);
         manager.dropGraphSpace(name);
-    }
-
-    private String getDpPassWord(String userName) {
-        return DigestUtils.md5Hex("a1p" + DigestUtils.md5Hex(userName).substring(5, 15) + "ck0")
-                          .substring(1, 17);
-    }
-
-    private String getDpUserName(String graphSpace) {
-        return graphSpace.endsWith("gs") ?
-               graphSpace.toLowerCase().substring(0, graphSpace.length() - 2) +
-               "_dp" : graphSpace.toLowerCase() + "_dp";
     }
 
     private boolean verifyPermission(String user, AuthManager authManager, String graphSpace) {
