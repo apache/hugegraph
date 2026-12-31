@@ -21,11 +21,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.locks.ReentrantReadWriteLock.ReadLock;
-import java.util.concurrent.locks.ReentrantReadWriteLock.WriteLock;
 import java.util.stream.Collectors;
 
-import org.apache.commons.collections4.CollectionUtils;
 
 import org.apache.hugegraph.pd.common.GraphCache;
 import org.apache.hugegraph.pd.common.KVPair;
@@ -40,7 +37,6 @@ import org.apache.hugegraph.pd.grpc.Metapb.ShardGroup;
 import org.apache.hugegraph.pd.grpc.Pdpb.CachePartitionResponse;
 import org.apache.hugegraph.pd.grpc.Pdpb.CacheResponse;
 
-import com.google.common.collect.RangeMap;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -59,7 +55,7 @@ public class ClientCache {
         client = pdClient;
     }
 
-    private GraphCache getGraphCache(String graphName) { 
+    private GraphCache getGraphCache(String graphName) {
         GraphCache graph;
         if ((graph = caches.get(graphName)) == null) {
             synchronized (caches) {
@@ -86,19 +82,17 @@ public class ClientCache {
                 return null;
             }
             Shard shard = group.getValue();
-            if (shard == null) {
-                return null;
-            }
-            return new KVPair<>(partition, shard);
+            return shard == null || caches.get(graphName) != graph ? null :
+                   new KVPair<>(partition, shard);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
     }
 
-    private KVPair<Partition, Shard> getPair(int partId, GraphCache graph) {
-        Partition p = graph.getPartition(partId);
+    private KVPair<Partition, Shard> getPair(Partition p) {
+        int partId = p.getId();
         KVPair<ShardGroup, Shard> pair = groups.get(partId);
-        if (p != null && pair != null) {
+        if (pair != null) {
             Shard s = pair.getValue();
             if (s == null) {
                 pair.setValue(getLeader(partId));
@@ -112,44 +106,33 @@ public class ClientCache {
 
     public KVPair<Partition, Shard> getPartitionByCode(String graphName, long code) {
         try {
-            GraphCache graph = initGraph(graphName);
-            RangeMap<Long, Integer> range = graph.getRange();
-            Integer pId = range.get(code);
-            if (pId != null) {
-                return getPair(pId, graph);
-            } else {
-                ReadLock readLock = graph.getLock().readLock();
-                try {
-                    readLock.lock();
-                    pId = range.get(code);
-                } catch (Exception e) {
-                    log.info("get range with error:", e);
-                } finally {
-                    readLock.unlock();
-                }
-                if (pId == null) {
-                    WriteLock writeLock = graph.getLock().writeLock();
-                    try {
-                        writeLock.lock();
-                        if ((pId = range.get(code)) == null) {
-                            graph.reset();
-                            initGraph(graph);
-                            pId = range.get(code);
-                        }
-                    } catch (Exception e) {
-                        log.info("reset with error:", e);
-                    } finally {
-                        writeLock.unlock();
-                    }
-
-                }
-                if (pId != null) {
-                    return getPair(pId, graph);
-                }
-            }
-            return null;
+            initCache();
         } catch (PDException e) {
             throw new RuntimeException(e);
+        }
+
+        GraphCache graph = getGraphCache(graphName);
+        Partition partition = graph.getInitialized().get() ? graph.getPartitionByCode(code) : null;
+        if (partition == null) {
+            partition = refreshMissingRoute(graph, code);
+        }
+        KVPair<Partition, Shard> pair = partition == null ? null : getPair(partition);
+        return caches.get(graphName) == graph ? pair : null;
+    }
+
+    private Partition refreshMissingRoute(GraphCache graph, long code) {
+        synchronized (graph) {
+            Partition partition = graph.getPartitionByCode(code);
+            if (partition != null && graph.getInitialized().get()) {
+                return partition;
+            }
+
+            try {
+                initGraph(graph);
+            } catch (Exception e) {
+                log.info("refresh partition cache failed", e);
+            }
+            return graph.getInitialized().get() ? graph.getPartitionByCode(code) : null;
         }
     }
 
@@ -160,7 +143,6 @@ public class ClientCache {
             synchronized (graph) {
                 if (!graph.getInitialized().get()) {
                     initGraph(graph);
-                    graph.getInitialized().set(true);
                 }
             }
         }
@@ -168,11 +150,9 @@ public class ClientCache {
     }
 
     private void initGraph(GraphCache graph) throws PDException {
+        long revision = graph.routingRevision();
         CachePartitionResponse pc = client.getPartitionCache(graph.getGraph().getGraphName());
-        List<Partition> ps = pc.getPartitionsList();
-        if (!CollectionUtils.isEmpty(ps)) {
-            graph.init(ps);
-        }
+        graph.refreshIfUnchanged(revision, pc.getPartitionsList());
     }
 
     private void initCache() throws PDException {
@@ -202,6 +182,21 @@ public class ClientCache {
     public KVPair<Partition, Shard> getPartitionByKey(String graphName, byte[] key) {
         int code = PartitionUtils.calcHashcode(key);
         return getPartitionByCode(graphName, code);
+    }
+
+    RouteRevision routeRevision(String graphName) {
+        GraphCache graph = getGraphCache(graphName);
+        return new RouteRevision(graph, graph.routingRevision());
+    }
+
+    void updateIfUnchanged(String graphName, RouteRevision revision, Partition partition) {
+        // A full invalidation may replace this graph with one at the same revision.
+        if (caches.get(graphName) == revision.graph()) {
+            revision.graph().updatePartitionIfUnchanged(revision.revision(), partition);
+        }
+    }
+
+    record RouteRevision(GraphCache graph, long revision) {
     }
 
     public boolean update(String graphName, int partId, Partition partition) {

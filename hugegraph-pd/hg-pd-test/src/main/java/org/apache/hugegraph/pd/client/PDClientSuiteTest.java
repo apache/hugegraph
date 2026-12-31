@@ -26,7 +26,9 @@ import lombok.extern.slf4j.Slf4j;
 @Suite.SuiteClasses({
         AuthenticationCacheTest.class,
         BlockingUnaryCallTest.class,
+        ClientCacheTest.class,
         KvClientLockTest.class,
+        PDClientFallbackTest.class,
         PDClientLeaderTest.class,
         PDClientWatchDispatchTest.class,
         PDConnectionManagerTest.class,

@@ -19,21 +19,23 @@ package org.apache.hugegraph.pd.common;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock.WriteLock;
 
-import org.apache.commons.collections4.CollectionUtils;
 import org.apache.hugegraph.pd.grpc.Metapb.Graph;
 import org.apache.hugegraph.pd.grpc.Metapb.Partition;
 
+import com.google.common.collect.ImmutableRangeMap;
 import com.google.common.collect.Range;
 import com.google.common.collect.RangeMap;
 import com.google.common.collect.TreeRangeMap;
 
+import lombok.AccessLevel;
 import lombok.Data;
+import lombok.Getter;
+import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
 @Data
@@ -45,31 +47,79 @@ public class GraphCache {
     private AtomicBoolean writing = new AtomicBoolean(false);
     private ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
     private Map<Integer, AtomicBoolean> state = new ConcurrentHashMap<>();
-    private Map<Integer, Partition> partitions = new ConcurrentHashMap<>();
+    private volatile Map<Integer, Partition> partitions = new ConcurrentHashMap<>();
     private volatile RangeMap<Long, Integer> range = TreeRangeMap.create();
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private volatile long routingRevision;
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private volatile ImmutableRangeMap<Long, Partition> routes = ImmutableRangeMap.of();
 
     public GraphCache(Graph graph) {
         this.graph = graph;
     }
 
-    public void init(List<Partition> ps) {
-        Map<Integer, Partition> gps = new ConcurrentHashMap<>(ps.size(), 1);
-        if (!CollectionUtils.isEmpty(ps)) {
-            WriteLock lock = getLock().writeLock();
-            try {
-                lock.lock();
-                for (Partition p : ps) {
-                    gps.put(p.getId(), p);
-                    range.put(Range.closedOpen(p.getStartKey(), p.getEndKey()), p.getId());
-                }
-            } catch (Exception e) {
-                log.warn("init graph with error:", e);
-            } finally {
-                lock.unlock();
-            }
+    public void init(List<Partition> partitions) {
+        WriteLock writeLock = lock.writeLock();
+        writeLock.lock();
+        try {
+            replaceRoutes(partitions);
+        } finally {
+            writeLock.unlock();
         }
-        setPartitions(gps);
+    }
 
+    private void replaceRoutes(List<Partition> refreshedPartitions) {
+        Map<Integer, Partition> nextPartitions = new ConcurrentHashMap<>(refreshedPartitions.size(), 1);
+        RangeMap<Long, Integer> nextRange = TreeRangeMap.create();
+        for (Partition partition : refreshedPartitions) {
+            nextPartitions.put(partition.getId(), partition);
+            nextRange.put(Range.closedOpen(partition.getStartKey(), partition.getEndKey()),
+                          partition.getId());
+        }
+        ImmutableRangeMap<Long, Partition> nextRoutes = buildRoutes(nextRange, nextPartitions);
+        partitions = nextPartitions;
+        range = nextRange;
+        routes = nextRoutes;
+        routingRevision++;
+    }
+
+    public Partition getPartitionByCode(long code) {
+        return routes.get(code);
+    }
+
+    public long routingRevision() {
+        return routingRevision;
+    }
+
+    /**
+     * Apply a refresh only if no cached route was written while its RPC was in flight.
+     */
+    public void refreshIfUnchanged(long revision, List<Partition> refreshedPartitions) {
+        WriteLock writeLock = lock.writeLock();
+        writeLock.lock();
+        try {
+            if (routingRevision == revision) {
+                replaceRoutes(refreshedPartitions);
+                initialized.set(true);
+            }
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    public void updatePartitionIfUnchanged(long revision, Partition partition) {
+        WriteLock writeLock = lock.writeLock();
+        writeLock.lock();
+        try {
+            // Publishing a direct fallback before initialization would invalidate the next load.
+            if (initialized.get() && routingRevision == revision) {
+                updatePartition(partition);
+            }
+        } finally {
+            writeLock.unlock();
+        }
     }
 
     public Partition getPartition(Integer id) {
@@ -81,41 +131,33 @@ public class GraphCache {
     }
 
     public Partition removePartition(Integer id) {
-        Partition p = partitions.get(id);
-        if (p != null) {
-            RangeMap<Long, Integer> range = getRange();
-            if (Objects.equals(p.getId(), range.get(p.getStartKey())) &&
-                Objects.equals(p.getId(), range.get(p.getEndKey() - 1))) {
-                WriteLock lock = getLock().writeLock();
-                lock.lock();
-                try {
-                    range.remove(range.getEntry(p.getStartKey()).getKey());
-                } catch (Exception e) {
-                    log.warn("remove partition with error:", e);
-                } finally {
-                    lock.unlock();
-                }
+        WriteLock writeLock = lock.writeLock();
+        writeLock.lock();
+        try {
+            Partition p = partitions.remove(id);
+            if (p == null) {
+                return null;
             }
+            removeOwnedRanges(id, range);
+            routes = buildRoutes(range, partitions);
+            return p;
+        } finally {
+            // Logically invalidates even a route present only in an in-flight PD response.
+            routingRevision++;
+            writeLock.unlock();
         }
-        return partitions.remove(id);
     }
 
     public void removePartitions() {
-        getState().clear();
-        RangeMap<Long, Integer> range = getRange();
-        WriteLock lock = getLock().writeLock();
+        WriteLock writeLock = lock.writeLock();
+        writeLock.lock();
         try {
-            lock.lock();
-            if (range != null) {
-                range.clear();
-            }
-        } catch (Exception e) {
-            log.warn("remove partition with error:", e);
+            state.clear();
+            reset();
+            initialized.set(false);
         } finally {
-            lock.unlock();
+            writeLock.unlock();
         }
-        getPartitions().clear();
-        getInitialized().set(false);
     }
 
     /*
@@ -123,45 +165,63 @@ public class GraphCache {
      * */
     public void reset() {
         partitions.clear();
-        try {
-            range.clear();
-        } catch (Exception e) {
-
-        }
+        range.clear();
+        routes = ImmutableRangeMap.of();
+        routingRevision++;
     }
 
     public boolean updatePartition(Partition partition) {
         int partId = partition.getId();
-        Partition p = getPartition(partId);
-        if (p != null && p.equals(partition)) {
-            return false;
-        }
-        WriteLock lock = getLock().writeLock();
+        WriteLock writeLock = lock.writeLock();
+        writeLock.lock();
         try {
-            lock.lock();
-            RangeMap<Long, Integer> range = getRange();
-            addPartition(partId, partition);
-            try {
-                if (p != null) {
-                    // The old [1-3) is overwritten by [2-3). When [1-3) becomes [1-2), the
-                    // original [1-3) should not be deleted.
-                    // Only when it is confirmed that the old start and end are both your own can
-                    // the old be deleted (i.e., before it is overwritten).
-                    if (Objects.equals(partId, range.get(partition.getStartKey())) &&
-                        Objects.equals(partId, range.get(partition.getEndKey() - 1))) {
-                        range.remove(range.getEntry(partition.getStartKey()).getKey());
-                    }
+            if (partition.getStartKey() > partition.getEndKey()) {
+                log.warn("Ignoring reversed range for partition {}", partId);
+                return false;
+            }
+            Partition previous = getPartition(partId);
+            if (partition.equals(previous)) {
+                return false;
+            }
+            if (previous == null || previous.getStartKey() != partition.getStartKey() ||
+                previous.getEndKey() != partition.getEndKey()) {
+                if (previous != null) {
+                    long start = previous.getStartKey();
+                    long end = previous.getEndKey();
+                    RangeMap<Long, Integer> candidates = start <= end ?
+                            range.subRangeMap(Range.closedOpen(start, end)) : range;
+                    removeOwnedRanges(partId, candidates);
                 }
                 range.put(Range.closedOpen(partition.getStartKey(), partition.getEndKey()), partId);
-            } catch (Exception e) {
-                log.warn("update partition with error:", e);
             }
-        } catch (Exception e) {
-            throw new RuntimeException(e);
+            addPartition(partId, partition);
+            routes = buildRoutes(range, partitions);
         } finally {
-            lock.unlock();
+            // Publish the route view before advancing the revision for pending refreshes.
+            // Even an identical notification invalidates an earlier pending refresh.
+            routingRevision++;
+            writeLock.unlock();
         }
         return true;
+    }
+
+    private void removeOwnedRanges(int partitionId, RangeMap<Long, Integer> candidates) {
+        List<Range<Long>> owned = candidates.asMapOfRanges().entrySet().stream()
+                                      .filter(entry -> entry.getValue() == partitionId)
+                                      .map(Map.Entry::getKey).toList();
+        owned.forEach(range::remove);
+    }
+
+    private static ImmutableRangeMap<Long, Partition> buildRoutes(RangeMap<Long, Integer> ranges,
+                                                                  Map<Integer, Partition> partitions) {
+        ImmutableRangeMap.Builder<Long, Partition> snapshot = ImmutableRangeMap.builder();
+        ranges.asMapOfRanges().forEach((bounds, id) -> {
+            Partition partition = partitions.get(id);
+            if (partition != null) {
+                snapshot.put(bounds, partition);
+            }
+        });
+        return snapshot.build();
     }
 
 }
