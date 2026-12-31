@@ -19,13 +19,18 @@ package org.apache.hugegraph.unit.rocksdb;
 
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.stream.Stream;
 
 import org.apache.hugegraph.backend.BackendColumn;
 import org.apache.hugegraph.backend.store.BackendEntry.BackendColumnIterator;
@@ -43,6 +48,7 @@ import org.junit.Test;
 import org.rocksdb.EnvOptions;
 import org.rocksdb.Options;
 import org.rocksdb.RocksDBException;
+import org.rocksdb.SstFileReader;
 import org.rocksdb.SstFileWriter;
 
 public class RocksDBSessionTest extends BaseRocksDBUnitTest {
@@ -703,6 +709,50 @@ public class RocksDBSessionTest extends BaseRocksDBUnitTest {
             Assert.assertFalse(second.isOwningHandle());
             Assert.assertTrue(sessions.openedTables().isEmpty());
         }
+    }
+
+    @Test
+    public void testSstSessionsCloseWritersWhenConstructionFails() throws Exception {
+        HugeConfig config = FakeObjects.newConfig();
+        Path sstPath = Files.createDirectory(this.directory.getRoot().toPath().resolve("sst"));
+        Path blocked = Files.createDirectories(sstPath.resolve("second/0001.sst"));
+        List<String> tables = List.of("first", "first", "second");
+        Assert.assertThrows(RocksDBException.class, () ->
+                new RocksDBSstSessions(config, "sst", "store", sstPath.toString(), tables));
+
+        Path first = sstPath.resolve("first/0001.sst").toRealPath();
+        Path descriptors = Path.of("/proc/self/fd");
+        if (Files.isDirectory(descriptors)) {
+            try (Stream<Path> entries = Files.list(descriptors)) {
+                Iterator<Path> fds = entries.iterator();
+                while (fds.hasNext()) {
+                    Path fd = fds.next();
+                    try {
+                        Assert.assertNotEquals(first, Files.readSymbolicLink(fd));
+                    } catch (NoSuchFileException ignored) {
+                        // Another thread can close an unrelated descriptor during the walk.
+                    }
+                }
+            }
+        }
+
+        Files.delete(blocked);
+        RocksDBSstSessions sessions =
+                new RocksDBSstSessions(config, "sst", "store", sstPath.toString(), tables);
+        try {
+            Session session = sessions.session();
+            session.put("first", getBytes("person:1"), getBytes("James"));
+            session.put("second", getBytes("person:2"), getBytes("Mary"));
+            session.commit();
+            sessions.createTable("first");
+        } finally {
+            sessions.close();
+        }
+        try (Options options = new Options(); SstFileReader reader = new SstFileReader(options)) {
+            reader.open(first.toString());
+            Assert.assertEquals(1L, reader.getTableProperties().getNumEntries());
+        }
+        Assert.assertTrue(Files.size(blocked) > 0L);
     }
 
     private static class FailingSstFileWriter extends SstFileWriter {

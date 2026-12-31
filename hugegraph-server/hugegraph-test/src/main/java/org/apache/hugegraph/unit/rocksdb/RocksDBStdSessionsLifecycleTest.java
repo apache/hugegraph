@@ -19,20 +19,31 @@ package org.apache.hugegraph.unit.rocksdb;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.commons.configuration2.PropertiesConfiguration;
 import org.apache.hugegraph.backend.store.BackendEntry.BackendColumnIterator;
+import org.apache.hugegraph.backend.store.rocksdb.OpenedRocksDB;
+import org.apache.hugegraph.backend.store.rocksdb.RocksDBMetrics;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBOptions;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBSessions;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBSessions.Session;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBStdSessions;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.OptionSpace;
+import org.apache.hugegraph.config.TypedOption;
 import org.apache.hugegraph.exception.BackendException;
 import org.apache.hugegraph.testutil.Assert;
+import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.unit.BaseUnitTest;
 import org.apache.hugegraph.unit.FakeObjects;
 import org.junit.After;
@@ -40,7 +51,12 @@ import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.rocksdb.Env;
+import org.rocksdb.Options;
+import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
+import org.rocksdb.RocksObject;
+import org.rocksdb.SstFileManager;
 import org.rocksdb.Status;
 
 import com.google.common.collect.ImmutableList;
@@ -168,6 +184,65 @@ public class RocksDBStdSessionsLifecycleTest extends BaseUnitTest {
     }
 
     @Test
+    public void testConcurrentCopiesCreateSameColumnFamilyOnce() throws Exception {
+        RocksDBSessions owner = this.open(this.newPath("concurrent-create"));
+        CountDownLatch preparingOptions = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        HugeConfig slow = new HugeConfig(owner.config()) {
+            @Override
+            public <T, R> R get(TypedOption<T, R> option) {
+                if (option == RocksDBOptions.OPTIMIZE_MODE) {
+                    preparingOptions.countDown();
+                    try {
+                        Assert.assertTrue(resume.await(10L, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(e);
+                    }
+                }
+                return super.get(option);
+            }
+        };
+        RocksDBSessions alias = owner.copy(slow, "copy", "store");
+        alias.session();
+        String table = "shared-table";
+        FutureTask<Void> first = new FutureTask<>(() -> {
+            alias.createTable(table);
+            return null;
+        });
+        FutureTask<Void> second = new FutureTask<>(() -> {
+            owner.createTable(table);
+            return null;
+        });
+        Thread creating = new Thread(first, "alias-create-table");
+        Thread competing = new Thread(second, "owner-create-table");
+        try {
+            creating.start();
+            Assert.assertTrue(preparingOptions.await(5L, TimeUnit.SECONDS));
+            competing.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (competing.isAlive() && competing.getState() != Thread.State.BLOCKED &&
+                   System.nanoTime() < deadline) {
+                Thread.sleep(1L);
+            }
+            Thread.State state = competing.getState();
+            resume.countDown();
+            first.get(5L, TimeUnit.SECONDS);
+            second.get(5L, TimeUnit.SECONDS);
+            Assert.assertEquals(Thread.State.BLOCKED, state);
+
+            owner.session().put(table, getBytes("key"), getBytes("value"));
+            owner.session().commit();
+            Assert.assertEquals("value", getString(alias.session().get(table, getBytes("key"))));
+        } finally {
+            resume.countDown();
+            creating.join(5000L);
+            competing.join(5000L);
+            alias.close();
+        }
+    }
+
+    @Test
     public void testCommittedDataSurvivesReopenButPendingWritesDoNot() throws Exception {
         String path = this.newPath("reopen");
         RocksDBSessions sessions = this.open(path);
@@ -187,6 +262,112 @@ public class RocksDBStdSessionsLifecycleTest extends BaseUnitTest {
         Assert.assertFalse(session2.hasChanges());
         Assert.assertEquals("v1", getString(session2.get(TABLE, getBytes("committed"))));
         Assert.assertNull(session2.get(TABLE, getBytes("pending")));
+    }
+
+    @Test
+    public void testCloseReleasesFileManagerForBothOpenPaths() throws Exception {
+        String path = this.newPath("size-manager");
+        HugeConfig config = FakeObjects.newConfig();
+        RocksDBStdSessions single = new RocksDBStdSessions(config, "db", "store", path, path);
+        this.opened.add(single);
+        single.createTable(TABLE);
+        single.session().put(TABLE, getBytes("key"), getBytes("value"));
+        single.session().commit();
+        this.assertFileManagerCloses(single);
+
+        RocksDBSessions existing = this.openWithoutTable(path);
+        Assert.assertEquals("value", getString(existing.session().get(TABLE, getBytes("key"))));
+        this.assertFileManagerCloses(existing);
+    }
+
+    @Test
+    public void testDirectOwnerDoesNotCloseBorrowedFileManager() throws Exception {
+        RocksDB.loadLibrary();
+        String path = this.newPath("borrowed-size-manager");
+        try (Options options = new Options().setCreateIfMissing(true);
+             SstFileManager manager = new SstFileManager(Env.getDefault())) {
+            options.setSstFileManager(manager);
+            RocksDB database = RocksDB.open(options, path);
+            try (OpenedRocksDB opened = new OpenedRocksDB(database, new HashMap<>(), manager)) {
+                Assert.assertTrue(opened.totalSize() >= 0L);
+            }
+            Assert.assertTrue(manager.isOwningHandle());
+        }
+    }
+
+    private void assertFileManagerCloses(RocksDBSessions sessions) {
+        AtomicReference<OpenedRocksDB> reference = Whitebox.getInternalState(sessions, "rocksdb");
+        OpenedRocksDB database = reference.get();
+        SstFileManager manager = Whitebox.getInternalState(database, "sstFileManager");
+        List<RocksObject> options = Whitebox.getInternalState(database, "openResources");
+        Assert.assertTrue(manager.isOwningHandle());
+        Assert.assertTrue(options.stream().allMatch(RocksObject::isOwningHandle));
+        Assert.assertTrue(database.totalSize() >= 0L);
+        Assert.assertTrue(sessions.close());
+        Assert.assertFalse(sessions.databaseOpened());
+        try {
+            Assert.assertFalse(manager.isOwningHandle());
+            Assert.assertTrue(options.stream().noneMatch(RocksObject::isOwningHandle));
+            Assert.assertThrows(IllegalStateException.class, database::totalSize);
+        } finally {
+            // Keep this failure test from deliberately leaking the old owner's handle.
+            manager.close();
+        }
+    }
+
+    @Test
+    public void testDiskUsageWaitsForSharedDatabaseReload() throws Exception {
+        RocksDBSessions owner = this.open(this.newPath("size-during-reload"));
+        RocksDBSessions alias = owner.copy(owner.config(), "copy", "store");
+        alias.session();
+        AtomicReference<OpenedRocksDB> reference = Whitebox.getInternalState(owner, "rocksdb");
+        FutureTask<List<String>> metric = new FutureTask<>(() ->
+                alias.property(RocksDBMetrics.KEY_DISK_USAGE));
+        Thread reader = new Thread(metric, "test-disk-usage-during-reload");
+        try {
+            synchronized (reference) {
+                reader.start();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (reader.isAlive() && reader.getState() != Thread.State.BLOCKED &&
+                       System.nanoTime() < deadline) {
+                    Thread.sleep(1L);
+                }
+                Assert.assertEquals(Thread.State.BLOCKED, reader.getState());
+                owner.reloadRocksDB();
+            }
+            Assert.assertTrue(Long.parseLong(metric.get(5L, TimeUnit.SECONDS).get(0)) >= 0L);
+        } finally {
+            reader.join(5000L);
+            alias.close();
+        }
+    }
+
+    @Test
+    public void testFailedInitialIngestReleasesDatabaseForRetry() throws Exception {
+        String path = this.newPath("failed-initial-ingest");
+        RocksDBSessions original = this.open(path);
+        original.session().put(TABLE, getBytes("existing"), getBytes("retained"));
+        original.session().commit();
+        Assert.assertTrue(original.close());
+
+        Path sstDirectory = this.temporary.newFolder("input").toPath();
+        Path invalidSst = Files.createDirectories(sstDirectory.resolve(TABLE)).resolve("bad.sst");
+        Files.writeString(invalidSst, "invalid sst contents");
+        HugeConfig config = FakeObjects.newConfig();
+        config.addProperty(RocksDBOptions.SST_PATH.name(), sstDirectory.toString());
+
+        Assert.assertThrows(RocksDBException.class, () ->
+                new RocksDBStdSessions(config, "db", "store", path, path, ImmutableList.of(TABLE)));
+        Assert.assertTrue(Files.exists(invalidSst));
+
+        Files.delete(invalidSst);
+        RocksDBSessions reopened = this.openWithoutTable(path);
+        Assert.assertTrue(reopened.existsTable(TABLE));
+        Session session = reopened.session();
+        Assert.assertEquals("retained", getString(session.get(TABLE, getBytes("existing"))));
+        session.put(TABLE, getBytes("key"), getBytes("value"));
+        Assert.assertEquals(1, (int) session.commit());
+        Assert.assertEquals("value", getString(session.get(TABLE, getBytes("key"))));
     }
 
     @Test
