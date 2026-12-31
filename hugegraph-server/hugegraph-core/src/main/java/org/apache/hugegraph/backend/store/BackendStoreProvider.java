@@ -38,6 +38,25 @@ public interface BackendStoreProvider {
     // Current backend store driver version
     String driverVersion();
 
+    /**
+     * The name of the serializer this backend reads and writes (see
+     * SerializerFactory). The default preserves legacy providers. Backends
+     * with a fixed key format declare their own serializer.
+     */
+    default String serializerName() {
+        return "text";
+    }
+
+    /**
+     * Whether a graph on this backend may use a serializer other than
+     * {@link #serializerName()}. False for backends whose tables parse
+     * stored keys in one fixed format (hstore, rocksdb): rows written with
+     * another serializer are stored but fail to read.
+     */
+    default boolean acceptsOtherSerializer() {
+        return true;
+    }
+
     // Graph name (that's database name)
     String graph();
 

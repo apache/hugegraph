@@ -83,6 +83,7 @@ import org.apache.hugegraph.space.GraphSpace;
 import org.apache.hugegraph.task.TaskManager;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
+import org.apache.hugegraph.util.ConfigUtil;
 import org.apache.hugegraph.util.E;
 import org.apache.hugegraph.util.Events;
 import org.apache.hugegraph.meta.MetaManager;
@@ -2281,6 +2282,31 @@ public class GraphManagerConfigTest {
                 nativeRpc.shutdown();
             }
             stopRaftFixtureExecutors(context);
+            manager.close();
+            if (graph != null) {
+                HugeFactory.remove(graph);
+            }
+        }
+    }
+
+    @Test
+    public void testNewRocksDBGraphPersistsBinarySerializer() throws Exception {
+        OptionSpace.register("rocksdb", RocksDBOptions.instance());
+        BackendProviderFactory.register("rocksdb", RocksDBStoreProvider.class.getName());
+        String name = "persist_serializer";
+        GraphManager manager = this.dropManager(name);
+        HugeGraph graph = null;
+        try {
+            String data = this.temporary.newFolder("serializer_data").getPath();
+            String wal = this.temporary.newFolder("serializer_wal").getPath();
+            graph = manager.createGraphLocal(name, "gremlin.graph=" + HugeFactory.class.getName() +
+                                                   "\nbackend=RocksDB\nstore=" + name +
+                                                   "\nrocksdb.data_path=" + data +
+                                                   "\nrocksdb.wal_path=" + wal + "\n");
+            PropertiesConfiguration saved = ConfigUtil.buildConfig(
+                    Files.readString(graph.configuration().file().toPath()));
+            Assert.assertEquals("binary", saved.getString(CoreOptions.SERIALIZER.name()));
+        } finally {
             manager.close();
             if (graph != null) {
                 HugeFactory.remove(graph);
