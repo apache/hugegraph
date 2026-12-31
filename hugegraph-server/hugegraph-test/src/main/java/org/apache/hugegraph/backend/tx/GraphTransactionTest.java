@@ -87,33 +87,38 @@ public class GraphTransactionTest {
             Method filter = GraphTransaction.class.getDeclaredMethod(
                     "rightResultFromIndexQuery", QueryResultContext.class, HugeElement.class);
             filter.setAccessible(true);
-            HugeEdge edge = Mockito.mock(HugeEdge.class);
-            BaseEdge baseEdge = Mockito.mock(BaseEdge.class);
-            Mockito.when(edge.element()).thenReturn(baseEdge);
-            Mockito.when(edge.type()).thenReturn(HugeType.EDGE);
-            Id first = IdGenerator.of(1L);
+            HugeEdge edge = new FakeObjects().newEdge(123L, 456L);
+            BaseEdge baseEdge = edge.element();
+            Id first = edge.schemaLabel().id();
             Id second = IdGenerator.of(2L);
             ConditionQuery query = Mockito.spy(new ConditionQuery(HugeType.EDGE));
             query.optimized(OptimizedType.INDEX);
-            query.query(Condition.in(HugeKeys.LABEL, Arrays.asList(first, second)));
             Mockito.doReturn(false).when(query).test(Mockito.eq(baseEdge), Mockito.isNull());
 
+            // A single label condition bypasses the predicate.
+            query.eq(HugeKeys.LABEL, first);
+            Assert.assertEquals(true, filter.invoke(fixture.transaction,
+                               new QueryResultContext(query), edge));
+            Mockito.verify(query, Mockito.never()).test(baseEdge, null);
+
             // Multi-label batches must not take the single-label fast path.
+            query.unsetCondition(HugeKeys.LABEL);
+            query.query(Condition.in(HugeKeys.LABEL, Arrays.asList(first, second)));
             Assert.assertEquals(false, filter.invoke(fixture.transaction,
                                 new QueryResultContext(query), edge));
             Mockito.verify(query).test(baseEdge, null);
 
-            // An intersection that resolves to one label can use the fast path.
+            // Resolving one label does not skip the other conditions.
             query.query(Condition.eq(HugeKeys.LABEL, first));
-            Assert.assertEquals(true, filter.invoke(fixture.transaction,
-                               new QueryResultContext(query), edge));
-            Mockito.verify(query).test(baseEdge, null);
+            Assert.assertEquals(false, filter.invoke(fixture.transaction,
+                                new QueryResultContext(query), edge));
+            Mockito.verify(query, Mockito.times(2)).test(baseEdge, null);
 
             // An empty intersection must be filtered, not accepted as one label.
             query.query(Condition.eq(HugeKeys.LABEL, second));
             Assert.assertEquals(false, filter.invoke(fixture.transaction,
                                 new QueryResultContext(query), edge));
-            Mockito.verify(query, Mockito.times(2)).test(baseEdge, null);
+            Mockito.verify(query, Mockito.times(3)).test(baseEdge, null);
         }
     }
 
