@@ -26,7 +26,10 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.apache.hugegraph.HugeGraphSupplier;
@@ -38,6 +41,7 @@ import org.apache.hugegraph.serializer.BinaryElementSerializer;
 import org.apache.hugegraph.serializer.BytesBuffer;
 import org.apache.hugegraph.store.HgKvIterator;
 import org.apache.hugegraph.store.client.HgStoreNodePartitioner;
+import org.apache.hugegraph.store.client.type.HgStoreClientException;
 import org.apache.hugegraph.store.grpc.common.Kv;
 import org.apache.hugegraph.store.grpc.query.AggregateFunc;
 import org.apache.hugegraph.store.grpc.query.AggregationType;
@@ -101,24 +105,28 @@ public class QueryExecutor {
      * @throws PDException throw PDException if any error occurs
      */
     public List<HgKvIterator<BaseElement>> getIterators(StoreQueryParam query) throws PDException {
+        QueryResultScope result = new QueryResultScope();
         if (isSimpleQuery(query)) {
-            return getSimpleIterator(query);
+            return result.guardAll(getSimpleIterator(query, result));
         }
 
         List<HgKvIterator<BaseElement>> iterators;
 
         if (isSimpleCountQuery(query)) {
-            iterators = getCountIterator(query);
+            iterators = getCountIterator(query, result);
         } else {
-            // Obtain iterator of all nodes
-            iterators = getNodeTasks(query)
-                    .parallelStream()
-                    .map(tuple -> getIterator(tuple.getV1(), tuple.getV2().build()))
-                    .collect(Collectors.toList());
+            try {
+                iterators = getNodeTasks(query).parallelStream()
+                        .map(tuple -> getIterator(tuple.getV1(), tuple.getV2().build(), result))
+                        .collect(Collectors.toList());
+            } catch (RuntimeException | Error failure) {
+                result.fail(failure);
+                throw failure;
+            }
         }
 
         if (isEmpty(query.getFuncList()) && isEmpty(query.getOrderBy()) && query.getLimit() == 0) {
-            return iterators;
+            return result.guardAll(iterators);
         }
 
         HgKvIterator<BaseElement> iterator;
@@ -131,7 +139,11 @@ public class QueryExecutor {
                 }
                 if (o1 != null && o2 != null) {
                     if (o1 instanceof KvElement first && o2 instanceof KvElement second) {
-                        return first.compareTo(second);
+                        try {
+                            return first.compareTo(second);
+                        } catch (ClassCastException cause) {
+                            throw new HgStoreClientException("Incompatible Store grouping keys", cause);
+                        }
                     }
                     if (!(o1 instanceof KvElement)) {
                         throw new IllegalStateException(
@@ -143,7 +155,7 @@ public class QueryExecutor {
                 }
 
                 return o1 != null ? 1 : -1;
-            });
+            }, result::reportMergeFailure);
 
             iterator = new StreamFinalAggregationIterator<>(iterator, query.getFuncList());
             if (query.getSampleFactor() != 1) {
@@ -153,10 +165,15 @@ public class QueryExecutor {
         } else if (!isEmpty(query.getOrderBy())) {
             // If sort
             if (query.getSortOrder() != StoreQueryParam.SORT_ORDER.STRICT_ORDER) {
-                iterator = new StreamSortedIterator<>(iterators,
-                                                      new BaseElementComparator(query.getOrderBy(),
-                                                                                query.getSortOrder() ==
-                                                                                StoreQueryParam.SORT_ORDER.ASC));
+                var comparator = new BaseElementComparator(query.getOrderBy(),
+                                                           query.getSortOrder() == StoreQueryParam.SORT_ORDER.ASC);
+                iterator = new StreamSortedIterator<>(iterators, (left, right) -> {
+                    try {
+                        return comparator.compare(left, right);
+                    } catch (ClassCastException cause) {
+                        throw new HgStoreClientException("Incompatible Store order-by values", cause);
+                    }
+                }, result::reportMergeFailure);
             } else {
                 iterator = new StreamStrictOrderIterator<>(query.getQueryParam(), iterators,
                                                            query.getGraph(), this.nodePartitioner);
@@ -170,7 +187,7 @@ public class QueryExecutor {
             iterator = new StreamLimitIterator<>(iterator, query.getLimit());
         }
 
-        return List.of(iterator);
+        return List.of(result.guard(iterator));
     }
 
     /**
@@ -178,41 +195,17 @@ public class QueryExecutor {
      *
      * @param address store node addr
      * @param request initial request
+     * @param result lifecycle shared by the Store streams for this query
      * @return iterator result
      */
-    private StreamKvIterator<BaseElement> getIterator(String address, QueryRequest request) {
+    private StreamKvIterator<BaseElement> getIterator(String address, QueryRequest request,
+                                                      QueryResultScope result) {
         var stub = client.getQueryServiceStub(address);
-        var hasAgg = !isEmpty(request.getFunctionsList());
-
+        int groupKeyCount = request.getGroupBySchemaLabel() ? 1 : request.getGroupByCount();
         var observer = new CommonKvStreamObserver<QueryResponse, BaseElement>(
-                response -> new Iterator<>() {
-                    final Iterator<Kv> itr = response.getDataList().iterator();
-
-                    BaseElement element = null;
-
-                    @Override
-                    public boolean hasNext() {
-                        if (element == null) {
-                            while (itr.hasNext()) {
-                                element = fromKv(request.getTable(), itr.next(), hasAgg,
-                                                 !QueryResultFormat.returnsTaggedElements(request));
-                                if (element != null) {
-                                    break;
-                                }
-                            }
-                        }
-                        return element != null;
-                    }
-
-                    @Override
-                    public BaseElement next() {
-                        try {
-                            return element;
-                        } finally {
-                            element = null;
-                        }
-                    }
-                },
+                response -> decodeRows(request.getTable(), response, request.getFunctionsCount(),
+                                       groupKeyCount, !QueryResultFormat.returnsTaggedElements(request),
+                                       result),
                 QueryExecutor::responseState,
                 QueryExecutor::responseErrorMessage);
 
@@ -248,6 +241,7 @@ public class QueryExecutor {
         observer.setTimeout(this.timeout);
 
         var itr = new StreamKvIterator<>(b -> observer.clear(), observer::consume);
+        result.add(itr);
         observer.sendRequest();
         return itr;
     }
@@ -465,25 +459,58 @@ public class QueryExecutor {
         return new ArrayList<>();
     }
 
+    private HgKvIterator<BaseElement> decodeRows(String table, QueryResponse response, int aggregates,
+                                                 int groupKeyCount, boolean schemaRow,
+                                                 QueryResultScope result) {
+        Iterator<Kv> rows = response.getDataList().iterator();
+        return new HgKvIterator<>() {
+            @Override
+            public boolean hasNext() {
+                return result.failure == null && rows.hasNext();
+            }
+
+            @Override
+            public BaseElement next() {
+                if (result.failure != null) {
+                    throw new NoSuchElementException();
+                }
+                Kv row = rows.next();
+                BaseElement decoded;
+                try {
+                    decoded = fromKv(table, row, aggregates > 0, schemaRow);
+                    if (decoded instanceof KvElement aggregate) {
+                        if (aggregate.getKeys().size() != groupKeyCount) {
+                            throw new IllegalArgumentException("Invalid number of Store grouping keys");
+                        }
+                        if (aggregate.getValues() == null || aggregate.getValues().size() != aggregates) {
+                            throw new IllegalArgumentException("Invalid number of Store aggregate values");
+                        }
+                    }
+                } catch (RuntimeException cause) {
+                    var failure = new HgStoreClientException(
+                            "Failed to decode a Store query row for " + table, cause);
+                    result.fail(failure);
+                    throw result.primaryFailure(failure);
+                }
+                result.checkFailure();
+                return decoded;
+            }
+        };
+    }
+
     private BaseElement fromKv(String table, Kv kv, boolean isAgg, boolean schemaRow) {
         if (isAgg) {
             return KvElement.of(KvSerializer.fromBytes(kv.getKey().toByteArray()),
                                 KvSerializer.fromObjectBytes(kv.getValue().toByteArray()));
         }
 
-        var backendColumn =
-                BackendColumn.of(kv.getKey().toByteArray(), kv.getValue().toByteArray());
-        try {
-            if (IN_EDGE_TABLE.equals(table) || OUT_EDGE_TABLE.equals(table)) {
-                return schemaRow ? serializer.parseSchemaEdge(this.supplier, backendColumn, null, true) :
-                       serializer.parseEdge(this.supplier, backendColumn, null, true);
-            }
-            return schemaRow ? serializer.parseSchemaVertex(this.supplier, backendColumn, null) :
-                   serializer.parseVertex(this.supplier, backendColumn, null);
-        } catch (Exception e) {
-            log.error("parse element error,", e);
-            return null;
+        var backendColumn = BackendColumn.of(kv.getKey().toByteArray(), kv.getValue().toByteArray());
+        if (IN_EDGE_TABLE.equals(table) || OUT_EDGE_TABLE.equals(table)) {
+            return schemaRow ? serializer.parseSchemaEdge(this.supplier, backendColumn, null, true) :
+                   serializer.parseEdge(this.supplier, backendColumn, null, true);
         }
+        return schemaRow ? serializer.parseSchemaVertex(this.supplier, backendColumn, null) :
+               serializer.parseVertex(this.supplier, backendColumn, null);
     }
 
     /**
@@ -539,8 +566,8 @@ public class QueryExecutor {
      * @return List contains BaseElement
      * @throws PDException if failed
      */
-    private List<HgKvIterator<BaseElement>> getSimpleIterator(StoreQueryParam query) throws
-                                                                                     PDException {
+    private List<HgKvIterator<BaseElement>> getSimpleIterator(StoreQueryParam query,
+                                                              QueryResultScope result) throws PDException {
 
         return getNodeTasks(query).parallelStream()
                                   .map(entry -> {
@@ -550,18 +577,7 @@ public class QueryExecutor {
                                           throw new RuntimeException(response.getMessage());
                                       }
 
-                                      var data = response.getDataList().iterator();
-                                      return new HgKvIterator<BaseElement>() {
-                                          @Override
-                                          public boolean hasNext() {
-                                              return data.hasNext();
-                                          }
-
-                                          @Override
-                                          public BaseElement next() {
-                                              return fromKv(query.getTable(), data.next(), false, true);
-                                          }
-                                      };
+                                      return decodeRows(query.getTable(), response, 0, 0, true, result);
                                   })
                                   .collect(Collectors.toList());
     }
@@ -573,31 +589,192 @@ public class QueryExecutor {
      * @return List contains count iterator
      * @throws PDException if failed
      */
-    private List<HgKvIterator<BaseElement>> getCountIterator(StoreQueryParam query) throws
-                                                                                    PDException {
+    private List<HgKvIterator<BaseElement>> getCountIterator(StoreQueryParam query,
+                                                             QueryResultScope result) throws PDException {
 
         return getNodeTasks(query).parallelStream()
-                                  .map(entry -> {
-                                      var stub = client.getQueryServiceBlockingStub(entry.getV1())
-                                                       .withDeadlineAfter(3600, TimeUnit.SECONDS);
-                                      var response = stub.count(entry.getV2().build());
-                                      if (!response.getIsOk()) {
-                                          throw new RuntimeException(response.getMessage());
-                                      }
+                    .map(entry -> {
+                        var stub = client.getQueryServiceBlockingStub(entry.getV1())
+                                         .withDeadlineAfter(3600, TimeUnit.SECONDS);
+                        var response = stub.count(entry.getV2().build());
+                        if (!response.getIsOk()) {
+                            throw new RuntimeException(response.getMessage());
+                        }
 
-                                      var data = response.getDataList().iterator();
-                                      return new HgKvIterator<BaseElement>() {
-                                          @Override
-                                          public boolean hasNext() {
-                                              return data.hasNext();
-                                          }
+                        return decodeRows(query.getTable(), response, query.getFuncList().size(),
+                                          0, false, result);
+                    })
+                    .collect(Collectors.toList());
+    }
 
-                                          @Override
-                                          public BaseElement next() {
-                                              return fromKv(query.getTable(), data.next(), true, false);
-                                          }
-                                      };
-                                  })
-                                  .collect(Collectors.toList());
+    static final class QueryResultScope {
+
+        private final List<StreamKvIterator<BaseElement>> streams = new ArrayList<>();
+        private final CompletableFuture<Void> cleanupComplete = new CompletableFuture<>();
+        private volatile Throwable failure;
+
+        void add(StreamKvIterator<BaseElement> stream) {
+            synchronized (this) {
+                if (this.failure == null) {
+                    this.streams.add(stream);
+                    return;
+                }
+            }
+            closeStream(stream, this.failure);
+        }
+
+        void fail(Throwable failure) {
+            List<StreamKvIterator<BaseElement>> active;
+            synchronized (this) {
+                if (this.failure != null) {
+                    if (this.failure != failure) {
+                        this.failure.addSuppressed(failure);
+                    }
+                    return;
+                }
+                this.failure = failure;
+                active = new ArrayList<>(this.streams);
+                this.streams.clear();
+            }
+            try {
+                for (var stream : active) {
+                    closeStream(stream, failure);
+                }
+            } finally {
+                this.cleanupComplete.complete(null);
+            }
+        }
+
+        private static void closeStream(StreamKvIterator<BaseElement> stream, Throwable failure) {
+            try {
+                stream.close();
+            } catch (RuntimeException | Error closeFailure) {
+                if (closeFailure != failure) {
+                    failure.addSuppressed(closeFailure);
+                }
+            }
+        }
+
+        private RuntimeException reportMergeFailure(RuntimeException observed) {
+            if (observed instanceof HgStoreClientException) {
+                fail(observed);
+            }
+            return primaryFailure(observed);
+        }
+
+        private RuntimeException primaryFailure(RuntimeException observed) {
+            if (this.failure instanceof RuntimeException primary) {
+                this.cleanupComplete.join();
+                return primary;
+            }
+            return observed;
+        }
+
+        void checkFailure() {
+            if (this.failure instanceof RuntimeException primary) {
+                this.cleanupComplete.join();
+                throw primary;
+            }
+        }
+
+        List<HgKvIterator<BaseElement>> guardAll(List<HgKvIterator<BaseElement>> iterators) {
+            return iterators.stream().map(this::guard).collect(Collectors.toList());
+        }
+
+        HgKvIterator<BaseElement> guard(HgKvIterator<BaseElement> iterator) {
+            return new HgKvIterator<>() {
+                private boolean failureReported;
+
+                private void reportFailure() {
+                    if (!this.failureReported && QueryResultScope.this.failure instanceof RuntimeException primary) {
+                        this.failureReported = true;
+                        throw primaryFailure(primary);
+                    }
+                }
+
+                private RuntimeException report(RuntimeException observed) {
+                    if (observed instanceof HgStoreClientException && QueryResultScope.this.failure == null) {
+                        fail(observed);
+                    }
+                    if (QueryResultScope.this.failure != null) {
+                        this.failureReported = true;
+                    }
+                    return primaryFailure(observed);
+                }
+
+                @Override
+                public boolean hasNext() {
+                    if (QueryResultScope.this.failure != null) {
+                        this.reportFailure();
+                        return false;
+                    }
+                    boolean more;
+                    try {
+                        more = iterator.hasNext();
+                    } catch (RuntimeException observed) {
+                        throw this.report(observed);
+                    }
+                    this.reportFailure();
+                    return more;
+                }
+
+                @Override
+                public BaseElement next() {
+                    if (QueryResultScope.this.failure != null) {
+                        this.reportFailure();
+                        throw new NoSuchElementException();
+                    }
+                    BaseElement row;
+                    try {
+                        row = iterator.next();
+                    } catch (RuntimeException observed) {
+                        throw this.report(observed);
+                    }
+                    this.reportFailure();
+                    return row;
+                }
+
+                @Override
+                public void close() {
+                    iterator.close();
+                }
+
+                private <T> T metadata(Supplier<T> accessor) {
+                    try {
+                        QueryResultScope.this.checkFailure();
+                        T value = accessor.get();
+                        QueryResultScope.this.checkFailure();
+                        return value;
+                    } catch (RuntimeException observed) {
+                        // A metadata accessor can initialize a merge that records its own failure.
+                        this.reportFailure();
+                        throw primaryFailure(observed);
+                    }
+                }
+
+                @Override
+                public byte[] key() {
+                    return this.metadata(iterator::key);
+                }
+
+                @Override
+                public byte[] value() {
+                    return this.metadata(iterator::value);
+                }
+
+                @Override
+                public byte[] position() {
+                    return this.metadata(iterator::position);
+                }
+
+                @Override
+                public void seek(byte[] position) {
+                    this.metadata(() -> {
+                        iterator.seek(position);
+                        return null;
+                    });
+                }
+            };
+        }
     }
 }
