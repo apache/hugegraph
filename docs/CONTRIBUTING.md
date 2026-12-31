@@ -93,17 +93,22 @@ Types are `feat`, `fix`, `chore`, `docs`, `refactor`, or `BREAKING CHANGE`.
 Start the description with a lowercase verb, keep it under 50 characters, and include
 three to five core change points in the body. For example: `fix(server): handle missing vertices`.
 
-Prepare the description and inline image using the [PR template](../.github/PULL_REQUEST_TEMPLATE.md).
+Prepare the description using the [PR template](../.github/PULL_REQUEST_TEMPLATE.md).
 Push your topic branch and open or update a PR against the intended upstream branch.
 Link the related issue when applicable.
 
 ### Write the PR description
 
-Every PR (except typo-only fixes) needs a concrete before/after example and an
-inline image. Explain what the user sees today, why it happens and what changes.
+Every PR except a typo-only fix must include **both a compact Unicode diagram
+and an inline image** under **Main Changes**. Give a concrete before/after
+example. Explain what the user sees today, why it happens and what changes.
 Name the part of the system that makes the decision.
 
-In **Main Changes**, include an inline image that explains how the change works.
+Use the two views to answer different questions about the same change. In the
+example below, the Unicode diagram shows which bytes change and the animation
+shows when a write is allowed.
+
+**Required inline image.** Show how the change works.
 Give each image one question to answer. For a storage change, align the two record
 layouts and highlight the fields that change. For a distributed operation, group
 components by node and draw arrows for the data that crosses the network.
@@ -174,10 +179,11 @@ function moveMarker(path, marker, t, start, end) {
   in one sentence.
 - Use a small table if support varies by backend, topology or input.
 
-**Optional text diagrams.** Use these to supplement the required image. Prefer
-compact Unicode in a fenced `text` block over Mermaid. Aim for 80 columns or fewer.
-Use ASCII if the characters fail to align. Choose either layout below or combine
-them when both questions matter.
+**Required Unicode diagram.** Include at least one diagram in a fenced `text`
+block so reviewers can follow the change even when images fail to load.
+Use Unicode lines, branches or arrows. A screenshot, ASCII-only sketch or
+Mermaid block cannot replace it. Aim for 80 columns or fewer. If the labels
+drift in preview, shorten them or switch to a compact tree.
 
 - For architecture, outline components as in the [HugeGraph README](../README.md#architecture).
   For records, draw field boundaries and align matching fields vertically.
@@ -233,8 +239,8 @@ and it loads in the GitHub preview.
 In **Verifying these changes**, give the setup, action and observed result for the
 main path and a boundary case. State what remains untested. For performance claims,
 include the baseline, workload, units and any regressions. Summarize results and link
-to detailed logs. Before requesting review, check that the description and image
-match the latest diff, reviewers can see the image and any text diagrams stay aligned.
+to detailed logs. Before requesting review, preview the PR on GitHub. Check that
+the Unicode diagram stays aligned, the image loads and both match the latest diff.
 
 ### Review the final diff
 

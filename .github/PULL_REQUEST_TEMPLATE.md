@@ -14,11 +14,12 @@ Give one input or scenario. What happens today, why, and what should happen afte
 
 ## Main Changes
 
-<!-- Include an inline image with descriptive alt text (except for typo-only fixes).
+<!-- Except for typo-only fixes, both visuals are required here.
+Add a compact Unicode diagram in a fenced `text` block and an inline image with descriptive alt text.
 Show what changes and what stays fixed, as in the #3653 example in the writing guide above.
 Do not use Graphviz or recreate a chain of generic text boxes with another tool. -->
 
-- [ ] I explained the before/after behavior and checked that the inline image renders and matches the diff.
+- [ ] I explained the before/after behavior and checked that the **Unicode diagram** and **inline image** both render correctly and match the diff.
 
 ## Verifying these changes
 
