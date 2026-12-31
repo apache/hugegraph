@@ -43,8 +43,10 @@ Commons: shared utilities; independent compiler and test settings
 Use the [template](.github/PULL_REQUEST_TEMPLATE.md) and [writing guide](docs/CONTRIBUTING.md#write-the-pr-description)
 for every PR to describe the before/after behavior, report verification results and
 include an inline image with descriptive alt text under **Main Changes** (except
-typo-only fixes). Before requesting review, check that the image loads and that both
-the description and image match the latest diff.
+typo-only fixes). Show the actual objects and the decision that changes the outcome,
+as in [#3653](https://github.com/apache/hugegraph/pull/3653). Do not use Graphviz
+or chains of generic text boxes. Before requesting review, check that the image
+loads and that both the description and image match the latest diff.
 
 ## Build and validation
 

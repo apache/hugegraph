@@ -100,18 +100,55 @@ Link the related issue when applicable.
 ### Write the PR description
 
 Every PR (except typo-only fixes) needs a concrete before/after example and an
-inline image. Explain what
-the user sees today, why it happens and what changes. Name the part of the system
-that makes the decision.
+inline image. Explain what the user sees today, why it happens and what changes.
+Name the part of the system that makes the decision.
 
 In **Main Changes**, include an inline image that explains how the change works.
 Give each image one question to answer. For a storage change, align the two record
 layouts and highlight the fields that change. For a distributed operation, group
 components by node and draw arrows for the data that crosses the network.
 
-Keep text inside the image to short labels, key values and branch conditions.
-Put explanations, exceptions and test results in the PR text or a table. If the
-reader has to read a paragraph inside a box to follow the flow, redraw that part.
+**Do not use Graphviz for PR images.** Avoid chains of generic text boxes joined
+by arrows, even with other tools. If hiding the captions leaves no clue what
+changed, draw the records, buffers or components involved. Keep only short labels,
+key values and branch conditions in the image. Put explanations and test results
+in the PR text.
+
+**When can the converter write a copy?** A diagram labeled `Read → Check → Write`
+hides the decision. [PR #3653](https://github.com/apache/hugegraph/pull/3653)
+shows the same record under two ownership conditions.
+
+![One owner allows a copy with a new prefix and unchanged k42 and v7. Two claims stop the write.](../.github/images/graph-id-flow.gif)
+
+The source stays read-only. In this example, one verified owner lets the
+converter change just the prefix from `0xFFFE` to `0x0000` in the copy.
+On the lower path, the same key connects to both A and B. The path ends
+at a stop sign before any write.
+
+<details>
+<summary>How the animation in #3653 follows an SVG path</summary>
+
+Keep the record and both paths fixed. Call this helper, adapted from the
+#3653 renderer, once per frame for each path and its marker. Draw the marker
+at `(0, 0)` in an SVG group. Converting the point to that group's coordinates
+keeps the marker on the path even when the path is in a translated group.
+
+```js
+function moveMarker(path, marker, t, start, end) {
+  const active = start < end && t >= start && t <= end;
+  marker.setAttribute("visibility", active ? "visible" : "hidden");
+  if (!active) return;
+
+  const fraction = (t - start) / (end - start);
+  const point = path.getPointAtLength(path.getTotalLength() * fraction);
+  const toGroup = marker.parentElement.getScreenCTM().inverse()
+    .multiply(path.getScreenCTM());
+  const { x, y } = point.matrixTransform(toGroup);
+  marker.setAttribute("transform", `translate(${x} ${y})`);
+}
+```
+
+</details>
 
 - For a sequence of events, prefer a short looping GIF generated programmatically
   from HTML, SVG or Canvas. Keep the layout fixed and animate only the elements that
@@ -120,12 +157,21 @@ reader has to read a paragraph inside a box to follow the flow, redraw that part
   and pause briefly on the key outcome before the loop restarts.
   - As a starting target (not a hard limit), aim for 15–20 FPS, a 6–15 s loop and
     under 1 MB; enable partial-frame optimization to keep file size small.
-  - Reference example: the [graph ID flow GIF](../.github/images/graph-id-flow.gif)
-    in [PR #3653](https://github.com/apache/hugegraph/pull/3653) (1400×590, 20 FPS,
-    250 frames, 12.5 s, ~490 KB).
+  - The example above highlights both prefixes together. Its renderer captures
+    250 frames at 20 FPS for a 12.5 s loop (1400×590, ~490 KB).
 - For a static comparison, prefer native image generation when available.
-  Otherwise, render HTML or SVG to PNG.
-- Check labels, values and arrows against the diff. State the takeaway in one sentence.
+  Otherwise, render HTML or SVG to PNG. When prompting a model, use the diff
+  and tests to specify one input, the condition that changes the outcome and
+  what must stay fixed. For the example above, try this prompt.
+
+  > Align the source and copy field by field. For one owner, highlight only
+  > the prefix change from `0xFFFE` to `0x0000`. Keep `k42` and `v7` in place.
+  > For conflicting claims, connect the same key to A and B and end at a
+  > stop sign with no copy. Use short labels and no paragraphs.
+
+- At PR width, check that lengths, positions and arrow endpoints show the right
+  relationships. Verify labels and values against the diff. State the takeaway
+  in one sentence.
 - Use a small table if support varies by backend, topology or input.
 
 **Optional text diagrams.** Use these to supplement the required image. Prefer

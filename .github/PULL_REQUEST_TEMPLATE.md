@@ -14,8 +14,9 @@ Give one input or scenario. What happens today, why, and what should happen afte
 
 ## Main Changes
 
-<!-- Explain how the change works and include an inline image with descriptive alt text.
-See the writing guide linked above for examples and publishing steps. -->
+<!-- Include an inline image with descriptive alt text (except for typo-only fixes).
+Show what changes and what stays fixed, as in the #3653 example in the writing guide above.
+Do not use Graphviz or recreate a chain of generic text boxes with another tool. -->
 
 - [ ] I explained the before/after behavior and checked that the inline image renders and matches the diff.
 
