@@ -104,11 +104,16 @@ and an inline image** under **Main Changes**. Give a concrete before/after
 example. Explain what the user sees today, why it happens and what changes.
 Name the part of the system that makes the decision.
 
-Use the two views to answer different questions about the same change. In the
-example below, the Unicode diagram shows which bytes change and the animation
-shows when a write is allowed.
+For a test-only PR, lead with the corrected expectation and say whether
+production behavior changes. For example, “The test now expects one call to
+`query.test()` instead of zero. Intersecting `LABEL IN (1, 2)` with `LABEL = 1`
+leaves two conditions even though only one label matches. Filtering is unchanged.”
 
-**Required inline image.** Show how the change works.
+Both views can explain the same step or cover different aspects of the change.
+In the example below, the GIF shows when the converter can write a copy and
+the Unicode diagram shows which bytes change.
+
+**Required inline image.** Prefer a short looping GIF whenever practical.
 Give each image one question to answer. For a storage change, align the two record
 layouts and highlight the fields that change. For a distributed operation, group
 components by node and draw arrows for the data that crosses the network.
@@ -155,13 +160,12 @@ function moveMarker(path, marker, t, start, end) {
 
 </details>
 
-- For a sequence of events, prefer a short looping GIF generated programmatically
-  from HTML, SVG or Canvas. Keep the layout fixed and animate only the elements that
-  change, using moving markers, path tracing, progressive highlights or opacity shifts
-  to show data flow and state changes. Keep the first frame understandable on its own
-  and pause briefly on the key outcome before the loop restarts.
-  - As a starting target (not a hard limit), aim for 15–20 FPS, a 6–15 s loop and
-    under 1 MB; enable partial-frame optimization to keep file size small.
+- Generate the GIF from HTML, SVG or Canvas. Keep the layout fixed and the
+  first frame understandable on its own. Animate the data or decision, such
+  as a record taking one of two paths or a tentative cost dropping from 5 to 1.
+  Pause on the outcome. If only the captions would light up in turn, use a still.
+  - Aim for 15–20 FPS, a 6–15 s loop and under 1 MB. Partial-frame optimization
+    can help keep the file small.
   - The example above highlights both prefixes together. Its renderer captures
     250 frames at 20 FPS for a 12.5 s loop (1400×590, ~490 KB).
 - For a static comparison, prefer native image generation when available.
@@ -177,13 +181,17 @@ function moveMarker(path, marker, t, start, end) {
 - At PR width, check that lengths, positions and arrow endpoints show the right
   relationships. Verify labels and values against the diff. State the takeaway
   in one sentence.
+- Label outcomes forced by a mock or stub, or show only the measured action.
+  If a stub always returns `false`, show how many times the code called it.
+  A red cross alone could suggest that the production filter rejected the edge.
 - Use a small table if support varies by backend, topology or input.
 
 **Required Unicode diagram.** Include at least one diagram in a fenced `text`
 block so reviewers can follow the change even when images fail to load.
 Use Unicode lines, branches or arrows. A screenshot, ASCII-only sketch or
-Mermaid block cannot replace it. Aim for 80 columns or fewer. If the labels
-drift in preview, shorten them or switch to a compact tree.
+Mermaid block cannot replace it. Aim for about **32 columns** for short diagrams.
+Preview at **360 px** with images hidden. Check that the change is still clear
+without scrolling sideways. Shorten labels or stack branches if needed.
 
 - For architecture, outline components as in the [HugeGraph README](../README.md#architecture).
   For records, draw field boundaries and align matching fields vertically.
@@ -193,30 +201,28 @@ drift in preview, shorten them or switch to a compact tree.
 
 **Which bytes change?** In this HStore example, a lookup using graph ID `0x0000`
 misses a key stored under `0xFFFE`. The offline converter rewrites the two-byte
-prefix in a separate copy. The suffix and the value stay unchanged.
+prefix in a separate copy. The key suffix `k42` and value `v7` stay unchanged.
 
 ```text
-                  Key               Value
-         ┌─────────┬─────────┐
-Source   │ 0xFFFE  │ suffix  │  →   value
-         └────┬────┴────┬────┘        │
-           rewrite    keep          keep
-         ┌────▼────┬────▼────┐        ▼
-Copy     │ 0x0000  │ suffix  │  →   value
-         └─────────┴─────────┘
+              Key         Value
+       ┌─────────┬─────┐
+Source │ 0xFFFE  │ k42 │ →  v7
+       └────┬────┴──┬──┘    │
+         rewrite    │       │
+       ┌────▼────┬──▼──┐    ▼
+Copy   │ 0x0000  │ k42 │ →  v7
+       └─────────┴─────┘
 ```
 
 **When can the converter write?** Assume the other preflight checks pass.
 Unknown or conflicting historical ownership stops conversion.
 
 ```text
-               ╭───────────────────╮
-               │ One proven owner? │
-               ╰─────────┬─────────╯
-            ╭────────────┴────────────╮
-           Yes                       No
-            ▼                         ▼
-Write copy → Verify value    Stop before writing
+╭───────────────────╮
+│ One proven owner? │
+╰─┬─────────────────╯
+  ├─ Yes → Write copy → Verify
+  └─ No  → Stop before writing
 ```
 
 | Review question | What to check |

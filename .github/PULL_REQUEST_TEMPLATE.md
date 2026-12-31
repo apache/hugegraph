@@ -10,13 +10,16 @@ See https://github.com/apache/hugegraph/blob/master/docs/CONTRIBUTING.md#write-t
 Link any related issue. Use "Closes #1234" only if this PR resolves it.
 Link any related design or mailing list discussion.
 Give one input or scenario. What happens today, why, and what should happen after this change?
+For test-only PRs, lead with the corrected expectation and say whether production behavior changes.
 -->
 
 ## Main Changes
 
 <!-- Except for typo-only fixes, both visuals are required here.
-Add a compact Unicode diagram in a fenced `text` block and an inline image with descriptive alt text.
-Show what changes and what stays fixed, as in the #3653 example in the writing guide above.
+Add a Unicode diagram in a fenced `text` block. Aim for about 32 columns for short diagrams.
+Preview at 360 px with images hidden. Can reviewers still follow the change?
+Add an inline image with alt text. Prefer a GIF when practical, as in the #3653 example.
+Animate the change and make the first frame clear on its own. Both views can show the same step.
 Do not use Graphviz or recreate a chain of generic text boxes with another tool. -->
 
 - [ ] I explained the before/after behavior and checked that the **Unicode diagram** and **inline image** both render correctly and match the diff.
@@ -26,6 +29,7 @@ Do not use Graphviz or recreate a chain of generic text boxes with another tool.
 <!--
 Select the applicable option. Give the setup and observed results for the main path
 and a boundary case. Note untested cases. For benchmarks, include the baseline and workload.
+Label results forced by mocks or stubs, or report only what you measured.
 -->
 
 - [ ] Trivial rework / code cleanup without any test coverage. (No Need)

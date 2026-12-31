@@ -41,13 +41,20 @@ Commons: shared utilities; independent compiler and test settings
 ## PR descriptions
 
 Use the [template](.github/PULL_REQUEST_TEMPLATE.md) and [writing guide](docs/CONTRIBUTING.md#write-the-pr-description)
-to describe the before/after behavior and report verification results. Every PR
-except a typo-only fix must include **both** a compact Unicode diagram in a fenced
-`text` block and an inline image with descriptive alt text under **Main Changes**.
-Show the actual objects and the decision that changes the outcome, as in
-[#3653](https://github.com/apache/hugegraph/pull/3653). Do not use Graphviz or
-chains of generic text boxes. Before requesting review, check that the Unicode
-diagram stays aligned, the image loads and both match the latest diff.
+to describe the before/after behavior and report verification results. For test-only
+PRs, lead with the corrected expectation and say whether production behavior changes.
+Label any forced mock results or show only what you measured.
+
+Every PR except a typo-only fix must include **both** under **Main Changes**.
+
+- A compact Unicode diagram in a fenced `text` block. Aim for about 32 columns
+  for short diagrams. Preview at 360 px with images hidden.
+- An inline image with descriptive alt text. Prefer a GIF when practical, as in
+  [#3653](https://github.com/apache/hugegraph/pull/3653). Animate the change and
+  make the first frame clear on its own. Do not use Graphviz or chains of text boxes.
+
+Both views can cover the same step. Check alignment, image loading and accuracy
+against the latest diff before requesting review.
 
 ## Build and validation
 
