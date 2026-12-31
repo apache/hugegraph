@@ -32,6 +32,7 @@ import org.apache.hugegraph.store.upgrade.GraphIdUpgradeTest;
 import org.apache.hugegraph.store.util.FileObjectIteratorTest;
 import org.apache.hugegraph.store.util.FilterIteratorCleanupTest;
 import org.apache.hugegraph.store.util.FilterIteratorColumnEqualityTest;
+import org.apache.hugegraph.store.util.MapLimitIteratorBaseElementTest;
 import org.apache.hugegraph.store.util.SortShuffleSerializerTest;
 import org.apache.hugegraph.store.util.SortShuffleTest;
 import org.apache.hugegraph.store.util.TypeTransIteratorTest;
@@ -64,6 +65,7 @@ import lombok.extern.slf4j.Slf4j;
         FileObjectIteratorTest.class,
         FilterIteratorCleanupTest.class,
         FilterIteratorColumnEqualityTest.class,
+        MapLimitIteratorBaseElementTest.class,
         SortShuffleSerializerTest.class,
         SortShuffleTest.class,
         TypeTransIteratorTest.class,
