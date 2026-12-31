@@ -172,3 +172,28 @@ SeaTunnel/Vermeer HTTP defaults to NodePort in easy mode and ClusterIP in strict
 mode; login stays required and peer channels stay internal. Entry commands and
 overrides are in the [SeaTunnel](../docs/seatunnel.md) and
 [Vermeer](../docs/vermeer.md#optional-native-administration) guides.
+
+## Internal PD and Store monitoring
+
+For a fresh installation, copy [values-internal-monitoring.yaml](values-internal-monitoring.yaml)
+and set both selectors to labels controlled by the monitoring operator.
+Apply the file after the single or cluster preset. For example, from the
+repository root, render just the policies with your edited copy:
+
+```bash
+helm template hg ./helm/hugegraph -n hugegraph \
+  -f helm/hugegraph/values-cluster.yaml -f ./my-monitoring.yaml \
+  --show-only templates/networkpolicy.yaml
+```
+
+The example enables strict mode and keeps the PD client Service internal.
+It adds the same peer to PD and Store. A monitoring Pod must match **both**
+the namespace and Pod selectors. The named TCP port `rest` follows each
+component's configured port. The rule covers that whole listener, including
+non-metrics traffic. Keep application authorization in place.
+
+Use a CNI that enforces NetworkPolicy. Verify the rendered selectors and
+client access before rollout. Other matching policies can also allow traffic.
+For upgrades, review inherited Service settings and existing rules first.
+Helm replaces the PD and Store `extraIngress` lists. Merge any required rules
+into your copy and add Server and Hubble client rules separately.

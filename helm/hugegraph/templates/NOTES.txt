@@ -258,6 +258,11 @@ networkPolicy.<component>.extraIngress; enforcement depends on the cluster netwo
 {{- if and $.Values.server.advertiseUrl (empty (get $hubblePolicy "extraEgress")) $hubbleEnabled (eq $.Values.hubble.mode "pd") }}
   For an external server.advertiseUrl, also add networkPolicy.hubble.extraEgress for that address.
 {{- end }}
+{{- else }}
+
+Base NetworkPolicy is disabled. The chart does not apply extraIngress rules for PD,
+Store, Server or Hubble. For internal monitoring, review the selectors and client
+access in helm/hugegraph/examples/values-internal-monitoring.yaml before installation.
 {{- end }}
 {{- if .Values.server.advertiseUrl }}
 
