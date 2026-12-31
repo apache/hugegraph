@@ -56,7 +56,7 @@ public final class GraphIdUpgrade implements AutoCloseable {
     private static final int HSTORE_17_DATA_VERSION = 1;
     private static final byte[] LEGACY_PREFIX = {(byte) 0xFF, (byte) 0xFE};
     private static final String STORE_META = "hgstore-metadata";
-    private static final String INCOMPLETE = "INCOMPLETE";
+    static final String INCOMPLETE = "INCOMPLETE";
 
     private final ColumnFamilyOptions options = new ColumnFamilyOptions()
             .setNumLevels(8).setMergeOperatorName("uint64add");

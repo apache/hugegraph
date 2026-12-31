@@ -214,7 +214,10 @@ bin/hugegraph-store-check.sh --check --config /srv/hg/conf --data-path "${root}.
 ```
 
 Require exit zero and match the reported DB and snapshot counts against
-the inventory. An empty directory can pass with zero databases.
+the inventory. Both the offline check and Store startup refuse a data root
+containing `INCOMPLETE`, even before staging creates any databases. Never
+delete the marker to force a check to pass. An unmarked empty directory
+can pass with zero databases.
 
 A clean checker cannot prove ownership, original completeness or a successful
 switch elsewhere. On a nonzero exit, an unexpected result, an interrupted

@@ -165,6 +165,10 @@ public final class LegacyGraphIdChecker {
         try (DatabaseLocks locks = new DatabaseLocks(offline)) {
             Path metadata = roots.get(0).resolve("hgstore-metadata");
             boolean metadataExists = entryExists(metadata);
+            // Check every root before startup can create a metadata LOCK file.
+            for (Path root : roots) {
+                requireCompleteRoot(root);
+            }
             if (metadataExists) {
                 requireCurrent(metadata);
                 locks.add(metadata);
@@ -200,8 +204,10 @@ public final class LegacyGraphIdChecker {
                                         "ownership before upgrading.");
                             }
                             Set<Integer> storedPartitions = new HashSet<>();
-                            discover(Path.of(location.getStoreLocation()), location.getPartitionId(),
-                                     databases, snapshots, storedPartitions);
+                            Path storedRoot = Path.of(location.getStoreLocation());
+                            requireCompleteRoot(storedRoot);
+                            discover(storedRoot, location.getPartitionId(), databases,
+                                     snapshots, storedPartitions);
                             if (offline && !storedPartitions.contains(location.getPartitionId())) {
                                 throw new IOException("Cannot verify partition " + location.getPartitionId() +
                                         " at stored location " + location.getStoreLocation() +
@@ -222,6 +228,15 @@ public final class LegacyGraphIdChecker {
                 checkDatabase(snapshot, config);
             }
             return new InspectionResult(databases.size(), snapshots.size(), metadataExists);
+        }
+    }
+
+    private static void requireCompleteRoot(Path root) throws IOException {
+        // Staging creates this marker before any databases and removes it only after the final flush.
+        Path marker = root.resolve(GraphIdUpgrade.INCOMPLETE);
+        if (entryExists(marker)) {
+            throw new IOException("Incomplete GraphID upgrade at " + marker +
+                                  ". Do not activate this output or remove the marker.");
         }
     }
 
