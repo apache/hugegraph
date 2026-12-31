@@ -166,9 +166,9 @@ class PolicyTest(unittest.TestCase):
             self.assertTrue(self.plan_for([path])["riscv64"])
             self.assertTrue(self.plan_for([path])["macos_full"])
         for path in ["hugegraph-server/hugegraph-core/src/main/resources/proto/A.proto",
-                     "hugegraph-pd/hg-pd-grpc/src/main/proto/A.proto"]:
+                     "hugegraph-pd/hg-pd-grpc/src/main/proto/A.proto",
+                     "hugegraph-store/hg-store-grpc/src/main/proto/A.proto"]:
             self.assertTrue(self.plan_for([path])["riscv64"])
-        self.assertFalse(self.plan_for(["hugegraph-store/hg-store-grpc/src/main/proto/A.proto"])["riscv64"])
         self.assertFalse(self.plan_for(["hugegraph-pd/hg-pd-core/pom.xml"])["riscv64"])
         native = self.plan_for(["hugegraph-server/hugegraph-dist/src/assembly/travis/run-native-runtime-smoke-test.sh"])
         self.assertTrue(native["macos_full"])
