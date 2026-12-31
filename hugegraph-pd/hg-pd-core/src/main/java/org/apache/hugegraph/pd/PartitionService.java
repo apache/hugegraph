@@ -1568,6 +1568,7 @@ public class PartitionService implements RaftStateListener {
         log.info("Partition service reload cache from rocksdb, due to leader change");
         try {
             partitionMeta.reload();
+            storeService.refreshClusterStatusAfterElection();
         } catch (PDException e) {
             log.error("Partition meta reload exception {}", e);
         }

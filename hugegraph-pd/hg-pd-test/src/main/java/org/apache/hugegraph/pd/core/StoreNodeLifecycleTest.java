@@ -34,12 +34,112 @@ import org.apache.hugegraph.pd.config.PDConfig;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.pd.grpc.Pdpb;
 import org.apache.hugegraph.pd.meta.ConfigMetaStore;
+import org.apache.hugegraph.pd.meta.PartitionMeta;
 import org.apache.hugegraph.pd.meta.StoreInfoMeta;
+import org.apache.hugegraph.pd.meta.TaskInfoMeta;
+import org.apache.hugegraph.pd.raft.RaftEngine;
 import org.junit.Assert;
 import org.junit.Test;
 import org.mockito.Mockito;
 
 public class StoreNodeLifecycleTest {
+
+    @Test
+    public void testLeaderReloadRestoresHealthBeforeNextHeartbeat() throws Exception {
+        Fixture fixture = establishedCluster();
+        fixture.leaderReload(false);
+        Assert.assertEquals(Metapb.ClusterState.Cluster_Not_Ready, fixture.service.getClusterStats().getState());
+        fixture.leaderReload(true);
+        Assert.assertEquals(Metapb.ClusterState.Cluster_OK, fixture.service.getClusterStats().getState());
+        Mockito.verify(fixture.meta, Mockito.never()).keepStoreAlive(Mockito.any());
+    }
+
+    @Test
+    public void testLeaderReloadIgnoresReplayedLeasesWithoutFreshHeartbeats() throws Exception {
+        Fixture fixture = establishedCluster();
+        fixture.config.getStore().setKeepAliveTimeout(60);
+        fixture.live(1, 2, 3);
+        long now = System.currentTimeMillis();
+        fixture.stores.compute(3L, (id, store) -> store.toBuilder().setLastHeartbeat(now - 90_000L).build());
+        for (long timestamp : List.of(0L, -1L, now - 60_000L, now + 60_000L)) {
+            fixture.stores.compute(2L, (id, store) -> store.toBuilder().setLastHeartbeat(timestamp).build());
+            fixture.leaderReload(true);
+            Assert.assertEquals(Metapb.ClusterState.Cluster_Not_Ready, fixture.service.getClusterStats().getState());
+        }
+        fixture.stores.compute(2L, (id, store) -> store.toBuilder().setLastHeartbeat(now - 30_000L).build());
+        fixture.leaderReload(true);
+        Assert.assertEquals(Metapb.ClusterState.Cluster_OK, fixture.service.getClusterStats().getState());
+    }
+
+    @Test
+    public void testLeaderReloadRequiresHealthyGroupsAndLiveMajorities() throws Exception {
+        Fixture fixture = establishedCluster();
+        fixture.groups.clear();
+        fixture.live(1, 2, 3);
+        fixture.leaderReload(true);
+        Assert.assertEquals(Metapb.ClusterState.Cluster_Not_Ready, fixture.service.getClusterStats().getState());
+        var group = group(0, 1, 2, 3).toBuilder();
+        for (var state : List.of(Metapb.PartitionState.PState_Offline, Metapb.PartitionState.PState_Fault)) {
+            fixture.groups.put(0, group.setState(state).build());
+            fixture.leaderReload(true);
+            Assert.assertEquals(Metapb.ClusterState.Cluster_Not_Ready, fixture.service.getClusterStats().getState());
+        }
+        fixture.groups.put(0, group.setState(Metapb.PartitionState.PState_Normal).build());
+        fixture.live(1);
+        fixture.leaderReload(true);
+        Assert.assertEquals(Metapb.ClusterState.Cluster_Not_Ready, fixture.service.getClusterStats().getState());
+        fixture.live(1, 2);
+        for (var state : List.of(Metapb.ClusterState.Cluster_Offline, Metapb.ClusterState.Cluster_Fault)) {
+            fixture.service.updateClusterStatus(state);
+            fixture.leaderReload(true);
+            Assert.assertEquals(state, fixture.service.getClusterStats().getState());
+        }
+    }
+
+    @Test
+    public void testLeaderReloadSkipsMaintenanceAndStepDown() throws Exception {
+        Fixture fixture = establishedCluster();
+        Mockito.when(fixture.tasks.hasSplitTaskDoing()).thenReturn(true, false);
+        Mockito.when(fixture.tasks.hasMoveTaskDoing()).thenReturn(true, false);
+        fixture.leaderReload(true);
+        Assert.assertEquals(Metapb.ClusterState.Cluster_Not_Ready, fixture.service.getClusterStats().getState());
+        fixture.leaderReload(true);
+        Assert.assertEquals(Metapb.ClusterState.Cluster_Not_Ready, fixture.service.getClusterStats().getState());
+        fixture.leaderReload(true, false);
+        Assert.assertEquals(Metapb.ClusterState.Cluster_Not_Ready, fixture.service.getClusterStats().getState());
+        fixture.leaderReload(true);
+        Assert.assertEquals(Metapb.ClusterState.Cluster_OK, fixture.service.getClusterStats().getState());
+    }
+
+    @Test
+    public void testLeaderReloadWaitsForCompleteMetadata() throws Exception {
+        Fixture fixture = establishedCluster();
+        var previous = fixture.service.getClusterStats();
+        Mockito.doAnswer(call -> {
+            // Store metadata can be served while the partition cache is still loading.
+            Assert.assertEquals(2, fixture.service.getActiveStores().size());
+            Assert.assertEquals(Metapb.ClusterState.Cluster_Not_Ready, fixture.service.getClusterStats().getState());
+            throw new PDException(Pdpb.ErrorType.UNKNOWN_VALUE, "reload failed");
+        }).doNothing().when(fixture.partitionMeta).reload();
+        fixture.leaderReload(true);
+        Assert.assertSame(previous, fixture.service.getClusterStats());
+        Mockito.doThrow(new PDException(Pdpb.ErrorType.UNKNOWN_VALUE, "metadata unavailable"))
+               .when(fixture.meta).getShardGroups();
+        fixture.leaderReload(true);
+        Assert.assertSame(previous, fixture.service.getClusterStats());
+    }
+
+    private static Fixture establishedCluster() throws Exception {
+        Fixture fixture = new Fixture();
+        fixture.config.setStore(fixture.config.new Store());
+        fixture.addUp(1, 2, 3);
+        long now = System.currentTimeMillis();
+        fixture.stores.replaceAll((id, store) -> store.toBuilder().setLastHeartbeat(now).build());
+        fixture.live(1, 2);
+        fixture.groups.put(0, group(0, 1, 2, 3).toBuilder()
+                                   .setState(Metapb.PartitionState.PState_Normal).build());
+        return fixture;
+    }
 
     @Test
     public void testSingleStoreBootstrapAndPlacement() throws Exception {
@@ -397,6 +497,8 @@ public class StoreNodeLifecycleTest {
                 Mockito.mock(StoreNodeService.class, Mockito.CALLS_REAL_METHODS);
         private final StoreInfoMeta meta = Mockito.mock(StoreInfoMeta.class);
         private final PartitionService partitions = Mockito.mock(PartitionService.class);
+        private final TaskInfoMeta tasks = Mockito.mock(TaskInfoMeta.class);
+        private final PartitionMeta partitionMeta = Mockito.mock(PartitionMeta.class);
         private final PDConfig config = new PDConfig();
         private final Map<Long, Metapb.Store> stores = new HashMap<>();
         private final Map<Integer, Metapb.ShardGroup> groups = new HashMap<>();
@@ -437,6 +539,17 @@ public class StoreNodeLifecycleTest {
                 groups.put(group.getId(), group);
                 return null;
             }).when(meta).updateShardGroup(Mockito.any());
+        }
+
+        private void leaderReload(boolean leader, Boolean... later) throws Exception {
+            RaftEngine raft = Mockito.mock(RaftEngine.class);
+            Mockito.when(raft.isLeader()).thenReturn(leader, later);
+            set(service, StoreNodeService.class, "raft", raft);
+            set(service, StoreNodeService.class, "taskInfoMeta", tasks);
+            set(partitions, PartitionService.class, "storeService", service);
+            set(partitions, PartitionService.class, "partitionMeta", partitionMeta);
+            Mockito.doCallRealMethod().when(partitions).onRaftLeaderChanged();
+            partitions.onRaftLeaderChanged();
         }
 
         private void addUp(long... ids) {
