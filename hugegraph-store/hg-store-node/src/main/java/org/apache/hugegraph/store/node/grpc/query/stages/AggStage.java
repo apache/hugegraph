@@ -192,8 +192,8 @@ public class AggStage implements QueryStage {
             file = path + System.currentTimeMillis() % 10000 + ".dat";
         }
 
-        try {
-            ObjectOutputStream oos = new ObjectOutputStream(new FileOutputStream(this.file, true));
+        try (ObjectOutputStream oos =
+                new ObjectOutputStream(new FileOutputStream(this.file, true))) {
             for (var item : list) {
                 oos.writeObject(item);
             }
