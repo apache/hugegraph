@@ -44,6 +44,7 @@ import org.apache.hugegraph.pd.meta.MetadataFactory;
 import org.apache.hugegraph.pd.meta.MetadataKeyHelper;
 import org.apache.hugegraph.pd.meta.StoreInfoMeta;
 import org.apache.hugegraph.pd.meta.TaskInfoMeta;
+import org.apache.hugegraph.pd.raft.RaftEngine;
 
 import com.google.gson.Gson;
 
@@ -56,6 +57,7 @@ import lombok.extern.slf4j.Slf4j;
 public class StoreNodeService {
 
     private static final Long STORE_HEART_BEAT_INTERVAL = 30000L;
+    private final RaftEngine raft = RaftEngine.getInstance();
     private List<StoreStatusListener> statusListeners;
     private List<ShardGroupStatusListener> shardGroupStatusListeners;
     private StoreInfoMeta storeInfoMeta;
@@ -888,18 +890,37 @@ public class StoreNodeService {
         return this.clusterStats;
     }
 
+    // Store leases are replicated but clusterStats is local. A promoted follower
+    // can otherwise report Not_Ready until the next Store heartbeat.
+    synchronized void refreshClusterStatusAfterElection() {
+        if (this.clusterStats.getState() == Metapb.ClusterState.Cluster_Not_Ready && this.raft.isLeader()) {
+            checkStoreStatus(true);
+        }
+    }
+
     /**
      * Check the cluster health status
      * Empty clusters wait for bootstrap Stores. Existing groups require a strict majority of
      * known voters to be live; this hint is not a proof of the committed Raft configuration.
      */
     public synchronized void checkStoreStatus() {
+        checkStoreStatus(false);
+    }
+
+    private void checkStoreStatus(boolean afterElection) {
         Metapb.ClusterStats.Builder builder = Metapb.ClusterStats.newBuilder()
                                                                  .setState(
                                                                          Metapb.ClusterState.Cluster_OK);
         try {
             List<Metapb.Store> activeStores = this.getActiveStores();
             List<Metapb.ShardGroup> groups = this.getShardGroups();
+            // Only recover established, healthy groups. Bootstrap, maintenance
+            // and degraded groups still wait for normal Store reports.
+            if (afterElection && (groups.isEmpty() ||
+                                  groups.stream().anyMatch(g -> g.getState() != Metapb.PartitionState.PState_Normal) ||
+                                  taskInfoMeta.hasSplitTaskDoing() || taskInfoMeta.hasMoveTaskDoing())) {
+                return;
+            }
             if (groups.isEmpty()) {
                 requirePlacementCapacity(getPlacementStores().size(), true);
             }
@@ -919,8 +940,14 @@ public class StoreNodeService {
 
         } catch (PDException e) {
             log.error("StoreNodeService updateClusterStatus exception {}", e);
+            if (afterElection) {
+                return;
+            }
             builder.setState(Metapb.ClusterState.Cluster_Not_Ready)
                    .setMessage(e.getMessage());
+        }
+        if (afterElection && !this.raft.isLeader()) {
+            return;
         }
         this.clusterStats = builder.setTimestamp(System.currentTimeMillis()).build();
         if (this.clusterStats.getState() != Metapb.ClusterState.Cluster_OK) {
