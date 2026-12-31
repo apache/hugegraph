@@ -27,6 +27,14 @@ public interface MetaDriver {
 
     void put(String key, String value);
 
+    /**
+     * Put a key that the storage may drop after {@code ttl} milliseconds. A
+     * driver without key expiration keeps it.
+     */
+    default void put(String key, String value, long ttl) {
+        this.put(key, value);
+    }
+
     String get(String key);
 
     void delete(String key);

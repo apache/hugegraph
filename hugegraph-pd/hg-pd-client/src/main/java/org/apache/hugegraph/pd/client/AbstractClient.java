@@ -30,6 +30,7 @@ import java.util.stream.Stream;
 import org.apache.hugegraph.pd.client.interceptor.Authentication;
 import org.apache.hugegraph.pd.common.KVPair;
 import org.apache.hugegraph.pd.common.PDException;
+import org.apache.hugegraph.pd.common.PdChannels;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.pd.grpc.PDGrpc;
 import org.apache.hugegraph.pd.grpc.PDGrpc.PDBlockingStub;
@@ -40,7 +41,6 @@ import org.apache.hugegraph.pd.grpc.Pdpb.GetMembersResponse;
 import io.grpc.Channel;
 import io.grpc.ClientCall;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.MethodDescriptor;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.AbstractBlockingStub;
@@ -59,7 +59,7 @@ public abstract class AbstractClient implements Closeable {
     protected final AbstractClientStubProxy proxy;
     protected final PDConfig config;
     protected volatile ManagedChannel channel = null;
-    protected ConcurrentMap<String, AbstractBlockingStub> stubs = null;
+    protected final ConcurrentMap<String, AbstractBlockingStub> stubs = new ConcurrentHashMap<>();
     private final ThreadLocal<Consumer<Channel>> streamingAttemptConsumer = new ThreadLocal<>();
 
     protected AbstractClient(PDConfig config) {
@@ -105,7 +105,7 @@ public abstract class AbstractClient implements Closeable {
     }
 
     protected synchronized AbstractBlockingStub getBlockingStub() throws PDException {
-        if (proxy.getBlockingStub() == null) {
+        if (proxy.getBlockingStub() == null || (channel != null && channel.isShutdown())) {
             String host = resetStub(stubResetTimeoutMillis());
             if (host.isEmpty()) {
                 throw new PDException(Pdpb.ErrorType.PD_UNREACHABLE_VALUE,
@@ -116,7 +116,7 @@ public abstract class AbstractClient implements Closeable {
     }
 
     protected synchronized AbstractStub getStub() throws PDException {
-        if (proxy.getStub() == null) {
+        if (proxy.getStub() == null || (channel != null && channel.isShutdown())) {
             String host = resetStub(asyncStubResetTimeoutMillis());
             if (host.isEmpty()) {
                 throw new PDException(Pdpb.ErrorType.PD_UNREACHABLE_VALUE,
@@ -166,7 +166,7 @@ public abstract class AbstractClient implements Closeable {
                 break;
             }
             ManagedChannel candidate =
-                    ManagedChannelBuilder.forTarget(host).usePlaintext().build();
+                    PdChannels.open(host, PDConfig.getInboundMessageSize());
             if (isShutdown()) {
                 closeChannel(candidate);
                 break;
@@ -185,9 +185,9 @@ public abstract class AbstractClient implements Closeable {
                                                      remaining / remainingHosts));
             PDBlockingStub blockingStub =
                     setBlockingParams(PDGrpc.newBlockingStub(channel), config,
-                                      peerTimeout);
+                                      Math.min(peerTimeout, PdChannels.DISCOVERY_TIMEOUT_MS));
             try {
-                GetMembersRequest request = Pdpb.GetMembersRequest.newBuilder()
+                GetMembersRequest request = Pdpb.GetMembersRequest.newBuilder().setLeaderOnly(true)
                                                                   .setHeader(header).build();
                 GetMembersResponse members = blockingStub.getMembers(request);
                 if (isShutdown()) {
@@ -195,12 +195,15 @@ public abstract class AbstractClient implements Closeable {
                 }
                 Metapb.Member leader = members.getLeader();
                 String leaderHost = leader.getGrpcUrl();
+                if (leaderHost.isBlank()) {
+                    continue;
+                }
                 if (!host.equals(leaderHost)) {
                     closeConnections();
                     if (isShutdown()) {
                         break;
                     }
-                    candidate = ManagedChannelBuilder.forTarget(leaderHost).usePlaintext().build();
+                    candidate = PdChannels.open(leaderHost, PDConfig.getInboundMessageSize());
                     if (isShutdown()) {
                         closeChannel(candidate);
                         break;
@@ -211,9 +214,8 @@ public abstract class AbstractClient implements Closeable {
                         break;
                     }
                 }
-                AbstractBlockingStub newBlockingStub =
-                        setBlockingParams(createBlockingStub(), config);
-                AbstractStub newStub = setAsyncParams(createStub(), config);
+                AbstractBlockingStub newBlockingStub = createBlockingStub();
+                AbstractStub newStub = createStub();
                 if (isShutdown()) {
                     break;
                 }
@@ -264,13 +266,9 @@ public abstract class AbstractClient implements Closeable {
                                                   req);
             return resp;
         } catch (Exception e) {
-            if (e instanceof StatusRuntimeException) {
-                if (retry < proxy.getHostCount()) {
-                    // Network connection lost. Disconnect from the previous connection and reconnect using a different host.
-                    synchronized (this) {
-                        proxy.setBlockingStub(null);
-                    }
-                    return blockingUnaryCall(method, req, ++retry);
+            if (e instanceof StatusRuntimeException failure) {
+                if (retry < proxy.getHostCount() && PdChannels.retryable(failure, channel)) {
+                    return blockingUnaryCall(method, req, retry + 1);
                 }
             } else {
                 log.error(method.getFullMethodName() + " exception, ", e);
@@ -280,30 +278,21 @@ public abstract class AbstractClient implements Closeable {
         }
     }
 
-    // this.stubs = new ConcurrentHashMap<String,AbstractBlockingStub>(hosts.length);
     private AbstractBlockingStub getConcurrentBlockingStub(String address) {
-        AbstractBlockingStub stub = stubs.get(address);
-        if (stub != null) {
-            return stub;
-        }
-        Channel ch = ManagedChannelBuilder.forTarget(address).usePlaintext().build();
-        PDBlockingStub blockingStub = setBlockingParams(PDGrpc.newBlockingStub(ch), config);
-        stubs.put(address, blockingStub);
-        return blockingStub;
-
+        AbstractBlockingStub stub = stubs.compute(address, (host, current) -> {
+            if (current != null && !((ManagedChannel) current.getChannel()).isShutdown()) {
+                return current;
+            }
+            return PDGrpc.newBlockingStub(PdChannels.open(host, PDConfig.getInboundMessageSize()));
+        });
+        // Deadlines are absolute and must never be cached with the stub.
+        return setBlockingParams(stub, config);
     }
 
     protected <ReqT, RespT> KVPair<Boolean, RespT> concurrentBlockingUnaryCall(
             MethodDescriptor<ReqT, RespT> method, ReqT req, Predicate<RespT> predicate) throws
                                                                                         PDException {
         LinkedList<String> hostList = this.proxy.getHostList();
-        if (this.stubs == null) {
-            synchronized (this) {
-                if (this.stubs == null) {
-                    this.stubs = new ConcurrentHashMap<>(hostList.size());
-                }
-            }
-        }
         Stream<RespT> respTStream = hostList.parallelStream().map((address) -> {
             AbstractBlockingStub stub = getConcurrentBlockingStub(address);
             RespT resp = ClientCalls.blockingUnaryCall(stub.getChannel(),
@@ -380,10 +369,8 @@ public abstract class AbstractClient implements Closeable {
 
     private void closeConnections() {
         closeChannel(channel);
-        if (stubs != null) {
-            for (AbstractBlockingStub stub : stubs.values()) {
-                closeChannel((ManagedChannel) stub.getChannel());
-            }
+        for (AbstractBlockingStub stub : stubs.values()) {
+            closeChannel((ManagedChannel) stub.getChannel());
         }
     }
 

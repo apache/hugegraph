@@ -26,6 +26,7 @@ import static org.apache.hugegraph.meta.MetaManager.META_PATH_GRAPHSPACE;
 import static org.apache.hugegraph.meta.MetaManager.META_PATH_GROUP;
 import static org.apache.hugegraph.meta.MetaManager.META_PATH_HUGEGRAPH;
 import static org.apache.hugegraph.meta.MetaManager.META_PATH_PROJECT;
+import static org.apache.hugegraph.meta.MetaManager.META_PATH_REVOKED_TOKEN;
 import static org.apache.hugegraph.meta.MetaManager.META_PATH_ROLE;
 import static org.apache.hugegraph.meta.MetaManager.META_PATH_TARGET;
 import static org.apache.hugegraph.meta.MetaManager.META_PATH_USER;
@@ -57,6 +58,9 @@ import org.apache.tinkerpop.gremlin.structure.Graph.Hidden;
 
 public class AuthMetaManager extends AbstractMetaManager {
 
+    // Outlive the token itself, the clocks of the Servers may differ
+    private static final long REVOKED_TOKEN_MARGIN = 10 * 60 * 1000L;
+
     public AuthMetaManager(MetaDriver metaDriver, String cluster) {
         super(metaDriver, cluster);
     }
@@ -66,6 +70,7 @@ public class AuthMetaManager extends AbstractMetaManager {
         E.checkArgument(StringUtils.isEmpty(result),
                         "The user name '%s' has existed", user.name());
         this.metaDriver.put(userKey(user.name()), serialize(user));
+        this.putAuthEvent(new MetaManager.AuthEvent("CREATE", "USER", user.name()));
     }
 
     public HugeUser updateUser(HugeUser user) throws IOException {
@@ -82,6 +87,7 @@ public class AuthMetaManager extends AbstractMetaManager {
         ori.avatar(user.avatar());
         ori.description(user.description());
         this.metaDriver.put(userKey(user.name()), serialize(ori));
+        this.putAuthEvent(new MetaManager.AuthEvent("UPDATE", "USER", user.name()));
         return ori;
     }
 
@@ -105,6 +111,15 @@ public class AuthMetaManager extends AbstractMetaManager {
         }
 
         return HugeUser.fromMap(JsonUtil.fromJson(result, Map.class));
+    }
+
+    public void revokeToken(String fingerprint, long expireAt) {
+        long ttl = Math.max(0L, expireAt - System.currentTimeMillis()) + REVOKED_TOKEN_MARGIN;
+        this.metaDriver.put(revokedTokenKey(fingerprint), String.valueOf(expireAt), ttl);
+    }
+
+    public boolean tokenRevoked(String fingerprint) {
+        return StringUtils.isNotEmpty(this.metaDriver.get(revokedTokenKey(fingerprint)));
     }
 
     public List<HugeUser> listUsers(List<Id> ids) throws IOException,
@@ -893,8 +908,8 @@ public class AuthMetaManager extends AbstractMetaManager {
         return result;
     }
 
-    public <T> void listenAuthEvent(Consumer<T> consumer) {
-        this.listen(this.authEventKey(), consumer);
+    public <T> void listenAuthEvent(Consumer<T> consumer, Runnable onStarted) {
+        this.metaDriver.listen(this.authEventKey(), consumer, onStarted);
     }
 
     public void putAuthEvent(MetaManager.AuthEvent event) {
@@ -1043,6 +1058,16 @@ public class AuthMetaManager extends AbstractMetaManager {
                            META_PATH_AUTH,
                            META_PATH_USER,
                            name);
+    }
+
+    private String revokedTokenKey(String fingerprint) {
+        // HUGEGRAPH/{cluster}/AUTH/REVOKED_TOKEN/{fingerprint}
+        return String.join(META_PATH_DELIMITER,
+                           META_PATH_HUGEGRAPH,
+                           this.cluster,
+                           META_PATH_AUTH,
+                           META_PATH_REVOKED_TOKEN,
+                           fingerprint);
     }
 
     private String userListKey() {

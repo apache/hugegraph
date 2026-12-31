@@ -91,6 +91,22 @@ To customize the preload, mount your own Groovy script. Images built from this v
 > The `docker-compose-trace.yaml` uses Grafana and Grafana Tempo, both of which are licensed under [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.en.html). Use this template for testing only.
 >
 
+When `HG_TRACE_HOST_IP` is unset or empty, the published Tempo, Prometheus and
+Grafana ports bind to `127.0.0.1`. With that default, open Grafana at
+`http://127.0.0.1:3000`. If you set `HG_TRACE_HOST_IP` to a Docker host IP address,
+use that address in the Grafana URL. Put IPv6 addresses in square brackets in
+the URL. For example, `HG_TRACE_HOST_IP=::1` uses `http://[::1]:3000` on an
+IPv6-enabled host.
+
+Keep the default binding when using the bundled Server launcher, which sends
+traces to `127.0.0.1:4317`. Use a different binding with clients that let you
+configure the trace endpoint.
+
+Grafana grants anonymous administrator access in this example. Configure
+authentication and network access controls for the services before binding a
+non-loopback address. Older Docker Engines may expose loopback-published ports
+to machines on the same network segment. See [Docker's port-publishing documentation](https://docs.docker.com/engine/network/port-publishing/#publishing-ports).
+
 1. Start the OpenTelemetry collector
 
     ```bash
@@ -127,7 +143,7 @@ For a full distributed HugeGraph cluster with PD, Store, and Server, use the
 
 ```bash
 cd docker
-HUGEGRAPH_VERSION=1.7.0 docker compose -f docker-compose-3pd-3store-3server.yml up -d
+docker compose -f docker-compose-3pd-3store-3server.yml up -d
 ```
 
 See [docker/README.md](../../../docker/README.md) for the full setup guide,

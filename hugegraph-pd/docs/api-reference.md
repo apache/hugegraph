@@ -26,6 +26,16 @@ HugeGraph PD exposes multiple gRPC services for cluster management and coordinat
 
 **Generated Stubs**: `hugegraph-pd/hg-pd-grpc/src/main/java/org/apache/hugegraph/pd/grpc/`
 
+If a follower cannot set up forwarding to the PD leader, it completes the gRPC
+call with `UNAVAILABLE`. An interrupted setup completes with `CANCELLED`.
+Forwarded unary calls use a 60-second deadline, subject to a shorter caller deadline.
+The REST peer-change handler allows 60 seconds for dispatch and the RPC response
+combined, including synchronous Raft work and follower leader discovery.
+One REST peer change can wait for the current one, within its own 60-second
+budget. Further requests receive a busy error in the existing JSON format.
+A request can time out after dispatch, so check the cluster state before retrying a
+peer change with an unknown outcome.
+
 ## Protocol Buffers Definitions
 
 ### Proto Files Structure
@@ -163,11 +173,16 @@ Main service for cluster management.
 
 #### GetMembers
 
-Retrieve all PD members in the cluster.
+Retrieve all PD members by default. For discovery, set `leader_only` to
+skip the per-peer Raft queries and read `leader` directly. Older PDs ignore the
+field and may still return the full list.
 
 **Request**:
 ```protobuf
-message GetMembersRequest {}
+message GetMembersRequest {
+    RequestHeader header = 1;
+    bool leader_only = 2;
+}
 ```
 
 **Response**:

@@ -121,6 +121,7 @@ public class RaftEngine {
         // timeout and the future.get() caller timeout in getLeaderGrpcAddress() are consistent.
         raftRpcClient = new RaftRpcClient();
         RpcOptions rpcOptions = new RpcOptions();
+        rpcOptions.setRpcConnectTimeoutMs(config.getRpcConnectTimeout());
         rpcOptions.setRpcDefaultTimeout(config.getRpcTimeout());
         raftRpcClient.init(rpcOptions);
 
@@ -486,6 +487,9 @@ public class RaftEngine {
 
         if (raftNode.getLeaderId() == null) {
             waitingForLeader(config.getRpcTimeout());
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("Interrupted while waiting for PD leader");
+            }
         }
 
         // Cache leader to avoid repeated getLeaderId() calls and guard against
@@ -521,7 +525,8 @@ public class RaftEngine {
                      + "address", leader, cause);
         }
 
-        // Best-effort fallback: derive from leader raft endpoint IP + local gRPC port.
+        // Endpoint.getIp() preserves the configured hostname for DNS-based peers.
+        // Do not resolve it into a pod IP here.
         // WARNING: this may be incorrect in clusters where PD nodes use different grpc.port
         // values, a proper fix requires a cluster-wide source of truth for gRPC addresses.
         String derived = leader.getEndpoint().getIp() + ":" + config.getGrpcPort();
@@ -662,13 +667,19 @@ public class RaftEngine {
 
         synchronized (this) {
             leader = getLeader();
-            long start = System.currentTimeMillis();
-            while ((System.currentTimeMillis() - start < timeOut) && (leader == null)) {
+            long timeoutNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeOut));
+            long started = System.nanoTime();
+            while (leader == null) {
+                long remaining = timeoutNanos - (System.nanoTime() - started);
+                if (remaining <= 0L) {
+                    break;
+                }
                 try {
-                    long remaining = timeOut - (System.currentTimeMillis() - start);
-                    this.wait(Math.min(1000, Math.max(0, remaining)));
+                    TimeUnit.NANOSECONDS.timedWait(this, Math.min(remaining,
+                                                                 TimeUnit.SECONDS.toNanos(1)));
                 } catch (InterruptedException e) {
-                    log.error("Raft wait for leader exception", e);
+                    Thread.currentThread().interrupt();
+                    break;
                 }
                 leader = getLeader();
             }

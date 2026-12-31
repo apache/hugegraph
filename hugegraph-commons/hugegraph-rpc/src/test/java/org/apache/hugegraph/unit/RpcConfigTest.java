@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.unit;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -41,10 +42,14 @@ import com.alipay.sofa.rpc.bootstrap.ConsumerBootstrap;
 import com.alipay.sofa.rpc.bootstrap.DefaultConsumerBootstrap;
 import com.alipay.sofa.rpc.client.Cluster;
 import com.alipay.sofa.rpc.client.FailoverCluster;
+import com.alipay.sofa.rpc.client.ProviderHelper;
+import com.alipay.sofa.rpc.client.ProviderInfo;
 import com.alipay.sofa.rpc.config.ConsumerConfig;
 import com.alipay.sofa.rpc.config.ProviderConfig;
+import com.alipay.sofa.rpc.config.RegistryConfig;
 import com.alipay.sofa.rpc.ext.Extension;
 import com.alipay.sofa.rpc.ext.ExtensionLoaderFactory;
+import com.alipay.sofa.rpc.registry.Registry;
 
 public class RpcConfigTest extends BaseUnitTest {
 
@@ -58,6 +63,53 @@ public class RpcConfigTest extends BaseUnitTest {
                               .loadExtension(CleanupBootstrap.class);
         ExtensionLoaderFactory.getExtensionLoader(Cluster.class)
                               .loadExtension(CleanupCluster.class);
+    }
+
+    @Test
+    public void testFailedLookupKeepsKnownAddresses() {
+        new RpcConsumerConfig(new HugeConfig(Collections.emptyMap()), "127.0.0.1:1");
+        Registry registry = ExtensionLoaderFactory.getExtensionLoader(Registry.class).getExtension(
+                "domain", new Class[]{RegistryConfig.class}, new Object[]{new RegistryConfig()});
+        // The JDK rejects this host without asking a DNS server
+        ProviderInfo unknownHost = ProviderHelper.toProviderInfo("[server:8091");
+        List<ProviderInfo> known = List.of(ProviderHelper.toProviderInfo("127.0.0.1:8091"));
+
+        Assert.assertEquals(known, lookup(registry, unknownHost, known));
+        Assert.assertEquals(List.of(unknownHost), lookup(registry, unknownHost, null));
+
+        // A successful lookup still replaces the known addresses
+        List<ProviderInfo> outdated = List.of(ProviderHelper.toProviderInfo("127.0.0.9:8091"));
+        List<ProviderInfo> resolved = lookup(registry,
+                                             ProviderHelper.toProviderInfo("localhost:8091"),
+                                             outdated);
+        Assert.assertFalse(resolved.contains(outdated.get(0)));
+        Assert.assertNotEquals("localhost", resolved.get(0).getHost());
+    }
+
+    @Test
+    public void testLookupRecoversAfterDuplicateKnownAddresses() {
+        new RpcConsumerConfig(new HugeConfig(Collections.emptyMap()), "127.0.0.1:1");
+        Registry registry = ExtensionLoaderFactory.getExtensionLoader(Registry.class).getExtension(
+                "domain", new Class[]{RegistryConfig.class}, new Object[]{new RegistryConfig()});
+        ProviderInfo oldAddress = ProviderHelper.toProviderInfo("127.0.0.9:8091");
+        List<ProviderInfo> duplicateKnown = List.of(oldAddress, oldAddress.clone());
+
+        ProviderInfo host = ProviderHelper.toProviderInfo("localhost:8091");
+        List<ProviderInfo> resolved = lookup(registry, host, duplicateKnown);
+
+        Assert.assertFalse(resolved.isEmpty());
+        Assert.assertFalse(resolved.contains(oldAddress));
+        Assert.assertNotEquals("localhost", resolved.get(0).getHost());
+
+        ProviderInfo unknownHost = ProviderHelper.toProviderInfo("[server:8091");
+        Assert.assertEquals(List.of(oldAddress), lookup(registry, unknownHost, duplicateKnown));
+    }
+
+    private static List<ProviderInfo> lookup(Registry registry, ProviderInfo provider,
+                                             List<ProviderInfo> known) {
+        return Whitebox.invoke(registry.getClass(),
+                               new Class<?>[]{ProviderInfo.class, List.class},
+                               "directUrl2IpUrl", registry, provider, known);
     }
 
     @Test
@@ -231,10 +283,13 @@ public class RpcConfigTest extends BaseUnitTest {
         try {
             HelloService firstProxy = owner.serviceProxy(HELLO);
             CleanupBootstrap firstBootstrap = control.bootstrap;
+            ConsumerConfig<?> firstConfig = firstBootstrap.getConsumerConfig();
+            control.installConfig();
             HelloService secondProxy = owner.serviceProxy(HELLO);
             CleanupBootstrap secondBootstrap = control.bootstrap;
             Assert.assertNotSame(firstProxy, secondProxy);
             Assert.assertNotSame(firstBootstrap, secondBootstrap);
+            Assert.assertNotSame(firstConfig, secondBootstrap.getConsumerConfig());
 
             owner.removeAllServiceProxy();
             Assert.assertNull(firstBootstrap.getProxyIns());
@@ -276,6 +331,8 @@ public class RpcConfigTest extends BaseUnitTest {
         private static final AtomicInteger IDS = new AtomicInteger();
         private final RpcConsumerConfig owner;
         private final Throwable referFailure;
+        private final String uniqueId = "cleanup-" + IDS.incrementAndGet();
+        private final List<CleanupBootstrap> bootstraps = new ArrayList<>();
         private final AtomicInteger destroyCalls = new AtomicInteger();
         private Throwable unreferFailure = new IllegalStateException("unrefer failure");
         private Throwable clusterFailure;
@@ -285,19 +342,24 @@ public class RpcConfigTest extends BaseUnitTest {
         private ConsumerFailure(RpcConsumerConfig owner, Throwable referFailure) {
             this.owner = owner;
             this.referFailure = referFailure;
-            ConsumerConfig<HelloService> config = new ConsumerConfig<>();
-            config.setInterfaceId(HELLO).setUniqueId("cleanup-" + IDS.incrementAndGet())
-                  .setProtocol("bolt").setDirectUrl("127.0.0.1:1")
-                  .setLazy(true).setCheck(false).setInJVM(false)
-                  .setBootstrap("hugegraph_cleanup_test").setCluster("hugegraph_cleanup_test");
-            Map<String, ConsumerConfig<?>> configs = Whitebox.getInternalState(owner, "configs");
-            configs.put(HELLO, config);
+            this.installConfig();
             consumerFailure = this;
         }
 
+        private void installConfig() {
+            ConsumerConfig<HelloService> config = new ConsumerConfig<>();
+            config.setInterfaceId(HELLO).setUniqueId(this.uniqueId)
+                  .setProtocol("bolt").setDirectUrl("127.0.0.1:1")
+                  .setLazy(true).setCheck(false).setInJVM(false)
+                  .setBootstrap("hugegraph_cleanup_test").setCluster("hugegraph_cleanup_test");
+            Map<String, ConsumerConfig<?>> configs = Whitebox.getInternalState(this.owner,
+                                                                               "configs");
+            configs.put(HELLO, config);
+        }
+
         private boolean retained() {
-            List<?> bootstraps = Whitebox.getInternalState(this.owner, "bootstraps");
-            return bootstraps.contains(this.bootstrap);
+            List<?> active = Whitebox.getInternalState(this.owner, "bootstraps");
+            return active.contains(this.bootstrap);
         }
 
         private void disarm() {
@@ -308,9 +370,9 @@ public class RpcConfigTest extends BaseUnitTest {
         @Override
         public void close() {
             this.disarm();
-            if (this.bootstrap != null) {
-                this.bootstrap.unRefer();
-                this.bootstrap.getCluster().destroy();
+            for (CleanupBootstrap created : this.bootstraps) {
+                created.unRefer();
+                created.getCluster().destroy();
             }
             consumerFailure = null;
         }
@@ -325,6 +387,7 @@ public class RpcConfigTest extends BaseUnitTest {
             super(config);
             this.control = consumerFailure;
             this.control.bootstrap = this;
+            this.control.bootstraps.add(this);
         }
 
         @Override

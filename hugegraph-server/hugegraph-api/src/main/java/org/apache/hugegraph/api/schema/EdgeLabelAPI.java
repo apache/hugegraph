@@ -72,8 +72,7 @@ public class EdgeLabelAPI extends API {
     @Status(Status.CREATED)
     @Consumes(APPLICATION_JSON)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    @RolesAllowed({"space_member", "$graphspace=$graphspace $owner=$graph " +
-                            "$action=edge_label_write"})
+    @RolesAllowed("$graphspace=$graphspace $owner=$graph $action=edge_label_write")
     public String create(@Context GraphManager manager,
                          @Parameter(description = "The graph space name")
                          @PathParam("graphspace") String graphSpace,
@@ -94,8 +93,7 @@ public class EdgeLabelAPI extends API {
     @Path("{name}")
     @Consumes(APPLICATION_JSON)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    @RolesAllowed({"space_member", "$graphspace=$graphspace $owner=$graph " +
-                            "$action=edge_label_write"})
+    @RolesAllowed("$graphspace=$graphspace $owner=$graph $action=edge_label_write")
     public String update(@Context GraphManager manager,
                          @Parameter(description = "The graph space name")
                          @PathParam("graphspace") String graphSpace,
@@ -117,6 +115,14 @@ public class EdgeLabelAPI extends API {
         boolean append = checkAndParseAction(action);
 
         HugeGraph g = graph(manager, graphSpace, graph);
+        // Older Java clients serialize NORMAL even for partial updates with no requested type.
+        // append() and eliminate() always edit the stored label and cannot change its type.
+        if (jsonEdgeLabel.edgeLabelType != null && !jsonEdgeLabel.edgeLabelType.normal()) {
+            EdgeLabelType storedType = g.schema().getEdgeLabel(name).edgeLabelType();
+            E.checkArgument(storedType == jsonEdgeLabel.edgeLabelType,
+                            "The edge label type is %s, but the update specifies %s",
+                            storedType, jsonEdgeLabel.edgeLabelType);
+        }
         EdgeLabel.Builder builder = jsonEdgeLabel.convert2Builder(g);
         EdgeLabel edgeLabel = append ? builder.append() : builder.eliminate();
         return manager.serializer().writeEdgeLabel(edgeLabel);
@@ -180,8 +186,7 @@ public class EdgeLabelAPI extends API {
     @Status(Status.ACCEPTED)
     @Consumes(APPLICATION_JSON)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    @RolesAllowed({"space_member", "$graphspace=$graphspace $owner=$graph " +
-                            "$action=edge_label_delete"})
+    @RolesAllowed("$graphspace=$graphspace $owner=$graph $action=edge_label_delete")
     public Map<String, Id> delete(@Context GraphManager manager,
                                   @Parameter(description = "The graph space name")
                                   @PathParam("graphspace") String graphSpace,
@@ -211,7 +216,7 @@ public class EdgeLabelAPI extends API {
         @Schema(description = "The edge label name", required = true)
         @JsonProperty("name")
         public String name;
-        @Schema(description = "The edge label type: NORMAL, EDGE, or RELATION")
+        @Schema(description = "The edge label type: NORMAL, GENERAL, PARENT, or SUB")
         @JsonProperty("edgelabel_type")
         public EdgeLabelType edgeLabelType;
         @Schema(description = "The parent edge label name (for inheritance)")
@@ -277,10 +282,8 @@ public class EdgeLabelAPI extends API {
                 builder.asBase();
             } else if (this.edgeLabelType.sub()) {
                 builder.withBase(this.fatherLabel);
-            } else {
-                E.checkArgument(this.edgeLabelType.normal(),
-                                "Please enter a valid edge_label_type value " +
-                                "in [NORMAL, PARENT, SUB]");
+            } else if (this.edgeLabelType.general()) {
+                builder.asGeneral();
             }
             if (this.sourceLabel != null) {
                 builder.sourceLabel(this.sourceLabel);

@@ -20,12 +20,16 @@ package org.apache.hugegraph.ct.node;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.PrintStream;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.Assert;
@@ -57,6 +61,37 @@ public class AbstractNodeWrapperTest {
             process.destroyForcibly();
             process.waitFor(10, TimeUnit.SECONDS);
         }
+    }
+
+    @Test
+    public void testRestartWaitsForForcedExit() throws Exception {
+        TestNodeWrapper wrapper = new TestNodeWrapper(newNodeDirectory());
+        TestProcess oldProcess = new TestProcess(true);
+        TestProcess newProcess = new TestProcess(false);
+        wrapper.attach(oldProcess);
+        wrapper.replacement = newProcess;
+
+        wrapper.restart();
+
+        Assert.assertEquals(List.of(20L, 10L), oldProcess.waits);
+        Assert.assertTrue(oldProcess.forceRequested);
+        Assert.assertFalse(oldProcess.isAlive());
+        Assert.assertSame(newProcess, wrapper.instance);
+    }
+
+    @Test
+    public void testRestartRetainsProcessWhenForcedExitTimesOut() throws Exception {
+        TestNodeWrapper wrapper = new TestNodeWrapper(newNodeDirectory());
+        TestProcess oldProcess = new TestProcess(false);
+        wrapper.attach(oldProcess);
+        wrapper.replacement = new TestProcess(false);
+
+        Assert.assertThrows(AssertionError.class, wrapper::restart);
+
+        Assert.assertEquals(List.of(20L, 10L), oldProcess.waits);
+        Assert.assertTrue(oldProcess.forceRequested);
+        Assert.assertTrue(oldProcess.isAlive());
+        Assert.assertSame(oldProcess, wrapper.instance);
     }
 
     @Test
@@ -179,6 +214,7 @@ public class AbstractNodeWrapperTest {
     private static class TestNodeWrapper extends AbstractNodeWrapper {
 
         private File nodeDirectory;
+        private Process replacement;
 
         private TestNodeWrapper(File nodeDirectory) {
             this.nodeDirectory = nodeDirectory;
@@ -191,7 +227,7 @@ public class AbstractNodeWrapperTest {
 
         @Override
         public void start() {
-            throw new UnsupportedOperationException();
+            this.instance = this.replacement;
         }
 
         @Override
@@ -205,6 +241,71 @@ public class AbstractNodeWrapperTest {
                 return System.getProperty("java.io.tmpdir") + File.separator;
             }
             return this.nodeDirectory.getAbsolutePath() + File.separator;
+        }
+    }
+
+    private static class TestProcess extends Process {
+
+        private final boolean exitsAfterForce;
+        private final List<Long> waits = new ArrayList<>();
+        private boolean alive = true;
+        private boolean forceRequested;
+
+        private TestProcess(boolean exitsAfterForce) {
+            this.exitsAfterForce = exitsAfterForce;
+        }
+
+        @Override
+        public OutputStream getOutputStream() {
+            return OutputStream.nullOutputStream();
+        }
+
+        @Override
+        public InputStream getInputStream() {
+            return InputStream.nullInputStream();
+        }
+
+        @Override
+        public InputStream getErrorStream() {
+            return InputStream.nullInputStream();
+        }
+
+        @Override
+        public int waitFor() {
+            throw new UnsupportedOperationException("Expected a bounded wait");
+        }
+
+        @Override
+        public boolean waitFor(long timeout, TimeUnit unit) {
+            this.waits.add(unit.toSeconds(timeout));
+            if (this.forceRequested && this.exitsAfterForce) {
+                this.alive = false;
+            }
+            return !this.alive;
+        }
+
+        @Override
+        public int exitValue() {
+            if (this.alive) {
+                throw new IllegalThreadStateException();
+            }
+            return 0;
+        }
+
+        @Override
+        public boolean isAlive() {
+            return this.alive;
+        }
+
+        @Override
+        public void destroy() {
+            // Simulate a child that ignores graceful termination.
+        }
+
+        @Override
+        public Process destroyForcibly() {
+            this.forceRequested = true;
+            return this;
         }
     }
 }

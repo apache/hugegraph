@@ -5603,6 +5603,28 @@ public class VertexCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testShardRangeAfterEncodedDigitNine() {
+        HugeGraph graph = graph();
+        graph.schema().indexLabel("personByCityAndAge").onV("person")
+             .shard().by("city", "age").create();
+        for (int age = 0; age < 300; age++) {
+            graph.addVertex(T.label, "person", "name", "p" + age,
+                            "city", "Beijing", "age", age);
+        }
+        graph.tx().commit();
+
+        GraphTraversalSource g = graph.traversal();
+        for (int bound : new int[]{9, 73, 137}) {
+            List<Vertex> matches = g.V().hasLabel("person").has("city", "Beijing")
+                                    .has("age", P.gt(bound)).toList();
+            Assert.assertEquals(299 - bound, matches.size());
+            Assert.assertEquals(g.V().hasLabel("person").has("city", "Beijing")
+                                 .has("age", P.gte(bound + 1)).toSet(),
+                                new HashSet<>(matches));
+        }
+    }
+
+    @Test
     public void testQueryByShardIndex() {
         SchemaManager schema = graph().schema();
 
@@ -10357,17 +10379,10 @@ public class VertexCoreTest extends BaseCoreTest {
                              .hasLabel(P.neq("scanExcluded")).id().toList());
         long old = Query.defaultCapacity(1L);
         try {
-            if ("rocksdb".equals(graph.backend())) {
-                // RocksDB's iterator counts candidates, not just final matches.
-                Assert.assertThrows(LimitExceedException.class,
-                                    () -> g.V().has("unindexedProp", "x")
-                                           .hasLabel(P.neq("scanExcluded")).toList());
-            } else if ("memory".equals(graph.backend())) {
-                // The test-only memory backend does not enforce scan capacity.
-                Assert.assertEquals(ImmutableList.of(match.id()),
-                                    g.V().has("unindexedProp", "x")
-                                     .hasLabel(P.neq("scanExcluded")).id().toList());
-            }
+            // Count candidates, including nonmatches, on every backend.
+            Assert.assertThrows(LimitExceedException.class,
+                                () -> g.V().has("unindexedProp", "x")
+                                       .hasLabel(P.neq("scanExcluded")).toList());
         } finally {
             Query.defaultCapacity(old);
         }

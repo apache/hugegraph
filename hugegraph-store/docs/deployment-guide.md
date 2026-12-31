@@ -332,6 +332,7 @@ server:
 # Raft Configuration
 raft:
   address: 192.168.1.20:8510            # Raft RPC address
+  rpc-connect-timeout: 500              # 1000 when a round trip between Stores takes over 250 ms
   snapshotInterval: 1800                # Snapshot interval (seconds)
   disruptorBufferSize: 1024             # Raft log buffer
   maxSegmentFileSize: 1073741824        # 1 GiB per new segment log file
@@ -374,6 +375,35 @@ Segment files may be sparse: compare allocated filesystem blocks with apparent
 file sizes when investigating disk consumption, and allow space for RocksDB WAL,
 snapshots, compaction and container images as well.
 
+When `app.data-path` lists multiple data directories, Store evaluates placement
+for each new partition. By default it picks the writable directory with the
+fewest assigned partitions. If the total logical size of files under any
+eligible data directory reaches 20% of that directory's filesystem capacity,
+Store ranks candidates by usable space, allowing each existing partition
+directory to grow to the size of the largest one at that path. Files outside
+the data directory can reduce usable space and do not count toward the 20%
+threshold. Existing partitions retain their saved locations. The first
+configured directory also stores the partition metadata and must remain
+available. Store reports an allocation failure if none of the configured
+directories has writable space.
+
+The `job.uninterruptibleThreadPool` settings in the Store configuration size the
+pool used for jobs such as Raft snapshot saves.
+
+| Property | Default | Effect of `0` |
+| --- | --- | --- |
+| `job.uninterruptibleThreadPool.core` | `0` | Use the number of processors available to the JVM, capped at the effective maximum |
+| `job.uninterruptibleThreadPool.max` | `0` | Use the larger of four times the number of processors available to the JVM and the configured core size |
+| `job.uninterruptibleThreadPool.queue` | `2147483647` | Hand off tasks directly to workers without a queue |
+
+A positive `queue` sets the capacity of a `LinkedBlockingQueue`, with a default
+of 2,147,483,647 entries. Once all core workers are busy, new tasks wait in this
+queue while it has capacity. The pool can grow toward `max` when the queue is full.
+
+Before upgrading, check both thread counts in your Store configuration and deployment overrides.
+Store now uses these values when creating the pool. Use `0` for automatic sizing. If you set
+both counts to positive values, set `core` at or below `max`. Negative thread counts are invalid.
+
 File: `hugegraph-store/conf/application-pd.yml` (RocksDB tuning)
 
 ```yaml
@@ -409,8 +439,9 @@ limit set only on a parent cgroup when the Store can see that cgroup; inside a p
 namespace, or when only a subtree of the cgroup2 hierarchy is mounted, a limit above it is not
 visible, so pin the value there if only the pod or slice is limited. The Store uses the lowest
 limit it can see and logs a warning when it can't see the whole hierarchy; it doesn't guess at
-limits it can't read. A Store with a 4 GiB limit, `-Xmx1g` and `-XX:MaxDirectMemorySize=512m`
-gets 512 MiB. Without
+limits it can't read. If the JVM cannot represent one mount path, the Store still uses the
+limits from other readable mounts of the same controller. A Store with a 4 GiB limit,
+`-Xmx1g` and `-XX:MaxDirectMemorySize=512m` gets 512 MiB. Without
 `-XX:MaxDirectMemorySize` the JVM allows as much direct memory as heap, and the budget counts
 it that way. `bin/start-hugegraph-store.sh` sets the flag to the heap it picks; when `-j` sets
 `-Xmx`, `-XX:MaxHeapSize` or `-XX:MaxDirectMemorySize` itself, or `JAVA_TOOL_OPTIONS` or
@@ -461,8 +492,9 @@ only once every Store runs this release: an earlier release can't parse `auto` a
 while it reads `0` as its old heap-sized default. This also applies to a copy that a Store of this
 release uploaded when PD had none, since the shipped file says `auto`. Every running Store watches
 `S:Timestamp`: it reloads PD's copy, writes it over its local file and runs
-`bin/restart-hugegraph-store.sh` within 60 seconds, so all Stores restart within the same minute.
-A stopped Store loads the copy at its next start. That self-restart passes no arguments, so `-j`
+`bin/restart-hugegraph-store.sh` within 60 seconds. If the Store process is still running when the
+script fails, its log records the script's nonzero exit status. A stopped Store loads the copy
+at its next start. That self-restart passes no arguments, so `-j`
 and `-g` from the original start are dropped and the launcher's default heap applies; only JVM
 settings in an exported `JAVA_OPTIONS` carry over. A Docker Store doesn't restart at all: Java is
 the entrypoint's last process, so stopping it ends the container with exit code 143. The container
@@ -811,10 +843,10 @@ cd docker
 export HG_PD_AUTH_SECRET_KEY="$(openssl rand -hex 24)"
 # Hubble reads the secret from a generated, untracked properties file that the Compose file mounts; create it before `up` or Hubble starts unconfigured.
 ./set-hubble-pd-password.sh hstore-ha
-HUGEGRAPH_VERSION=1.7.0 docker compose -f docker-compose-3pd-3store-3server.yml up -d
+docker compose -f docker-compose-3pd-3store-3server.yml up -d
 ```
 
-The compose file uses a Docker bridge network (`hg-net`) with container hostnames for service discovery. Configuration is injected via environment variables using the `HG_*` prefix:
+The compose file uses container hostnames for service discovery on two Docker bridge networks. PD and Store join only the internal `hg-backend` network and publish no host port. Servers and Hubble also join `hg-frontend`, which carries their published ports. To query PD or Store, see [Reach PD and Store for debugging](../../docker/README.md#reach-pd-and-store-for-debugging). Configuration is injected via environment variables using the `HG_*` prefix:
 
 **PD environment variables** (per node):
 
@@ -828,6 +860,7 @@ environment:
   HG_PD_INITIAL_STORE_LIST: store0:8500,store1:8500,store2:8500  # maps to pd.initial-store-list
   HG_PD_DATA_PATH: /hugegraph-pd/pd_data              # maps to pd.data-path
   HG_PD_INITIAL_STORE_COUNT: 3                         # maps to pd.initial-store-count
+  JAVA_OPTS: "-Dpartition.default-shard-count=3"      # replicas per partition; used only when a new cluster first starts
   HG_PD_AUTH_SECRET_KEY: ${HG_PD_AUTH_SECRET_KEY:?}    # maps to auth.secret-key; required
   # optional; maps to management.endpoints.web.exposure.include
   HG_PD_ACTUATOR_EXPOSURE: health,metrics,prometheus
@@ -867,6 +900,11 @@ With the defaults, heap and direct memory plus the 1.5 GiB reserve already excee
 environment:
   HG_SERVER_BACKEND: hstore                            # maps to backend
   HG_SERVER_PD_PEERS: pd0:8686,pd1:8686,pd2:8686      # maps to pd.peers
+  HG_SERVER_CLUSTER: hg                                # maps to cluster
+  HG_SERVER_USE_PD: "true"                             # maps to usePD; registers the Server in PD
+  HG_SERVER_REST_URL: http://0.0.0.0:8080             # maps to restserver.url; listens on both networks
+  HG_SERVER_URLS_TO_PD: http://server0:8080           # maps to server.urls_to_pd; the URL registered in PD
+  HG_SERVER_DEPLOY_IN_K8S: "true"                     # maps to server.deploy_in_k8s; required for HG_SERVER_URLS_TO_PD
   STORE_REST: store0:8520                              # used by wait-partition.sh
 ```
 
@@ -883,7 +921,7 @@ environment:
 
 ```bash
 # Start cluster (run from the docker/ directory)
-HUGEGRAPH_VERSION=1.7.0 docker compose -f docker-compose-3pd-3store-3server.yml up -d
+docker compose -f docker-compose-3pd-3store-3server.yml up -d
 
 # Check status
 docker ps
@@ -1023,7 +1061,7 @@ curl -i http://192.168.1.10:8620/v1/ready
 curl http://192.168.1.20:8520/v1/health
 ```
 
-> **Note**: `/v1/ready` ships from the release after `1.7.0`, so the Docker examples above, which pin `HUGEGRAPH_VERSION=1.7.0`, need a newer tag or images built from source before this check means anything. On `1.7.0` the PD answers `200` with `{"status":-1,"error":"Unauthorized!"}` on any path its auth interceptor does not exclude, `/v1/ready` included, so match on the body rather than the status code. See [docker/README.md](../../docker/README.md) for the details.
+> **Note**: `/v1/ready` ships from the release after `1.7.0`. Use a current `latest` image, `1.8.0` or newer once it is published, or images built from source. On `1.7.0` the PD answers `200` with `{"status":-1,"error":"Unauthorized!"}` on any path its auth interceptor does not exclude, `/v1/ready` included, so match on the body rather than the status code. See [docker/README.md](../../docker/README.md) for the details.
 
 ### Cluster Status
 

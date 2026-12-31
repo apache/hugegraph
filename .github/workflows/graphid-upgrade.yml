@@ -1,0 +1,134 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements. See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License. You may obtain a copy of the License at
+# http://www.apache.org/licenses/LICENSE-2.0
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+name: HStore GraphID upgrade
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/graphid-upgrade.yml'
+      - 'hugegraph-store/hg-store-core/src/main/java/org/apache/hugegraph/store/upgrade/**'
+      - 'hugegraph-store/hg-store-core/src/main/java/org/apache/hugegraph/store/snapshot/SnapshotHandler.java'
+      - 'hugegraph-store/hg-store-dist/src/assembly/descriptor/server-assembly.xml'
+      - 'hugegraph-store/hg-store-dist/src/assembly/static/bin/upgrade-graph-id.sh'
+      - 'hugegraph-store/hg-store-dist/src/assembly/static/bin/hugegraph-store-check.sh'
+      - 'hugegraph-store/hg-store-node/src/main/java/org/apache/hugegraph/store/node/GraphIdCheckCommand.java'
+      - 'hugegraph-store/hg-store-test/src/main/java/org/apache/hugegraph/store/core/CoreSuiteTest.java'
+      - 'hugegraph-store/hg-store-test/src/main/java/org/apache/hugegraph/store/upgrade/**'
+      - 'hugegraph-store/hg-store-test/src/test/graphid-rekey/**'
+      - 'docs/graphid-upgrade.md'
+      - 'hugegraph-store/docs/graphid-*.md'
+permissions:
+  contents: read
+
+jobs:
+  native-rekey:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version-file: .github/workflows/.java-version
+          cache: maven
+      - name: Test the conversion code in the Store reactor
+        run: |
+          mvn -B -ntp -pl hugegraph-struct,hugegraph-store/hg-store-test -am \
+            -Pstore-core-test -Dtest=GraphIdMigrationPlanTest,GraphIdRewriterTest,GraphIdUpgradeTest test
+      - name: Verify that all three suites ran without skips
+        shell: python
+        run: |
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          reports = Path("hugegraph-store/hg-store-test/target/surefire-reports")
+          for suite in ("GraphIdMigrationPlanTest", "GraphIdRewriterTest", "GraphIdUpgradeTest"):
+              result = ElementTree.parse(reports / f"TEST-org.apache.hugegraph.store.upgrade.{suite}.xml").getroot()
+              if int(result.attrib["tests"]) == 0 or any(int(result.attrib[k]) for k in ("errors", "failures", "skipped")):
+                  raise SystemExit(f"Incomplete {suite}: {result.attrib}")
+      - name: Preserve GraphID test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: graphid-test-reports
+          retention-days: 5
+          path: |
+            hugegraph-store/hg-store-test/target/surefire-reports/*GraphId*Test.xml
+            hugegraph-store/hg-store-test/target/surefire-reports/*GraphId*Test.txt
+
+  official-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version-file: .github/workflows/.java-version
+          cache: maven
+      - name: Build the Store distribution
+        run: mvn -B -ntp -pl hugegraph-struct,hugegraph-store/hg-store-dist -am -Dmaven.javadoc.skip=true package
+      - name: Create and verify a cold source with the official 1.7.0 images
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/graphid-source"
+          python3 -u hugegraph-store/hg-store-test/src/test/graphid-rekey/official-17-source.py \
+            "$RUNNER_TEMP/graphid-source" 2>&1 | tee "$RUNNER_TEMP/graphid-source/fixture.log"
+      - name: Stage the cold Store and verify the output with the packaged converter
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/graphid-source"
+          tar -xzf "$work/evidence/store-data.tar.gz" -C "$work" storage
+          mkdir "$work/dist"
+          tar -xzf hugegraph-store/apache-hugegraph-store-*.tar.gz -C "$work/dist" --strip-components=1
+          test -s "$work/dist/PROMPT.md"
+          test -s "$work/dist/docs/graphid-offline-upgrade.md"
+          test -s "$work/dist/docs/graphid-upgrade.md"
+          tool="$work/dist/bin/upgrade-graph-id.sh"
+          checker="$work/dist/bin/hugegraph-store-check.sh"
+          owner=DEFAULT/hugegraph/g
+          # The ordinary guard must refuse this specific legacy source.
+          if "$checker" --check --config "$work/dist/conf" --data-path "$work/storage" >"$work/guard.log" 2>&1; then
+            echo "Unexpectedly accepted an unconverted 1.7 Store"
+            exit 1
+          else
+            status=$?
+          fi
+          cat "$work/guard.log"
+          test "$status" -eq 2
+          grep -F 'Legacy GraphID 0xFFFE' "$work/guard.log"
+          "$tool" --check "$owner" "$work/storage" 2>&1 | tee "$work/before.log"
+          grep -F 'Ready to stage' "$work/before.log"
+          "$tool" --stage "$owner" "$work/storage" 2>&1 | tee "$work/stage.log"
+          grep -F 'All roots staged' "$work/stage.log"
+          test -d "$work/storage/db"
+          test -d "$work/storage.graphid-1.8/db"
+          test ! -e "$work/storage.graphid-1.8/INCOMPLETE"
+          "$tool" --check "$owner" "$work/storage.graphid-1.8" 2>&1 | tee "$work/after.log"
+          grep -F 'No legacy graph keys found' "$work/after.log"
+          "$checker" --check --config "$work/dist/conf" --data-path "$work/storage.graphid-1.8" 2>&1 | tee "$work/verified.log"
+          grep -Fx 'Inspected 2 databases, 2 latest snapshots, metadata present: true' "$work/verified.log"
+      - name: Preserve the synthetic source and offline verification logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: graphid-official-source
+          retention-days: 5
+          path: |
+            ${{ runner.temp }}/graphid-source/evidence/
+            ${{ runner.temp }}/graphid-source/*.log

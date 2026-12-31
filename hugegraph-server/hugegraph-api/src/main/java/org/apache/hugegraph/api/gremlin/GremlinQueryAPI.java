@@ -17,19 +17,17 @@
 
 package org.apache.hugegraph.api.gremlin;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Set;
 
 import org.apache.hugegraph.api.API;
-import org.apache.hugegraph.config.HugeConfig;
-import org.apache.hugegraph.config.ServerOptions;
 import org.apache.hugegraph.exception.HugeGremlinException;
+import org.apache.hugegraph.util.JsonUtil;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 
-import jakarta.inject.Provider;
-import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
@@ -47,24 +45,6 @@ public class GremlinQueryAPI extends API {
             "org.apache.tinkerpop.gremlin.process.traversal.util.FastNoSuchElementException"
     );
 
-    @Context
-    private Provider<HugeConfig> configProvider;
-
-    private GremlinClient client;
-
-    public GremlinClient client() {
-        if (this.client != null) {
-            return this.client;
-        }
-
-        HugeConfig config = this.configProvider.get();
-        String url = config.get(ServerOptions.GREMLIN_SERVER_URL);
-        int timeout = config.get(ServerOptions.GREMLIN_SERVER_TIMEOUT) * 1000;
-        int maxRoutes = config.get(ServerOptions.GREMLIN_SERVER_MAX_ROUTE);
-        this.client = new GremlinClient(url, timeout, maxRoutes, maxRoutes);
-        return this.client;
-    }
-
     protected static Response transformResponseIfNeeded(Response response) {
         MediaType mediaType = response.getMediaType();
         if (mediaType != null) {
@@ -81,13 +61,21 @@ public class GremlinQueryAPI extends API {
         }
 
         if (mediaType == null || !JSON.equals(mediaType.getSubtype())) {
-            String message = response.readEntity(String.class);
+            String message = response.getEntity() == null ? "" :
+                             response.getEntity() instanceof byte[] ?
+                             new String((byte[]) response.getEntity(),
+                                        StandardCharsets.UTF_8) :
+                             response.readEntity(String.class);
             throw new HugeGremlinException(status.getStatusCode(),
                                            ImmutableMap.of("message", message));
         }
 
         @SuppressWarnings("unchecked")
-        Map<String, Object> map = response.readEntity(Map.class);
+        Map<String, Object> map = response.getEntity() instanceof byte[] ?
+                                  JsonUtil.fromJson(
+                                          new String((byte[]) response.getEntity(),
+                                                     StandardCharsets.UTF_8),
+                                          Map.class) : response.readEntity(Map.class);
         String exClassName = (String) map.get("Exception-Class");
         if (FORBIDDEN_REQUEST_EXCEPTIONS.contains(exClassName)) {
             status = Response.Status.FORBIDDEN;

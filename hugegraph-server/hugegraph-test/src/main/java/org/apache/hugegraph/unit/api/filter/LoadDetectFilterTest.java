@@ -18,19 +18,26 @@
 package org.apache.hugegraph.unit.api.filter;
 
 import java.io.Serializable;
+import java.net.URI;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 import org.apache.commons.configuration2.Configuration;
 import org.apache.commons.configuration2.PropertiesConfiguration;
+import org.apache.hugegraph.api.filter.AuthenticationFilter;
 import org.apache.hugegraph.api.filter.LoadDetectFilter;
+import org.apache.hugegraph.api.filter.LoadReleaseFilter;
+import org.apache.hugegraph.api.filter.PathFilter;
+import org.apache.hugegraph.api.profile.ReadinessAPI;
 import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.config.ServerOptions;
+import org.apache.hugegraph.core.GraphManager;
 import org.apache.hugegraph.define.WorkLoad;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
@@ -44,15 +51,31 @@ import org.apache.logging.log4j.core.LoggerContext;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.LoggerConfig;
 import org.apache.logging.log4j.core.config.Property;
+import org.glassfish.hk2.utilities.binding.AbstractBinder;
+import org.glassfish.jersey.internal.MapPropertiesDelegate;
+import org.glassfish.jersey.server.ApplicationHandler;
+import org.glassfish.jersey.server.ContainerRequest;
+import org.glassfish.jersey.server.ContainerResponse;
+import org.glassfish.jersey.server.ResourceConfig;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mockito;
 
+import jakarta.annotation.Priority;
 import jakarta.inject.Provider;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HttpMethod;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.container.ContainerRequestFilter;
+import jakarta.ws.rs.container.PreMatching;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.PathSegment;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.SecurityContext;
 import jakarta.ws.rs.core.UriInfo;
 
 public class LoadDetectFilterTest extends BaseUnitTest {
@@ -60,6 +83,7 @@ public class LoadDetectFilterTest extends BaseUnitTest {
     private static final String TEST_LOGGER_NAME = LoadDetectFilter.class.getName();
 
     private LoadDetectFilter loadDetectFilter;
+    private LoadReleaseFilter loadReleaseFilter;
     private ContainerRequestContext requestContext;
     private UriInfo uriInfo;
     private WorkLoad workLoad;
@@ -292,6 +316,131 @@ public class LoadDetectFilterTest extends BaseUnitTest {
 
         Assert.assertEquals(1, this.testAppender.events().size());
         this.assertWarnLogContains("Rejected request due to high worker load");
+    }
+
+    @Test
+    public void testAnonymousReadinessReportsStorageThroughPreMatchingFilters() throws Exception {
+        GraphManager manager = Mockito.mock(GraphManager.class);
+        Mockito.when(manager.requireAuthentication()).thenReturn(true);
+        Mockito.when(manager.storageReady()).thenReturn(true, false, true, true);
+        HugeConfig config = createConfig(4, 64);
+        ResourceConfig resources = new ResourceConfig(ReadinessAPI.class, AuthenticationFilter.class,
+                                                      PathFilter.class, LoadReleaseFilter.class)
+                                   .register(this.loadDetectFilter);
+        resources.register(new AbstractBinder() {
+            @Override
+            protected void configure() {
+                bind(manager).to(GraphManager.class);
+                bind(config).to(HugeConfig.class);
+                bind(LoadDetectFilterTest.this.workLoad).to(WorkLoad.class);
+            }
+        });
+        ApplicationHandler app = new ApplicationHandler(resources);
+        Assert.assertEquals(200, request(app, "readiness").getStatus());
+        Assert.assertEquals(503, request(app, "readiness").getStatus());
+
+        // Ordinary requests would be rejected on the fourth worker or below 64 MiB.
+        this.workLoad.get().set(3);
+        Assert.assertEquals(200, request(app, "readiness").getStatus());
+        Assert.assertEquals(3, this.workLoad.get().get());
+        this.workLoad.get().set(0);
+        this.setFreeMemorySamples(1);
+        Assert.assertEquals(200, request(app, "readiness").getStatus());
+        Assert.assertEquals(0, this.workLoad.get().get());
+        Mockito.verify(manager, Mockito.times(4)).storageReady();
+    }
+
+    @Test
+    public void testResponseReleasesCountedRequestAndLeavesWhiteListUnchanged() throws Exception {
+        ApplicationHandler app = this.loadApplication(8);
+        this.workLoad.incrementAndGet();
+
+        ContainerResponse counted = request(app, "load-fixture");
+        Assert.assertEquals(200, counted.getStatus());
+        Assert.assertEquals("2", counted.getEntity());
+        Assert.assertEquals(1, this.workLoad.get().get());
+
+        ContainerResponse exempt = request(app, "versions");
+        Assert.assertEquals(200, exempt.getStatus());
+        Assert.assertEquals("1", exempt.getEntity());
+        Assert.assertEquals(1, this.workLoad.get().get());
+    }
+
+    @Test
+    public void testEarlyResponseDoesNotReleaseUncountedRequest() throws Exception {
+        ApplicationHandler app = this.loadApplication(8);
+
+        ContainerResponse response = request(app, "load-fixture/early-stop");
+        Assert.assertEquals(400, response.getStatus());
+        Mockito.verify(this.loadReleaseFilter).filter(Mockito.any(), Mockito.any());
+        Assert.assertEquals(0, this.workLoad.get().get());
+    }
+
+    @Test
+    public void testOverLimitResponseReleasesItsCount() throws Exception {
+        ApplicationHandler app = this.loadApplication(2);
+        this.workLoad.incrementAndGet();
+
+        ContainerResponse response = request(app, "load-fixture");
+        Assert.assertEquals(503, response.getStatus());
+        Assert.assertEquals(1, this.workLoad.get().get());
+    }
+
+    private ApplicationHandler loadApplication(int maxWorkerThreads) {
+        HugeConfig config = this.createConfig(maxWorkerThreads, 0);
+        this.loadReleaseFilter = Mockito.spy(new LoadReleaseFilter());
+        ResourceConfig resources = new ResourceConfig(LoadFixture.class,
+                                                      EarlyResponseFilter.class,
+                                                      LoadDetectFilter.class)
+                                  .register(this.loadReleaseFilter);
+        resources.register(new AbstractBinder() {
+
+            @Override
+            protected void configure() {
+                bind(config).to(HugeConfig.class);
+                bind(LoadDetectFilterTest.this.workLoad).to(WorkLoad.class);
+            }
+        });
+        return new ApplicationHandler(resources);
+    }
+
+    private static ContainerResponse request(ApplicationHandler app, String path) throws Exception {
+        URI base = URI.create("http://localhost/hg/");
+        ContainerRequest request = new ContainerRequest(base, base.resolve(path), HttpMethod.GET,
+                                                        Mockito.mock(SecurityContext.class),
+                                                        new MapPropertiesDelegate(), app.getConfiguration());
+        return app.apply(request).get(10, TimeUnit.SECONDS);
+    }
+
+    @Path("/")
+    public static class LoadFixture {
+
+        @Context
+        private WorkLoad workLoad;
+
+        @GET
+        @Path("load-fixture")
+        public String load() {
+            return Integer.toString(this.workLoad.get().get());
+        }
+
+        @GET
+        @Path("versions")
+        public String versions() {
+            return this.load();
+        }
+    }
+
+    @PreMatching
+    @Priority(Priorities.AUTHENTICATION)
+    public static class EarlyResponseFilter implements ContainerRequestFilter {
+
+        @Override
+        public void filter(ContainerRequestContext request) {
+            if (request.getUriInfo().getPath().equals("load-fixture/early-stop")) {
+                request.abortWith(Response.status(Response.Status.BAD_REQUEST).build());
+            }
+        }
     }
 
     private HugeConfig createConfig(int maxWorkerThreads, int minFreeMemory) {

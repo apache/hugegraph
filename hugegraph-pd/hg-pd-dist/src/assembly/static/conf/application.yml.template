@@ -85,5 +85,5 @@ partition:
 
 discovery:
   # After the client registers, the maximum number of heartbeats is not reached, and after that, the
-   previous registration information will be deleted
+  # previous registration information will be deleted
   heartbeat-try-count: 3

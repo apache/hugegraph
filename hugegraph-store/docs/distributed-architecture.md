@@ -364,14 +364,22 @@ raft/
 - **For high write throughput**: Increase to 4096 or 8192
 - **Impact**: Larger buffer reduces contention but increases memory usage
 
+#### Connect Timeout
+
+**`raft.rpc-connect-timeout`**: How long a Store waits for a new raft connection to another Store (milliseconds). The TCP connect and the first ping share this time
+- **Default**: 500. Earlier versions always used 1000. The value must be greater than 0
+- **For slow links**: Set it to 1000 on every Store when a round trip between two Stores takes more than 250 ms. A Store reads it only when it starts, so for an upgrade set it before the new version starts. In a container, add `-Draft.rpc-connect-timeout=1000` to `JAVA_OPTS`
+- **Too small**: When a round trip takes more than half of the timeout, the first attempt fails and the next one works. When it takes longer than the timeout, the Store can't open a connection, and a partition can stay without a leader after a restart
+- **Trade-off**: A candidate waits this long for each Store whose address is gone, once in the pre-vote and once in the vote. So a larger value makes the election slower after such a loss. Keep it well below 3000, the time over which elections are spread
+
 ### Raft Failure Scenarios
 
 #### Leader Failure
 
-1. **Detection**: Followers detect leader failure via missed heartbeats (default: 5 seconds)
-2. **Election**: Followers start leader election (timeout: randomized 1-2 seconds)
+1. **Detection**: Every 3 to 6 seconds (random), a follower checks whether the last message of the leader is older than 3 seconds
+2. **Election**: The first follower that notices it starts the election, 3 to 9 seconds after the leader was lost
 3. **New Leader**: Follower with most up-to-date log becomes new leader
-4. **Client Impact**: Write requests fail during election (~2-10 seconds)
+4. **Client Impact**: Write requests wait or fail until there is a new leader (about 3 to 10 seconds, longer when the address of the Store is gone too)
 5. **Recovery**: Clients retry writes with new leader
 
 **PD Notification**: New leader reports leadership to PD via `updatePartitionLeader()` call
@@ -509,7 +517,9 @@ Request sent to: S1 (leader of Partition 3)
 
 ### Partition Rebalancing
 
-**Trigger**: PD's patrol task detects imbalance (runs every `pd.patrol-interval` seconds)
+Shard and leader balance run on request. See the
+[partition imbalance procedure](operations-guide.md#issue-2-partition-imbalance)
+for the PD leader's REST commands.
 
 **Imbalance Scenarios**:
 1. **Uneven Partition Distribution**: One Store has significantly more partitions than others
@@ -529,9 +539,6 @@ Request sent to: S1 (leader of Partition 3)
 
 **Configuration** (in PD `application.yml`):
 ```yaml
-pd:
-  patrol-interval: 1800         # Rebalancing check interval (seconds)
-
 store:
   max-down-time: 172800         # Mark Store offline after 48 hours
 
@@ -753,47 +760,17 @@ PD (Placement Driver) serves as the **control plane** for HugeGraph Store, manag
 
 ### Control Flow: Partition Creation
 
-**Scenario**: PD decides to create a new partition on Store 1
+**Scenario**: A client requests routing for a graph key whose partition does not exist yet.
 
-```
-1. [PD Patrol Task]
-   Detect: Need more partitions for load balancing
+1. PD's `PartitionService` calculates the partition for the requested key, allocates or reuses
+   a shard group, and records the partition metadata.
+2. When PD adds a shard group, Store receives the watch event. Each assigned Store starts a
+   partition engine, and the peers elect a Raft leader.
+3. Store reports partition and leader information to PD. The client uses PD's routing information
+   to find the leader.
 
-2. [PD] → [PartitionService]
-   createPartition(partitionId=100, shards=[Store1, Store2, Store3])
-
-3. [PD] → [Store 1, Store 2, Store 3]
-   Instruction: CREATE_PARTITION (partitionId=100)
-
-4. [Each Store] → [PartitionInstructionListener]
-   Receive and validate instruction
-
-5. [Each Store] → [HgStoreEngine]
-   createPartitionEngine(partitionId=100, peers=[S1, S2, S3])
-
-6. [HgStoreEngine] → [PartitionEngine]
-   new PartitionEngine(partitionId=100)
-
-7. [PartitionEngine] → [RaftEngine]
-   Initialize Raft node with peer list
-
-8. [Raft Nodes] → [Raft Leader Election]
-   Perform leader election (typically 1-3 seconds)
-
-9. [New Leader] → [PD]
-   Report: updatePartitionLeader(100, leaderId)
-
-10. [All Stores] → [PD]
-    Report: Partition creation successful
-
-11. [PD] → [Metadata Store]
-    Update partition metadata: State = Normal
-
-12. [hg-store-client] → [PD]
-    Refresh partition routing cache
-```
-
-**Total Time**: ~5-10 seconds for a new partition to become operational
+For uneven replica placement, [request shard balancing](operations-guide.md#issue-2-partition-imbalance).
+It changes replica placement for existing partitions.
 
 ---
 

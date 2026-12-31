@@ -19,8 +19,9 @@ package org.apache.hugegraph.pd.client;
 
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.apache.hugegraph.pd.common.PdChannels;
+
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 
 public class Channels {
 
@@ -28,20 +29,8 @@ public class Channels {
 
     public static ManagedChannel getChannel(String target) {
 
-        ManagedChannel channel;
-        if ((channel = chs.get(target)) == null || channel.isShutdown()) {
-            synchronized (chs) {
-                if ((channel = chs.get(target)) == null || channel.isShutdown()) {
-                    channel =
-                            ManagedChannelBuilder.forTarget(target)
-                                                 .maxInboundMessageSize(
-                                                         PDConfig.getInboundMessageSize())
-                                                 .usePlaintext().build();
-                    chs.put(target, channel);
-                }
-            }
-        }
-
-        return channel;
+        return chs.compute(target, (host, current) ->
+                current == null || current.isShutdown() ?
+                PdChannels.open(host, PDConfig.getInboundMessageSize()) : current);
     }
 }

@@ -147,8 +147,7 @@ public final class HugeGraphStep<S, E extends Element>
     private Query makeQuery(HugeGraph graph, HugeType type) {
         Query query;
         if (this.hasContainers.isEmpty()) {
-            // Query all
-            query = new Query(type);
+            query = TraversalUtil.negativeLabelQuery(this, graph, type);
         } else {
             ConditionQuery q = new ConditionQuery(type);
             query = TraversalUtil.fillConditionQuery(q, this.hasContainers, graph);

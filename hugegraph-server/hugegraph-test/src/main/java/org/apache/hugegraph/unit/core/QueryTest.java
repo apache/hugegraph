@@ -20,6 +20,7 @@ package org.apache.hugegraph.unit.core;
 import java.lang.reflect.Modifier;
 import java.util.List;
 
+import org.apache.hugegraph.backend.query.NegativeLabelQuery;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.query.Aggregate.AggregateFunc;
@@ -58,6 +59,21 @@ public class QueryTest {
         Assert.assertFalse(query.containsCondition(HugeKeys.NAME));
         Assert.assertTrue(query.containsCondition(Condition.RelationType.EQ));
         Assert.assertFalse(query.containsCondition(Condition.RelationType.IN));
+    }
+
+    @Test
+    public void testNegativeLabelFallbackClearsOnlyTheSourceRange() {
+        NegativeLabelQuery query = new NegativeLabelQuery(ImmutableSet.of("excluded"),
+                                                         new ConditionQuery(HugeType.VERTEX));
+        query.capacity(10L);
+        query.offset(2L);
+        query.limit(1L);
+
+        Query scan = query.boundedScan();
+        Assert.assertTrue(scan.noLimitAndOffset());
+        Assert.assertEquals(10L, scan.capacity());
+        Assert.assertEquals(2L, query.offset());
+        Assert.assertEquals(1L, query.limit());
     }
 
     @Test

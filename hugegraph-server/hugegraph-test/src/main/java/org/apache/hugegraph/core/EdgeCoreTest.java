@@ -892,6 +892,30 @@ public class EdgeCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testShardEdgeInclusiveUpperBound() {
+        HugeGraph graph = graph();
+        graph.schema().indexLabel("transferByMessageAndTime").onE("transfer")
+             .by("message", "timestamp").shard().create();
+        Vertex from = graph.addVertex(T.label, "person", "name", "marko",
+                                      "age", 29, "city", "Beijing");
+        Vertex to = graph.addVertex(T.label, "person", "name", "vadas",
+                                    "age", 27, "city", "Beijing");
+        for (int i = 0; i < 100; i++) {
+            from.addEdge("transfer", to, "id", i, "amount", 1.0F,
+                         "message", "rent", "timestamp", (long) i);
+        }
+        graph.tx().commit();
+
+        GraphTraversalSource g = graph.traversal();
+        List<Edge> matches = g.E().hasLabel("transfer").has("message", "rent")
+                              .has("timestamp", P.lte(9L)).toList();
+        Assert.assertEquals(10, matches.size());
+        Assert.assertEquals(g.E().hasLabel("transfer").has("message", "rent")
+                             .has("timestamp", P.lt(10L)).toSet(),
+                            new HashSet<>(matches));
+    }
+
+    @Test
     public void testAddEdgeWithShardIndexAndTtl() {
         graph().schema().indexLabel("readByPlaceAndDate").onE("read")
                .by("place", "date").shard().ifNotExist().create();
@@ -1983,6 +2007,53 @@ public class EdgeCoreTest extends BaseCoreTest {
 
         List<Edge> edges2 = graph.traversal().E().range(8, -1).toList();
         Assert.assertEquals(edges, edges2);
+    }
+
+    @Test
+    public void testEdgeOffsetAcrossLabels() {
+        init18Edges();
+        GraphTraversalSource g = graph().traversal();
+        Set<Object> expected = g.E().hasLabel("look").id().toSet();
+        List<Object> page = g.E().hasLabel("friend", "look").range(4, 11).id().toList();
+        Assert.assertEquals(7, page.size());
+        Assert.assertEquals(expected, new HashSet<>(page));
+        Assert.assertEquals(1, g.E().hasLabel("friend", "look").range(10, 11).toList().size());
+    }
+
+    @Test
+    public void testEdgeIndexOffsetAcrossRanges() {
+        HugeGraph graph = graph();
+        graph.schema().indexLabel("lookByScore").onE("look")
+             .by("score").range().create();
+        Vertex person = graph.addVertex(T.label, "person", "name", "marko",
+                                        "age", 29, "city", "Beijing");
+        Vertex book = graph.addVertex(T.label, "book", "name", "Java");
+        for (int i = 0; i < 100; i++) {
+            person.addEdge("look", book, "time", String.valueOf(i), "score", i);
+        }
+        graph.tx().commit();
+
+        GraphTraversalSource g = graph.traversal();
+        for (P<Integer> predicate : List.of(P.outside(20, 60), P.lt(20).or(P.gt(60)))) {
+            // A finite limit preserves range-index order on HStore.
+            List<Edge> matches = g.E().hasLabel("look").has("score", predicate)
+                                  .limit(100).toList();
+            List<Object> ids = matches.stream().map(Edge::id).toList();
+            Assert.assertEquals(59, ids.size());
+            Assert.assertEquals(59, new HashSet<>(ids).size());
+
+            int boundary = matches.get(0).<Integer>value("score") < 20 ? 20 : 39;
+            assertScorePage(g, predicate, ids, 15, 40);
+            assertScorePage(g, predicate, ids, boundary, boundary + 5);
+            assertScorePage(g, predicate, ids, 40, 55);
+        }
+    }
+
+    private static void assertScorePage(GraphTraversalSource g, P<Integer> predicate,
+                                        List<Object> ids, int from, int to) {
+        List<Object> page = g.E().hasLabel("look").has("score", predicate)
+                             .range(from, to).id().toList();
+        Assert.assertEquals(ids.subList(from, to), page);
     }
 
     @Test

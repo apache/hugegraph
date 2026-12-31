@@ -57,4 +57,73 @@ public class CountApiTest extends BaseApiTest {
         Integer count = assertJsonContains(content, "count");
         Assert.assertEquals(3, count);
     }
+
+    @Test
+    public void testCountExplicitDedupSizes() {
+        // Marko and Peter both created Ripple. The middle step can revisit Marko.
+        this.assertCount(1, "");
+        this.assertCount(2, ", \"dedup_size\": 0");
+        this.assertCount(1, ", \"dedup_size\": -1");
+    }
+
+    @Test
+    public void testCountRejectsNullRequest() {
+        String error = assertResponseStatus(400, client().post(path, "null"));
+        Assert.assertEquals("The request body can't be null",
+                            assertJsonContains(error, "message"));
+    }
+
+    @Test
+    public void testCountRejectsMissingOrEmptySteps() {
+        String source = listAllVertexName2Ids().get("marko");
+        for (String steps : new String[]{"", ", \"steps\": null",
+                                         ", \"steps\": []"}) {
+            String request = String.format("{\"source\": \"%s\"%s}", source, steps);
+            String error = assertResponseStatus(400, client().post(path, request));
+            Assert.assertEquals("The steps of request can't be null or empty",
+                                assertJsonContains(error, "message"));
+        }
+    }
+
+    @Test
+    public void testCountRejectsNullStep() {
+        String source = listAllVertexName2Ids().get("marko");
+        String request = String.format("{\"source\": \"%s\", \"steps\": [{}, null]}", source);
+        String error = assertResponseStatus(400, client().post(path, request));
+        Assert.assertEquals("The steps of request can't contain null",
+                            assertJsonContains(error, "message"));
+    }
+
+    @Test
+    public void testCountRejectsInvalidDedupSize() {
+        String source = listAllVertexName2Ids().get("marko");
+        String request = String.format("{\"source\": \"%s\", \"steps\": [{}], " +
+                                       "\"dedup_size\": -2}", source);
+        String error = assertResponseStatus(400, client().post(path, request));
+        Assert.assertEquals("The dedup size of request must >= 0 or == -1, but got: '-2'",
+                            assertJsonContains(error, "message"));
+    }
+
+    @Test
+    public void testCountRejectsNullDedupSize() {
+        Response response = client().post(path, this.countRequest(", \"dedup_size\": null"));
+        String error = assertResponseStatus(400, response);
+        Assert.assertEquals("The dedup size of request can't be null",
+                            assertJsonContains(error, "message"));
+    }
+
+    private void assertCount(int expected, String dedupSizeField) {
+        Response response = client().post(path, this.countRequest(dedupSizeField));
+        String content = assertResponseStatus(200, response);
+        Integer count = assertJsonContains(content, "count");
+        Assert.assertEquals(expected, count);
+    }
+
+    private String countRequest(String dedupSizeField) {
+        String source = listAllVertexName2Ids().get("marko");
+        String out = "{\"direction\": \"OUT\", \"labels\": [\"created\"]}";
+        String in = "{\"direction\": \"IN\", \"labels\": [\"created\"]}";
+        return String.format("{\"source\": \"%s\", \"steps\": [%s, %s, %s]%s}",
+                             source, out, in, out, dedupSizeField);
+    }
 }

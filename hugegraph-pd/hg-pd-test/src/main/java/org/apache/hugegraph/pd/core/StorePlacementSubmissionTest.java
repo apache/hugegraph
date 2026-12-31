@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.pd.core;
 
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -27,6 +28,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.hugegraph.pd.PartitionService;
@@ -48,6 +50,40 @@ import org.mockito.Mockito;
 import com.alipay.sofa.jraft.Node;
 
 public class StorePlacementSubmissionTest {
+
+    @Test
+    public void testSplitUsesPlacementLockOrder() throws Exception {
+        StoreNodeService stores = Mockito.mock(StoreNodeService.class, Mockito.CALLS_REAL_METHODS);
+        PartitionService partitions = Mockito.mock(PartitionService.class);
+        StoreInfoMeta meta = Mockito.mock(StoreInfoMeta.class);
+        PDConfig config = new PDConfig();
+        config.setPartition(config.new Partition());
+        config.getPartition().setMaxShardsPerStore(2);
+        setField(StoreNodeService.class, stores, "pdConfig", config);
+        setField(StoreNodeService.class, stores, "partitionService", partitions);
+        setField(StoreNodeService.class, stores, "storeInfoMeta", meta);
+        Mockito.when(meta.getActiveStores()).thenAnswer(call -> {
+            Assert.assertTrue(Thread.holdsLock(partitions));
+            Assert.assertTrue(Thread.holdsLock(stores));
+            return List.of(store(1L, Metapb.StoreState.Up));
+        });
+
+        var groups = List.of(new KVPair<>(0, 2));
+        FutureTask<Integer> split = new FutureTask<>(() -> stores.splitShardGroups(groups));
+        Thread worker = new Thread(split);
+        synchronized (stores) {
+            worker.start();
+            assertWaitingForStoreWithPartitionLocked(worker, stores, partitions);
+        }
+        Assert.assertEquals(2, (int) split.get(5, TimeUnit.SECONDS));
+        Mockito.verify(partitions).splitPartition(groups);
+
+        var oversized = List.of(new KVPair<>(0, 3));
+        PDException error = Assert.assertThrows(PDException.class,
+                                                 () -> stores.splitShardGroups(oversized));
+        Assert.assertEquals(Pdpb.ErrorType.Too_Many_Partitions_Per_Store_VALUE, error.getErrorCode());
+        Mockito.verifyNoMoreInteractions(partitions);
+    }
 
     @Test
     public void testTombstoneNotificationDoesNotInvertPlacementLocks() throws Exception {
@@ -194,6 +230,29 @@ public class StorePlacementSubmissionTest {
         } finally {
             nodeField.set(raft, previous);
         }
+    }
+
+    private static void assertWaitingForStoreWithPartitionLocked(Thread worker,
+                                                                  StoreNodeService stores,
+                                                                  PartitionService partitions)
+            throws InterruptedException {
+        var threads = ManagementFactory.getThreadMXBean();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            var info = threads.getThreadInfo(new long[]{worker.getId()}, true, false)[0];
+            Assert.assertNotNull(info);
+            if (info.getThreadState() == Thread.State.BLOCKED &&
+                info.getLockInfo().getIdentityHashCode() == System.identityHashCode(stores)) {
+                for (var monitor : info.getLockedMonitors()) {
+                    if (monitor.getIdentityHashCode() == System.identityHashCode(partitions)) {
+                        return;
+                    }
+                }
+                Assert.fail("Split requested the Store lock before the Partition lock");
+            }
+            Thread.sleep(10);
+        }
+        Assert.fail("Split did not reach the Store lock");
     }
 
     private static Metapb.Store store(long id, Metapb.StoreState state) {

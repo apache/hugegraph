@@ -59,6 +59,7 @@ public class CommonKvStreamObserver<R, T> implements StreamObserver<R> {
      * Parser for data state returned from server
      */
     private final Function<R, ResultState> stateWatcher;
+    private final Function<R, String> errorMessageExtractor;
 
     private final Object stateLock = new Object();
     // Only outgoing sends and normal half-close share this lock. Cancellation bypasses it.
@@ -74,9 +75,19 @@ public class CommonKvStreamObserver<R, T> implements StreamObserver<R> {
 
     public CommonKvStreamObserver(Function<R, Iterator<T>> valueExtractor,
                                   Function<R, ResultState> stateWatcher) {
+        this(valueExtractor, stateWatcher, null);
+    }
+
+    /**
+     * Extract error text from the response when the state watcher reports a failure.
+     */
+    public CommonKvStreamObserver(Function<R, Iterator<T>> valueExtractor,
+                                  Function<R, ResultState> stateWatcher,
+                                  Function<R, String> errorMessageExtractor) {
         this.queue = new LinkedBlockingQueue<>();
         this.valueExtractor = valueExtractor;
         this.stateWatcher = stateWatcher;
+        this.errorMessageExtractor = errorMessageExtractor;
     }
 
     /**
@@ -118,7 +129,10 @@ public class CommonKvStreamObserver<R, T> implements StreamObserver<R> {
                 iterator = Objects.requireNonNull(this.valueExtractor.apply(value), "response iterator");
                 result = responseState;
             } else {
-                iterator = new ErrorMessageIterator<>(responseState.getMessage());
+                // Only the legacy two-argument constructor takes text from the state.
+                String message = this.errorMessageExtractor == null ?
+                                 responseState.getMessage() : this.errorMessageExtractor.apply(value);
+                iterator = new ErrorMessageIterator<>(message);
                 result = ResultState.ERROR;
             }
         } catch (Throwable e) {

@@ -67,14 +67,14 @@ tests:
           path: spec.template.spec.initContainers[0].command[2]
           pattern: 'v1/ready'
 
-  - it: leaves the Store's own probes on /v1/health whatever store.waitPath is
+  - it: keeps Store recovery independent of the wait for PD
     template: store-statefulset.yaml
     set:
-      store.waitPath: /v1/ready
+      store.waitPath: /v1/health
     asserts:
       - equal:
           path: spec.template.spec.containers[0].readinessProbe.httpGet.path
-          value: /v1/health
+          value: /v1/ready
 
   - it: keeps PD startup and liveness off the raft-aware path with several PDs
     template: pd-statefulset.yaml

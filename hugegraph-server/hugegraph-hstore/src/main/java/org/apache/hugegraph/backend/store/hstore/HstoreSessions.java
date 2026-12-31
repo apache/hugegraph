@@ -29,6 +29,7 @@ import org.apache.hugegraph.backend.store.BackendEntry.BackendColumnIterator;
 import org.apache.hugegraph.backend.store.BackendSession.AbstractBackendSession;
 import org.apache.hugegraph.backend.store.BackendSessionPool;
 import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.store.HgOwnerKey;
 import org.apache.hugegraph.type.define.GraphMode;
 
@@ -219,5 +220,9 @@ public abstract class HstoreSessions extends BackendSessionPool {
         public abstract void beginTx();
 
         public abstract int getActiveStoreSize();
+
+        int fetchActiveStoreSize() throws PDException {
+            return this.getActiveStoreSize();
+        }
     }
 }

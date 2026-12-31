@@ -47,12 +47,15 @@ import jakarta.ws.rs.ext.Provider;
 @PreMatching
 public class LoadDetectFilter implements ContainerRequestFilter {
 
+    static final String REQUEST_LOAD = LoadDetectFilter.class.getName() + ".load";
+
     private static final Logger LOG = Log.logger(LoadDetectFilter.class);
 
     private static final Set<String> WHITE_API_LIST = ImmutableSet.of(
             "",
             "apis",
             "metrics",
+            "readiness",
             "versions"
     );
 
@@ -111,6 +114,7 @@ public class LoadDetectFilter implements ContainerRequestFilter {
         WorkLoad load = this.loadProvider.get();
         // There will be a thread doesn't work, dedicated to statistics
         int currentLoad = load.incrementAndGet();
+        context.setProperty(REQUEST_LOAD, load);
         if (currentLoad >= maxWorkerThreads) {
             if (this.busyRejectLogPermit.getAsBoolean()) {
                 LOG.warn("Rejected request due to high worker load, method={}, path={}, " +

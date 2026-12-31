@@ -36,10 +36,8 @@ import javax.annotation.PostConstruct;
 import com.alipay.sofa.jraft.util.OnlyForTest;
 
 import io.grpc.CallOptions;
-import io.grpc.ManagedChannelBuilder;
+import io.grpc.ClientCall;
 import io.grpc.MethodDescriptor;
-
-import io.grpc.stub.AbstractBlockingStub;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.hugegraph.pd.ConfigService;
@@ -56,6 +54,7 @@ import org.apache.hugegraph.pd.TaskScheduleService;
 import org.apache.hugegraph.pd.boot.ShutdownHook;
 import org.apache.hugegraph.pd.common.KVPair;
 import org.apache.hugegraph.pd.common.PDException;
+import org.apache.hugegraph.pd.common.PdChannels;
 import org.apache.hugegraph.pd.config.PDConfig;
 import org.apache.hugegraph.pd.grpc.MetaTask;
 import org.apache.hugegraph.pd.grpc.Metapb;
@@ -1002,10 +1001,11 @@ public class PDService extends PDGrpc.PDImplBase implements RaftStateListener {
         }
         Pdpb.GetMembersResponse response;
         try {
-            response = Pdpb.GetMembersResponse.newBuilder()
-                                              .addAllMembers(RaftEngine.getInstance().getMembers())
-                                              .setLeader(RaftEngine.getInstance().getLocalMember())
-                                              .build();
+            var builder = Pdpb.GetMembersResponse.newBuilder();
+            if (!request.getLeaderOnly()) {
+                builder.addAllMembers(RaftEngine.getInstance().getMembers());
+            }
+            response = builder.setLeader(RaftEngine.getInstance().getLocalMember()).build();
 
         } catch (Exception e) {
             log.error("getMembers exception: ", e);
@@ -1313,38 +1313,35 @@ public class PDService extends PDGrpc.PDImplBase implements RaftStateListener {
         return RaftEngine.getInstance().isLeader();
     }
 
-    private <ReqT, RespT, StubT extends AbstractBlockingStub<StubT>> void redirectToLeader(
+    private <ReqT, RespT> void redirectToLeader(
             MethodDescriptor<ReqT, RespT> method, ReqT req,
             io.grpc.stub.StreamObserver<RespT> observer) {
+        ClientCall<ReqT, RespT> call;
         try {
-            var addr = RaftEngine.getInstance().getLeaderGrpcAddress();
-            ManagedChannel channel;
-
-            if ((channel = channelMap.get(addr)) == null || channel.isTerminated() ||
-                channel.isShutdown()) {
-                synchronized (this) {
-                    if ((channel = channelMap.get(addr)) == null || channel.isTerminated() ||
-                        channel.isShutdown()) {
-                        while (channel != null && channel.isShutdown() && !channel.isTerminated()) {
-                            channel.awaitTermination(50, TimeUnit.MILLISECONDS);
-                        }
-
-                        channel = ManagedChannelBuilder
-                                .forTarget(addr).usePlaintext()
-                                .build();
-                        channelMap.put(addr, channel);
-                    }
+            String address = RaftEngine.getInstance().getLeaderGrpcAddress();
+            ManagedChannel channel = this.channelMap.compute(address, (target, existing) -> {
+                if (existing != null && !existing.isShutdown()) {
+                    return existing;
                 }
-                log.info("Grpc get leader address {}",
-                         RaftEngine.getInstance().getLeaderGrpcAddress());
-            }
-
-            io.grpc.stub.ClientCalls.asyncUnaryCall(channel.newCall(method, CallOptions.DEFAULT),
-                                                    req,
-                                                    observer);
+                log.info("Grpc get leader address {}", target);
+                return PdChannels.open(target, 4 * 1024 * 1024);
+            });
+            call = channel.newCall(method, CallOptions.DEFAULT.withDeadlineAfter(
+                    ServiceGrpc.deadline, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            observer.onError(io.grpc.Status.CANCELLED
+                                    .withDescription("Interrupted before PD forwarding")
+                                    .asRuntimeException());
+            return;
         } catch (Exception e) {
-            e.printStackTrace();
+            log.warn("redirect to leader with error:", e);
+            observer.onError(io.grpc.Status.UNAVAILABLE
+                                    .withDescription("Unable to forward to PD leader")
+                                    .asRuntimeException());
+            return;
         }
+        io.grpc.stub.ClientCalls.asyncUnaryCall(call, req, observer);
     }
 
     /**

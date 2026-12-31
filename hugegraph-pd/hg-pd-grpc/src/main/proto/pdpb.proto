@@ -374,6 +374,8 @@ message ResetIdResponse{
 
 message GetMembersRequest{
   RequestHeader header = 1;
+  // Discovery does not need a blocking Raft RPC to every peer.
+  bool leader_only = 2;
 }
 
 message GetMembersResponse{

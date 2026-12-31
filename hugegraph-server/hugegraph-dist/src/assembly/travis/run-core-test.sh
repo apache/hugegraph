@@ -19,4 +19,31 @@ set -ev
 
 BACKEND=$1
 
-mvn test -pl hugegraph-server/hugegraph-test -am -P core-test,$BACKEND
+# Scope the mode to Surefire. Independent cold-start JVMs exercise the deployment default.
+options=()
+if [[ -n "${SCRIPT_SECURITY_MODE:-}" ]]; then
+    options+=("-Dhugegraph.script.security.mode=$SCRIPT_SECURITY_MODE")
+fi
+
+# The dist tests run in the reactor before hugegraph-test. Require fresh
+# evidence for both authenticated routes in the RocksDB policy lane.
+report=""
+if [[ "$BACKEND" == rocksdb && "${SCRIPT_SECURITY_MODE:-}" == policy ]]; then
+    report_dir=hugegraph-server/hugegraph-dist/target/surefire-reports
+    report="$report_dir/TEST-org.apache.hugegraph.dist.ColdGremlinQueryTest.xml"
+    rm -f "$report"
+fi
+mvn test -pl hugegraph-server/hugegraph-test -am -P "core-test,$BACKEND" "${options[@]}"
+
+if [[ -n "$report" ]]; then
+    python3 - "$report" <<'PYTHON'
+import sys
+import xml.etree.ElementTree as ET
+
+suite = ET.parse(sys.argv[1])
+for name in ("testAuthenticatedDefaultPolicy", "testAuthenticatedForwardedPolicy"):
+    case = suite.find(f".//testcase[@name='{name}']")
+    if case is None or any(case.find(tag) is not None for tag in ("skipped", "failure", "error")):
+        sys.exit(f"Missing or unsuccessful authenticated policy test: {name}")
+PYTHON
+fi

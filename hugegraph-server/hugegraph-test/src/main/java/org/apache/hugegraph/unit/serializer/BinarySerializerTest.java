@@ -38,6 +38,7 @@ import org.apache.hugegraph.query.Condition;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.IdPrefixQuery;
 import org.apache.hugegraph.serializer.BytesBuffer;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.struct.schema.Userdata;
@@ -51,6 +52,8 @@ import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.Cardinality;
 import org.apache.hugegraph.type.define.DataType;
 import org.apache.hugegraph.type.define.Directions;
+import org.apache.hugegraph.type.define.EdgeLabelType;
+import org.apache.hugegraph.type.define.Frequency;
 import org.apache.hugegraph.type.define.HugeKeys;
 import org.apache.hugegraph.type.define.IdStrategy;
 import org.apache.hugegraph.type.define.IndexType;
@@ -256,6 +259,48 @@ public class BinarySerializerTest extends BaseUnitTest {
         Assert.assertEquals(0, entry3.columnsSize());
 
         Assert.assertNull(ser.readVertex(edge.graph(), null));
+    }
+
+    @Test
+    public void testEdgeLabelHierarchyRoundTrip() {
+        BinarySerializer ser = new BinarySerializer(FakeObjects.newConfig());
+        FakeObjects objects = new FakeObjects();
+        for (EdgeLabelType type : EdgeLabelType.values()) {
+            EdgeLabel label = objects.newEdgeLabel(IdGenerator.of(9L), "transfer",
+                                                   Frequency.SINGLE, IdGenerator.of(1L),
+                                                   IdGenerator.of(2L));
+            label.edgeLabelType(type);
+            if (type.sub()) {
+                label.fatherId(IdGenerator.of(300L));
+            }
+
+            BackendEntry entry = ser.writeEdgeLabel(label);
+            EdgeLabel reloaded = ser.readEdgeLabel(objects.graph(), entry);
+            Assert.assertEquals(type, reloaded.edgeLabelType());
+            Assert.assertEquals(label.fatherId(), reloaded.fatherId());
+            Assert.assertEquals(label.links(), reloaded.links());
+        }
+    }
+
+    @Test
+    public void testReadLegacyEdgeLabelWithoutType() {
+        BinarySerializer ser = new BinarySerializer(FakeObjects.newConfig());
+        FakeObjects objects = new FakeObjects();
+        EdgeLabel label = objects.newEdgeLabel(IdGenerator.of(9L), "transfer",
+                                               Frequency.SINGLE, IdGenerator.of(1L),
+                                               IdGenerator.of(2L));
+        BinaryBackendEntry entry = (BinaryBackendEntry) ser.writeEdgeLabel(label);
+        BinaryBackendEntry legacy = new BinaryBackendEntry(entry.type(), entry.id());
+        for (BackendColumn column : entry.columns()) {
+            if (column.name[column.name.length - 1] != HugeKeys.EDGELABEL_TYPE.code()) {
+                legacy.column(column);
+            }
+        }
+
+        EdgeLabel reloaded = ser.readEdgeLabel(objects.graph(), legacy);
+        Assert.assertEquals(EdgeLabelType.NORMAL, reloaded.edgeLabelType());
+        Assert.assertNull(reloaded.fatherId());
+        Assert.assertEquals(label.links(), reloaded.links());
     }
 
     @Test

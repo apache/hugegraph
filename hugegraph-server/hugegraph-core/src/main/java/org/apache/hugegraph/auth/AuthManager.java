@@ -45,6 +45,18 @@ public interface AuthManager {
 
     HugeUser findUser(String name);
 
+    /**
+     * Check the signed-in account version and read its grants in one
+     * manager call. Keep the account on the provider side of an RPC.
+     */
+    default RolePermission currentRole(String name, long created, long updated) {
+        HugeUser user = this.findUser(name);
+        if (user == null || !user.matchesVersion(name, created, updated)) {
+            return null;
+        }
+        return this.rolePermission(user);
+    }
+
     HugeUser getUser(Id id);
 
     List<HugeUser> listUsers(List<Id> ids);
@@ -219,6 +231,15 @@ public interface AuthManager {
     UserWithRole validateUser(String username, String password);
 
     UserWithRole validateUser(String token);
+
+    /**
+     * Whether a token is still accepted: signed by this deployment, not expired
+     * and not known to be logged out. Unlike {@link #validateUser(String)}, implementations
+     * needn't collect the role of the user, so this can run on every request.
+     */
+    default boolean isTokenValid(String token) {
+        return this.validateUser(token).role() != null;
+    }
 
     Set<String> listWhiteIPs();
 

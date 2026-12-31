@@ -51,12 +51,14 @@ WORKDIR /hugegraph-store/
 # Note: lsof is gone because its only consumer was the dead check_port removed
 # from hg-store-dist bin/util.sh.  Store runs no port preflight, so unlike the
 # server images this needs no socket-table tool in its place.
+# docker-entrypoint.sh preloads libjemalloc2, so Store downloads no allocator at startup.
 ARG RUNTIME_DEPS_EPOCH=1
 RUN apt-get -q update \
     && apt-get -q install -y --no-install-recommends --no-install-suggests \
        dumb-init \
        procps \
        curl \
+       libjemalloc2 \
        vim \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*

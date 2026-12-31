@@ -20,8 +20,10 @@ package org.apache.hugegraph.meta;
 import java.net.URI;
 import java.nio.charset.Charset;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.hugegraph.exception.HugeException;
 import org.apache.hugegraph.testutil.Assert;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
@@ -30,18 +32,41 @@ import org.mockito.Mockito;
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
 import io.etcd.jetcd.ClientBuilder;
+import io.etcd.jetcd.KV;
 import io.etcd.jetcd.Watch;
 import io.etcd.jetcd.options.WatchOption;
 import io.etcd.jetcd.watch.WatchResponse;
 
 /**
- * Unit tests for {@link EtcdMetaDriver}'s watch recovery (issue #3036). jetcd
+ * Unit tests for {@link EtcdMetaDriver}, including watch recovery (issue #3036). jetcd
  * retries recoverable errors itself, so the driver must re-subscribe only on the
  * terminal {@code onCompleted} close, not on every {@code onError}. A mock jetcd
  * {@link Client} drives these paths through the package-private test
  * constructor; no live etcd is needed.
  */
 public class EtcdMetaDriverTest {
+
+    @Test
+    public void testPutFailureKeepsKeyAndWriteCause() {
+        String key = "example-key";
+        String value = "example-value";
+        ByteSequence keyBytes = ByteSequence.from(key, Charset.defaultCharset());
+        ByteSequence valueBytes = ByteSequence.from(value, Charset.defaultCharset());
+        IllegalStateException writeFailure = new IllegalStateException("Example write failure");
+        KV kv = Mockito.mock(KV.class);
+        Mockito.when(kv.put(keyBytes, valueBytes)).thenReturn(CompletableFuture.failedFuture(writeFailure));
+        Mockito.when(kv.delete(keyBytes)).thenReturn(
+                CompletableFuture.failedFuture(new IllegalStateException("Example rollback failure")));
+        Client client = Mockito.mock(Client.class);
+        Mockito.when(client.getKVClient()).thenReturn(kv);
+        EtcdMetaDriver driver = new EtcdMetaDriver(client);
+
+        Assert.assertThrows(HugeException.class, () -> driver.put(key, value), failure -> {
+            Assert.assertEquals("Failed to put 'example-key' to etcd", failure.getMessage());
+            Assert.assertSame(writeFailure, failure.getCause().getCause());
+        });
+        Mockito.verify(kv).delete(keyBytes);
+    }
 
     @Test
     public void testListenReWatchesOnCompleted() {

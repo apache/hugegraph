@@ -350,7 +350,7 @@ public class RocksDBSessionsTest extends BaseRocksDBUnitTest {
     @Test
     public void testToplingTruncateRoutesDynamicOlapTablesToTheirDatabase() throws Exception {
         String dynamic = "graph+ap_123";
-        String olapPath = DB_PATH + "/independent-olap";
+        String olapPath = this.dbPath() + "/independent-olap";
         RocksDBStdSessions olap = new RocksDBStdSessions(FakeObjects.newConfig(), "db", "olap", olapPath, olapPath);
         try {
             olap.createTable(dynamic);
@@ -375,7 +375,7 @@ public class RocksDBSessionsTest extends BaseRocksDBUnitTest {
             };
             Whitebox.setInternalState(store, "sessions", this.rocks);
             Map<String, RocksDBSessions> databases = Whitebox.getInternalState(store, "dbs");
-            databases.put(DB_PATH, this.rocks);
+            databases.put(this.dbPath(), this.rocks);
             databases.put(olapPath, olap);
             Whitebox.setInternalState(store, "toplingProvider", true);
             // Real standard JNI exercises the Topling Java routing branch.
@@ -402,7 +402,7 @@ public class RocksDBSessionsTest extends BaseRocksDBUnitTest {
         };
         Whitebox.setInternalState(store, "sessions", this.rocks);
         Map<String, RocksDBSessions> databases = Whitebox.getInternalState(store, "dbs");
-        databases.put(DB_PATH, this.rocks);
+        databases.put(this.dbPath(), this.rocks);
         Whitebox.setInternalState(store, "toplingProvider", topling);
         store.init();
         this.put("old", "before truncate");
@@ -415,11 +415,11 @@ public class RocksDBSessionsTest extends BaseRocksDBUnitTest {
         this.put("new", "after truncate");
         this.rocks.close();
         this.rocks = new RocksDBStdSessions(FakeObjects.newConfig(), "db", "store",
-                                           DB_PATH, DB_PATH, ImmutableList.of(TABLE));
+                                           this.dbPath(), this.dbPath(), ImmutableList.of(TABLE));
         this.rocks.session();
         Whitebox.setInternalState(store, "sessions", this.rocks);
         databases.clear();
-        databases.put(DB_PATH, this.rocks);
+        databases.put(this.dbPath(), this.rocks);
         // Reopening must read the persisted version without init repairing it.
         Assert.assertEquals(provider.driverVersion(), store.storedVersion());
         Assert.assertEquals("after truncate", this.get("new"));
@@ -552,7 +552,7 @@ public class RocksDBSessionsTest extends BaseRocksDBUnitTest {
         };
         Whitebox.setInternalState(store, "sessions", this.rocks);
         Map<String, RocksDBSessions> databases = Whitebox.getInternalState(store, "dbs");
-        databases.put(DB_PATH, this.rocks);
+        databases.put(this.dbPath(), this.rocks);
         // Select the actual adapter branch, independently of the loaded JNI.
         // This fixture also runs unchanged with the externally loaded TP JNI on Linux.
         Whitebox.setInternalState(store, "toplingProvider", topling);
@@ -562,7 +562,7 @@ public class RocksDBSessionsTest extends BaseRocksDBUnitTest {
     @Test
     public void testDatabaseOpenedDoesNotCreateSession() throws RocksDBException {
         HugeConfig config = FakeObjects.newConfig();
-        String path = DB_PATH + "/opened";
+        String path = this.dbPath() + "/opened";
         RocksDBSessions sessions =
                 new RocksDBStdSessions(config, "db", "store", path, path);
         AtomicInteger sessionCount =
@@ -649,7 +649,7 @@ public class RocksDBSessionsTest extends BaseRocksDBUnitTest {
         this.rocks.session().put(TABLE, getBytes("person:1gname"), getBytes("James"));
         this.rocks.session().commit();
 
-        String snapshotPath = SNAPSHOT_PATH + "/rocksdb";
+        String snapshotPath = this.snapshotPath() + "/rocksdb";
         try {
             this.rocks.createSnapshot(snapshotPath);
 
@@ -667,7 +667,7 @@ public class RocksDBSessionsTest extends BaseRocksDBUnitTest {
             value = this.rocks.session().get(TABLE, getBytes("person:1gname"));
             Assert.assertEquals("James", getString(value));
         } finally {
-            File snapshotFile = FileUtils.getFile(SNAPSHOT_PATH);
+            File snapshotFile = FileUtils.getFile(this.snapshotPath());
             if (snapshotFile.exists()) {
                 FileUtils.forceDelete(snapshotFile);
             }
@@ -676,9 +676,9 @@ public class RocksDBSessionsTest extends BaseRocksDBUnitTest {
 
     @Test
     public void testSnapshotWithSeparateWalDirectory() throws Exception {
-        String dataPath = DB_PATH + "/separate-data";
-        String walPath = DB_PATH + "/separate-wal";
-        String snapshotPath = SNAPSHOT_PATH + "/separate-rocks";
+        String dataPath = this.dbPath() + "/separate-data";
+        String walPath = this.dbPath() + "/separate-wal";
+        String snapshotPath = this.snapshotPath() + "/separate-rocks";
         FileUtils.deleteDirectory(FileUtils.getFile(dataPath));
         FileUtils.deleteDirectory(FileUtils.getFile(walPath));
         FileUtils.deleteDirectory(FileUtils.getFile(snapshotPath));
@@ -717,7 +717,7 @@ public class RocksDBSessionsTest extends BaseRocksDBUnitTest {
             sessions.close();
             FileUtils.deleteDirectory(FileUtils.getFile(dataPath));
             FileUtils.deleteDirectory(FileUtils.getFile(walPath));
-            File snapshotFile = FileUtils.getFile(SNAPSHOT_PATH);
+            File snapshotFile = FileUtils.getFile(this.snapshotPath());
             if (snapshotFile.exists()) {
                 FileUtils.forceDelete(snapshotFile);
             }
@@ -727,26 +727,26 @@ public class RocksDBSessionsTest extends BaseRocksDBUnitTest {
 
     @Test
     public void testResumeWhenDataDirectoryIsInsideWal() throws Exception {
-        String walPath = nestedRoot("parent-wal");
+        String walPath = this.nestedRoot("parent-wal");
         String dataPath = walPath + "/nested-data";
         resumeNestedAndExpectSnapshot(dataPath, walPath);
     }
 
     @Test
     public void testResumeWhenWalDirectoryIsInsideData() throws Exception {
-        String dataPath = nestedRoot("parent-data");
+        String dataPath = this.nestedRoot("parent-data");
         String walPath = dataPath + "/nested-wal";
         resumeNestedAndExpectSnapshot(dataPath, walPath);
     }
 
 
-    private static String nestedRoot(String name) {
-        return System.getProperty("java.io.tmpdir") + "/nested-wal-closure/" + name;
+    private String nestedRoot(String name) {
+        return this.directory.getRoot().toPath().resolve(name).toString();
     }
 
     private void resumeNestedAndExpectSnapshot(String dataPath, String walPath)
                                                 throws Exception {
-        String snapshotPath = SNAPSHOT_PATH + "/nested-rocks";
+        String snapshotPath = this.snapshotPath() + "/nested-rocks";
         FileUtils.deleteDirectory(FileUtils.getFile(dataPath));
         FileUtils.deleteDirectory(FileUtils.getFile(walPath));
         FileUtils.forceMkdir(FileUtils.getFile(walPath).getParentFile());
@@ -770,7 +770,7 @@ public class RocksDBSessionsTest extends BaseRocksDBUnitTest {
             sessions.close();
             FileUtils.deleteDirectory(FileUtils.getFile(dataPath));
             FileUtils.deleteDirectory(FileUtils.getFile(walPath));
-            File snapshotFile = FileUtils.getFile(SNAPSHOT_PATH);
+            File snapshotFile = FileUtils.getFile(this.snapshotPath());
             if (snapshotFile.exists()) {
                 FileUtils.forceDelete(snapshotFile);
             }
@@ -806,7 +806,7 @@ public class RocksDBSessionsTest extends BaseRocksDBUnitTest {
 
     @Test
     public void testResumeResidueAssertionDetectsPendingMarker() throws IOException {
-        String data = DB_PATH + "/residue-data";
+        String data = this.dbPath() + "/residue-data";
         File marker = FileUtils.getFile(data + ".resume-pending");
         try {
             FileUtils.writeByteArrayToFile(marker, new byte[]{1});
@@ -852,7 +852,7 @@ public class RocksDBSessionsTest extends BaseRocksDBUnitTest {
     @Test
     public void testIngestSst() throws RocksDBException {
         HugeConfig config = FakeObjects.newConfig();
-        String sstPath = DB_PATH + "/sst";
+        String sstPath = this.dbPath() + "/sst";
         config.addProperty(RocksDBOptions.SST_PATH.name(), sstPath);
         RocksDBSstSessions sstSessions = new RocksDBSstSessions(config, "sst", "store", sstPath);
         final String TABLE1 = "test-table1";
