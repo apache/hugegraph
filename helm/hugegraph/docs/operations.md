@@ -521,8 +521,9 @@ explicit internal Pod/namespace selectors; IP blocks and allow-all forms are
 rejected. Strict additionally restricts engine egress. Actual isolation needs
 a NetworkPolicy-capable CNI.
 
-For base PD/Server/Hubble services, generated full-isolation rules allow component
-traffic and DNS. Admit actual outside clients/controllers with their
+For PD, Store, Server and Hubble, full isolation allows component traffic and DNS.
+See the [internal monitoring example](../examples/README.md#internal-pd-and-store-monitoring)
+for a shared monitoring peer on PD and Store. Admit actual outside clients/controllers with their
 `extraIngress`, and external destinations with `extraEgress`. Selecting strict
 mode and overriding a base Service to NodePort/LoadBalancer, setting `externalIPs`
 or enabling Ingress does not admit callers automatically. NOTES identifies
