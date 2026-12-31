@@ -165,6 +165,10 @@ public final class LegacyGraphIdChecker {
         try (DatabaseLocks locks = new DatabaseLocks(offline)) {
             Path metadata = roots.get(0).resolve("hgstore-metadata");
             boolean metadataExists = entryExists(metadata);
+            // Check every root before startup can create a metadata LOCK file.
+            for (Path root : roots) {
+                requireCompleteRoot(root);
+            }
             if (metadataExists) {
                 requireCurrent(metadata);
                 locks.add(metadata);
@@ -200,8 +204,10 @@ public final class LegacyGraphIdChecker {
                                         "ownership before upgrading.");
                             }
                             Set<Integer> storedPartitions = new HashSet<>();
-                            discover(Path.of(location.getStoreLocation()), location.getPartitionId(),
-                                     databases, snapshots, storedPartitions);
+                            Path storedRoot = Path.of(location.getStoreLocation());
+                            requireCompleteRoot(storedRoot);
+                            discover(storedRoot, location.getPartitionId(), databases,
+                                     snapshots, storedPartitions);
                             if (offline && !storedPartitions.contains(location.getPartitionId())) {
                                 throw new IOException("Cannot verify partition " + location.getPartitionId() +
                                         " at stored location " + location.getStoreLocation() +
@@ -225,14 +231,17 @@ public final class LegacyGraphIdChecker {
         }
     }
 
-    private static void discover(Path root, Integer onlyPartition, Set<Path> databases,
-                                 Set<Path> snapshots, Set<Integer> discovered) throws IOException {
+    private static void requireCompleteRoot(Path root) throws IOException {
         // Staging creates this marker before any databases and removes it only after the final flush.
         Path marker = root.resolve(GraphIdUpgrade.INCOMPLETE);
         if (entryExists(marker)) {
             throw new IOException("Incomplete GraphID upgrade at " + marker +
                                   ". Do not activate this output or remove the marker.");
         }
+    }
+
+    private static void discover(Path root, Integer onlyPartition, Set<Path> databases,
+                                 Set<Path> snapshots, Set<Integer> discovered) throws IOException {
         for (Path path : children(root.resolve("db"))) {
             Matcher match = DB_NAME.matcher(path.getFileName().toString());
             if (match.matches() && Files.readAttributes(path, BasicFileAttributes.class).isDirectory()) {

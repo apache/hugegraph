@@ -453,17 +453,38 @@ public class LegacyGraphIdCheckerTest {
         }
 
         Path marker = Files.createFile(staged.resolve("INCOMPLETE"));
-        Map<String, String> before = hashes(this.temporary.getRoot().toPath());
         for (String paths : inputs) {
-            IOException offline = assertThrows(IOException.class,
-                    () -> LegacyGraphIdChecker.checkOffline(paths, config));
-            LegacyGraphIdChecker.StartupPreflightException startup = assertThrows(
-                    LegacyGraphIdChecker.StartupPreflightException.class,
-                    () -> LegacyGraphIdChecker.checkStore(paths, config));
-            assertTrue(offline.getMessage(), offline.getMessage().contains(marker.toString()));
-            assertTrue(startup.getMessage(), startup.getMessage().contains(marker.toString()));
+            assertMarkedRootUnchanged(paths, marker);
         }
-        assertEquals(before, hashes(this.temporary.getRoot().toPath()));
+    }
+
+    @Test
+    public void testIncompleteUpgradeRefusedBeforeMetadataAccess() throws Exception {
+        Path root = this.temporary.newFolder().toPath();
+        Path metadata = Files.createDirectory(root.resolve("hgstore-metadata"));
+        Path marker = Files.createFile(root.resolve("INCOMPLETE"));
+        assertMarkedRootUnchanged(root.toString(), marker);
+
+        // Startup would create a LOCK if it reached this partially copied metadata.
+        Files.createFile(metadata.resolve("CURRENT"));
+        assertMarkedRootUnchanged(root.toString(), marker);
+
+        Path other = this.temporary.newFolder().toPath();
+        marker = Files.move(marker, other.resolve("INCOMPLETE"));
+        assertMarkedRootUnchanged(root + "," + other, marker);
+    }
+
+    private void assertMarkedRootUnchanged(String paths, Path marker) throws Exception {
+        Path root = this.temporary.getRoot().toPath();
+        Map<String, String> before = hashes(root);
+        IOException offline = assertThrows(IOException.class,
+                () -> LegacyGraphIdChecker.checkOffline(paths, config));
+        LegacyGraphIdChecker.StartupPreflightException startup = assertThrows(
+                LegacyGraphIdChecker.StartupPreflightException.class,
+                () -> LegacyGraphIdChecker.checkStore(paths, config));
+        assertEquals(before, hashes(root));
+        assertTrue(offline.getMessage(), offline.getMessage().contains(marker.toString()));
+        assertTrue(startup.getMessage(), startup.getMessage().contains(marker.toString()));
     }
 
     @Test
