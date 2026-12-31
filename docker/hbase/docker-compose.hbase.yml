@@ -16,12 +16,11 @@
 # HBase standalone for local HugeGraph HBase backend development & testing.
 #
 # Usage:
-#   Start:  docker compose -f docker/hbase/docker-compose.hbase.yml up -d
+#   Start:  docker compose -f docker/hbase/docker-compose.hbase.yml up -d --wait --wait-timeout 900
 #   Standalone HugeGraph on host:
 #           HBASE_MASTER_HOSTNAME=localhost HBASE_REGIONSERVER_HOSTNAME=localhost \
-#           docker compose -f docker/hbase/docker-compose.hbase.yml up -d
-#   Wait:   until docker exec hg-hbase-test nc -z localhost 2181; do sleep 2; done
-#   Verify: nc -z localhost 2181 && echo "ZooKeeper OK"
+#           docker compose -f docker/hbase/docker-compose.hbase.yml up -d --wait --wait-timeout 900
+#   Verify: docker exec hg-hbase-test bash /healthcheck.sh
 #   Test:   mvn test -pl hugegraph-server/hugegraph-test -am -P core-test,hbase
 #   Stop:   docker compose -f docker/hbase/docker-compose.hbase.yml down -v
 #
@@ -63,13 +62,14 @@ services:
     volumes:
       - hbase-data:/tmp/hbase
       - hbase-zk-data:/tmp/zookeeper
+      - ./healthcheck.sh:/healthcheck.sh:ro
     healthcheck:
-      # nc -z confirms ZooKeeper is accepting connections
-      test: ["CMD", "nc", "-z", "localhost", "2181"]
-      interval: 10s
-      timeout: 10s
-      retries: 15
-      start_period: 90s
+      test: ["CMD", "bash", "/healthcheck.sh"]
+      interval: 30s
+      timeout: 25s
+      # Keep the previous steady-state failure window after increasing the interval.
+      retries: 5
+      start_period: 12m
     restart: unless-stopped
 
 volumes:
