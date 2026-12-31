@@ -1955,6 +1955,9 @@ public final class GraphManager {
         }
         this.whiteIpChecker.close();
         this.destroyRpcServer();
+        if (this.metaManager.metaDriver() instanceof PdMetaDriver) {
+            ((PdMetaDriver) this.metaManager.metaDriver()).close();
+        }
         this.unlistenChanges();
     }
 
