@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.function.Supplier;
 
 import javax.security.sasl.AuthenticationException;
 
@@ -61,10 +62,9 @@ public class StandardAuthManager implements AuthManager {
 
     // Cache <username, HugeUser>
     private final Cache<Id, HugeUser> usersCache;
+    private final Cache<Id, UserWithRole> rolesCache;
     // Cache <userId, passwd>
     private final Cache<Id, String> pwdCache;
-    // Cache <token, username>
-    private final Cache<Id, String> tokenCache;
 
     private final EntityManager<HugeUser> users;
     private final EntityManager<HugeGroup> groups;
@@ -74,6 +74,8 @@ public class StandardAuthManager implements AuthManager {
     private final RelationshipManager<HugeBelong> belong;
     private final RelationshipManager<HugeAccess> access;
 
+    private final RevokedTokens revokedTokens;
+    private final TokenRevocationCache tokenChecks;
     private final TokenGenerator tokenGenerator;
     private final long tokenExpire;
 
@@ -92,8 +94,8 @@ public class StandardAuthManager implements AuthManager {
 
         this.graph = graph;
         this.usersCache = this.cache("users", capacity, expired);
+        this.rolesCache = this.cache(StandardAuthManagerV2.ROLES_CACHE, capacity, expired);
         this.pwdCache = this.cache("users_pwd", capacity, expired);
-        this.tokenCache = this.cache("token", capacity, expired);
 
         this.users = new EntityManager<>(this.graph, HugeUser.P.USER,
                                          HugeUser::fromVertex);
@@ -109,6 +111,8 @@ public class StandardAuthManager implements AuthManager {
         this.access = new RelationshipManager<>(this.graph, HugeAccess.P.ACCESS,
                                                 HugeAccess::fromEdge);
 
+        this.revokedTokens = new RevokedTokens(this.graph);
+        this.tokenChecks = new TokenRevocationCache(capacity, expired, this.revokedTokens::contains);
         this.tokenGenerator = new TokenGenerator(config.get(AuthOptions.AUTH_TOKEN_SECRET));
         LOG.info("Randomly generate a JWT secret key now");
 
@@ -147,6 +151,7 @@ public class StandardAuthManager implements AuthManager {
         HugeBelong.schema(this.graph).initSchemaIfNeeded();
         HugeAccess.schema(this.graph).initSchemaIfNeeded();
         HugeProject.schema(this.graph).initSchemaIfNeeded();
+        this.revokedTokens.initSchemaIfNeeded();
     }
 
     @Override
@@ -156,12 +161,42 @@ public class StandardAuthManager implements AuthManager {
 
     private void invalidateUserCache() {
         this.usersCache.clear();
+        this.rolesCache.clear();
+    }
+
+    // Replicated system mutations do not pass through writeAuth() on a peer.
+    public void invalidateReplicatedAuth() {
+        this.usersCache.clear();
+        synchronized (this.pwdCache) {
+            this.pwdCache.clear();
+        }
+        // Publish the new version only after clearing its sources.
+        this.rolesCache.clear();
+    }
+
+    private <T> T writeAuth(Supplier<T> write) {
+        return this.writeAuth(null, write);
+    }
+
+    private <T> T writeAuth(Id account, Supplier<T> write) {
+        this.invalidateUserCache();
+        try {
+            return write.get();
+        } finally {
+            // Readers can repopulate the old grant while the write is pending.
+            this.usersCache.clear();
+            if (account != null) {
+                this.invalidatePasswordCache(account);
+            }
+            // The proxy populates its login cache from these records.
+            this.rolesCache.clear();
+        }
     }
 
     private void invalidatePasswordCache(Id id) {
-        this.pwdCache.invalidate(id);
-        // Clear all tokenCache because can't get userId in it
-        this.tokenCache.clear();
+        synchronized (this.pwdCache) {
+            this.pwdCache.invalidate(id);
+        }
     }
 
     private void checkGraphSpace(String graphSpace) {
@@ -175,39 +210,40 @@ public class StandardAuthManager implements AuthManager {
 
     @Override
     public Id createUser(HugeUser user) {
-        this.invalidateUserCache();
-        return this.users.add(user);
+        return this.writeAuth(() -> this.users.add(user));
     }
 
     @Override
     public Id updateUser(HugeUser user) {
-        this.invalidateUserCache();
-        this.invalidatePasswordCache(user.id());
-        return this.users.update(user);
+        return this.writeAuth(user.id(), () -> this.users.update(user));
     }
 
     @Override
     public HugeUser deleteUser(Id id) {
-        this.invalidateUserCache();
-        this.invalidatePasswordCache(id);
-        return this.users.delete(id);
+        return this.writeAuth(id, () -> this.users.delete(id));
     }
 
     @Override
     public HugeUser findUser(String name) {
-        Id username = IdGenerator.of(name);
-        HugeUser user = this.usersCache.get(username);
-        if (user != null) {
-            return user;
-        }
+        // getOrFetch discards a fill if a concurrent write cleared the cache.
+        HugeUser user = this.usersCache.capacity() <= 0L ? this.loadUser(name) :
+                        this.usersCache.getOrFetch(IdGenerator.of(name), id -> this.loadUser(name));
+        return user == null ? null : user.copy();
+    }
 
+    private HugeUser loadUser(String name) {
         List<HugeUser> users = this.users.query(P.NAME, name, 2L);
-        if (!users.isEmpty()) {
-            assert users.size() == 1;
-            user = users.get(0);
-            this.usersCache.update(username, user);
+        assert users.size() <= 1;
+        return users.isEmpty() ? null : users.get(0);
+    }
+
+    @Override
+    public RolePermission currentRole(String name, long created, long updated) {
+        HugeUser user = this.findUser(name);
+        if (user == null || !user.matchesVersion(name, created, updated)) {
+            return null;
         }
-        return user;
+        return this.cachedRole(user);
     }
 
     @Override
@@ -227,20 +263,17 @@ public class StandardAuthManager implements AuthManager {
 
     @Override
     public Id createGroup(HugeGroup group) {
-        this.invalidateUserCache();
-        return this.groups.add(group);
+        return this.writeAuth(() -> this.groups.add(group));
     }
 
     @Override
     public Id updateGroup(HugeGroup group) {
-        this.invalidateUserCache();
-        return this.groups.update(group);
+        return this.writeAuth(() -> this.groups.update(group));
     }
 
     @Override
     public HugeGroup deleteGroup(Id id) {
-        this.invalidateUserCache();
-        return this.groups.delete(id);
+        return this.writeAuth(() -> this.groups.delete(id));
     }
 
     @Override
@@ -266,8 +299,7 @@ public class StandardAuthManager implements AuthManager {
 
     @Override
     public Id createTarget(HugeTarget target) {
-        this.invalidateUserCache();
-        return this.targets.add(target);
+        return this.writeAuth(() -> this.targets.add(target));
     }
 
     @Override
@@ -279,8 +311,7 @@ public class StandardAuthManager implements AuthManager {
 
     @Override
     public Id updateTarget(HugeTarget target) {
-        this.invalidateUserCache();
-        return this.targets.update(target);
+        return this.writeAuth(() -> this.targets.update(target));
     }
 
     @Override
@@ -292,8 +323,7 @@ public class StandardAuthManager implements AuthManager {
 
     @Override
     public HugeTarget deleteTarget(Id id) {
-        this.invalidateUserCache();
-        return this.targets.delete(id);
+        return this.writeAuth(() -> this.targets.delete(id));
     }
 
     @Override
@@ -345,12 +375,11 @@ public class StandardAuthManager implements AuthManager {
 
     @Override
     public Id createBelong(HugeBelong belong) {
-        this.invalidateUserCache();
         E.checkArgument(this.users.exists(belong.source()),
                         "Not exists user '%s'", belong.source());
         E.checkArgument(this.groups.exists(belong.target()),
                         "Not exists group '%s'", belong.target());
-        return this.belong.add(belong);
+        return this.writeAuth(() -> this.belong.add(belong));
     }
 
     @Override
@@ -362,8 +391,7 @@ public class StandardAuthManager implements AuthManager {
 
     @Override
     public Id updateBelong(HugeBelong belong) {
-        this.invalidateUserCache();
-        return this.belong.update(belong);
+        return this.writeAuth(() -> this.belong.update(belong));
     }
 
     @Override
@@ -375,8 +403,7 @@ public class StandardAuthManager implements AuthManager {
 
     @Override
     public HugeBelong deleteBelong(Id id) {
-        this.invalidateUserCache();
-        return this.belong.delete(id);
+        return this.writeAuth(() -> this.belong.delete(id));
     }
 
     @Override
@@ -440,12 +467,11 @@ public class StandardAuthManager implements AuthManager {
 
     @Override
     public Id createAccess(HugeAccess access) {
-        this.invalidateUserCache();
         E.checkArgument(this.groups.exists(access.source()),
                         "Not exists group '%s'", access.source());
         E.checkArgument(this.targets.exists(access.target()),
                         "Not exists target '%s'", access.target());
-        return this.access.add(access);
+        return this.writeAuth(() -> this.access.add(access));
     }
 
     @Override
@@ -457,8 +483,7 @@ public class StandardAuthManager implements AuthManager {
 
     @Override
     public Id updateAccess(HugeAccess access) {
-        this.invalidateUserCache();
-        return this.access.update(access);
+        return this.writeAuth(() -> this.access.update(access));
     }
 
     @Override
@@ -470,8 +495,7 @@ public class StandardAuthManager implements AuthManager {
 
     @Override
     public HugeAccess deleteAccess(Id id) {
-        this.invalidateUserCache();
-        return this.access.delete(id);
+        return this.writeAuth(() -> this.access.delete(id));
     }
 
     @Override
@@ -735,7 +759,13 @@ public class StandardAuthManager implements AuthManager {
 
         if (StringEncoding.checkPassword(password, user.password())) {
             // TODO: rehash password if bcrypt work factor is lower than expected
-            this.pwdCache.update(user.id(), password);
+            // A password check can outlive an account update.
+            synchronized (this.pwdCache) {
+                HugeUser cached = this.usersCache.get(IdGenerator.of(name));
+                if (cached != null && user.password().equals(cached.password())) {
+                    this.pwdCache.update(user.id(), password);
+                }
+            }
             return user;
         }
         return null;
@@ -762,6 +792,15 @@ public class StandardAuthManager implements AuthManager {
         }
 
         return this.rolePermission(accesses);
+    }
+
+    private RolePermission cachedRole(HugeUser user) {
+        // The role stays with the cached user until a change clears the cache
+        HugeUser cached = this.usersCache.get(IdGenerator.of(user.name()));
+        if (cached == null || !cached.id().equals(user.id())) {
+            return this.rolePermission(user);
+        }
+        return this.rolePermission(cached).copy();
     }
 
     private RolePermission rolePermission(HugeUser user) {
@@ -823,15 +862,26 @@ public class StandardAuthManager implements AuthManager {
                                                  username,
                                                  AuthConstant.TOKEN_USER_ID,
                                                  user.id.asString());
-        String token = this.tokenGenerator.create(payload, this.tokenExpire);
-
-        this.tokenCache.update(IdGenerator.of(token), username);
-        return token;
+        return this.tokenGenerator.create(payload, this.tokenExpire);
     }
 
     @Override
     public void logoutUser(String token) {
-        this.tokenCache.invalidate(IdGenerator.of(token));
+        Claims payload;
+        try {
+            // Record a token that expires right now too, another Server's clock may be behind
+            payload = this.tokenGenerator.verifySignature(token);
+        } catch (Throwable t) {
+            // An invalid token is already rejected
+            LOG.debug("Skip logout of an invalid token", t);
+            return;
+        }
+        String fingerprint = TokenGenerator.fingerprint(payload);
+        try {
+            this.revokedTokens.add(fingerprint, payload.getExpiration().getTime());
+        } finally {
+            this.tokenChecks.invalidate(fingerprint);
+        }
     }
 
     @Override
@@ -840,38 +890,40 @@ public class StandardAuthManager implements AuthManager {
         if (user == null) {
             return new UserWithRole(username);
         }
-        return new UserWithRole(user.id, username, this.rolePermission(user));
+        return new UserWithRole(user.id, username, this.cachedRole(user));
     }
 
     @Override
     public UserWithRole validateUser(String token) {
-        String username = this.tokenCache.get(IdGenerator.of(token));
-
-        Claims payload = null;
-        boolean needBuildCache = false;
-        if (username == null) {
-            try {
-                payload = this.tokenGenerator.verify(token);
-            } catch (Throwable t) {
-                LOG.error("Failed to verify token", t);
-                return new UserWithRole("");
-            }
-            username = (String) payload.get(AuthConstant.TOKEN_USER_NAME);
-            needBuildCache = true;
+        Claims payload = this.validClaims(token);
+        if (payload == null) {
+            return new UserWithRole("");
         }
 
+        String username = (String) payload.get(AuthConstant.TOKEN_USER_NAME);
         HugeUser user = this.findUser(username);
         if (user == null) {
             return new UserWithRole(username);
-        } else if (needBuildCache) {
-            long expireAt = payload.getExpiration().getTime();
-            long bornTime = this.tokenCache.expire() -
-                            (expireAt - System.currentTimeMillis());
-            this.tokenCache.update(IdGenerator.of(token), username,
-                                   Math.negateExact(bornTime));
         }
 
-        return new UserWithRole(user.id(), username, this.rolePermission(user));
+        return new UserWithRole(user.id(), username, this.cachedRole(user));
+    }
+
+    @Override
+    public boolean isTokenValid(String token) {
+        return this.validClaims(token) != null;
+    }
+
+    private Claims validClaims(String token) {
+        Claims payload;
+        try {
+            payload = this.tokenGenerator.verify(token);
+        } catch (Throwable t) {
+            LOG.error("Failed to verify token", t);
+            return null;
+        }
+        boolean revoked = this.tokenChecks.isRevoked(TokenGenerator.fingerprint(payload));
+        return revoked ? null : payload;
     }
 
     @Override
@@ -1173,12 +1225,6 @@ public class StandardAuthManager implements AuthManager {
             this.graph.systemTransaction().commit();
             return result;
         } catch (Throwable e) {
-            this.groups.autoCommit(true);
-            this.access.autoCommit(true);
-            this.targets.autoCommit(true);
-            this.project.autoCommit(true);
-            this.belong.autoCommit(true);
-            this.users.autoCommit(true);
             try {
                 this.graph.systemTransaction().rollback();
             } catch (Throwable rollbackException) {
@@ -1191,6 +1237,14 @@ public class StandardAuthManager implements AuthManager {
                 throw new HugeException("Failed to commit transaction: %s",
                                         e.getMessage(), e);
             }
+        } finally {
+            this.groups.autoCommit(true);
+            this.access.autoCommit(true);
+            this.targets.autoCommit(true);
+            this.project.autoCommit(true);
+            this.belong.autoCommit(true);
+            this.users.autoCommit(true);
+            this.invalidateUserCache();
         }
     }
 }

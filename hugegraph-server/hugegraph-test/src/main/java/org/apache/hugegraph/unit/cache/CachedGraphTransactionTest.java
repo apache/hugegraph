@@ -869,6 +869,123 @@ public class CachedGraphTransactionTest extends BaseUnitTest {
     }
 
     @Test
+    public void testHstoreIndexReadsIgnoreStaleElementCaches() {
+        var schema = this.graph.schema();
+        schema.propertyKey("age").asInt().create();
+        schema.propertyKey("tag").asText().create();
+        schema.vertexLabel("person").useCustomizeNumberId().properties("age", "tag").create();
+        schema.edgeLabel("knows").sourceLabel("person").targetLabel("person")
+              .properties("age", "tag").create();
+        schema.indexLabel("personByAge").onV("person").range().by("age").rebuild(false).create();
+        schema.indexLabel("personByTag").onV("person").secondary().by("tag").rebuild(false).create();
+        schema.indexLabel("knowsByAge").onE("knows").range().by("age").rebuild(false).create();
+        schema.indexLabel("knowsByTag").onE("knows").secondary().by("tag").rebuild(false).create();
+        Vertex out = this.graph.addVertex(T.label, "person", T.id, 1L, "age", 25, "tag", "rookie");
+        Vertex in = this.graph.addVertex(T.label, "person", T.id, 2L, "age", 10, "tag", "other");
+        Edge edge = out.addEdge("knows", in, "age", 25, "tag", "rookie");
+        this.graph.tx().commit();
+
+        // Share the store, but give the reader its own caches and invalidation events.
+        HugeGraphParams params = Mockito.spy(this.params);
+        Mockito.doReturn(this.params.spaceGraphName() + "-reader").when(params).spaceGraphName();
+        Mockito.doReturn(new EventHub("reader")).when(params).graphEventHub();
+        Mockito.doNothing().when(params).submitEphemeralJob(Mockito.any());
+        BackendStore store = Mockito.spy(this.params.loadGraphStore());
+        this.markAsHstore(store);
+        CachedGraphTransaction reader = new CachedGraphTransaction(params, store);
+        try {
+            // Warm both caches using the local policy to simulate pre-existing entries.
+            BackendStoreProvider provider = store.provider();
+            Mockito.doReturn(false).when(provider).isHstore();
+            this.assertIndexedValues(reader, 25, "rookie");
+            Mockito.doReturn(true).when(provider).isHstore();
+            Cache<Id, Object> vertices = Whitebox.getInternalState(reader, "verticesCache");
+            Cache<Id, Object> edges = Whitebox.getInternalState(reader, "edgesCache");
+            Assert.assertTrue(vertices.size() > 0L);
+            Assert.assertTrue(edges.size() > 0L);
+
+            // Direct ID and adjacency reads should still hit the local caches.
+            Id id = (Id) out.id();
+            Assert.assertEquals(edge.id(), QueryResults.one(reader.queryEdgesByVertex(id)).id());
+            long vertexHits = vertices.hits();
+            long edgeHits = edges.hits();
+            Assert.assertEquals(id, reader.queryVertex(id).id());
+            Assert.assertEquals(edge.id(), QueryResults.one(reader.queryEdgesByVertex(id)).id());
+            Assert.assertTrue(vertices.hits() > vertexHits);
+            Assert.assertTrue(edges.hits() > edgeHits);
+
+            Vertex changed = this.graph.vertices(out.id()).next();
+            changed.property("age", 26);
+            changed.property("tag", "veteran");
+            Edge updated = this.graph.edges(edge.id()).next();
+            updated.property("age", 26);
+            updated.property("tag", "veteran");
+            this.graph.tx().commit();
+
+            vertexHits = vertices.hits();
+            edgeHits = edges.hits();
+            this.assertIndexedValues(reader, 26, "veteran");
+            ConditionQuery filtered = this.ageQuery(HugeType.VERTEX);
+            filtered.optimized(OptimizedType.INDEX_FILTER);
+            Vertex candidate = QueryResults.one(reader.queryVertices(new IdQuery(filtered, id)));
+            Assert.assertEquals(26, (int) candidate.value("age"));
+            Assert.assertEquals(vertexHits, vertices.hits());
+            Assert.assertEquals(edgeHits, edges.hits());
+            Mockito.verify(params, Mockito.never()).submitEphemeralJob(Mockito.any());
+            this.cache.clearCache(null, false);
+            this.assertIndexedValues(this.cache, 26, "veteran");
+
+            this.graph.edges(edge.id()).next().remove();
+            this.graph.vertices(out.id()).next().remove();
+            this.graph.tx().commit();
+            for (CachedGraphTransaction tx : List.of(reader, this.cache)) {
+                Assert.assertFalse(tx.queryVertices(this.ageQuery(HugeType.VERTEX)).hasNext());
+                Assert.assertFalse(tx.queryEdges(this.ageQuery(HugeType.EDGE)).hasNext());
+                Assert.assertFalse(tx.queryVertices(this.tagQuery(HugeType.VERTEX, "veteran")).hasNext());
+                Assert.assertFalse(tx.queryEdges(this.tagQuery(HugeType.EDGE, "veteran")).hasNext());
+            }
+            Mockito.verify(params, Mockito.never()).submitEphemeralJob(Mockito.any());
+        } finally {
+            reader.close();
+            CachedGraphTransaction.closeGraph(params);
+        }
+    }
+
+    private void assertIndexedValues(CachedGraphTransaction tx, int age, String tag) {
+        Vertex v = QueryResults.one(tx.queryVertices(this.tagQuery(HugeType.VERTEX, tag)));
+        Edge e = QueryResults.one(tx.queryEdges(this.tagQuery(HugeType.EDGE, tag)));
+        Assert.assertNotNull(v);
+        Assert.assertNotNull(e);
+        Assert.assertEquals(age, (int) v.value("age"));
+        Assert.assertEquals(age, (int) e.value("age"));
+        Vertex byAge = QueryResults.one(tx.queryVertices(this.ageQuery(HugeType.VERTEX)));
+        Edge edgeByAge = QueryResults.one(tx.queryEdges(this.ageQuery(HugeType.EDGE)));
+        Assert.assertNotNull(byAge);
+        Assert.assertNotNull(edgeByAge);
+        Assert.assertEquals(tag, byAge.value("tag"));
+        Assert.assertEquals(tag, edgeByAge.value("tag"));
+
+        ConditionQuery labeled = this.ageQuery(HugeType.EDGE);
+        labeled.eq(HugeKeys.LABEL, this.graph.edgeLabel("knows").id());
+        labeled.limit(500L);
+        Edge byLabelAndAge = QueryResults.one(tx.queryEdges(labeled));
+        Assert.assertNotNull(byLabelAndAge);
+        Assert.assertEquals(tag, byLabelAndAge.value("tag"));
+    }
+
+    private ConditionQuery ageQuery(HugeType type) {
+        ConditionQuery query = new ConditionQuery(type);
+        query.query(Condition.gt(this.graph.propertyKey("age").id(), 20));
+        return query;
+    }
+
+    private ConditionQuery tagQuery(HugeType type, String tag) {
+        ConditionQuery query = new ConditionQuery(type);
+        query.query(Condition.eq(this.graph.propertyKey("tag").id(), tag));
+        return query;
+    }
+
+    @Test
     public void testTransientEmptyEdgeBatchIsNotReusedOnHstore() {
         List<Id> ids = this.persistEdges(1);
         ConditionQuery root = this.edgeCacheRequest();

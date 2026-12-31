@@ -72,8 +72,7 @@ public class IndexLabelAPI extends API {
     @Status(Status.ACCEPTED)
     @Consumes(APPLICATION_JSON)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    @RolesAllowed({"space_member", "$graphspace=$graphspace $owner=$graph " +
-                            "$action=index_label_write"})
+    @RolesAllowed("$graphspace=$graphspace $owner=$graph $action=index_label_write")
     public String create(@Context GraphManager manager,
                          @Parameter(description = "The graph space name")
                          @PathParam("graphspace") String graphSpace,
@@ -95,6 +94,7 @@ public class IndexLabelAPI extends API {
     @Path("{name}")
     @Consumes(APPLICATION_JSON)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
+    @RolesAllowed("$graphspace=$graphspace $owner=$graph $action=index_label_write")
     public String update(@Context GraphManager manager,
                          @Parameter(description = "The graph space name")
                          @PathParam("graphspace") String graphSpace,
@@ -178,8 +178,7 @@ public class IndexLabelAPI extends API {
     @Status(Status.ACCEPTED)
     @Consumes(APPLICATION_JSON)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    @RolesAllowed({"space_member", "$graphspace=$graphspace $owner=$graph " +
-                            "$action=index_label_delete"})
+    @RolesAllowed("$graphspace=$graphspace $owner=$graph $action=index_label_delete")
     public Map<String, Id> delete(@Context GraphManager manager,
                                   @Parameter(description = "The graph space name")
                                   @PathParam("graphspace") String graphSpace,

@@ -333,6 +333,10 @@ public final class RaftContext {
         return nodeOptions;
     }
 
+    void invalidateAuthCache() {
+        this.params.invalidateAuthCache();
+    }
+
     void clearCache() {
         // Just choose two representatives used to represent schema and graph
         this.notifyCache(Cache.ACTION_CLEAR, HugeType.VERTEX_LABEL, null);

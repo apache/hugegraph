@@ -17,7 +17,6 @@
 
 package org.apache.hugegraph.backend.tx;
 
-import java.nio.CharBuffer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -56,6 +55,7 @@ import org.apache.hugegraph.exception.NoIndexException;
 import org.apache.hugegraph.exception.NotAllowException;
 import org.apache.hugegraph.exception.NotSupportException;
 import org.apache.hugegraph.id.Id;
+import org.apache.hugegraph.id.SplicingIdGenerator;
 import org.apache.hugegraph.iterator.Metadatable;
 import org.apache.hugegraph.job.EphemeralJob;
 import org.apache.hugegraph.job.system.DeleteExpiredJob;
@@ -1514,15 +1514,17 @@ public class GraphIndexTransaction extends AbstractTransaction {
     }
 
     private static String increaseString(String value) {
-        int length = value.length();
-        CharBuffer cbuf = CharBuffer.wrap(value.toCharArray());
-        int lastIndex = length - 1;
-        char last = cbuf.charAt(lastIndex);
+        int lastIndex = value.length() - 1;
+        char last = value.charAt(lastIndex);
         E.checkArgument(last == '!' || LongEncoding.validB64Char(last),
                         "Illegal ending char '\\u%s' for String Index",
                         (int) last);
-        cbuf.put(lastIndex, (char) (last + 1));
-        return cbuf.toString();
+        char next = (char) (last + 1);
+        // An escaped ':' sorts after the encoded digits 'A' through '_'.
+        if (next == SplicingIdGenerator.ID_SPLITOR_STR.charAt(0)) {
+            next++;
+        }
+        return value.substring(0, lastIndex) + next;
     }
 
     private static boolean matchIndexFields(Set<Id> queryKeys,

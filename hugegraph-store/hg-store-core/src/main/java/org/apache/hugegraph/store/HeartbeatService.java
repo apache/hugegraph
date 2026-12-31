@@ -287,6 +287,14 @@ public class HeartbeatService implements Lifecycle<HgStoreEngineOptions>, Partit
         } else {
             heartbeatFailCount = 0;
             this.clusterStats = clusterStats;
+            // Retry only failed restores, outside the producer and under the registration barrier.
+            if (storeEngine != null && storeEngine.needsRestoreRetry()) {
+                runStateTask(() -> {
+                    if (storeInfo.getState() == Metapb.StoreState.Up && storeEngine.needsRestoreRetry()) {
+                        storeEngine.restoreLocalPartitionEngine();
+                    }
+                });
+            }
         }
         if (heartbeatFailCount > MAX_HEARTBEAT_RETRY_COUNT) {
             onStateChanged(Metapb.StoreState.Offline);
@@ -298,18 +306,22 @@ public class HeartbeatService implements Lifecycle<HgStoreEngineOptions>, Partit
     }
 
     protected synchronized void onStateChanged(Metapb.StoreState newState) {
+        runStateTask(() -> {
+            Metapb.StoreState oldState = this.storeInfo.getState();
+            this.storeInfo.setState(newState);
+            stateListeners.forEach(e -> e.stateChanged(this.storeInfo, oldState, newState));
+        });
+    }
+
+    private void runStateTask(Runnable task) {
         if (terminated) {
             return;
         }
         Utils.runInThread(() -> {
             synchronized (stateChangeLock) {
-                if (terminated) {
-                    return;
+                if (!terminated) {
+                    task.run();
                 }
-                Metapb.StoreState oldState = this.storeInfo.getState();
-                this.storeInfo.setState(newState);
-                stateListeners.forEach((e) ->
-                                               e.stateChanged(this.storeInfo, oldState, newState));
             }
         });
     }

@@ -21,6 +21,7 @@ package org.apache.hugegraph.api.auth;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import org.apache.commons.lang3.StringUtils;
 
@@ -97,10 +98,16 @@ public class ManagerAPI extends API {
                 validPermission(
                         hasAdminOrSpaceManagerPerm(manager, graphSpace, creator),
                         creator, "manager.create");
-                if (authManager.isSpaceManager(graphSpace, user)) {
+                boolean isManager = authManager.isSpaceManager(graphSpace, user) &&
+                                    authManager.listSpaceManager(graphSpace).contains(user);
+                // Managers can make themselves a member, so take the role last
+                if (!isManager ||
+                    !authManager.listSpaceMember(graphSpace).contains(user)) {
+                    authManager.createSpaceMember(graphSpace, user);
+                }
+                if (isManager) {
                     authManager.deleteSpaceManager(graphSpace, user);
                 }
-                authManager.createSpaceMember(graphSpace, user);
                 break;
             case ADMIN:
                 validPermission(hasAdminPerm(manager, creator),
@@ -281,7 +288,7 @@ public class ManagerAPI extends API {
 
         HugeDefaultRole defaultRole;
         try {
-            defaultRole = HugeDefaultRole.valueOf(role.toUpperCase());
+            defaultRole = HugeDefaultRole.valueOf(role.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             E.checkArgument(false, "Invalid role value '%s'", role);
             defaultRole = null; // unreachable, satisfies compiler

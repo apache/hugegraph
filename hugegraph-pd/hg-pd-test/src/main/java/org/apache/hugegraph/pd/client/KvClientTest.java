@@ -1108,7 +1108,7 @@ public class KvClientTest extends BaseClientTest {
     }
 
     @Test
-    public void testBlockingDiscoveryKeepsConfiguredTimeout() throws Exception {
+    public void testOnlyDiscoveryUsesShorterTimeout() throws Exception {
         AtomicReference<String> address = new AtomicReference<>();
         AtomicReference<Long> remainingMillis = new AtomicReference<>();
         Server server = ServerBuilder.forPort(0)
@@ -1132,7 +1132,9 @@ public class KvClientTest extends BaseClientTest {
         try (KvClient<WatchResponse> blockingClient = new KvClient<>(config);
              KvClient<WatchResponse> watchClient = new KvClient<>(config)) {
             blockingClient.getBlockingStub();
-            assertThat(remainingMillis.get()).isGreaterThan(30_000L);
+            assertThat(remainingMillis.get()).isBetween(1L, 3000L);
+            assertThat(blockingClient.getBlockingStub().getCallOptions().getDeadline()
+                                     .timeRemaining(TimeUnit.MILLISECONDS)).isGreaterThan(30_000L);
 
             watchClient.getStub();
             assertThat(remainingMillis.get()).isBetween(1L, 2500L);

@@ -23,6 +23,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 
+import org.apache.hugegraph.backend.cache.CachedSchemaTransaction;
 import org.apache.hugegraph.backend.page.PageInfo;
 import org.apache.hugegraph.backend.serializer.AbstractSerializer;
 import org.apache.hugegraph.backend.store.BackendEntry;
@@ -31,12 +32,15 @@ import org.apache.hugegraph.backend.tx.GraphIndexTransaction;
 import org.apache.hugegraph.backend.tx.GraphTransaction;
 import org.apache.hugegraph.exception.LimitExceedException;
 import org.apache.hugegraph.exception.NoIndexException;
+import org.apache.hugegraph.exception.NotAllowException;
+import org.apache.hugegraph.exception.NotFoundException;
 import org.apache.hugegraph.exception.NotSupportException;
 import org.apache.hugegraph.job.system.DeleteExpiredJob;
 import org.apache.hugegraph.query.Condition;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.schema.SchemaManager;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.SchemaLabel;
 import org.apache.hugegraph.struct.schema.VertexLabel;
@@ -224,6 +228,29 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
     }
 
     @Test
+    public void testSubEdgeUsesParentIndexAfterRocksDBSchemaReload() {
+        Assume.assumeTrue("rocksdb".equals(graph().backend()));
+        SchemaManager schema = graph().schema();
+        Edge expected = this.addSubEdges().get(1);
+        schema.edgeLabel("unrelatedParent").asBase().create();
+        schema.indexLabel("parentByScore").onE("parentEdge").by("coverageScore").range().create();
+
+        CachedSchemaTransaction tx = (CachedSchemaTransaction) this.params().schemaTransaction();
+        tx.clearCache(false);
+        EdgeLabel parent = schema.getEdgeLabel("parentEdge");
+        EdgeLabel child = schema.getEdgeLabel("subB");
+        Assert.assertTrue(parent.isFather());
+        Assert.assertTrue(child.hasFather());
+        Assert.assertEquals(parent.id(), child.fatherId());
+        Assert.assertEquals(ImmutableList.of(expected), graph().traversal().E()
+                .hasLabel("subB").has("coverageScore", P.gte(1)).toList());
+
+        schema.edgeLabel("unrelatedParent").remove();
+        Assert.assertThrows(NotFoundException.class, () -> schema.getEdgeLabel("unrelatedParent"));
+        Assert.assertThrows(NotAllowException.class, () -> schema.edgeLabel("parentEdge").remove());
+    }
+
+    @Test
     public void testLabeledSubEdgeUsesParentIndex() {
         Assume.assumeTrue(storeFeatures().supportsFatherAndSubEdgeLabel());
         SchemaManager schema = graph().schema();
@@ -313,6 +340,29 @@ public class SourceIndexCoverageTest extends BaseCoreTest {
         schema.indexLabel("parentSearchByName").onE("parentEdge").by("coverageName").search().create();
         Assert.assertEquals(ImmutableList.of(expected), graph().traversal().E()
                 .hasLabel("subB").has("coverageName", Text.contains("same")).limit(1).toList());
+    }
+
+    @Test
+    public void testEdgeOffsetAfterParentIndexFilter() {
+        Assume.assumeTrue(storeFeatures().supportsFatherAndSubEdgeLabel());
+        SchemaManager schema = graph().schema();
+        Edge first = this.addSubEdges().get(0);
+        schema.edgeLabel("direct").link("coverageA", "coverageB")
+              .properties("coverageScore").multiTimes().sortKeys("coverageScore").create();
+        schema.indexLabel("parentByScore").onE("parentEdge").by("coverageScore").range().create();
+        schema.indexLabel("directByScore").onE("direct").by("coverageScore").range().create();
+        Vertex a = first.outVertex();
+        Vertex b = first.inVertex();
+        Edge second = a.addEdge("direct", b, "coverageScore", 3);
+        Edge third = a.addEdge("direct", b, "coverageScore", 4);
+        this.commitTx();
+
+        List<Object> ids = graph().traversal().E().hasLabel("subA", "direct")
+                                 .has("coverageScore", P.gte(1)).limit(4).id().toList();
+        Assert.assertEquals(List.of(first.id(), second.id(), third.id()), ids);
+        List<Object> page = graph().traversal().E().hasLabel("subA", "direct")
+                                  .has("coverageScore", P.gte(1)).range(2, 3).id().toList();
+        Assert.assertEquals(ids.subList(2, 3), page);
     }
 
     private List<Edge> addSubEdges() {

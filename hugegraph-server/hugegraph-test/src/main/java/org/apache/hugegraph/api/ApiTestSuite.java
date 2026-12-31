@@ -48,6 +48,7 @@ import org.junit.runners.Suite;
         GraphsApiStandaloneTest.class,
         SchemaTemplateApiTest.class,
         DefaultRoleApiStandaloneTest.class,
+        WhiteIpListApiTest.class,
 })
 public class ApiTestSuite {
 

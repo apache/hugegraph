@@ -128,6 +128,13 @@ translator failure; runtime errors such as `Unsupported predicate` and
 `CONTAINS query ... is not supported` also fall back.
 There is no `HugeGraph.Cypher.MissingParameter` contract.
 
+## Simple CASE
+
+The built-in translator can't run a simple `CASE`, such as
+`CASE a.k WHEN 5 THEN 'five' ELSE 'other' END`. The query ends with an
+`ExecutionError` that names the class `TraversalOptionParent$Pick`. Write the
+condition out instead: `CASE WHEN a.k = 5 THEN 'five' ELSE 'other' END`.
+
 ## Temporal functions
 
 The built-in translator has no temporal functions of its own. The Server folds

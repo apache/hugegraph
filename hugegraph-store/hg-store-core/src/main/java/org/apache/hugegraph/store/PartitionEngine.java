@@ -116,7 +116,7 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
     private final ShardGroup shardGroup;
     private final AtomicBoolean changingPeer;
     private final AtomicBoolean snapshotFlag;
-    private final Object leaderChangedEvent = "leaderChangedEvent";
+    private final Object leaderChangedEvent = new Object();
 
     private PartitionEngineOptions options;
     private PartitionStateMachine stateMachine;
@@ -772,7 +772,7 @@ public class PartitionEngine implements Lifecycle<PartitionEngineOptions>, RaftS
 
     @Override
     public void onStartFollowing(final PeerId newLeaderId, final long newTerm) {
-        onConfigurationCommitted(getCurrentConf());
+        // JRaft restricts peer queries to leaders. Followers receive membership via onConfigurationCommitted.
         synchronized (leaderChangedEvent) {
             leaderChangedEvent.notifyAll();
         }

@@ -19,6 +19,7 @@ package org.apache.hugegraph.auth;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -311,7 +312,10 @@ public interface HugeAuthenticator extends Authenticator {
             }
 
             RolePerm rolePerm = RolePerm.fromJson(role);
-            if (rolePerm.matchSpace(requiredPerm.graphSpace(), requiredPerm.owner)) {
+            // Graph names are user supplied and may coincide with a role name.
+            String spaceRole = requiredPerm.action() == HugePermission.NONE ?
+                               requiredPerm.owner() : "space";
+            if (rolePerm.matchSpace(requiredPerm.graphSpace(), spaceRole)) {
                 return true;
             }
 
@@ -320,8 +324,8 @@ public interface HugeAuthenticator extends Authenticator {
                 return rolePerm.matchOwner(requiredPerm.graphSpace(),
                                            requiredPerm.owner());
             }
-            return rolePerm.matchResource(requiredPerm.action(),
-                                          requiredPerm.resourceObject());
+            return rolePerm.matchResource(requiredPerm.action(), requiredPerm.resourceObject(),
+                                          requiredPerm.action() == HugePermission.EXECUTE);
         }
 
         public static boolean match(Object role, HugePermission required,
@@ -645,10 +649,10 @@ public interface HugeAuthenticator extends Authenticator {
                  * resource_action like vertex_read.
                  */
                 String resource = action.substring(0, offset - 1);
-                this.resource = ResourceType.valueOf(resource.toUpperCase());
+                this.resource = ResourceType.valueOf(resource.toUpperCase(Locale.ROOT));
                 action = action.substring(offset);
             }
-            this.action = HugePermission.valueOf(action.toUpperCase());
+            this.action = HugePermission.valueOf(action.toUpperCase(Locale.ROOT));
         }
 
         public static String roleFor(String graphSpace, String owner, HugePermission perm) {

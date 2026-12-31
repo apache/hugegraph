@@ -29,6 +29,7 @@ import org.junit.Test;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.security.SignatureException;
 import io.jsonwebtoken.security.WeakKeyException;
 
 public class TokenGeneratorTest {
@@ -66,11 +67,39 @@ public class TokenGeneratorTest {
     }
 
     @Test
+    public void testTokensOfSameSecondDiffer() {
+        TokenGenerator generator = new TokenGenerator(SECRET);
+        Map<String, String> payload = Collections.singletonMap("user_name", "alice");
+        String first = generator.create(payload, 60000L);
+        String second = generator.create(payload, 60000L);
+
+        Assert.assertNotEquals(first, second);
+        Assert.assertNotEquals(TokenGenerator.fingerprint(generator.verify(first)),
+                               TokenGenerator.fingerprint(generator.verify(second)));
+    }
+
+    @Test
+    public void testFingerprintIgnoresTokenSpelling() {
+        TokenGenerator generator = new TokenGenerator(SECRET);
+        String token = generator.create(Collections.singletonMap("user_name", "alice"), 60000L);
+        String fingerprint = TokenGenerator.fingerprint(generator.verify(token));
+
+        Assert.assertEquals(64, fingerprint.length());
+        Assert.assertFalse(token.contains(fingerprint));
+        String padded = " " + token.replace(".", " . ") + " ";
+        Assert.assertEquals(fingerprint, TokenGenerator.fingerprint(generator.verify(padded)));
+    }
+
+    @Test
     public void testRejectExpiredToken() {
         TokenGenerator generator = new TokenGenerator(SECRET);
         String token = generator.create(Collections.singletonMap("user_name", "alice"),
                                         -60000L);
         Assert.assertThrows(ExpiredJwtException.class, () -> generator.verify(token));
+
+        Assert.assertEquals("alice", generator.verifySignature(token).get("user_name"));
+        TokenGenerator other = new TokenGenerator("abcdefghijklmnopqrstuvwxyz012345");
+        Assert.assertThrows(SignatureException.class, () -> other.verifySignature(token));
     }
 
     @Test
@@ -91,6 +120,17 @@ public class TokenGeneratorTest {
                                         60000L);
         String unsigned = "eyJhbGciOiJub25lIn0." + token.split("\\.")[1] + ".";
         Assert.assertThrows(JwtException.class, () -> generator.verify(unsigned));
+    }
+
+    @Test
+    public void testRejectExpiredUnsignedToken() {
+        TokenGenerator generator = new TokenGenerator(SECRET);
+        String token = generator.create(Collections.singletonMap("user_name", "alice"),
+                                        -60000L);
+        String unsigned = "eyJhbGciOiJub25lIn0." + token.split("\\.")[1] + ".";
+        Assert.assertThrows(JwtException.class, () -> generator.verifySignature(unsigned));
+        String stripped = token.substring(0, token.lastIndexOf('.') + 1);
+        Assert.assertThrows(JwtException.class, () -> generator.verifySignature(stripped));
     }
 
     @Test

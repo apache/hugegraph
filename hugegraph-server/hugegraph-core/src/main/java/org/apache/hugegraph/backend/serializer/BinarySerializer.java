@@ -64,6 +64,7 @@ import org.apache.hugegraph.type.define.AggregateType;
 import org.apache.hugegraph.type.define.Cardinality;
 import org.apache.hugegraph.type.define.DataType;
 import org.apache.hugegraph.type.define.Directions;
+import org.apache.hugegraph.type.define.EdgeLabelType;
 import org.apache.hugegraph.type.define.Frequency;
 import org.apache.hugegraph.type.define.HugeKeys;
 import org.apache.hugegraph.type.define.IdStrategy;
@@ -1012,6 +1013,10 @@ public class BinarySerializer extends AbstractSerializer {
         public BinaryBackendEntry writeEdgeLabel(EdgeLabel schema) {
             this.entry = newBackendEntry(schema);
             writeString(HugeKeys.NAME, schema.name());
+            writeEnum(HugeKeys.EDGELABEL_TYPE, schema.edgeLabelType());
+            if (schema.hasFather()) {
+                writeId(HugeKeys.PARENT_LABEL, schema.fatherId());
+            }
             writeIds(HugeKeys.LINKS, schema.linksIds());
             writeEnum(HugeKeys.FREQUENCY, schema.frequency());
             writeIds(HugeKeys.PROPERTIES, schema.properties());
@@ -1034,6 +1039,12 @@ public class BinarySerializer extends AbstractSerializer {
             String name = readString(HugeKeys.NAME);
 
             EdgeLabel edgeLabel = new EdgeLabel(graph, id, name);
+            edgeLabel.edgeLabelType(readEnumOrDefault(HugeKeys.EDGELABEL_TYPE,
+                                                      EdgeLabelType.class,
+                                                      EdgeLabelType.NORMAL));
+            if (edgeLabel.hasFather()) {
+                edgeLabel.fatherId(readId(HugeKeys.PARENT_LABEL));
+            }
             edgeLabel.linksIds(readIds(HugeKeys.LINKS));
             edgeLabel.frequency(readEnum(HugeKeys.FREQUENCY, Frequency.class));
             edgeLabel.properties(readIds(HugeKeys.PROPERTIES));

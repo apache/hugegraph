@@ -79,8 +79,7 @@ public class GremlinAPI extends API {
     @Status(Status.CREATED)
     @Consumes(APPLICATION_JSON)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    @RolesAllowed({"space_member", "$graphspace=$graphspace $owner=$graph " +
-                            "$action=gremlin_execute"})
+    @RolesAllowed("$graphspace=$graphspace $owner=$graph $action=gremlin_execute")
     public Map<String, Id> post(@Context GraphManager manager,
                                 @Parameter(description = "The graphspace name")
                                 @PathParam("graphspace") String graphSpace,
@@ -104,9 +103,11 @@ public class GremlinAPI extends API {
         JobBuilder<Object> builder = JobBuilder.of(g);
         builder.name(request.name())
                .input(request.toJson())
-               //todo: auth
-               //.context(HugeGraphAuthProxy.getContextString())
                .job(new GremlinJob());
+        if (manager.requireAuthentication() && !(g instanceof HugeGraphAuthProxy)) {
+            // The login proxy keeps the user of a job itself
+            builder.context(HugeGraphAuthProxy.getContextString());
+        }
         return ImmutableMap.of("task_id", builder.schedule().id());
     }
 

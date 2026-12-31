@@ -1118,7 +1118,17 @@ public class GraphTransaction extends IndexableTransaction {
             }
             // Each branch is validated when activated, so later branches may fail
             // during iteration after earlier branches have already returned results.
-            return QueryResults.flatMap(flattened.iterator(), fetcher);
+            return QueryResults.flatMap(flattened.iterator(), branch -> {
+                if (query.offset() > 0L && branch.conditionsSize() == 1 &&
+                    branch.containsCondition(HugeKeys.LABEL)) {
+                    // Label scans may skip whole backend entries containing several edges.
+                    branch.offset(0L);
+                    branch.limit(Query.NO_LIMIT);
+                } else {
+                    branch.copyOffset(query);
+                }
+                return fetcher.apply(branch);
+            });
         }
         return this.queryEdgeBatchesFromBackendInternal(query);
     }
@@ -1983,27 +1993,17 @@ public class GraphTransaction extends IndexableTransaction {
         if (cq == null || cq.resultType().isVertex() != elem.type().isVertex()) {
             return true;
         }
-        if (cq.singleConditionValueOrNull(HugeKeys.LABEL) != null &&
-            cq.resultType().isEdge()) {
-            if (cq.conditions().size() == 1) {
-                // g.E().hasLabel(xxx)
-                return true;
-            }
-            if (context.optimizedType() == OptimizedType.INDEX) {
-                // g.E().hasLabel(xxx).has(yyy)
-                // consider OptimizedType.INDEX_FILTER occurred in org.apache.hugegraph.core
-                // .EdgeCoreTest.testQueryCount
-                try {
-                    this.indexTx.asyncRemoveIndexLeft(cq, elem);
-                } catch (Throwable e) {
-                    LOG.warn("Failed to remove left index for query '{}', " +
-                             "element '{}'", cq, elem, e);
-                }
-                return true;
-            }
+        if (context.edgeLabel() != null && cq.conditions().size() == 1) {
+            // g.E().hasLabel(xxx)
+            return true;
         }
 
-        if (!context.conditionFilterRequired() || cq.test(elem.element(), context.resultsFilter())) {
+        ConditionQuery predicate = cq;
+        if (context.edgeLabel() != null && elem instanceof HugeEdge edge &&
+            edge.schemaLabel().hasFather() && context.edgeLabel().equals(edge.schemaLabel().id())) {
+            predicate = context.subLabelQuery();
+        }
+        if (!context.conditionFilterRequired() || predicate.test(elem.element(), context.resultsFilter())) {
             if (cq.existLeftIndex(elem.id())) {
                 /*
                  * Both have correct and left index, wo should return true
@@ -2054,18 +2054,14 @@ public class GraphTransaction extends IndexableTransaction {
         if (query.noLimitAndOffset()) {
             return results;
         }
-        // Skip offset
         long offset = query.offset();
-        if (offset > 0L && results.hasNext()) {
-            /*
-             * Must call results.hasNext() before query.actualOffset() due to
-             * some backends will go offset and update query.actualOffset
-             */
-            long current = query.actualOffset();
-            for (; current < offset && results.hasNext(); current++) {
-                results.next();
-                query.goOffset(1L);
+        while (query.actualOffset() < offset) {
+            // Opening a lazy index branch in hasNext() can consume the remaining offset.
+            if (!results.hasNext() || query.actualOffset() >= offset) {
+                break;
             }
+            results.next();
+            query.goOffset(1L);
         }
         // Stop if reach limit
         return new LimitIterator<>(results, elem -> {

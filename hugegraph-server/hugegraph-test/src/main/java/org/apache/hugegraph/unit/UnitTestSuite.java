@@ -26,13 +26,17 @@ import org.apache.hugegraph.api.arthas.ArthasConfigTest;
 import org.apache.hugegraph.api.auth.GraphSpaceAuthPayloadTest;
 import org.apache.hugegraph.api.auth.GraphSpaceGroupAPITest;
 import org.apache.hugegraph.api.cypher.CypherClientTest;
+import org.apache.hugegraph.auth.StandardAuthManagerV2CacheTest;
 import org.apache.hugegraph.auth.ContextGremlinServerHttpTest;
+import org.apache.hugegraph.auth.GremlinConnectionAuthTest;
 import org.apache.hugegraph.auth.HttpGremlinRequestHandlerTest;
 import org.apache.hugegraph.auth.EmbeddedGremlinRestExecutorTest;
 import org.apache.hugegraph.auth.ContextTaskTest;
 import org.apache.hugegraph.auth.StandardAuthManagerV2Test;
+import org.apache.hugegraph.auth.StandardAuthManagerV2TokenTest;
 import org.apache.hugegraph.auth.WsAndHttpBasicAuthHandlerTest;
 import org.apache.hugegraph.backend.page.QueryListTest;
+import org.apache.hugegraph.backend.store.raft.StoreStateMachineTest;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBIteratorPoolTest;
 import org.apache.hugegraph.backend.store.rocksdb.RocksDBSnapshotRestoreTest;
 import org.apache.hugegraph.backend.tx.GraphIndexTransactionTest;
@@ -67,10 +71,13 @@ import org.apache.hugegraph.unit.api.filter.VertexAuthorizationTest;
 import org.apache.hugegraph.unit.api.gremlin.GremlinQueryAPITest;
 import org.apache.hugegraph.unit.api.job.AlgorithmAPITest;
 import org.apache.hugegraph.unit.api.job.RebuildAPITest;
+import org.apache.hugegraph.unit.api.job.TaskAPITest;
 import org.apache.hugegraph.unit.api.profile.ProfileAPITest;
 import org.apache.hugegraph.unit.api.space.GraphSpaceAPITest;
 import org.apache.hugegraph.unit.api.space.SchemaTemplateAPITest;
+import org.apache.hugegraph.unit.auth.HugeAuthenticatorTest;
 import org.apache.hugegraph.unit.auth.HugeGraphAuthProxyTest;
+import org.apache.hugegraph.unit.auth.WhiteIpListTest;
 import org.apache.hugegraph.unit.cache.CacheManagerTest;
 import org.apache.hugegraph.unit.cache.CacheTest;
 import org.apache.hugegraph.unit.cache.CachedGraphTransactionTest;
@@ -185,6 +192,7 @@ import org.junit.runners.Suite;
 @Suite.SuiteClasses({
         AlgorithmAPITest.class,
         RebuildAPITest.class,
+        TaskAPITest.class,
         ProfileAPITest.class,
         /* api filter */
         AccessLogFilterTest.class,
@@ -206,12 +214,15 @@ import org.junit.runners.Suite;
         CypherGremlinPredicatesTest.class,
         CypherOpProcessorTest.class,
         WsAndHttpBasicAuthHandlerTest.class,
+        GremlinConnectionAuthTest.class,
         HttpGremlinRequestHandlerTest.class,
         EmbeddedGremlinRestExecutorTest.class,
         ContextGremlinServerHttpTest.class,
+        StandardAuthManagerV2CacheTest.class,
         GraphSpaceGroupAPITest.class,
         GraphSpaceAuthPayloadTest.class,
         StandardAuthManagerV2Test.class,
+        StandardAuthManagerV2TokenTest.class,
         ContextTaskTest.class,
         HugeFactoryTest.class,
         LoadingModeTest.class,
@@ -311,7 +322,9 @@ import org.junit.runners.Suite;
         TaskCallableTest.class,
         EphemeralJobBuilderTest.class,
         DeleteExpiredJobTest.class,
+        HugeAuthenticatorTest.class,
         HugeGraphAuthProxyTest.class,
+        WhiteIpListTest.class,
         SchemaElementTest.class,
         HugeGraphTestInfrastructureTest.class,
         HugeElementViewTest.class,
@@ -333,6 +346,7 @@ import org.junit.runners.Suite;
         BinaryScatterSerializerTest.class,
         HugeGraphSONModuleTest.class,
         StoreSerializerTest.class,
+        StoreStateMachineTest.class,
         TextSerializerTest.class,
 
         /* config */

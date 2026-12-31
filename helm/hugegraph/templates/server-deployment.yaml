@@ -250,6 +250,12 @@ spec:
               {{- end }}
               chmod 600 "${TMP}"
               mv "${TMP}" "${CONF}"
+              {{- if include "hugegraph.dnsTtl" .Values.server.extraEnv }}
+              # The bundled security property takes precedence over the JDK fallback.
+              if [[ -f ./conf/java-security.properties ]]; then
+                sed -i 's/^networkaddress[.]cache[.]ttl=30$/networkaddress.cache.ttl=3/' ./conf/java-security.properties
+              fi
+              {{- end }}
               exec ./docker-entrypoint.sh
           ports:
             - name: http
@@ -295,6 +301,7 @@ spec:
               value: {{ include "hugegraph.server.startupTimeoutSeconds" . | quote }}
             - name: HG_SERVER_URLS_TO_PD
               value: {{ include "hugegraph.server.urlsToPd" . | quote }}
+            {{- include "hugegraph.dnsTtl" .Values.server.extraEnv | nindent 12 }}
             {{- with .Values.server.extraEnv }}{{ toYaml . | nindent 12 }}{{- end }}
             {{- with include "hugegraph.javaOptsEnv" .Values.server.javaOpts }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if .Values.server.auth.enabled }}
@@ -318,7 +325,7 @@ spec:
             {{- with include "hugegraph.probeTuning" .Values.server.probes.startup }}{{ . | trim | nindent 12 }}{{- end }}
           readinessProbe:
             httpGet:
-              path: {{ .Values.server.readinessPath | default "/versions" }}
+              path: {{ .Values.server.readinessPath | default "/readiness" }}
               port: http
             periodSeconds: {{ .Values.server.probes.readiness.periodSeconds }}
             failureThreshold: {{ .Values.server.probes.readiness.failureThreshold }}

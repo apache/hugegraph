@@ -33,6 +33,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -41,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import io.grpc.ManagedChannel;
@@ -100,6 +102,8 @@ import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.pd.grpc.PDGrpc;
 import org.apache.hugegraph.pd.grpc.Pdpb;
+import org.apache.hugegraph.store.grpc.state.HgStoreStateGrpc;
+import org.apache.hugegraph.store.grpc.state.SubStateReq;
 import org.apache.hugegraph.pd.grpc.discovery.NodeInfo;
 import org.apache.hugegraph.pd.grpc.discovery.NodeInfos;
 import org.apache.hugegraph.pd.grpc.discovery.Query;
@@ -188,6 +192,7 @@ public final class GraphManager {
     private final Set<String> creatingGraphs;
     private final HugeAuthenticator authenticator;
     private final AuthManager authManager;
+    private final WhiteIpChecker whiteIpChecker;
     private final MetaManager metaManager = MetaManager.instance();
     private final K8sManager k8sManager = K8sManager.instance();
     private final String serviceGraphSpace;
@@ -207,6 +212,7 @@ public final class GraphManager {
     private final HugeConfig config;
     private K8sDriver.CA ca;
     private final boolean PDExist;
+    private final PdReadinessProbe readiness;
 
     private String pdK8sServiceId;
 
@@ -259,6 +265,7 @@ public final class GraphManager {
         } else {
             this.authManager = null;
         }
+        this.whiteIpChecker = new WhiteIpChecker(this.authManager);
 
         /*
          * With PD, opening the first hstore graph on a cold start (a local
@@ -269,7 +276,8 @@ public final class GraphManager {
          * for PD to report the cluster ready first (issue #3203). A cluster
          * that already has partitions is not waited for at all.
          */
-        if (conf.get(ServerOptions.USE_PD)) {
+        PDExist = conf.get(ServerOptions.USE_PD);
+        if (PDExist) {
             this.waitForActiveStores();
         }
 
@@ -286,7 +294,6 @@ public final class GraphManager {
             this.localGraphs = ImmutableSet.of();
         }
 
-        PDExist = conf.get(ServerOptions.USE_PD);
         if (PDExist) {
             try {
                 loadMetaFromPD();
@@ -296,6 +303,7 @@ public final class GraphManager {
                 throw new IllegalStateException(e);
             }
         }
+        this.readiness = PDExist ? newReadinessProbe() : null;
     }
 
     private static String spaceGraphName(String graphSpace, String graph) {
@@ -519,16 +527,22 @@ public final class GraphManager {
         return graph;
     }
 
+    public boolean storageReady() {
+        return !this.graphs.isEmpty() && (this.readiness == null || this.readiness.ready());
+    }
+
+    private PdReadinessProbe newReadinessProbe() {
+        PDConfig config = PDConfig.of(this.pdPeers);
+        config.setAuthority(PdMetaDriver.PDAuthConfig.service(), PdMetaDriver.PDAuthConfig.token());
+        return new PdReadinessProbe(config);
+    }
+
     private void waitForActiveStores() {
         int timeout = this.conf.get(ServerOptions.PD_STORES_WAIT_TIMEOUT);
         if (timeout <= 0) {
             return;
         }
-        // the same credentials the PD clients of this server use
-        PDConfig pdConfig = PDConfig.of(this.pdPeers);
-        pdConfig.setAuthority(PdMetaDriver.PDAuthConfig.service(),
-                              PdMetaDriver.PDAuthConfig.token());
-        try (PdReadinessProbe probe = new PdReadinessProbe(pdConfig)) {
+        try (PdReadinessProbe probe = newReadinessProbe()) {
             waitForCluster(probe, timeout, STORES_WAIT_POLL_SECONDS);
         }
     }
@@ -602,17 +616,17 @@ public final class GraphManager {
         return waited;
     }
 
-    /**
-     * A one-shot gRPC probe of PD: one plaintext channel per peer, no
-     * watchers, closed when the wait is over. Each call carries its own
-     * deadline. Any PD member answers, since PD forwards to its leader.
-     */
+    // Startup and runtime probes own their channels independently of business RPCs.
     static final class PdReadinessProbe implements ReadinessProbe, AutoCloseable {
 
         private final List<String> peers;
         private final PDConfig config;
         private final Map<String, ManagedChannel> channels = new HashMap<>();
         private int next = 0;
+        private long nextProbeNanos = System.nanoTime();
+        private boolean lastReady;
+        private boolean closed;
+        private String storeAddress;
 
         PdReadinessProbe(PDConfig config) {
             this.peers = Arrays.stream(config.getServerHost().split(","))
@@ -624,10 +638,13 @@ public final class GraphManager {
             this.config = config;
         }
 
+        private ManagedChannel channel(String target) {
+            return this.channels.computeIfAbsent(target, host ->
+                    ManagedChannelBuilder.forTarget(host).usePlaintext().build());
+        }
+
         private PDGrpc.PDBlockingStub stub(String peer, long deadlineMillis) {
-            ManagedChannel channel = this.channels.computeIfAbsent(
-                    peer, p -> ManagedChannelBuilder.forTarget(p)
-                                                    .usePlaintext().build());
+            ManagedChannel channel = channel(peer);
             PDGrpc.PDBlockingStub stub = PDGrpc.newBlockingStub(channel)
                                                .withMaxInboundMessageSize(
                                                        PDConfig.getInboundMessageSize())
@@ -641,6 +658,86 @@ public final class GraphManager {
                         this.config.getUserName(), this.config.getAuthority()));
             }
             return stub;
+        }
+
+        // Coalesce anonymous requests without locking graph lifecycle operations.
+        synchronized boolean ready() {
+            if (this.closed) {
+                return false;
+            }
+            if (System.nanoTime() - this.nextProbeNanos >= 0) {
+                try {
+                    this.lastReady = serving();
+                } catch (RuntimeException e) {
+                    LOG.debug("Storage readiness check failed", e);
+                    this.lastReady = false;
+                }
+                this.nextProbeNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+            }
+            return this.lastReady;
+        }
+
+        private boolean serving() {
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+            for (String peer : this.peers) {
+                long remaining = end - System.nanoTime();
+                if (remaining <= 0) {
+                    break;
+                }
+                try {
+                    var pd = stub(peer, Math.min(750, TimeUnit.NANOSECONDS.toMillis(remaining)));
+                    var header = Pdpb.RequestHeader.getDefaultInstance();
+                    var stats = pd.getClusterStats(Pdpb.GetClusterStatsRequest.newBuilder()
+                            .setHeader(header).build());
+                    var state = stats.getCluster().getState();
+                    if (!stats.hasCluster() || stats.getHeader().getError().getType() != Pdpb.ErrorType.OK ||
+                        (state != Metapb.ClusterState.Cluster_OK &&
+                         state != Metapb.ClusterState.Cluster_Warn)) {
+                        return false;
+                    }
+                    var stores = pd.getAllStores(Pdpb.GetAllStoresRequest.newBuilder()
+                            .setHeader(header).setExcludeOfflineStores(true).build());
+                    return stores.getHeader().getError().getType() == Pdpb.ErrorType.OK &&
+                           reachable(stores.getStoresList(), end);
+                } catch (StatusRuntimeException ignored) {
+                    discard(peer);
+                }
+            }
+            return false;
+        }
+
+        private boolean reachable(List<Metapb.Store> stores, long end) {
+            for (var store : stores) {
+                String address = store.getAddress();
+                if (store.getState() != Metapb.StoreState.Up || address.isBlank()) {
+                    continue;
+                }
+                long budget = Math.min(end - System.nanoTime(), TimeUnit.MILLISECONDS.toNanos(500));
+                if (budget <= 0) {
+                    break;
+                }
+                try {
+                    HgStoreStateGrpc.newBlockingStub(channel(address))
+                                    .withDeadlineAfter(budget, TimeUnit.NANOSECONDS)
+                                    .getScanState(SubStateReq.getDefaultInstance());
+                    // Keep only the last successful Store across probes.
+                    if (!address.equals(this.storeAddress)) {
+                        discard(this.storeAddress);
+                        this.storeAddress = address;
+                    }
+                    return true;
+                } catch (StatusRuntimeException ignored) {
+                    discard(address);
+                }
+            }
+            return false;
+        }
+
+        private void discard(String address) {
+            ManagedChannel channel = this.channels.remove(address);
+            if (channel != null) {
+                channel.shutdownNow();
+            }
         }
 
         @Override
@@ -693,7 +790,8 @@ public final class GraphManager {
         }
 
         @Override
-        public void close() {
+        public synchronized void close() {
+            this.closed = true;
             for (ManagedChannel channel : this.channels.values()) {
                 channel.shutdownNow();
             }
@@ -913,7 +1011,7 @@ public final class GraphManager {
                                            GraphSpace.DEFAULT_CPU_LIMIT, GraphSpace.DEFAULT_MEMORY_LIMIT,
                                            GraphSpace.DEFAULT_STORAGE_LIMIT, GraphSpace.DEFAULT_MAX_GRAPH_NUMBER,
                                            GraphSpace.DEFAULT_MAX_ROLE_NUMBER, oltpNs, olapNs,
-                                           false, User.ADMIN.getName(),
+                                           this.requireAuthentication(), User.ADMIN.getName(),
                                            ImmutableMap.of());
         boolean useK8s = config.get(ServerOptions.SERVER_USE_K8S);
         if (!useK8s) {
@@ -1276,7 +1374,7 @@ public final class GraphManager {
     }
 
     public boolean isAuth() {
-        return this.graphSpace(this.serviceGraphSpace).auth();
+        return this.graphSpace(this.serviceGraphSpace).requiresAuthorization(this.requireAuthentication());
     }
 
     private synchronized Map<String, Map<String, Object>> graphConfigs() {
@@ -1674,12 +1772,10 @@ public final class GraphManager {
 
         configs.put(ServerOptions.PD_PEERS.name(), this.pdPeers);
         configs.put(CoreOptions.GRAPH_SPACE.name(), graphSpace);
-        boolean auth = this.metaManager.graphSpace(graphSpace).auth();
-        if (DEFAULT_GRAPH_SPACE_SERVICE_NAME.equals(graphSpace) || !auth) {
-            configs.put("gremlin.graph", "org.apache.hugegraph.HugeFactory");
-        } else {
-            configs.put("gremlin.graph", "org.apache.hugegraph.auth.HugeFactoryAuthProxy");
-        }
+        boolean auth = this.metaManager.graphSpace(graphSpace)
+                                       .requiresAuthorization(this.requireAuthentication());
+        configs.put("gremlin.graph", auth ? HugeFactoryAuthProxy.class.getName() :
+                                           HugeFactory.class.getName());
 
         configs.put("graphSpace", graphSpace);
 
@@ -1813,11 +1909,37 @@ public final class GraphManager {
         return this.authenticator().authManager();
     }
 
+    public WhiteIpChecker whiteIpChecker() {
+        return this.whiteIpChecker;
+    }
+
+    /**
+     * Change the white ip list
+     *
+     * @param change gets the current list and changes it
+     * @return the result of `change`
+     */
+    public <T> T updateWhiteIPs(Function<Set<String>, T> change) {
+        AuthManager authManager = this.authManager();
+        // Otherwise the list is kept by the auth server or in this server
+        if (this.conf.get(ServerOptions.AUTH_REMOTE_URL).isEmpty() &&
+            authManager.supportsGraphSpaceAuth()) {
+            return this.metaManager.updateWhiteIpList(change);
+        }
+        Set<String> ips = new HashSet<>(authManager.listWhiteIPs());
+        T result = change.apply(ips);
+        authManager.setWhiteIPs(ips);
+        return result;
+    }
+
     public GlobalMasterInfo globalNodeRoleInfo() {
         return this.globalNodeRoleInfo;
     }
 
     public void close() {
+        if (this.readiness != null) {
+            this.readiness.close();
+        }
         for (Map.Entry<String, Graph> entry : this.graphs.entrySet()) {
             Graph graph = entry.getValue();
             try {
@@ -1831,6 +1953,7 @@ public final class GraphManager {
                 LOG.warn("Failed to close graph '{}'", graph, e);
             }
         }
+        this.whiteIpChecker.close();
         this.destroyRpcServer();
         this.unlistenChanges();
     }
@@ -2115,7 +2238,7 @@ public final class GraphManager {
         E.checkArgument(StringUtils.isNotEmpty(role),
                         "The server role can't be null or empty");
 
-        NodeRole nodeRole = NodeRole.valueOf(role.toUpperCase());
+        NodeRole nodeRole = NodeRole.valueOf(role.toUpperCase(Locale.ROOT));
         this.globalNodeRoleInfo.initNodeRole(nodeRole);
     }
 
@@ -2194,6 +2317,16 @@ public final class GraphManager {
     private synchronized void publishGraph(String name, HugeGraph graph) {
         if (this.graphs.get(name) == graph) {
             return;
+        }
+        if (this.isPDEnabled() && this.requireAuthentication() &&
+            this.authenticator.graph() instanceof HugeGraphAuthProxy server &&
+            !server.sameAs(graph)) {
+            if (graph instanceof HugeGraphAuthProxy proxy) {
+                proxy.useWhiteIpListOf(server);
+            } else {
+                // The auth data is shared in PD: use the auth manager of the server
+                graph.switchAuthManager(server.authManagerFor(graph));
+            }
         }
         this.registerRpcServices(graph);
         this.graphs.put(name, graph);

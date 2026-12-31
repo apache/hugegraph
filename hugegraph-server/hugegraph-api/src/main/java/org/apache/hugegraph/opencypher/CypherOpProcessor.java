@@ -196,6 +196,27 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
     }
 
     private void evalCypher(Context context) throws OpProcessorException {
+        try {
+            this.translateAndSubmit(context);
+        } catch (Error error) {
+            // OpExecutorHandler only catches OpProcessorException and Exception.
+            // Send a terminal response before rethrowing so clients and REST
+            // worker threads do not hang waiting for a response that never arrives.
+            logger.error("Fatal error during Cypher evaluation", error);
+            this.writeError(context, error);
+            throw error;
+        }
+    }
+
+    private void writeError(Context context, Error error) {
+        context.writeAndFlush(ResponseMessage.build(context.getRequestMessage())
+                                             .code(SERVER_ERROR)
+                                             .statusMessage(error.toString())
+                                             .statusAttributeException(error)
+                                             .create());
+    }
+
+    private void translateAndSubmit(Context context) throws OpProcessorException {
         Map<String, Object> args = context.getRequestMessage().getArgs();
         String cypher = (String) args.get(Tokens.ARGS_GREMLIN);
         logger.trace("Cypher: {}", cypher.replaceAll("\n", " "));
@@ -343,28 +364,14 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
                                    (Iterator) PolicyScriptEngines.prepareResult(traversal, deadline) : traversal;
                 super.handleIterator(context, checked);
             } catch (Error error) {
-                try {
-                    attemptRollback(msg, context.getGraphManager(),
-                                    context.getSettings().strictTransactionManagement);
-                } catch (Exception rollbackFailure) {
-                    error.addSuppressed(rollbackFailure);
-                }
+                this.rollback(context, error);
                 // FutureTask retains the error, so send a terminal response here as well.
                 // This also covers errors raised after a timeout has cancelled the task.
                 logger.error("Fatal error during traversal iteration", error);
-                context.writeAndFlush(ResponseMessage.build(msg)
-                                                     .code(SERVER_ERROR)
-                                                     .statusMessage(error.getMessage())
-                                                     .statusAttributeException(error)
-                                                     .create());
+                this.writeError(context, error);
                 throw error;
             } catch (Exception ex) {
-                try {
-                    attemptRollback(msg, context.getGraphManager(),
-                                    context.getSettings().strictTransactionManagement);
-                } catch (Exception rollbackFailure) {
-                    ex.addSuppressed(rollbackFailure);
-                }
+                this.rollback(context, ex);
                 String errorMessage = getErrorMessage(msg, ex);
 
                 logger.error("Error during traversal iteration", ex);
@@ -385,6 +392,18 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
                     , timeout, TimeUnit.MILLISECONDS);
         }
 
+    }
+
+    private void rollback(Context context, Throwable failure) {
+        try {
+            attemptRollback(context.getRequestMessage(), context.getGraphManager(),
+                            context.getSettings().strictTransactionManagement);
+        } catch (Throwable rollbackFailure) {
+            // Also catch an Error, the request must still get its response
+            if (rollbackFailure != failure) {
+                failure.addSuppressed(rollbackFailure);
+            }
+        }
     }
 
     private String getErrorMessage(RequestMessage msg, Exception ex) {

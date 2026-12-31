@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -209,7 +210,7 @@ public class TaskAPI extends API {
 
     private static TaskStatus parseStatus(String status) {
         try {
-            return TaskStatus.valueOf(status.toUpperCase());
+            return TaskStatus.valueOf(status.toUpperCase(Locale.ROOT));
         } catch (Exception e) {
             throw new IllegalArgumentException(String.format(
                     "Status value must be in %s, but got '%s'",

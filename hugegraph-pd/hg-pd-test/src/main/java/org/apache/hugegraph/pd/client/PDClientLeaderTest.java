@@ -25,9 +25,11 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.hugegraph.pd.common.KVPair;
 import org.apache.hugegraph.pd.common.PDException;
+import org.apache.hugegraph.pd.common.PdChannels;
 import org.apache.hugegraph.pd.grpc.MetaTask;
 import org.apache.hugegraph.pd.grpc.Metapb;
 import org.apache.hugegraph.pd.grpc.PDGrpc;
@@ -44,7 +46,11 @@ import io.grpc.ClientCall;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
+import io.grpc.Server;
+import io.grpc.ServerBuilder;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+import io.grpc.stub.StreamObserver;
 
 public class PDClientLeaderTest {
 
@@ -244,6 +250,106 @@ public class PDClientLeaderTest {
         Mockito.verify(cache).updateLeader(3, follower);
         Mockito.verify(cache).removePartitions();
         Mockito.verify(cache).removeStore(17L);
+    }
+
+    @Test
+    public void rediscoverAfterEveryCachedEndpointFails() throws Exception {
+        AtomicInteger probes = new AtomicInteger();
+        List<String> addresses = new ArrayList<>();
+        List<Server> servers = new ArrayList<>();
+        List<ManagedChannel> stale = new ArrayList<>();
+        try {
+            for (int i = 0; i < 3; i++) {
+                Server server = ServerBuilder.forPort(0).addService(new PDGrpc.PDImplBase() {
+                    @Override
+                    public void getMembers(Pdpb.GetMembersRequest request,
+                                           StreamObserver<Pdpb.GetMembersResponse> observer) {
+                        if (!request.getLeaderOnly() || probes.incrementAndGet() <= 3) {
+                            observer.onError(Status.UNAVAILABLE.asRuntimeException());
+                            return;
+                        }
+                        observer.onNext(Pdpb.GetMembersResponse.newBuilder()
+                                .setLeader(Metapb.Member.newBuilder().setGrpcUrl(addresses.get(0)))
+                                .build());
+                        observer.onCompleted();
+                    }
+                }).build().start();
+                servers.add(server);
+                String address = "127.0.0.1:" + server.getPort();
+                addresses.add(address);
+                ManagedChannel channel = PdChannels.open(address, PDConfig.getInboundMessageSize());
+                stale.add(channel);
+                this.channels.put(address, channel);
+            }
+            PDClient client = newClient(String.join(",", addresses), addresses.get(0));
+            Assert.assertEquals(addresses.get(0), client.getLeaderIp());
+            Assert.assertTrue(stale.stream().allMatch(ManagedChannel::isShutdown));
+            Assert.assertNotSame(stale.get(0), this.channels.get(addresses.get(0)));
+        } finally {
+            addresses.forEach(address -> this.channels.remove(address).shutdownNow());
+            servers.forEach(Server::shutdownNow);
+        }
+    }
+
+    @Test
+    public void aDeadlineOnAReadyConnectionDoesNotEvictOtherCallers() throws Exception {
+        Server server = ServerBuilder.forPort(0).addService(new PDGrpc.PDImplBase() {
+            @Override
+            public void getMembers(Pdpb.GetMembersRequest request,
+                                   StreamObserver<Pdpb.GetMembersResponse> observer) {
+                observer.onNext(Pdpb.GetMembersResponse.getDefaultInstance());
+                observer.onCompleted();
+            }
+        }).build().start();
+        String address = "127.0.0.1:" + server.getPort();
+        ManagedChannel channel = Channels.getChannel(address);
+        try {
+            var stub = PDGrpc.newBlockingStub(channel);
+            var request = Pdpb.GetMembersRequest.getDefaultInstance();
+            stub.withDeadlineAfter(5, TimeUnit.SECONDS).getMembers(request);
+            var error = Assert.assertThrows(StatusRuntimeException.class,
+                    () -> stub.withDeadlineAfter(0, TimeUnit.SECONDS).getMembers(request));
+            Assert.assertEquals(Status.Code.DEADLINE_EXCEEDED, error.getStatus().getCode());
+            Assert.assertSame(channel, Channels.getChannel(address));
+            stub.withDeadlineAfter(5, TimeUnit.SECONDS).getMembers(request);
+        } finally {
+            channel.shutdownNow();
+            server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    public void transportFailuresRetireOnlyTheFailedGeneration() throws Exception {
+        Server server = ServerBuilder.forPort(0).addService(new PDGrpc.PDImplBase() {
+            @Override
+            public void getMembers(Pdpb.GetMembersRequest request,
+                                   StreamObserver<Pdpb.GetMembersResponse> observer) {
+                observer.onError(Status.UNAVAILABLE.asRuntimeException());
+            }
+        }).build().start();
+        String address = "127.0.0.1:" + server.getPort();
+        try {
+            ManagedChannel first = Channels.getChannel(address);
+            PDWatchImpl watch = new PDWatchImpl(address, PDConfig.of(address));
+            Assert.assertSame(first, Channels.getChannel(address));
+            StatusRuntimeException error = Assert.assertThrows(StatusRuntimeException.class,
+                    () -> PDGrpc.newBlockingStub(first).withDeadlineAfter(5, TimeUnit.SECONDS)
+                                .getMembers(Pdpb.GetMembersRequest.getDefaultInstance()));
+            Assert.assertEquals(Status.Code.UNAVAILABLE, error.getStatus().getCode());
+            Assert.assertTrue(first.isShutdown());
+            ManagedChannel second = Channels.getChannel(address);
+            Assert.assertNotSame(first, second);
+            Assert.assertFalse(watch.checkChannel());
+            error = Assert.assertThrows(StatusRuntimeException.class,
+                    () -> PDGrpc.newBlockingStub(second).withDeadlineAfter(0, TimeUnit.SECONDS)
+                                .getMembers(Pdpb.GetMembersRequest.getDefaultInstance()));
+            Assert.assertEquals(Status.Code.DEADLINE_EXCEEDED, error.getStatus().getCode());
+            Assert.assertTrue(second.isShutdown());
+            Assert.assertNotSame(second, Channels.getChannel(address));
+        } finally {
+            Channels.getChannel(address).shutdownNow();
+            server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
     }
 
     private TestChannel addPeer(String name) {

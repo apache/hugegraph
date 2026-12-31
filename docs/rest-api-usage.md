@@ -7,6 +7,33 @@ installation lists `/gremlin`, while `http://localhost:8080/hg` lists
 `/hg/gremlin`. Call the listed path on the Server origin, without prepending
 `/apis`. A gateway's additional external prefix may still need to be retained.
 
+## Graph permissions
+
+The built-in `DEFAULT` space follows Server authentication, including on
+upgraded clusters where metadata still contains `auth: false`. Restart all
+Servers to reopen existing PD graphs with the authorization proxy. Other
+spaces keep their own `auth` setting. Gremlin requests require `GREMLIN`
+execution permission even for read-only expressions.
+
+When graph space authorization is enabled, space members can inspect the
+schema in their space. Vertex and edge queries require READ. Grant WRITE for
+creation and updates (including batches and schema changes), and DELETE
+separately for removal. Scope each grant to the intended graph and resource.
+Basic and Bearer requests use the same checks. A space administrator retains
+access within that space.
+
+Submitting a Gremlin job requires GREMLIN EXECUTE. Loading owner changes
+require STATUS WRITE, and recovery still requires an administrator. Raft
+changes require at least space administration rights and remain subject to
+the graph's administrator check.
+
+## Add to a vertex property in parallel
+
+On one Server, overlapping `PUT /graphspaces/{graphspace}/graphs/{graph}/graph/vertices/batch`
+requests using `SUM` wait for each other on the same vertex IDs through commit or rollback.
+This coordination is local to that endpoint and Server process. It does not cover other
+write paths or requests sent to different Servers.
+
 ## Select a graph for synchronous Gremlin
 
 GraphSpace names and graph names are case-sensitive. In a GraphSpace-enabled
@@ -30,6 +57,19 @@ For a standalone legacy graph with no GraphSpace, use `<graph>` and
 `__g_<graph>` instead. The Java client builds the appropriate aliases from its
 configured GraphSpace and graph. Verify the configured names before treating a
 `Could not rebind` response as a graph-registration failure.
+
+## Work with schema templates
+
+Schema templates are available in PD mode. Select the graph space explicitly when
+working with its templates. Who can list, read and create them depends on the `auth`
+setting of the space:
+
+- `auth: true`: users with any role in the space, either on the whole space or on one
+  of its graphs.
+- `auth: false`: every authenticated user.
+
+To update or delete a template, the user must also be its creator or a manager of the
+space. Global administrators can do all of this in every space.
 
 ## Count vertices reached by a traversal
 

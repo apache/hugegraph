@@ -54,17 +54,21 @@ import org.apache.hugegraph.config.CoreOptions;
 import org.apache.hugegraph.event.Event;
 import org.apache.hugegraph.event.EventHub;
 import org.apache.hugegraph.event.EventListener;
+import org.apache.hugegraph.exception.NotAllowException;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.meta.PdMetaDriver;
 import org.apache.hugegraph.meta.managers.SchemaMetaManager;
 import org.apache.hugegraph.pd.client.KvClient;
 import org.apache.hugegraph.pd.grpc.kv.WatchResponse;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.PropertyKey;
 import org.apache.hugegraph.struct.schema.SchemaElement;
+import org.apache.hugegraph.task.TaskScheduler;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.type.HugeType;
+import org.apache.hugegraph.type.define.EdgeLabelType;
 import org.apache.hugegraph.type.define.SchemaStatus;
 import org.apache.hugegraph.unit.BaseUnitTest;
 import org.apache.hugegraph.unit.FakeObjects;
@@ -375,6 +379,45 @@ public class CachedSchemaTransactionV2Test extends BaseUnitTest {
             Assert.assertEquals("task.sync_deletion=" + syncDeletion,
                                 1, this.publisher.count(this.graphName));
         }
+    }
+
+    @Test
+    public void testCannotRemoveParentAfterReload() {
+        Id parentId = this.addParentAndChild();
+        Id fatherId = this.tx.getEdgeLabel("child").fatherId();
+        Assert.assertEquals(parentId, fatherId);
+        Assert.assertNotSame(parentId, fatherId);
+        Assert.assertThrows(NotAllowException.class, () -> this.tx.removeEdgeLabel(parentId));
+    }
+
+    @Test
+    public void testCanRemoveUnrelatedParentAfterReload() {
+        HugeGraph graph = this.objects.graph();
+        EdgeLabel other = new EdgeLabel(graph, IdGenerator.of(3), "other");
+        other.edgeLabelType(EdgeLabelType.PARENT);
+        this.otherServer.addEdgeLabel(GRAPH_SPACE, this.graphName, other);
+        this.addParentAndChild();
+
+        TaskScheduler scheduler = Mockito.mock(TaskScheduler.class);
+        Id taskId = IdGenerator.of(42);
+        Mockito.doReturn(scheduler).when(graph).taskScheduler();
+        Mockito.doReturn(taskId).when(graph).getNextId(HugeType.TASK);
+        Assert.assertEquals(taskId, this.tx.removeEdgeLabel(other.id()));
+        Mockito.verify(scheduler).schedule(Mockito.any());
+    }
+
+    private Id addParentAndChild() {
+        EdgeLabel parent = new EdgeLabel(this.objects.graph(), IdGenerator.of(1), "parent");
+        parent.edgeLabelType(EdgeLabelType.PARENT);
+        EdgeLabel child = new EdgeLabel(this.objects.graph(), IdGenerator.of(2), "child");
+        child.edgeLabelType(EdgeLabelType.SUB);
+        child.fatherId(parent.id());
+        this.otherServer.addEdgeLabel(GRAPH_SPACE, this.graphName, parent);
+        Id parentId = this.tx.getEdgeLabel("parent").id();
+
+        this.otherServer.addEdgeLabel(GRAPH_SPACE, this.graphName, child);
+        this.clearByEvent();
+        return parentId;
     }
 
     @Test

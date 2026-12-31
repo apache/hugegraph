@@ -745,7 +745,7 @@ public class GraphsAPI extends API {
     @Path("{name}/mode/owners")
     @Consumes(APPLICATION_JSON)
     @Produces(APPLICATION_JSON_WITH_CHARSET)
-    @RolesAllowed({"space", "$graphspace=$graphspace $owner=$name"})
+    @RolesAllowed("$graphspace=$graphspace $owner=$name $action=status_write")
     public Map<String, Object> loadingMode(@Context GraphManager manager,
                                           @PathParam("graphspace") String graphSpace,
                                           @PathParam("name") String name,
