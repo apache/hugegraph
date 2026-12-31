@@ -55,9 +55,26 @@ public class StoreNodeLifecycleTest {
     }
 
     @Test
+    public void testLeaderReloadIgnoresReplayedLeasesWithoutFreshHeartbeats() throws Exception {
+        Fixture fixture = establishedCluster();
+        fixture.config.getStore().setKeepAliveTimeout(60);
+        fixture.live(1, 2, 3);
+        long now = System.currentTimeMillis();
+        fixture.stores.compute(3L, (id, store) -> store.toBuilder().setLastHeartbeat(now - 90_000L).build());
+        for (long timestamp : List.of(0L, -1L, now - 60_000L, now + 60_000L)) {
+            fixture.stores.compute(2L, (id, store) -> store.toBuilder().setLastHeartbeat(timestamp).build());
+            fixture.leaderReload(true);
+            Assert.assertEquals(Metapb.ClusterState.Cluster_Not_Ready, fixture.service.getClusterStats().getState());
+        }
+        fixture.stores.compute(2L, (id, store) -> store.toBuilder().setLastHeartbeat(now - 30_000L).build());
+        fixture.leaderReload(true);
+        Assert.assertEquals(Metapb.ClusterState.Cluster_OK, fixture.service.getClusterStats().getState());
+    }
+
+    @Test
     public void testLeaderReloadRequiresHealthyGroupsAndLiveMajorities() throws Exception {
-        Fixture fixture = new Fixture();
-        fixture.addUp(1, 2, 3);
+        Fixture fixture = establishedCluster();
+        fixture.groups.clear();
         fixture.live(1, 2, 3);
         fixture.leaderReload(true);
         Assert.assertEquals(Metapb.ClusterState.Cluster_Not_Ready, fixture.service.getClusterStats().getState());
@@ -114,7 +131,10 @@ public class StoreNodeLifecycleTest {
 
     private static Fixture establishedCluster() throws Exception {
         Fixture fixture = new Fixture();
+        fixture.config.setStore(fixture.config.new Store());
         fixture.addUp(1, 2, 3);
+        long now = System.currentTimeMillis();
+        fixture.stores.replaceAll((id, store) -> store.toBuilder().setLastHeartbeat(now).build());
         fixture.live(1, 2);
         fixture.groups.put(0, group(0, 1, 2, 3).toBuilder()
                                    .setState(Metapb.PartitionState.PState_Normal).build());

@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.commons.lang3.StringUtils;
@@ -914,12 +915,21 @@ public class StoreNodeService {
         try {
             List<Metapb.Store> activeStores = this.getActiveStores();
             List<Metapb.ShardGroup> groups = this.getShardGroups();
-            // Only recover established, healthy groups. Bootstrap, maintenance
-            // and degraded groups still wait for normal Store reports.
-            if (afterElection && (groups.isEmpty() ||
-                                  groups.stream().anyMatch(g -> g.getState() != Metapb.PartitionState.PState_Normal) ||
-                                  taskInfoMeta.hasSplitTaskDoing() || taskInfoMeta.hasMoveTaskDoing())) {
-                return;
+            if (afterElection) {
+                // Bootstrap, maintenance and degraded groups still wait for normal Store reports.
+                if (groups.isEmpty() ||
+                    groups.stream().anyMatch(g -> g.getState() != Metapb.PartitionState.PState_Normal) ||
+                    taskInfoMeta.hasSplitTaskDoing() || taskInfoMeta.hasMoveTaskDoing()) {
+                    return;
+                }
+                // Replaying a lease starts its local TTL again. Count only heartbeats
+                // that are still fresh according to the timestamp persisted by PD.
+                long now = System.currentTimeMillis();
+                long ttl = TimeUnit.SECONDS.toMillis(this.pdConfig.getStore().getKeepAliveTimeout());
+                activeStores = activeStores.stream().filter(store -> {
+                    long last = store.getLastHeartbeat();
+                    return last > 0 && last <= now && now - last < ttl;
+                }).toList();
             }
             if (groups.isEmpty()) {
                 requirePlacementCapacity(getPlacementStores().size(), true);
