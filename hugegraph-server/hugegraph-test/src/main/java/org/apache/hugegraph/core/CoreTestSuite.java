@@ -50,6 +50,7 @@ import org.slf4j.Logger;
         SourceIndexCoverageTest.class,
         EdgeCoreTest.class,
         SubGraphTraverserCoreTest.class,
+        TriangleCountCoreTest.class,
         CountStrategyCoreTest.class,
         IdPredicateCoreTest.class,
         TinkerPop37StepsCoreTest.class,
