@@ -63,7 +63,6 @@ import org.opencypher.gremlin.translation.ir.model.GremlinStep;
 import org.opencypher.gremlin.translation.translator.Translator;
 import org.opencypher.gremlin.translation.translator.TranslatorFeature;
 import org.opencypher.gremlin.translation.traversal.TraversalGremlinBindings;
-import org.opencypher.gremlin.translation.traversal.TraversalGremlinSteps;
 import org.opencypher.gremlin.traversal.ParameterNormalizer;
 import org.opencypher.gremlin.traversal.ProcedureContext;
 import org.opencypher.gremlin.traversal.ReturnNormalizer;
@@ -241,7 +240,7 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
                                                                       .build(translatorDefinition);
 
         Translator<GraphTraversal, P> traversalTranslator = Translator.builder()
-                                                                      .custom(new TraversalGremlinSteps(g),
+                                                                      .custom(new CypherGremlinSteps(g),
                                                                               new CypherGremlinPredicates(),
                                                                               new TraversalGremlinBindings())
                                                                       .build(translatorDefinition);
