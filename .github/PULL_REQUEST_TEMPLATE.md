@@ -44,6 +44,9 @@ Turn observations into knowledge. Start with a bold conclusion about the problem
 Use short Markdown bullets or a compact table. Which result would expose the old mistake?
 What does a control or boundary case rule out? State any material gap and why it matters.
 Keep only evidence that changes the conclusion. Distinguish predictions and forced mock results.
+Keep the conclusion, decisive evidence and limitations visible when details are closed.
+Put lengthy supporting cases in <details> with a descriptive <summary>. Leave it closed by default.
+Delete repetition even from the collapsed section.
 Omit command output, CI summaries, hashes, test totals, work logs and publishing instructions.
 Use the current default configuration. Cover legacy modes only when relevant or required.
 For performance claims, include baseline, workload, units and regressions.

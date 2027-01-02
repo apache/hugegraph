@@ -52,6 +52,8 @@ In verification, lead with a **conclusion**. Use short Markdown bullets or a
 compact comparison table to show which observation would catch the regression,
 what the control rules out and which important risk remains untested.
 Distinguish measured results from predictions and label forced mock outcomes.
+Keep the conclusion, decisive comparison and material gaps visible. Put lengthy
+supporting evidence in a closed `<details>` block with a descriptive `<summary>`.
 Omit CI summaries, formatting checks, hashes, job IDs, logs and publishing notes.
 Use current defaults unless another configuration matters or is required.
 

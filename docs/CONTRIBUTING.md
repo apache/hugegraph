@@ -335,6 +335,27 @@ include the baseline, workload, units and any regressions.
 Before requesting review, preview the PR on GitHub. Check that
 each Unicode diagram stays aligned, all images load and every visual matches the latest diff.
 
+**Keep the reasoning visible.** The reader should be able to judge the claim
+without expanding anything. Keep the decisive comparison and material gaps
+beside the conclusion. Delete repetition. Put useful but lengthy case matrices,
+reproduction steps or secondary diagnostics in a closed `<details>` block.
+Use a descriptive `<summary>`, omit the `open` attribute and leave a blank line
+before Markdown inside the block. Keep tables narrow. Check the PR with details
+both collapsed and expanded. Short checks need no disclosure widget.
+
+<details>
+<summary>Example of an optional verification drill-down</summary>
+
+The import preserved the source records in the successful case. Interruption
+during the write remains untested.
+
+| Input | Copied | Still at source |
+| --- | --- | --- |
+| Empty dataset | 0 | 0 |
+| Two distinct records | Both | Both |
+
+</details>
+
 #### Independent review of the draft
 
 For complex changes or unclear context, ask a fresh read-only reviewer to
