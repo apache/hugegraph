@@ -1,10 +1,10 @@
 <!--
 Keep the PR focused on one issue. Use type(scope): description, e.g. "fix(server): handle missing vertices".
-The scope is optional. Mark applicable boxes with [x].
+The scope is optional.
 See https://github.com/apache/hugegraph/blob/master/docs/CONTRIBUTING.md#write-the-pr-description
 -->
 
-## Purpose of the PR
+## Problem and context
 
 <!--
 Link any related issue. Use "Closes #1234" only if this PR resolves it.
@@ -24,39 +24,23 @@ motion makes the change easier to follow, as in #3653. If you animate the change
 show the outcome in the first frame. Both views can show the same step.
 Do not use Graphviz or recreate a chain of generic text boxes with another tool. -->
 
-- [ ] I explained the before/after behavior and checked that the **Unicode diagram** and **inline image** both render correctly and match the diff.
+<!-- Explain why this approach works, its main trade-off and what stays unchanged.
+Except for typo-only fixes, verify both visuals against the diff. -->
 
 ## Verifying these changes
 
 <!--
-Select the applicable option. Give the setup and observed results for the main path
-and a boundary case. Note untested cases. For benchmarks, include the baseline and workload.
+Give the setup and observed results for the main path and a boundary case, or note why no tests are needed.
+State what remains untested. For benchmarks, include the baseline, workload, units and any regressions.
 Label results forced by mocks or stubs, or report only what you measured.
 -->
 
-- [ ] Trivial rework / code cleanup without any test coverage. (No Need)
-- [ ] Covered by existing tests. <!-- Name them here. -->
-- [ ] Need tests and can be verified as follows:
-<!-- Add the command or steps and what you observed. -->
+<!-- Replace the placeholders below on one line.
+Impact: state Dependencies, Configuration, Public API or other impact explicitly (or e.g. `None`, `Tests only`).
+For dependency changes, update LICENSE & NOTICE (root and release-docs), bundled licenses,
+and run ../install-dist/scripts/dependency/regenerate_known_dependencies.sh.
+See https://hugegraph.apache.org/docs/contribution-guidelines/contribute/#make-and-verify-changes
+Docs: link `Doc - Done` to docs in this PR or a paired apache/hugegraph-doc PR.
+`Doc - No Need` for internal-only changes; `Doc - TODO` blocks merge (a follow-up issue alone does not replace required docs). -->
 
-## Does this PR potentially affect the following parts?
-
-<!-- DO NOT REMOVE THIS SECTION. CHECK THE PROPER BOX ONLY. -->
-
-- [ ]  Dependencies ([add/update license](https://hugegraph.apache.org/docs/contribution-guidelines/contribute/#make-and-verify-changes) info & [regenerate_known_dependencies.sh](../install-dist/scripts/dependency/regenerate_known_dependencies.sh)) <!-- Don't forget to add/update the info in "LICENSE" & "NOTICE" files (both in root & dist module) -->
-- [ ]  Modify configurations
-- [ ]  The public API
-- [ ]  Other affects (typed here)
-- [ ]  Nope
-
-
-## Documentation Status
-
-Select one option and provide the documentation location when applicable.
-
-- [ ] `Doc - TODO`: required documentation is pending; complete it before merging.
-- [ ] `Doc - Done`: documentation is included here or linked below.
-- [ ] `Doc - No Need`: no user-visible documentation is affected.
-
-Documentation files in this PR or paired hugegraph-doc PR:
-<!-- For No Need, leave this blank. A follow-up issue alone does not replace required documentation. -->
+**Impact** <!-- e.g. None / Tests only --> · **Docs** <!-- `Doc - Done` (link) / `Doc - No Need` / `Doc - TODO` -->
