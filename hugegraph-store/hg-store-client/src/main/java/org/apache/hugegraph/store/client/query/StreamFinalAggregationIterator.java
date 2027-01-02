@@ -18,6 +18,7 @@
 package org.apache.hugegraph.store.client.query;
 
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -122,6 +123,9 @@ public class StreamFinalAggregationIterator<E> implements HgKvIterator<E> {
 
     @Override
     public E next() {
+        if (!this.hasNext()) {
+            throw new NoSuchElementException();
+        }
         var rst = data;
         data = null;
         return (E) rst;

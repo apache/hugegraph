@@ -105,6 +105,15 @@ public interface BusinessHandler extends DBSessionBuilder {
                            boolean filterTTL, int limit)
             throws HgStoreException;
 
+    default ScanIterator scanIndex(String graph, String table, List<List<QueryTypeParam>> params,
+                                   DeDupOption dedupOption, boolean lookupBack, boolean transKey,
+                                   boolean filterTTL, int limit, boolean strictElementDecoding,
+                                   Consumer<Throwable> recordCleanupFailure)
+            throws HgStoreException {
+        return this.scanIndex(graph, table, params, dedupOption, lookupBack, transKey, filterTTL,
+                              limit);
+    }
+
     HgStoreMetric.Partition getPartitionMetric(String graph, int partId,
                                                boolean accurateCount) throws HgStoreException;
 

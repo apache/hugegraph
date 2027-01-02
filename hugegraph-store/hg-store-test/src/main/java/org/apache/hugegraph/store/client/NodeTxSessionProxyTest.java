@@ -348,8 +348,8 @@ public class NodeTxSessionProxyTest {
         manager.addNode(graph, new RecordingStoreNode(nodeId, session));
     }
 
-    private static void restoreNodePartitioner(HgStoreNodeManager manager,
-                                               HgStoreNodePartitioner old)
+    static void restoreNodePartitioner(HgStoreNodeManager manager,
+                                       HgStoreNodePartitioner old)
             throws Exception {
         Field field = HgStoreNodeManager.class.getDeclaredField(
                 "nodePartitioner");

@@ -21,10 +21,13 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import java.io.File;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -32,7 +35,11 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.Iterator;
+import java.util.LinkedList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.hugegraph.rocksdb.access.RocksDBSession.BackendColumn;
 import org.apache.hugegraph.store.business.itrv2.io.SortShuffleSerializer;
@@ -112,6 +119,49 @@ public class SortShuffleTest {
         }
     }
 
+    @Test(timeout = 30000)
+    public void testRowAddedDuringAnotherWorkersSpillIsKept() throws Exception {
+        SortShuffle<BackendColumn> shuffle = new SortShuffle<>(
+                (left, right) -> Arrays.compare(left.name, right.name),
+                SortShuffleSerializer.ofBackendColumnSerializer(), 2);
+        BackendColumn late = BackendColumn.of(new byte[]{2}, new byte[]{1});
+        PausingBuffer buffer = new PausingBuffer(late);
+        Field queue = SortShuffle.class.getDeclaredField("queue");
+        queue.setAccessible(true);
+        queue.set(shuffle, buffer);
+
+        FutureTask<Void> lateAppend = new FutureTask<>(() -> {
+            shuffle.append(late);
+            return null;
+        });
+        FutureTask<Void> spillingAppends = new FutureTask<>(() -> {
+            append(shuffle, 3, 4);
+            return null;
+        });
+        Thread lateWorker = new Thread(lateAppend, "late-partition");
+        Thread spillingWorker = new Thread(spillingAppends, "spilling-partition");
+        lateWorker.setDaemon(true);
+        spillingWorker.setDaemon(true);
+        try {
+            append(shuffle, 1);
+            lateWorker.start();
+            assertTrue("The late worker must reach the buffer",
+                       buffer.adding.await(5, TimeUnit.SECONDS));
+            spillingWorker.start();
+            waitUntilDoneOrBlockedBy(spillingAppends, spillingWorker, lateWorker);
+            buffer.resume.countDown();
+            lateAppend.get(5, TimeUnit.SECONDS);
+            spillingAppends.get(5, TimeUnit.SECONDS);
+
+            shuffle.finish();
+            assertEquals(List.of(1, 2, 3, 4), keys(shuffle.getIterator()));
+        } finally {
+            buffer.resume.countDown();
+            shuffle.close();
+        }
+        assertEquals(0, this.folder.getRoot().list().length);
+    }
+
     @Test
     public void testFailedMergeRemainsCleanable() throws Exception {
         SortShuffle<BackendColumn> shuffle = newShuffle();
@@ -134,6 +184,20 @@ public class SortShuffleTest {
         assertEquals(0, left.compareTo(right));
         assertEquals(0, right.compareTo(left));
         assertTrue(left.compareTo(MultiKv.of(List.of(1), null)) < 0);
+    }
+
+    private static void waitUntilDoneOrBlockedBy(FutureTask<Void> task, Thread worker, Thread owner)
+            throws InterruptedException {
+        var threads = ManagementFactory.getThreadMXBean();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            ThreadInfo info = threads.getThreadInfo(worker.getId());
+            if (task.isDone() || (info != null && info.getLockOwnerId() == owner.getId())) {
+                return;
+            }
+            Thread.sleep(1);
+        }
+        fail("The spilling worker must finish or wait for the late worker");
     }
 
     private static SortShuffle<BackendColumn> newShuffle() {
@@ -170,5 +234,47 @@ public class SortShuffleTest {
         files.setAccessible(true);
         ((Deque<String>) files.get(shuffle)).add(file.getAbsolutePath());
         return file;
+    }
+
+    /**
+     * Holds one row inside add() and, if a spill gets that far, lets it land right before clear().
+     */
+    private static final class PausingBuffer extends LinkedList<BackendColumn> {
+
+        private final CountDownLatch adding = new CountDownLatch(1);
+        private final CountDownLatch resume = new CountDownLatch(1);
+        private final CountDownLatch added = new CountDownLatch(1);
+        private final BackendColumn paused;
+
+        private PausingBuffer(BackendColumn paused) {
+            this.paused = paused;
+        }
+
+        @Override
+        public boolean add(BackendColumn column) {
+            if (column != this.paused) {
+                return super.add(column);
+            }
+            this.adding.countDown();
+            await(this.resume);
+            super.add(column);
+            this.added.countDown();
+            return true;
+        }
+
+        @Override
+        public void clear() {
+            this.resume.countDown();
+            await(this.added);
+            super.clear();
+        }
+
+        private static void await(CountDownLatch latch) {
+            try {
+                assertTrue("Timed out coordinating workers", latch.await(10, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        }
     }
 }

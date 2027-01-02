@@ -26,6 +26,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 import java.util.Iterator;
 import java.util.List;
@@ -99,6 +100,22 @@ public class MultiStreamIteratorTest {
         assertGroup(iterator.next(), "c", 1L);
         assertFalse(iterator.hasNext());
         assertFalse(iterator.hasNext());
+    }
+
+    @Test
+    public void testLimitDoesNotProbePrefetchedDelegateAgain() {
+        HgKvIterator<Integer> delegate = mock(HgKvIterator.class);
+        when(delegate.hasNext()).thenReturn(true, false);
+        when(delegate.next()).thenReturn(7);
+        StreamLimitIterator<Integer> limited = new StreamLimitIterator<>(delegate, 1);
+
+        assertTrue(limited.hasNext());
+        assertTrue(limited.hasNext());
+        assertEquals(Integer.valueOf(7), limited.next());
+        assertFalse(limited.hasNext());
+        verify(delegate).hasNext();
+        verify(delegate).next();
+        verifyNoMoreInteractions(delegate);
     }
 
     private static KvElement countRow(String key) {

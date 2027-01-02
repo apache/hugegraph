@@ -27,6 +27,7 @@ import org.apache.hugegraph.pd.common.KVPair;
 import org.apache.hugegraph.pd.common.PDException;
 import org.apache.hugegraph.pd.common.PartitionUtils;
 import org.apache.hugegraph.pd.grpc.Metapb;
+import org.apache.hugegraph.pd.grpc.Pdpb;
 import org.apache.hugegraph.store.client.type.HgNodeStatus;
 import org.apache.hugegraph.store.client.util.HgStoreClientConst;
 
@@ -149,8 +150,27 @@ public class HgStoreNodePartitionerImpl implements HgStoreNodePartitioner,
 
     @Override
     public String partition(String graphName, int code) throws PDException {
-        var shard = pdClient.getPartitionByCode(graphName, code).getValue();
-        return pdClient.getStore(shard.getStoreId()).getAddress();
+        KVPair<Metapb.Partition, Metapb.Shard> partition;
+        try {
+            partition = this.pdClient.getPartitionByCode(graphName, code);
+        } catch (RuntimeException e) {
+            // The PD client's cache wraps checked failures during initialization.
+            if (e.getCause() instanceof PDException pdError) {
+                throw pdError;
+            }
+            throw e;
+        }
+        var leader = partition == null ? null : partition.getValue();
+        if (leader == null || leader.getStoreId() == 0L) {
+            throw new PDException(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE,
+                                  "No Store leader for partition code " + code);
+        }
+        var store = this.pdClient.getStore(leader.getStoreId());
+        if (store == null || store.getAddress().isBlank()) {
+            throw new PDException(Pdpb.ErrorType.NO_ACTIVE_STORE_VALUE,
+                                  "No Store address for partition code " + code);
+        }
+        return store.getAddress();
     }
 
     /**

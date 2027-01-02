@@ -17,6 +17,8 @@
 
 package org.apache.hugegraph.store.client.query;
 
+import java.util.NoSuchElementException;
+
 import org.apache.hugegraph.store.HgKvIterator;
 
 public class StreamLimitIterator<E> implements HgKvIterator<E> {
@@ -25,6 +27,7 @@ public class StreamLimitIterator<E> implements HgKvIterator<E> {
     private final int limit;
 
     private int count = 0;
+    private boolean nextReady;
 
     public StreamLimitIterator(HgKvIterator<E> iterator, Integer limit) {
         this.iterator = iterator;
@@ -43,6 +46,7 @@ public class StreamLimitIterator<E> implements HgKvIterator<E> {
 
     @Override
     public void close() {
+        this.nextReady = false;
         iterator.close();
     }
 
@@ -53,17 +57,30 @@ public class StreamLimitIterator<E> implements HgKvIterator<E> {
 
     @Override
     public void seek(byte[] position) {
+        this.nextReady = false;
         iterator.seek(position);
     }
 
     @Override
     public boolean hasNext() {
-        return count < limit && iterator.hasNext();
+        if (this.count >= this.limit) {
+            return false;
+        }
+        // Some query iterators advance the underlying stream during hasNext().
+        if (!this.nextReady) {
+            this.nextReady = this.iterator.hasNext();
+        }
+        return this.nextReady;
     }
 
     @Override
     public E next() {
-        count += 1;
-        return iterator.next();
+        if (!this.hasNext()) {
+            throw new NoSuchElementException();
+        }
+        this.nextReady = false;
+        E element = this.iterator.next();
+        this.count++;
+        return element;
     }
 }

@@ -39,6 +39,7 @@ import org.junit.runners.Suite;
         KvPageScannerTest.class,
         NotifyingExecutorTest.class,
         NodeTxSessionProxyTest.class,
+        StoreQueryLimitTest.class,
         OrderedKvIteratorTest.class,
         CommonKvStreamObserverTest.class,
         KvStreamTypeTest.class,
