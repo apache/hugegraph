@@ -162,12 +162,22 @@ an explicit `-Xmx` that exceeds the container's limit.
 
 ### Standalone
 
-This is the recommended quickstart.
+This is the recommended quickstart (requires Docker Compose v2.23.1+ for inline `configs:`).
 
-Start:
+`docker-compose.yml` is self-contained and binds both Server (`8080`) and Hubble (`8088`) to `127.0.0.1` by default (override with `SERVER_PUBLISH_HOST` / `HUBBLE_PUBLISH_HOST` only behind proper network controls).
+
+Start from a checkout:
 
 ```bash
 docker compose -f docker-compose.yml up -d --wait
+```
+
+Or launch directly without cloning:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/apache/hugegraph/master/docker/docker-compose.yml | docker compose -f - up -d --wait
+# Stop later:
+docker compose -p hugegraph-standalone down
 ```
 
 Status:
@@ -669,7 +679,7 @@ The runtime stage installs packages before copying application artifacts, so sou
 
 The three small files under `conf/hubble/` contain only topology-specific discovery settings and container paths:
 
-- `conf/hubble/standalone.properties` uses direct Server mode.
+- `conf/hubble/standalone.properties` uses direct Server mode (standalone `docker-compose.yml` now embeds the same properties inline via Compose `configs:`; this file is retained for existing docs and scripts).
 - `conf/hubble/hstore.properties.example` uses one PD and one Store REST target.
 - `conf/hubble/hstore-ha.properties.example` uses all three PD peers and all three allowed Store REST targets.
 

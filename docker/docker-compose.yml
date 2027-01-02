@@ -24,6 +24,15 @@ volumes:
   server-data:
   hubble-data:
 
+configs:
+  hubble_standalone_properties:
+    content: |
+      server.host=0.0.0.0
+      pd.enabled=false
+      server.direct_url=http://server:8080
+      upload_file.location=/hubble/data/upload-files
+      dashboard.address=
+
 services:
   server:
     image: hugegraph/hugegraph:${HUGEGRAPH_VERSION:-latest}
@@ -39,7 +48,7 @@ services:
       # value into 120 silently, which the entrypoint rejects on purpose.
       HG_SERVER_STARTUP_TIMEOUT_S: ${HG_SERVER_STARTUP_TIMEOUT_S-120}
     ports:
-      - "8080:8080"
+      - "${SERVER_PUBLISH_HOST:-127.0.0.1}:8080:8080"
     volumes:
       - server-data:/hugegraph-server/rocksdb-data
     healthcheck:
@@ -63,7 +72,10 @@ services:
       - "${HUBBLE_PUBLISH_HOST:-127.0.0.1}:8088:8088"
     volumes:
       - hubble-data:/hubble/data
-      - ./conf/hubble/standalone.properties:/hubble/conf/hugegraph-hubble.properties:ro
+    configs:
+      - source: hubble_standalone_properties
+        target: /hubble/conf/hugegraph-hubble.properties
+        mode: 0444
     healthcheck:
       test:
         - CMD-SHELL
