@@ -117,7 +117,8 @@ public class TriangleCountAlgorithm extends AbstractCommAlgorithm {
 
                 Id source = edge.ownerVertex().id();
                 Id target = edge.otherVertex().id();
-                if (vertex == source) {
+                // A vertex with many edges is read in batches, each with its own id object
+                if (source.equals(vertex)) {
                     // Ignore and skip the target vertex if exceed degree
                     if (adjVertices.size() < degree || degree == NO_LIMIT) {
                         adjVertices.add(target);
