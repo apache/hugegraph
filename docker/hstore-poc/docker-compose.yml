@@ -1,0 +1,173 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+# Disposable one-graph topology for the cold backup/restore PoC.
+# PD and Store data live in host bind directories so the toolchain runner can
+# copy them after every JVM is stopped. Do not share this project with a
+# production deployment.
+name: hugegraph-hstore-poc
+
+networks:
+  hg-poc-net:
+    driver: bridge
+
+services:
+  pd:
+    image: hugegraph/pd:${HUGEGRAPH_VERSION:-latest}
+    pull_policy: missing
+    restart: "no"
+    hostname: pd
+    networks:
+      - hg-poc-net
+    environment:
+      HG_PD_GRPC_HOST: pd
+      HG_PD_GRPC_PORT: "8686"
+      HG_PD_REST_PORT: "8620"
+      HG_PD_RAFT_ADDRESS: pd:8610
+      HG_PD_RAFT_PEERS_LIST: pd:8610
+      HG_PD_INITIAL_STORE_LIST: store0:8500,store1:8500,store2:8500
+      HG_PD_INITIAL_STORE_COUNT: "3"
+      HG_PD_DATA_PATH: /hugegraph-pd/pd_data
+      HG_PD_AUTH_SECRET_KEY: ${HG_PD_AUTH_SECRET_KEY:?set HG_PD_AUTH_SECRET_KEY first}
+      JAVA_OPTS: ${HG_POC_PD_JAVA_OPTS:--XX:+UseContainerSupport -Xms256m -Xmx512m -Dpartition.default-shard-count=3}
+    volumes:
+      - ./data/pd:/hugegraph-pd/pd_data
+    ports:
+      - "${HG_POC_PD_PORT:-8620}:8620"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -u \"hg:$${HG_PD_AUTH_SECRET_KEY}\" http://localhost:8620/v1/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 90s
+
+  store0:
+    image: hugegraph/store:${HUGEGRAPH_VERSION:-latest}
+    pull_policy: missing
+    restart: "no"
+    hostname: store0
+    networks:
+      - hg-poc-net
+    depends_on:
+      pd:
+        condition: service_healthy
+    environment:
+      HG_STORE_PD_ADDRESS: pd:8686
+      HG_STORE_GRPC_HOST: store0
+      HG_STORE_GRPC_PORT: "8500"
+      HG_STORE_REST_PORT: "8520"
+      HG_STORE_RAFT_ADDRESS: store0:8510
+      HG_STORE_DATA_PATH: /hugegraph-store/storage
+      JAVA_OPTS: ${HG_POC_STORE_JAVA_OPTS:--XX:+UseContainerSupport -Xms256m -Xmx512m -Djraft.log_storage.segment.max.size.bytes=4194304}
+    volumes:
+      - ./data/store0:/hugegraph-store/storage
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8520/v1/health >/dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 40
+      start_period: 90s
+
+  store1:
+    image: hugegraph/store:${HUGEGRAPH_VERSION:-latest}
+    pull_policy: missing
+    restart: "no"
+    hostname: store1
+    networks:
+      - hg-poc-net
+    depends_on:
+      pd:
+        condition: service_healthy
+    environment:
+      HG_STORE_PD_ADDRESS: pd:8686
+      HG_STORE_GRPC_HOST: store1
+      HG_STORE_GRPC_PORT: "8500"
+      HG_STORE_REST_PORT: "8520"
+      HG_STORE_RAFT_ADDRESS: store1:8510
+      HG_STORE_DATA_PATH: /hugegraph-store/storage
+      JAVA_OPTS: ${HG_POC_STORE_JAVA_OPTS:--XX:+UseContainerSupport -Xms256m -Xmx512m -Djraft.log_storage.segment.max.size.bytes=4194304}
+    volumes:
+      - ./data/store1:/hugegraph-store/storage
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8520/v1/health >/dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 40
+      start_period: 90s
+
+  store2:
+    image: hugegraph/store:${HUGEGRAPH_VERSION:-latest}
+    pull_policy: missing
+    restart: "no"
+    hostname: store2
+    networks:
+      - hg-poc-net
+    depends_on:
+      pd:
+        condition: service_healthy
+    environment:
+      HG_STORE_PD_ADDRESS: pd:8686
+      HG_STORE_GRPC_HOST: store2
+      HG_STORE_GRPC_PORT: "8500"
+      HG_STORE_REST_PORT: "8520"
+      HG_STORE_RAFT_ADDRESS: store2:8510
+      HG_STORE_DATA_PATH: /hugegraph-store/storage
+      JAVA_OPTS: ${HG_POC_STORE_JAVA_OPTS:--XX:+UseContainerSupport -Xms256m -Xmx512m -Djraft.log_storage.segment.max.size.bytes=4194304}
+    volumes:
+      - ./data/store2:/hugegraph-store/storage
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8520/v1/health >/dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 40
+      start_period: 90s
+
+  server:
+    image: hugegraph/server:${HUGEGRAPH_VERSION:-latest}
+    pull_policy: missing
+    restart: "no"
+    hostname: server
+    networks:
+      - hg-poc-net
+    depends_on:
+      store0:
+        condition: service_healthy
+      store1:
+        condition: service_healthy
+      store2:
+        condition: service_healthy
+    environment:
+      HG_SERVER_BACKEND: hstore
+      HG_SERVER_PD_PEERS: pd:8686
+      HG_SERVER_CLUSTER: hg
+      HG_SERVER_USE_PD: "true"
+      HG_SERVER_REST_URL: http://0.0.0.0:8080
+      HG_SERVER_MIN_FREE_MEMORY: "0"
+      HG_SERVER_INIT_STORE_ENABLED: "false"
+      HG_SERVER_STARTUP_TIMEOUT_S: "240"
+      HG_SERVER_AUTH_TOKEN_SECRET: ${HUGEGRAPH_AUTH_TOKEN_SECRET:-}
+      PASSWORD: ${HUGEGRAPH_ADMIN_PASSWORD:-}
+      PD_AUTH_PASSWORD: ${HG_PD_AUTH_SECRET_KEY:?set HG_PD_AUTH_SECRET_KEY first}
+      JAVA_OPTS: ${HG_POC_SERVER_JAVA_OPTS:--XX:+UseContainerSupport -Xms512m -Xmx768m}
+    ports:
+      - "${HG_POC_SERVER_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/versions >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
