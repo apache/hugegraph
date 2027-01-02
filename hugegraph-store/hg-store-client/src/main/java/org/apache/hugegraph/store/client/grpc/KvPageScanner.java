@@ -69,6 +69,7 @@ class KvPageScanner implements KvCloseableIterator<Kv>, HgPageSize, HgSeekAble {
                            StreamObserver<ScanStreamReq>> streamFactory;
     private final boolean orderedScan;
     private final AtomicBoolean completed = new AtomicBoolean(false);
+    private final AtomicBoolean closeRequested = new AtomicBoolean(false);
     // Buffer publication and channel retirement must stay outside this lock.
     private final Object requestLock = new Object();
     private final SelectParam.Builder selectBuilder = SelectParam.newBuilder();
@@ -187,10 +188,6 @@ class KvPageScanner implements KvCloseableIterator<Kv>, HgPageSize, HgSeekAble {
         this.send(this.createScanReq());
     }
 
-    private void stopSever() {
-        this.send(this.createStopReq());
-    }
-
     private void send(ScanStreamReq req) {
         synchronized (this.requestLock) {
             if (!this.completed.get()) {
@@ -303,7 +300,11 @@ class KvPageScanner implements KvCloseableIterator<Kv>, HgPageSize, HgSeekAble {
 
     @Override
     public void close() {
-        this.stopSever();
+        if (this.completed.get() || !this.closeRequested.compareAndSet(false, true)) {
+            return;
+        }
+        this.proxy.close();
+        this.send(this.createStopReq());
     }
 
     /*** commons ***/

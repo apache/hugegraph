@@ -45,9 +45,32 @@ Normal half-close stays serialized with sends. Closing a composite iterator clos
 started children once. A closed multi-partition iterator is terminal: later probes do
 not reopen another partition, including after a child cleanup failure.
 
+When `scanIterator` opens Store sources in parallel, it waits for every open to
+finish. If any open fails, the client closes all successfully opened sources and
+reports the first recorded failure with later failures suppressed.
+
+A sequenced scan closes each empty or skipped source before advancing. Closing a
+skipped source cannot stop another Store's request. If cleanup fails, the scan
+ends and closes the remaining sources. At the result limit, both sequenced and
+round-robin scans close their sources before returning the final row. If an
+explicit `close()` claims the sources first, `next()` discards that row and throws
+`NoSuchElementException` without waiting for cleanup. The caller of `close()`
+receives any cleanup error. A discarded row or failed cleanup leaves the last
+delivered key, value and sequenced cursor unchanged. Read and seek failures
+retain any cleanup errors as suppressed exceptions.
+
 Accepting a response refreshes the watchdog before parsing starts. Completion preserves
 an accepted batch while it is being parsed; cancellation and errors can discard it.
 The state lock protects these transitions rather than response extraction.
+
+Closing an active Store page scanner wakes a reader waiting for the next page
+without waiting for a server acknowledgement. If a response callback has already
+marked the request complete, that callback closes the buffer. In particular,
+an `UNAVAILABLE` callback retires the failed connection pool before publishing
+the error and waking the reader. Readers can drain pages queued before close
+only if no stream error was recorded. The buffer discards later arrivals.
+Repeated closes send at most one stop request. Neither a successful client return
+nor sending a stop request confirms that server-side cleanup has finished.
 
 ### Server worker and cleanup ownership
 
@@ -704,6 +727,9 @@ admission and standalone recovery installation.
 
 - [CommonKvStreamObserver](../hugegraph-store/hg-store-client/src/main/java/org/apache/hugegraph/store/client/query/CommonKvStreamObserver.java)
   owns client stream state and response delivery.
+- [TopWorkIteratorProxy](../hugegraph-store/hg-store-client/src/main/java/org/apache/hugegraph/store/client/TopWorkIteratorProxy.java)
+  closes exhausted sources during round-robin scans. Early close and result limits
+  release each remaining source once, even if another source fails to close.
 - [KvBatchScanner](../hugegraph-store/hg-store-client/src/main/java/org/apache/hugegraph/store/client/grpc/KvBatchScanner.java)
   sends batch scan feedback and distinguishes early cancellation from half-close.
 - [ScanResponseObserver](../hugegraph-store/hg-store-node/src/main/java/org/apache/hugegraph/store/node/grpc/scan/ScanResponseObserver.java)

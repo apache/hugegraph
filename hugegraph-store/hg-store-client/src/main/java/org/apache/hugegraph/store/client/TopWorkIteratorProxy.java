@@ -17,7 +17,7 @@
 
 package org.apache.hugegraph.store.client;
 
-import java.util.LinkedList;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Queue;
@@ -33,55 +33,15 @@ import org.apache.hugegraph.store.HgKvIterator;
 class TopWorkIteratorProxy implements HgKvIterator {
 
     private static final byte[] EMPTY_BYTES = new byte[0];
-    private final Queue<HgKvIterator> queue;
     private final long limit;
-    private HgKvIterator<HgKvEntry> iterator;
+    private Queue<HgKvIterator> queue;
+    private volatile HgKvIterator<HgKvEntry> iterator;
     private HgKvEntry entry;
-    // result count
-    private int count;
+    private long count;
 
     TopWorkIteratorProxy(List<HgKvIterator> iterators, long limit) {
-        this.queue = new LinkedList<>(iterators);
-        this.limit = limit <= 0 ? Integer.MAX_VALUE : limit;
-    }
-
-    private HgKvIterator getIterator() {
-        if (this.queue.isEmpty()) {
-            return null;
-        }
-
-        HgKvIterator buf = null;
-
-        while ((buf = this.queue.poll()) != null) {
-            if (buf.hasNext()) {
-                break;
-            }
-        }
-
-        if (buf == null) {
-            return null;
-        }
-
-        this.queue.add(buf);
-
-        return buf;
-    }
-
-    private void closeIterators() {
-        if (this.queue.isEmpty()) {
-            return;
-        }
-
-        HgKvIterator buf;
-
-        while ((buf = this.queue.poll()) != null) {
-            buf.close();
-        }
-
-    }
-
-    private void setIterator() {
-        this.iterator = null;
+        this.queue = new ArrayDeque<>(iterators);
+        this.limit = limit <= 0 ? Long.MAX_VALUE : limit;
     }
 
     @Override
@@ -102,47 +62,108 @@ class TopWorkIteratorProxy implements HgKvIterator {
 
     @Override
     public byte[] position() {
-        return this.iterator != null ? this.iterator.position() : EMPTY_BYTES;
+        HgKvIterator<HgKvEntry> current = this.iterator;
+        return current != null ? current.position() : EMPTY_BYTES;
     }
 
     @Override
     public void seek(byte[] position) {
-        if (this.iterator != null) {
-            this.iterator.seek(position);
+        HgKvIterator<HgKvEntry> current = this.iterator;
+        if (current != null) {
+            current.seek(position);
         }
     }
 
     @Override
     public boolean hasNext() {
-        if (this.count >= this.limit) {
-            return false;
-        }
-        if (this.iterator == null) {
-            this.iterator = this.getIterator();
-        }
-        return this.iterator != null;
+        return this.nextSource() != null;
+    }
 
+    private HgKvIterator<HgKvEntry> nextSource() {
+        try {
+            while (true) {
+                HgKvIterator<HgKvEntry> source;
+                synchronized (this) {
+                    if (this.iterator != null || this.queue.isEmpty()) {
+                        return this.iterator;
+                    }
+                    source = this.queue.element();
+                }
+                // A concurrent close must be able to release a blocked source.
+                boolean available = source.hasNext();
+                synchronized (this) {
+                    if (this.queue.isEmpty()) {
+                        return null;
+                    }
+                    this.queue.remove();
+                    if (available) {
+                        this.queue.add(source);
+                        this.iterator = source;
+                        return source;
+                    }
+                }
+                source.close();
+            }
+        } catch (RuntimeException | Error failure) {
+            this.closeRemaining(failure);
+            throw failure;
+        }
     }
 
     @Override
     public Object next() {
-        if (this.iterator == null) {
-            hasNext();
-        }
-        if (this.iterator == null) {
+        HgKvIterator<HgKvEntry> source = this.nextSource();
+        if (source == null) {
             throw new NoSuchElementException();
         }
-        this.entry = this.iterator.next();
-        this.setIterator();
-        this.count++;
+        HgKvEntry next;
+        try {
+            next = source.next();
+        } catch (RuntimeException | Error failure) {
+            this.closeRemaining(failure);
+            throw failure;
+        }
+        this.iterator = null;
+        if (++this.count >= this.limit && !this.closeRemaining(null)) {
+            throw new NoSuchElementException();
+        }
+        this.entry = next;
         return this.entry;
     }
 
     @Override
     public void close() {
-        if (this.iterator != null) {
-            this.iterator.close();
+        this.closeRemaining(null);
+    }
+
+    private boolean closeRemaining(Throwable readFailure) {
+        Queue<HgKvIterator> remaining;
+        synchronized (this) {
+            if (this.queue.isEmpty()) {
+                return false;
+            }
+            remaining = this.queue;
+            this.queue = new ArrayDeque<>();
+            this.iterator = null;
         }
-        this.closeIterators();
+        Throwable failure = readFailure;
+        for (HgKvIterator source : remaining) {
+            try {
+                source.close();
+            } catch (RuntimeException | Error e) {
+                if (failure == null) {
+                    failure = e;
+                } else if (failure != e) {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        if (readFailure == null && failure instanceof RuntimeException e) {
+            throw e;
+        }
+        if (readFailure == null && failure instanceof Error e) {
+            throw e;
+        }
+        return true;
     }
 }

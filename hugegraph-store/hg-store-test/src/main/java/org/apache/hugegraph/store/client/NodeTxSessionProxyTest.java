@@ -17,10 +17,19 @@
 
 package org.apache.hugegraph.store.client;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -29,14 +38,19 @@ import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 
 import org.apache.hugegraph.store.HgKvEntry;
 import org.apache.hugegraph.store.HgKvIterator;
+import org.apache.hugegraph.store.HgKvOrderedIterator;
 import org.apache.hugegraph.store.HgOwnerKey;
 import org.apache.hugegraph.store.HgScanQuery;
 import org.apache.hugegraph.store.HgStoreSession;
 import org.apache.hugegraph.store.client.grpc.KvPageScannerTestSupport;
+import org.apache.hugegraph.store.client.util.HgStoreClientConst;
 import org.apache.hugegraph.store.grpc.common.Kv;
 import org.apache.hugegraph.store.grpc.common.ScanMethod;
 import org.apache.hugegraph.store.grpc.common.ScanOrderType;
@@ -311,6 +325,460 @@ public class NodeTxSessionProxyTest {
         } finally {
             restoreNodePartitioner(manager, oldPartitioner);
         }
+    }
+
+    @Test
+    public void testTableScanPreservesStoreOrderAndLimit() throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        when(first.scanIterator("table", 3L)).thenReturn(new TestIterator(1, 3));
+        when(second.scanIterator("table", 3L)).thenReturn(new TestIterator(2, 4));
+
+        try (var scan = twoStores(first, second).scanIterator("table", 3L)) {
+            Assert.assertEquals(List.of(1, 2, 3), keys(scan));
+        }
+    }
+
+    @Test
+    public void testFilteredScansCloseBothStoresAtSharedLimit() throws Exception {
+        HgOwnerKey start = HgOwnerKey.of(keyBytes(9), keyBytes(1));
+        HgOwnerKey end = HgOwnerKey.of(keyBytes(9), keyBytes(5));
+        byte[] query = keyBytes(7);
+
+        assertSharedLimit(session -> session.scanIterator("table", 3L, query),
+                          session -> session.scanIterator("table", HgStoreClientConst.ALL_PARTITION_OWNER_KEY,
+                                                          3L, query));
+        assertSharedLimit(session -> session.scanIterator("table", start, 3L));
+        assertSharedLimit(session -> session.scanIterator("table", start, 3L, query));
+        assertSharedLimit(session -> session.scanIterator("table", start, end, 3L));
+        assertSharedLimit(session -> session.scanIterator("table", start, end, 3L, query));
+        assertSharedLimit(session -> session.scanIterator("table", start, end, 3L, 123, query));
+    }
+
+    private static void assertSharedLimit(
+            Function<HgStoreSession, HgKvIterator<HgKvEntry>> scan) throws Exception {
+        assertSharedLimit(scan, scan);
+    }
+
+    private static void assertSharedLimit(
+            Function<HgStoreSession, HgKvIterator<HgKvEntry>> scan,
+            Function<HgStoreSession, HgKvIterator<HgKvEntry>> storeScan) throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        var left = new TestIterator(1, 3);
+        var right = new TestIterator(2, 4);
+        when(storeScan.apply(first)).thenReturn(left);
+        when(storeScan.apply(second)).thenReturn(right);
+
+        try (var rows = scan.apply(twoStores(first, second))) {
+            Assert.assertEquals(List.of(1, 2, 3), keys(rows));
+            Assert.assertTrue(left.closed);
+            Assert.assertTrue(right.closed);
+            Assert.assertEquals(1, right.nextCalls);
+        }
+    }
+
+    @Test
+    public void testCodeScanKeepsBothPartitionsOnTheSameStore() throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        byte[] query = keyBytes(7);
+        when(first.scanIterator("table", 10, 20, 123, query)).thenReturn(new TestIterator(10, 11));
+        when(first.scanIterator("table", 20, 30, 123, query)).thenReturn(new TestIterator(20));
+        when(second.scanIterator("table", 30, 40, 123, query)).thenReturn(new TestIterator(30));
+
+        try (var rows = twoStores(first, second).scanIterator("table", 10, 40, 123, query)) {
+            Assert.assertEquals(List.of(10, 20, 30, 11), keys(rows));
+        }
+    }
+
+    @Test
+    public void testParallelOpenRetainsBothStoreFailures() throws Exception {
+        var left = new IllegalStateException("left");
+        var right = new IllegalStateException("right");
+        var failure = failBothStores(left, right);
+
+        Assert.assertEquals(1, failure.getSuppressed().length);
+        Assert.assertEquals(Set.of(left, right), Set.of(failure, failure.getSuppressed()[0]));
+    }
+
+    @Test
+    public void testParallelOpenAvoidsSelfSuppression() throws Exception {
+        var shared = new IllegalStateException("shared");
+        Assert.assertSame(shared, failBothStores(shared, shared));
+        Assert.assertEquals(0, shared.getSuppressed().length);
+    }
+
+    private static IllegalStateException failBothStores(IllegalStateException left,
+                                                        IllegalStateException right) throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        when(first.scanIterator("table", 3L)).thenThrow(left);
+        when(second.scanIterator("table", 3L)).thenThrow(right);
+
+        var proxy = twoStores(first, second);
+        var failure = Assert.assertThrows(IllegalStateException.class, () -> proxy.scanIterator("table", 3L));
+        verify(first).scanIterator("table", 3L);
+        verify(second).scanIterator("table", 3L);
+        return failure;
+    }
+
+    @Test
+    public void testTableScanClosesSourceOnOpenFailure() throws Exception {
+        assertScanClosesSource(session -> session.scanIterator("table", 5L));
+        byte[] query = keyBytes(7);
+        assertScanClosesSource(session -> session.scanIterator("table", 5L, query),
+                               session -> session.scanIterator("table", HgStoreClientConst.ALL_PARTITION_OWNER_KEY,
+                                                               5L, query));
+    }
+
+    @Test
+    public void testPrefixScanClosesSourceOnOpenFailure() throws Exception {
+        HgOwnerKey prefix = HgOwnerKey.of(keyBytes(9), keyBytes(1));
+        assertScanClosesSource(session -> session.scanIterator("table", prefix, 5L));
+        assertScanClosesSource(session -> session.scanIterator("table", prefix, 5L, keyBytes(7)));
+    }
+
+    @Test
+    public void testRangeScanClosesSourceOnOpenFailure() throws Exception {
+        HgOwnerKey start = HgOwnerKey.of(keyBytes(9), keyBytes(1));
+        HgOwnerKey end = HgOwnerKey.of(keyBytes(9), keyBytes(5));
+        assertScanClosesSource(session -> session.scanIterator("table", start, end, 5L));
+        assertScanClosesSource(session -> session.scanIterator("table", start, end, 5L, keyBytes(7)));
+        assertScanClosesSource(session -> session.scanIterator("table", start, end, 5L, 123, keyBytes(7)));
+    }
+
+    private static void assertScanClosesSource(
+            Function<HgStoreSession, HgKvIterator<HgKvEntry>> scan) throws Exception {
+        assertScanClosesSource(scan, scan);
+    }
+
+    private static void assertScanClosesSource(
+            Function<HgStoreSession, HgKvIterator<HgKvEntry>> scan,
+            Function<HgStoreSession, HgKvIterator<HgKvEntry>> storeScan) throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        HgKvIterator<HgKvEntry> source = mock(HgKvIterator.class);
+        RuntimeException failure = new IllegalStateException("open");
+        when(storeScan.apply(first)).thenReturn(source);
+        when(storeScan.apply(second)).thenThrow(failure);
+
+        var proxy = twoStores(first, second);
+        Assert.assertSame(failure, Assert.assertThrows(IllegalStateException.class, () -> scan.apply(proxy)));
+        verify(source).close();
+        assertPartitionCodes(first);
+        assertPartitionCodes(second);
+    }
+
+    private static void assertPartitionCodes(HgStoreSession store) {
+        var calls = mockingDetails(store).getInvocations();
+        Assert.assertEquals(1, calls.size());
+        for (Object argument : calls.iterator().next().getArguments()) {
+            if (argument instanceof HgOwnerKey key) {
+                Assert.assertEquals(-1, key.getKeyCode());
+            }
+        }
+    }
+
+    @Test
+    public void testCodeScanClosesEachOpenedPartitionOnFailure() throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        HgKvIterator<HgKvEntry> left = mock(HgKvIterator.class);
+        HgKvIterator<HgKvEntry> middle = mock(HgKvIterator.class);
+        byte[] query = keyBytes(7);
+        RuntimeException failure = new IllegalStateException("open");
+        when(first.scanIterator("table", 10, 20, 123, query)).thenReturn(left);
+        when(first.scanIterator("table", 20, 30, 123, query)).thenReturn(middle);
+        when(second.scanIterator("table", 30, 40, 123, query)).thenThrow(failure);
+
+        var proxy = twoStores(first, second);
+        Assert.assertSame(failure, Assert.assertThrows(IllegalStateException.class,
+                () -> proxy.scanIterator("table", 10, 40, 123, query)));
+        verify(left).close();
+        verify(middle).close();
+    }
+
+    @Test
+    public void testFailedBuilderScanWaitsForSlowStoreAndClosesIt() throws Exception {
+        HgStoreSession slow = mock(HgStoreSession.class);
+        HgStoreSession failing = mock(HgStoreSession.class);
+        HgKvIterator<HgKvEntry> source = mock(HgKvIterator.class);
+        CountDownLatch opening = new CountDownLatch(1);
+        CountDownLatch failed = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        RuntimeException failure = new IllegalStateException("open");
+        RuntimeException cleanup = new IllegalStateException("close");
+        doThrow(cleanup).when(source).close();
+        when(slow.scanIterator(any(Builder.class))).thenAnswer(call -> {
+            opening.countDown();
+            Assert.assertTrue(release.await(5, TimeUnit.SECONDS));
+            return source;
+        });
+        when(failing.scanIterator(any(Builder.class))).thenAnswer(call -> {
+            Assert.assertTrue(opening.await(5, TimeUnit.SECONDS));
+            failed.countDown();
+            throw failure;
+        });
+
+        var session = twoStores(slow, failing);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var result = executor.submit(() -> Assert.assertThrows(IllegalStateException.class,
+                    () -> session.scanIterator(ScanStreamReq.newBuilder().setTable("table"))));
+            Assert.assertTrue(failed.await(5, TimeUnit.SECONDS));
+            Assert.assertThrows(TimeoutException.class, () -> result.get(200, TimeUnit.MILLISECONDS));
+            release.countDown();
+            Assert.assertSame(failure, result.get(5, TimeUnit.SECONDS));
+            Assert.assertArrayEquals(new Throwable[]{cleanup}, failure.getSuppressed());
+            verify(source).close();
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+            Assert.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    public void testBuilderScanClosesEarlierStoreWithoutMaskingOpenError() throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        HgKvIterator<HgKvEntry> source = mock(HgKvIterator.class);
+        CountDownLatch opened = new CountDownLatch(1);
+        Error failure = new AssertionError("open");
+        doThrow(failure).when(source).close();
+        when(first.scanIterator(any(Builder.class))).thenAnswer(call -> {
+            opened.countDown();
+            return source;
+        });
+        when(second.scanIterator(any(Builder.class))).thenAnswer(call -> {
+            Assert.assertTrue(opened.await(5, TimeUnit.SECONDS));
+            throw failure;
+        });
+        var session = twoStores(first, second);
+        Assert.assertSame(failure, Assert.assertThrows(AssertionError.class,
+                () -> session.scanIterator(ScanStreamReq.newBuilder().setTable("table"))));
+        verify(source).close();
+    }
+
+    @Test
+    public void testBuilderScanPreservesStoreOrderWhenSecondOpensFirst() throws Exception {
+        HgStoreSession first = mock(HgStoreSession.class);
+        HgStoreSession second = mock(HgStoreSession.class);
+        CountDownLatch secondOpened = new CountDownLatch(1);
+        when(first.scanIterator(any(Builder.class))).thenAnswer(call -> {
+            Assert.assertTrue(secondOpened.await(5, TimeUnit.SECONDS));
+            return new TestIterator(1, 3);
+        });
+        when(second.scanIterator(any(Builder.class))).thenAnswer(call -> {
+            secondOpened.countDown();
+            return new TestIterator(2, 4);
+        });
+        try (var scan = twoStores(first, second).scanIterator(ScanStreamReq.newBuilder().setTable("table"))) {
+            Assert.assertEquals(List.of(1, 2, 3, 4), keys(scan));
+        }
+    }
+
+    private static NodeTxSessionProxy twoStores(HgStoreSession first, HgStoreSession second) throws Exception {
+        var constructor = HgStoreNodeManager.class.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        HgStoreNodeManager manager = constructor.newInstance();
+        manager.addNode("graph", new RecordingStoreNode(1L, first));
+        manager.addNode("graph", new RecordingStoreNode(2L, second));
+        manager.setNodePartitioner(new RecordingPartitioner(1L, 2L));
+        return new NodeTxSessionProxy("graph", manager);
+    }
+
+    @Test
+    public void testSeekPastFirstStoreKeepsSecondScanOpen() throws Exception {
+        HgStoreNodeManager manager = HgStoreNodeManager.getInstance();
+        HgStoreNodePartitioner oldPartitioner = manager.getNodePartitioner();
+        long first = System.nanoTime();
+        long second = first + 1;
+        String graph = "graph-resume-" + first;
+        PagedStream skipped = new PagedStream(List.of(List.of(1)), -1);
+        PagedStream resumed = new PagedStream(List.of(List.of(3)), -1);
+        addPagedNode(manager, graph, first, skipped);
+        addPagedNode(manager, graph, second, resumed);
+        manager.setNodePartitioner(new RecordingPartitioner(first, second));
+        Builder request = ScanStreamReq.newBuilder().setTable("table").setMethod(ScanMethod.ALL);
+        ScanStreamReq original = request.build();
+        byte[] position = ByteBuffer.allocate(Long.BYTES + Integer.BYTES + 1)
+                                    .putLong(second).putInt(0).put((byte) 2).array();
+        try (var scan = new NodeTxSessionProxy(graph, manager).scanIterator(request)) {
+            scan.seek(position);
+            Assert.assertEquals(List.of(3), keys(scan));
+            Assert.assertEquals(0, skipped.dataRequests);
+            Assert.assertEquals(1, skipped.closeRequests);
+            Assert.assertEquals(1, resumed.dataRequests);
+            Assert.assertEquals(0, resumed.closeRequests);
+            Assert.assertArrayEquals(Arrays.copyOfRange(position, Long.BYTES, position.length),
+                                     resumed.requests.get(0).getPosition().toByteArray());
+            Assert.assertEquals(original, request.build());
+        } finally {
+            restoreNodePartitioner(manager, oldPartitioner);
+        }
+    }
+
+    @Test
+    public void testSequencedLimitClosesAtPageBoundary() {
+        PagedStream stream = new PagedStream(List.of(List.of(1), List.of(2)), -1);
+        var source = pagedSource(stream);
+        var scan = new SequencedIterator(new ArrayList<>(List.of(source)), 1);
+        assertStopsAfterFirstPage(scan, stream);
+        Assert.assertArrayEquals(source.position(), scan.position());
+    }
+
+    @Test
+    public void testRoundRobinLimitClosesAtPageBoundary() {
+        PagedStream stream = new PagedStream(List.of(List.of(1), List.of(2)), -1);
+        var scan = new TopWorkIteratorProxy(List.of(pagedSource(stream)), 1);
+        assertStopsAfterFirstPage(scan, stream);
+    }
+
+    @Test
+    public void testCloseCancelsSequencedLimitRow() throws Exception {
+        var source = mock(HgKvOrderedIterator.class);
+        assertCloseCancelsLimitRow(new SequencedIterator(List.of(source), 2), source);
+    }
+
+    @Test
+    public void testCloseCancelsRoundRobinLimitRow() throws Exception {
+        var source = mock(HgKvIterator.class);
+        assertCloseCancelsLimitRow(new TopWorkIteratorProxy(List.of(source), 2), source);
+    }
+
+    private static void assertCloseCancelsLimitRow(HgKvIterator<?> scan, HgKvIterator source) throws Exception {
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch closing = new CountDownLatch(1);
+        CountDownLatch releaseClose = new CountDownLatch(1);
+        RuntimeException failure = new IllegalStateException("close");
+        HgKvEntry first = new TestEntry(keyBytes(1));
+        when(source.hasNext()).thenReturn(true);
+        when(source.position()).thenReturn(keyBytes(3), keyBytes(4));
+        when(source.next()).thenReturn(first).thenAnswer(call -> {
+            reading.countDown();
+            Assert.assertTrue(closing.await(5, TimeUnit.SECONDS));
+            return new TestEntry(keyBytes(2));
+        });
+        doAnswer(call -> {
+            closing.countDown();
+            Assert.assertTrue(releaseClose.await(5, TimeUnit.SECONDS));
+            throw failure;
+        }).when(source).close();
+
+        Assert.assertSame(first, scan.next());
+        byte[] position = scan.position();
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var read = executor.submit(() -> Assert.assertThrows(NoSuchElementException.class, scan::next));
+            Assert.assertTrue(reading.await(5, TimeUnit.SECONDS));
+            var close = executor.submit(() -> Assert.assertThrows(IllegalStateException.class, scan::close));
+            read.get(5, TimeUnit.SECONDS);
+            Assert.assertArrayEquals(first.key(), scan.key());
+            Assert.assertArrayEquals(first.value(), scan.value());
+            Assert.assertArrayEquals(position, scan.position());
+            releaseClose.countDown();
+            Assert.assertSame(failure, close.get(5, TimeUnit.SECONDS));
+            Assert.assertFalse(scan.hasNext());
+            scan.close();
+            verify(source).close();
+        } finally {
+            releaseClose.countDown();
+            executor.shutdownNow();
+            Assert.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    public void testConcurrentCloseDoesNotInterruptLimitCleanup() throws Exception {
+        for (boolean sequenced : List.of(true, false)) {
+            var source = mock(HgKvOrderedIterator.class);
+            HgKvIterator<?> scan = sequenced ? new SequencedIterator(List.of(source), 1) :
+                                   new TopWorkIteratorProxy(List.of(source), 1);
+            CountDownLatch closing = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            HgKvEntry row = new TestEntry(keyBytes(1));
+            when(source.hasNext()).thenReturn(true);
+            when(source.next()).thenReturn(row);
+            when(source.position()).thenReturn(keyBytes(2));
+            doAnswer(call -> {
+                closing.countDown();
+                Assert.assertTrue(release.await(5, TimeUnit.SECONDS));
+                return null;
+            }).when(source).close();
+
+            var executor = Executors.newFixedThreadPool(2);
+            try {
+                var read = executor.submit(scan::next);
+                Assert.assertTrue(closing.await(5, TimeUnit.SECONDS));
+                executor.submit(scan::close).get(5, TimeUnit.SECONDS);
+                Assert.assertNull(scan.key());
+                Assert.assertNull(scan.value());
+                Assert.assertArrayEquals(new byte[0], scan.position());
+                release.countDown();
+                Assert.assertSame(row, read.get(5, TimeUnit.SECONDS));
+                Assert.assertFalse(scan.hasNext());
+                verify(source).close();
+            } finally {
+                release.countDown();
+                executor.shutdownNow();
+                Assert.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+            }
+        }
+    }
+
+    @Test
+    public void testSequencedLimitFailureKeepsLastDeliveredRowAndPosition() {
+        for (int limit : List.of(1, 2)) {
+            PagedStream stream = new PagedStream(List.of(List.of(1), List.of(2), List.of(3)), -1);
+            var scan = new SequencedIterator(List.of(pagedSource(stream)), limit);
+            assertFailedLimit(scan, stream, limit);
+        }
+    }
+
+    @Test
+    public void testRoundRobinLimitFailureKeepsLastDeliveredRow() {
+        for (int limit : List.of(1, 2)) {
+            PagedStream stream = new PagedStream(List.of(List.of(1), List.of(2), List.of(3)), -1);
+            var scan = new TopWorkIteratorProxy(List.of(pagedSource(stream)), limit);
+            assertFailedLimit(scan, stream, limit);
+        }
+    }
+
+    private static void assertFailedLimit(HgKvIterator<HgKvEntry> scan, PagedStream stream, int limit) {
+        stream.closeFailure = new UnsupportedOperationException("stop");
+        if (limit == 2) {
+            Assert.assertEquals(1, key(scan.next()));
+        }
+        byte[] position = scan.position();
+        byte[] delivered = limit == 1 ? null : keyBytes(1);
+        Assert.assertSame(stream.closeFailure, Assert.assertThrows(UnsupportedOperationException.class, scan::next));
+        Assert.assertArrayEquals(delivered, scan.key());
+        Assert.assertArrayEquals(delivered, scan.value());
+        Assert.assertArrayEquals(position, scan.position());
+        Assert.assertFalse(scan.hasNext());
+        scan.close();
+        Assert.assertEquals(limit, stream.dataRequests);
+        Assert.assertEquals(1, stream.closeRequests);
+    }
+
+    private static HgKvOrderedIterator<HgKvEntry> pagedSource(PagedStream stream) {
+        HgStoreNodeSession session = new PagedRecordingSession("graph", 1L, stream).proxy();
+        return (HgKvOrderedIterator<HgKvEntry>) session.scanIterator(
+                ScanStreamReq.newBuilder().setTable("table").setMethod(ScanMethod.ALL).setPageSize(1));
+    }
+
+    private static void assertStopsAfterFirstPage(HgKvIterator<HgKvEntry> scan, PagedStream stream) {
+        try (scan) {
+            Assert.assertTrue(scan.hasNext());
+            Assert.assertEquals(1, key(scan.next()));
+            Assert.assertEquals(1, stream.dataRequests);
+            Assert.assertEquals(1, stream.closeRequests);
+            Assert.assertFalse(scan.hasNext());
+        }
+        Assert.assertEquals(1, stream.dataRequests);
+        Assert.assertEquals(1, stream.closeRequests);
     }
 
     private static void assertOrderedRangeBuilder(Builder builder, long limit,
@@ -621,7 +1089,7 @@ public class NodeTxSessionProxyTest {
                 args[0] instanceof Builder) {
                 return KvPageScannerTestSupport.iterator(
                         (HgStoreNodeSession) proxy,
-                        ((Builder) args[0]).clone(), this.stream::open);
+                        (Builder) args[0], this.stream::open);
             }
             if ("getGraphName".equals(method.getName())) {
                 return this.graph;
@@ -652,6 +1120,7 @@ public class NodeTxSessionProxyTest {
         private int page;
         private int dataRequests;
         private int closeRequests;
+        private RuntimeException closeFailure;
         private boolean clientCompleted;
 
         private PagedStream(List<List<Integer>> pages, int failPage) {
@@ -677,6 +1146,9 @@ public class NodeTxSessionProxyTest {
                 public void onNext(ScanStreamReq request) {
                     if (request.getCloseFlag() != 0) {
                         closeRequests++;
+                        if (closeFailure != null) {
+                            throw closeFailure;
+                        }
                         response.onCompleted();
                         return;
                     }

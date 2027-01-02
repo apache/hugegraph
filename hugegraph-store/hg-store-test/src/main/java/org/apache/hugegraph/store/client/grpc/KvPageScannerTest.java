@@ -146,6 +146,7 @@ public class KvPageScannerTest {
                 awaitBlockedReceiver(receiverThread.get(), failure);
                 Future<?> notification = executor.submit(() -> response.get().onError(error));
                 Assert.assertTrue(retirementEntered.await(5, TimeUnit.SECONDS));
+                scanner.close();
                 Assert.assertSame(fixture.channels, AbstractGrpcClient.channels.get(fixture.target));
                 try {
                     failure.get(1, TimeUnit.SECONDS);
@@ -230,6 +231,38 @@ public class KvPageScannerTest {
                 Assert.assertTrue("Scan workers failed to stop",
                                   executor.awaitTermination(5, TimeUnit.SECONDS));
             }
+        }
+    }
+
+    @Test
+    public void testCloseWakesReceiverWithoutServerCallback() throws Exception {
+        AtomicReference<Thread> receiver = new AtomicReference<>();
+        CountDownLatch requested = new CountDownLatch(1);
+        List<Integer> flags = new ArrayList<>();
+        StreamObserver<ScanStreamReq> requests = mock(StreamObserver.class);
+        doAnswer(invocation -> {
+            ScanStreamReq request = invocation.getArgument(0);
+            receiver.set(Thread.currentThread());
+            flags.add(request.getCloseFlag());
+            requested.countDown();
+            return null;
+        }).when(requests).onNext(any());
+        KvPageScanner scanner = new KvPageScanner(session(),
+                ScanStreamReq.newBuilder().setMethod(ScanMethod.ALL).setTable("table"),
+                observer -> requests);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<Boolean> result = executor.submit(scanner::hasNext);
+            Assert.assertTrue(requested.await(5, TimeUnit.SECONDS));
+            awaitBlockedReceiver(receiver.get(), result);
+            scanner.close();
+            scanner.close();
+            Assert.assertFalse(result.get(5, TimeUnit.SECONDS));
+            Assert.assertFalse(scanner.hasNext());
+            Assert.assertEquals(Arrays.asList(0, 1), flags);
+        } finally {
+            executor.shutdownNow();
+            Assert.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
     }
 
