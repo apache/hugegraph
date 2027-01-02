@@ -73,31 +73,33 @@ public abstract class TaskAndResultScheduler implements TaskScheduler {
     @Override
     public <V> void save(HugeTask<V> task) {
         E.checkArgumentNotNull(task, "Task can't be null");
-        String rawResult = task.result();
 
-        // Save task without result;
         this.call(() -> {
-            // Construct vertex from task
+            // Construct vertex from task, without result
             HugeVertex vertex = this.tx().constructTaskVertex(task);
+            this.saveTaskResultToTx(task);
             // Delete index of old vertex to avoid stale index
             this.tx().deleteIndex(vertex);
             // Add or update task info to backend store
             return this.tx().addVertex(vertex);
         });
+    }
 
-        // Save result outcome
-        if (rawResult != null) {
-            HugeTaskResult result =
-                    new HugeTaskResult(HugeTaskResult.genId(task.id()));
-            result.result(rawResult);
-
-            this.call(() -> {
-                // Construct vertex from task
-                HugeVertex vertex = this.tx().constructTaskResultVertex(result);
-                // Add or update task info to backend store
-                return this.tx().addVertex(vertex);
-            });
+    /**
+     * Commit the result of a task, if there is one. Call it after the vertex of
+     * the task is constructed, because the task may complete meanwhile, and
+     * before that vertex is saved: then a completed status is never stored
+     * without the result. The two vertices may be on different partitions, so
+     * one commit for both would not ensure that.
+     */
+    protected void saveTaskResultToTx(HugeTask<?> task) {
+        String rawResult = task.result();
+        if (rawResult == null) {
+            return;
         }
+        HugeTaskResult result = new HugeTaskResult(HugeTaskResult.genId(task.id()));
+        result.result(rawResult);
+        this.tx().addVertex(this.tx().constructTaskResultVertex(result));
     }
 
     @Override

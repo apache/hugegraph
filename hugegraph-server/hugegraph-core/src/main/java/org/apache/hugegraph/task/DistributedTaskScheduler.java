@@ -472,38 +472,21 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
             return;
         }
 
-        String rawResult = task.result();
-        Boolean saved = this.call(() -> {
-            if (task.status() != TaskStatus.DELETING &&
-                this.storedTaskDeleting(task.id())) {
-                LOG.info("Skip saving task({})@({}/{}) because stored status " +
-                         "is DELETING", task.id(), this.graphSpace,
-                         this.graphName);
-                return false;
-            }
-            HugeVertex vertex = this.tx().constructTaskVertex(task);
-            this.tx().deleteIndex(vertex);
-            this.tx().addVertex(vertex);
-            return true;
-        });
-
-        if (!saved || rawResult == null) {
-            return;
-        }
-
         this.call(() -> {
-            if (this.deletingTasks.contains(task.id()) ||
-                !this.storedTaskAllowsResultSave(task.id())) {
-                LOG.info("Skip saving task({}) result@({}/{}) because it is " +
-                         "deleting or missing", task.id(), this.graphSpace,
-                         this.graphName);
+            // A local delete can mark the task at any time. So take the status
+            // first and check the mark last, a later mark is saved after this
+            HugeVertex vertex = this.tx().constructTaskVertex(task);
+            boolean deleting = isDeleting(vertex);
+            if (!deleting && this.storedTaskDeleting(task.id()) ||
+                this.deletingTasks.contains(task.id())) {
+                LOG.info("Skip saving task({})@({}/{}) because it is deleting",
+                         task.id(), this.graphSpace, this.graphName);
                 return null;
             }
-            HugeTaskResult result =
-                    new HugeTaskResult(HugeTaskResult.genId(task.id()));
-            result.result(rawResult);
-
-            HugeVertex vertex = this.tx().constructTaskResultVertex(result);
+            if (!deleting) {
+                this.saveTaskResultToTx(task);
+            }
+            this.tx().deleteIndex(vertex);
             return this.tx().addVertex(vertex);
         });
     }
@@ -522,21 +505,12 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
     private boolean storedTaskDeleting(Id id) {
         Iterator<Vertex> vertices = this.tx().queryTaskInfos(id);
         Vertex vertex = QueryResults.one(vertices);
-        if (vertex == null) {
-            return false;
-        }
-        HugeTask<?> task = HugeTask.fromVertex(vertex, false);
-        return task.status() == TaskStatus.DELETING;
+        return vertex != null && isDeleting(vertex);
     }
 
-    private boolean storedTaskAllowsResultSave(Id id) {
-        Iterator<Vertex> vertices = this.tx().queryTaskInfos(id);
-        Vertex vertex = QueryResults.one(vertices);
-        if (vertex == null) {
-            return false;
-        }
-        HugeTask<?> task = HugeTask.fromVertex(vertex, false);
-        return task.status() != TaskStatus.DELETING;
+    private static boolean isDeleting(Vertex vertex) {
+        byte status = vertex.value(HugeTask.P.STATUS);
+        return status == TaskStatus.DELETING.code();
     }
 
     private void saveTaskWithoutResult(HugeTask<?> task) {
@@ -566,41 +540,47 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
             task = this.taskWithoutResult(id);
         }
 
-        if (!force && !task.completed()) {
-            // Can't safely mark a remotely running task without owning its
-            // lock; the owner may otherwise overwrite DELETING on final save.
-            LockResult lockResult = tryLockTask(id.asString());
-            checkDeleteLock(id, lockResult);
-            try {
+        if (task.completed() && task.status() != TaskStatus.FAILED) {
+            // Write DELETING status before attempting physical delete so that a
+            // failed result deletion is recoverable via cronSchedule().
+            this.markTaskDeleting(task);
+            return this.deleteFromDB(id);
+        }
+
+        // Can't safely mark a remotely running task without owning its lock; the
+        // owner may otherwise overwrite DELETING on final save. Another server may
+        // also retry a failed task at any time.
+        LockResult lockResult = this.lockTaskToDelete(task);
+        checkDeleteLock(id, lockResult);
+        try {
+            // It may have been retried or completed before it was locked
+            task = this.taskWithoutResult(id);
+            boolean remove = force || task.completed();
+            if (task.status() != TaskStatus.DELETING) {
                 this.markTaskDeleting(task);
-            } finally {
-                unlockTask(id.asString(), lockResult);
+            }
+            if (remove) {
+                return this.deleteFromDB(id);
             }
             @SuppressWarnings("unchecked")
             HugeTask<V> result = (HugeTask<V>) task;
             return result;
+        } finally {
+            unlockTask(id.asString(), lockResult);
         }
+    }
 
-        if (!task.completed()) {
-            LockResult lockResult = tryLockTask(id.asString());
-            checkDeleteLock(id, lockResult);
-            try {
-                if (task.status() != TaskStatus.DELETING) {
-                    this.markTaskDeleting(task);
-                }
-                return this.deleteFromDB(id);
-            } finally {
-                unlockTask(id.asString(), lockResult);
-            }
+    private LockResult lockTaskToDelete(HugeTask<?> task) {
+        String id = task.id().asString();
+        LockResult lockResult = tryLockTask(id);
+        // The server that saved the failed status may still have to unlock the task
+        long end = System.currentTimeMillis() + 1000L;
+        while (!lockResult.lockSuccess() && task.completed() &&
+               System.currentTimeMillis() < end) {
+            sleep(QUERY_INTERVAL);
+            lockResult = tryLockTask(id);
         }
-
-        // Write DELETING status before attempting physical delete so that a
-        // failed result deletion is recoverable via cronSchedule().
-        if (task.status() != TaskStatus.DELETING) {
-            this.markTaskDeleting(task);
-        }
-
-        return this.deleteFromDB(id);
+        return lockResult;
     }
 
     private static void checkDeleteLock(Id id, LockResult lockResult) {
@@ -753,7 +733,7 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
                 throw e;
             }
             if (task.completed()) {
-                // Wait for task result being set after status is completed
+                // Wait for the result: an older server saves it after the status
                 sleep(intervalMs);
                 // Query task information with results
                 task = this.task(id);
@@ -823,10 +803,19 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
         if (prestatus == null || task.status() == prestatus) {
             task.overwriteStatus(status);
             // If the status is updated to FAILED -> NEW, then increase the retry count.
-            if (prestatus == TaskStatus.FAILED && status == TaskStatus.NEW) {
+            boolean retry = prestatus == TaskStatus.FAILED && status == TaskStatus.NEW;
+            if (retry) {
                 task.retry();
             }
+            if (task.completed()) {
+                // The worker stopped after it saved the result, before the status
+                this.deleteTaskResult(id);
+            }
             this.save(task);
+            if (retry) {
+                // It is the result of the last attempt
+                this.deleteTaskResult(id);
+            }
             LOG.info("Update task({}) success: pre({}), status({})",
                      id, prestatus, status);
 
@@ -837,6 +826,10 @@ public class DistributedTaskScheduler extends TaskAndResultScheduler {
                      prestatus, status);
             return false;
         }
+    }
+
+    private void deleteTaskResult(Id id) {
+        this.call(() -> this.deleteTaskResultFromTx(id));
     }
 
     protected boolean updateStatusWithLock(Id id, TaskStatus prestatus,
