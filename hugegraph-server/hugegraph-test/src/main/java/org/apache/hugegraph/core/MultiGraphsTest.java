@@ -538,9 +538,19 @@ public class MultiGraphsTest extends BaseCoreTest {
         g1.initBackend();
         g1.clearBackend();
 
+        /*
+         * Opening g2 and g3 is expected to fail. RocksDBStore opens the data
+         * disks in parallel and does not close the disks that did open when
+         * another one fails, so their open/recovery locks stay held for the
+         * rest of the JVM. Use names (and so data paths) that are new on every
+         * run: with the fixed names "g2" and "g3", a rerun of this test in the
+         * same JVM, or a later test that opens "g2" with RocksDB, fails on the
+         * locks left behind.
+         */
+        String run = Long.toString(System.nanoTime(), 36);
         final HugeGraph[] g2 = new HugeGraph[1];
         Assert.assertThrows(RuntimeException.class, () -> {
-            g2[0] = openGraphWithBackend("g2", "rocksdb", "binary",
+            g2[0] = openGraphWithBackend("g2_" + run, "rocksdb", "binary",
                                          "rocksdb.data_disks",
                                          "[g/range_int_index:rocksdb-index1]");
             g2[0].initBackend();
@@ -557,7 +567,7 @@ public class MultiGraphsTest extends BaseCoreTest {
 
         final HugeGraph[] g3 = new HugeGraph[1];
         Assert.assertThrows(RuntimeException.class, () -> {
-            g3[0] = openGraphWithBackend("g3", "rocksdb", "binary",
+            g3[0] = openGraphWithBackend("g3_" + run, "rocksdb", "binary",
                                          "rocksdb.data_disks",
                                          "[g/secondary_index:/]");
             g3[0].initBackend();

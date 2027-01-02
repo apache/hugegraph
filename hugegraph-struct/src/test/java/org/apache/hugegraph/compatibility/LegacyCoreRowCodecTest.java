@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Properties;
+import java.util.function.Function;
 
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hugegraph.HugeGraphSupplier;
@@ -121,7 +122,9 @@ public class LegacyCoreRowCodecTest {
             Assert.assertEquals(name.endsWith("untimed") ? 3L : 1L, vertex.id().asLong());
             long expectedExpiry = name.endsWith("untimed") ? 0L : this.expiry;
             Assert.assertEquals(expectedExpiry, vertex.expiredTime());
-            Assert.assertArrayEquals(column.value, this.serializer.formatSchemaVertexValue(vertex));
+            this.assertSameValue(column.value, this.serializer.formatSchemaVertexValue(vertex),
+                                 value -> this.serializer.parseSchemaVertex(
+                                          this.graph, BackendColumn.of(column.name, value), null));
             Assert.assertEquals(expectedExpiry, this.direct.parseSchemaVertex(
                                                 this.graph, column.name, column.value).expiredTime());
         }
@@ -138,7 +141,9 @@ public class LegacyCoreRowCodecTest {
             long expectedExpiry = name.endsWith("untimed") ? 0L : this.expiry;
             Assert.assertEquals(expectedExpiry, edge.expiredTime());
             Assert.assertArrayEquals(column.name, this.serializer.formatEdgeName(edge));
-            Assert.assertArrayEquals(column.value, this.serializer.formatSchemaEdgeValue(edge));
+            this.assertSameValue(column.value, this.serializer.formatSchemaEdgeValue(edge),
+                                 value -> this.serializer.parseSchemaEdge(
+                                          this.graph, BackendColumn.of(column.name, value), null, true));
             Assert.assertEquals(expectedExpiry, this.direct.parseSchemaEdge(
                                                 this.graph, column.name, column.value).expiredTime());
         }
@@ -273,6 +278,26 @@ public class LegacyCoreRowCodecTest {
                 Assert.assertEquals(7L, index.fieldValues());
             }
         }
+    }
+
+    /*
+     * The SET property "groups" is stored in a HashSet (BaseElement#addProperty), and the serializer
+     * writes its elements in the set's iteration order, which is unspecified, so a re-encoded value may
+     * list the same elements in another order. Compare length and the decoded element instead of the
+     * raw bytes.
+     */
+    private void assertSameValue(byte[] expected, byte[] actual,
+                                 Function<byte[], BaseElement> parse) {
+        Assert.assertEquals(expected.length, actual.length);
+        BaseElement legacy = parse.apply(expected);
+        BaseElement reencoded = parse.apply(actual);
+        Assert.assertEquals(legacy.getProperties().keySet(), reencoded.getProperties().keySet());
+        for (Id key : legacy.getProperties().keySet()) {
+            Object value = legacy.getPropertyValue(key);
+            Assert.assertEquals(value, (Object) reencoded.getPropertyValue(key));
+        }
+        Assert.assertEquals(legacy.expiredTime(), reencoded.expiredTime());
+        this.assertProperties(reencoded);
     }
 
     private void assertProperties(BaseElement element) {
