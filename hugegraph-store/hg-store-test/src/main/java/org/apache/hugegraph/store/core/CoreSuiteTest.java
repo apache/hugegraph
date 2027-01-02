@@ -22,6 +22,7 @@ import org.apache.hugegraph.store.StoreIdChangeTest;
 import org.apache.hugegraph.store.core.snapshot.HgSnapshotHandlerTest;
 import org.apache.hugegraph.store.core.store.meta.PartitionMetaCodecTest;
 import org.apache.hugegraph.store.node.AppConfigTuningTest;
+import org.apache.hugegraph.store.node.grpc.query.AggregativeQueryObserverCancelTest;
 import org.apache.hugegraph.store.node.listener.PdConfigureListenerMemoryOverrideTest;
 import org.apache.hugegraph.store.options.CgroupMemoryLimitTest;
 import org.apache.hugegraph.store.options.RaftRocksdbOptionsTest;
@@ -29,6 +30,9 @@ import org.apache.hugegraph.store.options.RocksdbMemoryBudgetTest;
 import org.apache.hugegraph.store.upgrade.GraphIdMigrationPlanTest;
 import org.apache.hugegraph.store.upgrade.GraphIdRewriterTest;
 import org.apache.hugegraph.store.upgrade.GraphIdUpgradeTest;
+import org.apache.hugegraph.store.util.AggregativeQueryObserverLimitTest;
+import org.apache.hugegraph.store.util.BatchGetIteratorTest;
+import org.apache.hugegraph.store.util.BusinessHandlerAttemptCheckTest;
 import org.apache.hugegraph.store.util.FileObjectIteratorTest;
 import org.apache.hugegraph.store.util.FilterIteratorCleanupTest;
 import org.apache.hugegraph.store.util.FilterIteratorColumnEqualityTest;
@@ -61,6 +65,10 @@ import lombok.extern.slf4j.Slf4j;
 //        HgBusinessImplTest.class
 @RunWith(Suite.class)
 @Suite.SuiteClasses({
+        AggregativeQueryObserverCancelTest.class,
+        AggregativeQueryObserverLimitTest.class,
+        BatchGetIteratorTest.class,
+        BusinessHandlerAttemptCheckTest.class,
         FileObjectIteratorTest.class,
         FilterIteratorCleanupTest.class,
         FilterIteratorColumnEqualityTest.class,
