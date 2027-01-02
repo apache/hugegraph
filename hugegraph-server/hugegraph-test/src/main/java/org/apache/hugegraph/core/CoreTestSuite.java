@@ -47,6 +47,7 @@ import org.slf4j.Logger;
         SchemaConcurrentUpdateCoreTest.class,
         SingleSourceShortestPathCoreTest.class,
         VertexCoreTest.class,
+        EdgeExistenceCoreTest.class,
         SourceIndexCoverageTest.class,
         EdgeCoreTest.class,
         SubGraphTraverserCoreTest.class,
