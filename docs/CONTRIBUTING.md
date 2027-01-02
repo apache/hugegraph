@@ -335,6 +335,26 @@ include the baseline, workload, units and any regressions.
 Before requesting review, preview the PR on GitHub. Check that
 each Unicode diagram stays aligned, all images load and every visual matches the latest diff.
 
+#### Independent review of the draft
+
+For complex changes or unclear context, ask a fresh read-only reviewer to
+check the draft before publication. Use an independent subagent when available.
+Keep the author's notes and earlier conversations out of its context.
+
+1. **Read the draft alone.** Provide the title, body and rendered visuals.
+   Ask the reviewer to restate the original problem with an example, the
+   decision and trade-off, what the checks establish and what remains unknown.
+   Ask where they had to guess, reread or reconcile conflicting labels.
+2. **Check the evidence.** Only after the first read, provide the diff and
+   relevant test evidence. Check whether the example reaches the claimed path,
+   whether the tests could miss the regression and whether the visuals agree.
+3. **Revise.** Request concrete findings tied to a passage and a minimal fix.
+   Correct supported findings and recheck affected claims. If no independent
+   reviewer is available, use the same questions for a self-check.
+
+Keep review notes out of the PR body. This check grants no permission to
+publish, approve or merge and does not replace repository review.
+
 ### Review the final diff
 
 Before requesting merge, inspect the complete PR diff and changed-file list.

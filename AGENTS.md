@@ -69,8 +69,10 @@ Every PR except a typo-only fix must include **both** under **Main Changes**.
   frame clear on its own. Keep the outcome visible or label intermediate values
   so readers can join mid-loop. Do not use Graphviz or chains of text boxes.
 
-Check every diagram and image for alignment, loading and accuracy
-against the latest diff before requesting review.
+Before requesting review, check rendering and accuracy against the latest diff.
+For complex or unfamiliar changes, use a fresh read-only subagent when available.
+Give it the draft and visuals first, then the diff. Follow the [independent review
+check](docs/CONTRIBUTING.md#independent-review-of-the-draft).
 
 ## Build and validation
 
