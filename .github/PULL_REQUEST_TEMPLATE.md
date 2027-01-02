@@ -38,7 +38,7 @@ Label results forced by mocks or stubs, or report only what you measured.
 <!-- Replace the placeholders below on one line.
 Impact: state Dependencies, Configuration, Public API or other impact explicitly (or e.g. `None`, `Tests only`).
 For dependency changes, update LICENSE & NOTICE (root and release-docs), bundled licenses,
-and run ../install-dist/scripts/dependency/regenerate_known_dependencies.sh.
+and run `bash install-dist/scripts/dependency/regenerate_known_dependencies.sh` from the repository root.
 See https://hugegraph.apache.org/docs/contribution-guidelines/contribute/#make-and-verify-changes
 Docs: link `Doc - Done` to docs in this PR or a paired apache/hugegraph-doc PR.
 `Doc - No Need` for internal-only changes; `Doc - TODO` blocks merge (a follow-up issue alone does not replace required docs). -->
