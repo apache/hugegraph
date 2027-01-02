@@ -35,7 +35,7 @@
         <commons-compress.version>1.21</commons-compress.version>
         <eclipse-collections.version>11.1.0</eclipse-collections.version>
         <fastutil.version>8.5.9</fastutil.version>
-        <jjwt.version>0.11.5</jjwt.version>
+        <jjwt.version>0.13.0</jjwt.version>
     </properties>
 
     <dependencies>
