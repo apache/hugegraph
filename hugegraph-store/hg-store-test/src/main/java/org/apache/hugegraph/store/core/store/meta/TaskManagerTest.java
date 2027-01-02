@@ -22,23 +22,57 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.io.IOException;
+import java.util.Map;
+
+import org.apache.hugegraph.config.HugeConfig;
+import org.apache.hugegraph.config.OptionSpace;
 import org.apache.hugegraph.pd.grpc.MetaTask;
 import org.apache.hugegraph.pd.grpc.Metapb;
-import org.apache.hugegraph.store.core.StoreEngineTestBase;
+import org.apache.hugegraph.rocksdb.access.RocksDBOptions;
+import org.apache.hugegraph.rocksdb.access.RocksDBSession;
 import org.apache.hugegraph.store.meta.TaskManager;
 import org.apache.hugegraph.store.meta.asynctask.AsyncTaskState;
 import org.apache.hugegraph.store.meta.asynctask.CleanTask;
+import org.junit.After;
 import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.rocksdb.RocksDB;
 
-public class TaskManagerTest extends StoreEngineTestBase {
+public class TaskManagerTest {
 
+    @Rule
+    public TemporaryFolder directory = new TemporaryFolder();
+
+    private RocksDBSession partition;
     private TaskManager manager;
 
+    @BeforeClass
+    public static void initRocksDB() {
+        RocksDB.loadLibrary();
+        OptionSpace.register("rocksdb", RocksDBOptions.class.getName());
+        RocksDBOptions.instance();
+    }
+
     @Before
-    public void setup() {
-        createPartitionEngine(0, "graph0");
-        manager = getStoreEngine().getPartitionEngine(0).getTaskManager();
+    public void setup() throws IOException {
+        HugeConfig config = new HugeConfig(Map.of("rocksdb.write_buffer_size", "1048576"));
+        this.partition = new RocksDBSession(config, this.directory.getRoot().getAbsolutePath(),
+                                            "partition-0", 0);
+        this.manager = new TaskManager(partitionId -> {
+            assertEquals(0, partitionId);
+            return this.partition.clone();
+        }, 0);
+    }
+
+    @After
+    public void closePartition() {
+        if (this.partition != null) {
+            this.partition.close();
+        }
     }
 
     @Test
@@ -54,7 +88,7 @@ public class TaskManagerTest extends StoreEngineTestBase {
         manager.putAsyncTask(task4);
 
         var list = manager.scanAsyncTasks(0, "graph0");
-        assertEquals(list.size(), 4);
+        assertEquals(4, list.size());
 
         var newTask1 = (CleanTask) manager.getOneAsyncTask(0, "graph0", task1.getId());
         assertEquals(task1.getState(), newTask1.getState());
@@ -62,9 +96,11 @@ public class TaskManagerTest extends StoreEngineTestBase {
 
         manager.updateAsyncTaskState(0, "graph0", task4.getId(), AsyncTaskState.SUCCESS);
         var newTask4 = (CleanTask) manager.getOneAsyncTask(0, "graph0", task4.getId());
-        assertEquals(newTask4.getState(), AsyncTaskState.SUCCESS);
+        assertEquals(AsyncTaskState.SUCCESS, newTask4.getState());
 
-        assertNull(manager.getOneAsyncTask(1, "graph0", ""));
+        assertNull(manager.getOneAsyncTask(1, "graph0", task1.getId()));
+        assertNull(manager.getOneAsyncTask(0, "other-graph", task1.getId()));
+        assertTrue(manager.scanAsyncTasks(0, "other-graph").isEmpty());
     }
 
     @Test

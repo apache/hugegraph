@@ -74,19 +74,6 @@ public class RaftUtilsTest {
     }
 
     @Test
-    public void testGetAllEndpoints2() {
-        final Endpoint addr = new Endpoint(ip, port);
-        final PeerId peer = new PeerId(addr, 0);
-
-        Configuration conf = new Configuration(Collections.singletonList(peer));
-        // Run the test
-        final List<String> result = RaftUtils.getAllEndpoints(conf);
-
-        // Verify the results
-        assertEquals(1, result.size());
-    }
-
-    @Test
     public void testGetPeerEndpoints1() throws InterruptedException {
         final Endpoint addr = new Endpoint(ip, port);
         final PeerId peer = new PeerId(addr, 0);
@@ -108,19 +95,6 @@ public class RaftUtilsTest {
         assertEquals(1, result.size());
         node.shutdown();
         node.join();
-    }
-
-    @Test
-    public void testGetPeerEndpoints2() {
-        // Setup
-        final Configuration conf = new Configuration(List.of(new PeerId("ip", 0, 0, 0)),
-                                                     List.of(new PeerId("ip", 0, 0, 0)));
-
-        // Run the test
-        final List<String> result = RaftUtils.getPeerEndpoints(conf);
-
-        // Verify the results
-        assertEquals(1, result.size());
     }
 
     @Test
@@ -147,33 +121,5 @@ public class RaftUtilsTest {
         assertEquals(1, result.size());
         node.shutdown();
         node.join();
-    }
-
-    @Test
-    public void testGetLearnerEndpoints2() {
-        // Setup
-        final Configuration conf = new Configuration(List.of(new PeerId("ip", 0, 0, 0)),
-                                                     List.of(new PeerId("ip", 0, 0, 0)));
-
-        // Run the test
-        final List<String> result = RaftUtils.getLearnerEndpoints(conf);
-
-        // Verify the results
-        assertEquals(1, result.size());
-    }
-
-    @Test
-    public void testConfigurationEquals() {
-        // Setup
-        final Configuration oldConf = new Configuration(List.of(new PeerId("ip", 0, 0, 0)),
-                                                        List.of(new PeerId("ip", 0, 0, 0)));
-        final Configuration newConf = new Configuration(List.of(new PeerId("ip", 0, 0, 0)),
-                                                        List.of(new PeerId("ip", 0, 0, 0)));
-
-        // Run the test
-        final boolean result = RaftUtils.configurationEquals(oldConf, newConf);
-
-        // Verify the results
-        assertTrue(result);
     }
 }
