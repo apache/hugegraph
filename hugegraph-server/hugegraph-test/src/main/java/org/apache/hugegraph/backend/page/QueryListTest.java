@@ -182,6 +182,50 @@ public class QueryListTest {
     }
 
     @Test
+    public void testOptimizedQueriesSharePageLimit() {
+        ConditionQuery parent = new ConditionQuery(HugeType.VERTEX);
+        parent.page("");
+        parent.limit(2L);
+        List<Long> limits = new ArrayList<>();
+        QueryList<BackendEntry> list = new QueryList<>(parent, query -> {
+            limits.add(query.limit());
+            return new QueryResults<>(new TrackedSource(limits.size()), query);
+        });
+        ConditionQuery second = new ConditionQuery(HugeType.VERTEX);
+        second.limit(2L);
+        list.add(parent.copy());
+        list.add(second);
+
+        Iterator<BackendEntry> results = list.fetch(10).iterator();
+        Assert.assertEquals(IdGenerator.of(1L), results.next().id());
+        Assert.assertEquals(IdGenerator.of(2L), results.next().id());
+        Assert.assertFalse(results.hasNext());
+        Assert.assertEquals(Arrays.asList(2L, 1L), limits);
+        Assert.assertEquals(2L, second.limit());
+    }
+
+    @Test
+    public void testOptimizedQueryKeepsFiniteLimitAboveInternalPageSize() {
+        ConditionQuery parent = new ConditionQuery(HugeType.VERTEX);
+        parent.page("");
+        parent.limit(5L);
+        List<Long> limits = new ArrayList<>();
+        QueryList<BackendEntry> list = new QueryList<>(parent, query -> {
+            limits.add(query.limit());
+            return new QueryResults<>(new TrackedSource(limits.size()), query);
+        });
+        list.add(parent.copy());
+        list.add(new ConditionQuery(HugeType.VERTEX));
+        ConditionQuery smaller = new ConditionQuery(HugeType.VERTEX);
+        smaller.limit(1L);
+        list.add(smaller);
+
+        Iterator<BackendEntry> results = list.fetch(2).iterator();
+        Assert.assertEquals(3, QueryResults.toList(results).list().size());
+        Assert.assertEquals(Arrays.asList(5L, 2L, 1L), limits);
+    }
+
+    @Test
     public void testLimitStopsAtPageBoundaryAndRetainsCursor() {
         ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
         query.page("");
@@ -381,6 +425,9 @@ public class QueryListTest {
 
         @Override
         public Object metadata(String meta, Object... args) {
+            if (PageInfo.PAGE.equals(meta)) {
+                return new PageState(PageState.EMPTY_BYTES, 0, this.read);
+            }
             return null;
         }
     }

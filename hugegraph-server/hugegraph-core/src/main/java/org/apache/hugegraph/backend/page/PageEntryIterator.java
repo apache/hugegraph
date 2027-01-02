@@ -57,9 +57,8 @@ public class PageEntryIterator<R> extends BatchIterator<QueryBatch<R>> {
                 this.pageInfo.offset() >= this.queries.total()) {
                 return null;
             }
-            long size = this.remaining == Query.NO_LIMIT ? this.pageSize :
-                        Math.min(this.pageSize, this.remaining);
-            QueryList.PageResults<R> page = this.queries.fetchNext(this.pageInfo, size);
+            QueryList.PageResults<R> page = this.queries.fetchNext(
+                    this.pageInfo, this.pageSize, this.remaining);
             this.pageBatches = page.results().batches();
             if (!this.pageBatches.hasNext()) {
                 // Preserve the raw-empty-page boundary. An existing batch
