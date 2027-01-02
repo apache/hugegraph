@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.backend.tx;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -37,6 +38,7 @@ import org.apache.hugegraph.query.Query;
 import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.EdgeLabel;
 import org.apache.hugegraph.struct.schema.PropertyKey;
+import org.apache.hugegraph.struct.schema.SchemaLabel;
 import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.HugeVertex;
 import org.apache.hugegraph.structure.HugeEdge;
@@ -47,6 +49,7 @@ import org.apache.hugegraph.unit.FakeObjects;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.Cardinality;
 import org.apache.hugegraph.type.define.DataType;
+import org.apache.hugegraph.type.define.HugeKeys;
 import org.apache.hugegraph.type.define.IdStrategy;
 import org.apache.hugegraph.type.define.IndexType;
 import org.apache.hugegraph.type.define.Directions;
@@ -57,6 +60,51 @@ import org.junit.Test;
 import org.mockito.Mockito;
 
 public class GraphIndexTransactionTest {
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testQuerySchemaLabelsHandlesMissingLabelsAndMissingFather() throws Exception {
+        FakeObjects objects = new FakeObjects();
+        HugeGraphParams params = Mockito.mock(HugeGraphParams.class);
+        ISchemaTransaction schema = Mockito.mock(ISchemaTransaction.class);
+        BackendStore store = Mockito.mock(BackendStore.class);
+        Mockito.when(params.graph()).thenReturn(objects.graph());
+        Mockito.doReturn(objects.graph().configuration()).when(params).configuration();
+        Mockito.when(params.schemaTransaction()).thenReturn(schema);
+        Mockito.when(params.analyzer()).thenReturn(text -> Set.of(text));
+        GraphIndexTransaction tx = new GraphIndexTransaction(params, store);
+
+        Method method = GraphIndexTransaction.class.getDeclaredMethod(
+                "querySchemaLabels", ConditionQuery.class);
+        method.setAccessible(true);
+
+        Id missingVertexId = IdGenerator.of(10L);
+        ConditionQuery vertexQuery = new ConditionQuery(HugeType.VERTEX);
+        vertexQuery.eq(HugeKeys.LABEL, missingVertexId);
+        List<? extends SchemaLabel> labels = (List<? extends SchemaLabel>) method.invoke(tx, vertexQuery);
+        Assert.assertTrue(labels.isEmpty());
+
+        Id missingEdgeId = IdGenerator.of(11L);
+        ConditionQuery edgeQuery = new ConditionQuery(HugeType.EDGE);
+        edgeQuery.eq(HugeKeys.LABEL, missingEdgeId);
+        labels = (List<? extends SchemaLabel>) method.invoke(tx, edgeQuery);
+        Assert.assertTrue(labels.isEmpty());
+
+        EdgeLabel parent = new EdgeLabel(objects.graph(), IdGenerator.of(20L), "parent");
+        EdgeLabel child = new EdgeLabel(objects.graph(), IdGenerator.of(21L), "child");
+        child.edgeLabelType(EdgeLabelType.SUB);
+        child.fatherId(parent.id());
+        Mockito.when(schema.getEdgeLabel(child.id())).thenReturn(child);
+
+        ConditionQuery subEdgeQuery = new ConditionQuery(HugeType.EDGE);
+        subEdgeQuery.eq(HugeKeys.LABEL, child.id());
+        labels = (List<? extends SchemaLabel>) method.invoke(tx, subEdgeQuery);
+        Assert.assertEquals(List.of(child), labels);
+
+        Mockito.when(schema.getEdgeLabel(parent.id())).thenReturn(parent);
+        labels = (List<? extends SchemaLabel>) method.invoke(tx, subEdgeQuery);
+        Assert.assertEquals(List.of(child, parent), labels);
+    }
 
     @Test
     public void testKeepBackendIndexOrderOnlyForOrderedHstoreRangeQuery() {

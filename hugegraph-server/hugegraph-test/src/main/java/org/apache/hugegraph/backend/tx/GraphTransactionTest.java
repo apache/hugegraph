@@ -31,18 +31,26 @@ import org.apache.hugegraph.backend.cache.Cache;
 import org.apache.hugegraph.backend.cache.CachedGraphTransaction;
 import org.apache.hugegraph.backend.query.QueryResultContext;
 import org.apache.hugegraph.backend.tx.GraphIndexTransaction.RemoveLeftIndexJob;
+import org.apache.hugegraph.config.CoreOptions;
+import org.apache.hugegraph.config.HugeConfig;
 import org.apache.hugegraph.id.Id;
 import org.apache.hugegraph.id.IdGenerator;
 import org.apache.hugegraph.job.EphemeralJob;
+import org.apache.hugegraph.masterelection.GlobalMasterInfo;
 import org.apache.hugegraph.query.Condition;
 import org.apache.hugegraph.query.ConditionQuery.OptimizedType;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.IdQuery;
+import org.apache.hugegraph.struct.schema.EdgeLabel;
+import org.apache.hugegraph.struct.schema.IndexLabel;
 import org.apache.hugegraph.struct.schema.VertexLabel;
 import org.apache.hugegraph.structure.BaseEdge;
 import org.apache.hugegraph.structure.HugeEdge;
 import org.apache.hugegraph.structure.HugeElement;
 import org.apache.hugegraph.structure.HugeVertex;
+import org.apache.hugegraph.structure.Index;
+import org.apache.hugegraph.task.EphemeralJobQueue;
+import org.apache.hugegraph.task.EphemeralJobQueue.BatchEphemeralJob;
 import org.apache.hugegraph.testutil.Assert;
 import org.apache.hugegraph.testutil.Whitebox;
 import org.apache.hugegraph.type.HugeType;
@@ -55,6 +63,176 @@ import org.junit.Test;
 import org.mockito.Mockito;
 
 public class GraphTransactionTest {
+
+    @Test
+    public void testBatchCleanupContinuesAfterDroppedVertexAndEdgeLabels() throws Exception {
+        HugeGraph graph = openMemoryGraph("dropped_label_batch_cleanup_test");
+        try {
+            graph.schema().propertyKey("num").asInt().create();
+            graph.schema().propertyKey("retiredEdgeNum").asInt().create();
+            VertexLabel retired = graph.schema().vertexLabel("retired").useCustomizeNumberId()
+                                       .properties("num").create();
+            VertexLabel active = graph.schema().vertexLabel("active").useCustomizeNumberId()
+                                      .properties("num").create();
+            EdgeLabel retiredEdge = graph.schema().edgeLabel("retiredEdge")
+                                         .sourceLabel("active").targetLabel("active")
+                                         .properties("retiredEdgeNum").create();
+            IndexLabel retiredByNum = graph.schema().indexLabel("retiredByNum")
+                                           .onV("retired").by("num").range().create();
+            IndexLabel activeByNum = graph.schema().indexLabel("activeByNum")
+                                          .onV("active").by("num").range().create();
+            graph.schema().indexLabel("retiredEdgeByNum").onE("retiredEdge")
+                 .by("retiredEdgeNum").range().create();
+
+            HugeVertex retiredVertex = (HugeVertex) graph.addVertex(T.label, "retired",
+                                                                    T.id, 1L, "num", 5);
+            HugeVertex activeVertex = (HugeVertex) graph.addVertex(T.label, "active",
+                                                                   T.id, 2L, "num", 5);
+            HugeEdge edge = (HugeEdge) activeVertex.addEdge("retiredEdge", activeVertex,
+                                                            "retiredEdgeNum", 5);
+            graph.tx().commit();
+
+            Id numId = graph.propertyKey("num").id();
+            Id retiredEdgeNumId = graph.propertyKey("retiredEdgeNum").id();
+            HugeGraphParams params = Whitebox.getInternalState(graph, "params");
+
+            // Snapshot the pre-drop label so indexLabels() remains populated after removal.
+            HugeVertex staleRetiredVertex = snapshotVertexWithIndex(graph, retiredVertex, retired,
+                                                                    numId, retiredByNum.id(), 5);
+
+            // Persist a stale range index entry for the live label so commit verification is real.
+            Index staleIndex = new Index(graph, activeByNum);
+            staleIndex.elementIds(activeVertex.id());
+            staleIndex.fieldValues(999);
+            params.graphTransaction().indexTransaction()
+                  .doAppend(params.serializer().writeIndex(staleIndex));
+            graph.tx().commit();
+
+            ConditionQuery retiredQuery = new ConditionQuery(HugeType.VERTEX);
+            retiredQuery.eq(HugeKeys.LABEL, retired.id());
+            retiredQuery.query(Condition.gte(numId, 0));
+            retiredQuery.recordIndexValue(numId, staleRetiredVertex.id(), 999);
+            retiredQuery.selectedIndexField(numId);
+            retiredQuery.test(staleRetiredVertex.element());
+            Assert.assertTrue(retiredQuery.existLeftIndex(staleRetiredVertex.id()));
+
+            ConditionQuery retiredEdgeQuery = new ConditionQuery(HugeType.EDGE);
+            retiredEdgeQuery.eq(HugeKeys.LABEL, retiredEdge.id());
+            retiredEdgeQuery.query(Condition.gte(retiredEdgeNumId, 0));
+            retiredEdgeQuery.recordIndexValue(retiredEdgeNumId, edge.id(), 999);
+            retiredEdgeQuery.selectedIndexField(retiredEdgeNumId);
+            retiredEdgeQuery.test(edge.element());
+            Assert.assertTrue(retiredEdgeQuery.existLeftIndex(edge.id()));
+
+            ConditionQuery activeQuery = new ConditionQuery(HugeType.VERTEX);
+            activeQuery.eq(HugeKeys.LABEL, active.id());
+            activeQuery.query(Condition.gte(numId, 0));
+            activeQuery.recordIndexValue(numId, activeVertex.id(), 999);
+            activeQuery.selectedIndexField(numId);
+            activeQuery.test(activeVertex.element());
+            Assert.assertTrue(activeQuery.existLeftIndex(activeVertex.id()));
+
+            RemoveLeftIndexJob retiredJob = newRemoveLeftIndexJob(retiredQuery, staleRetiredVertex);
+            RemoveLeftIndexJob retiredEdgeJob = newRemoveLeftIndexJob(retiredEdgeQuery, edge);
+            RemoveLeftIndexJob activeJob = newRemoveLeftIndexJob(activeQuery, activeVertex);
+
+            graph.taskScheduler().waitUntilTaskCompleted(graph.removeEdgeLabel(retiredEdge.id()), 30L);
+            graph.removePropertyKey(retiredEdgeNumId);
+            graph.taskScheduler().waitUntilTaskCompleted(graph.removeVertexLabel(retired.id()), 30L);
+
+            EphemeralJobQueue queue = Mockito.spy(new EphemeralJobQueue(params));
+            Mockito.doNothing().when(queue).reScheduleIfNeeded();
+            queue.add(retiredJob);
+            queue.add(retiredEdgeJob);
+            queue.add(activeJob);
+
+            BatchEphemeralJob batch = new BatchEphemeralJob(queue);
+            Whitebox.setInternalState(batch, "graph", graph);
+            Whitebox.setInternalState(batch, "params", params);
+            Object removed = batch.call();
+
+            Assert.assertEquals(2L, removed);
+            Assert.assertFalse(retiredQuery.existLeftIndex(staleRetiredVertex.id()));
+            Assert.assertFalse(retiredEdgeQuery.existLeftIndex(edge.id()));
+            Assert.assertFalse(activeQuery.existLeftIndex(activeVertex.id()));
+            Assert.assertFalse(graph.traversal().V().hasLabel("active").has("num", 999).hasNext());
+            Assert.assertEquals(activeVertex.id(),
+                                graph.traversal().V().hasLabel("active").has("num", 5).next().id());
+        } finally {
+            graph.clearBackend();
+            graph.close();
+        }
+    }
+
+    @Test
+    public void testProcessSecondaryIndexLeftSkipsDroppedIndexLabel() throws Exception {
+        HugeGraph graph = openMemoryGraph("dropped_index_label_cleanup_test");
+        try {
+            graph.schema().propertyKey("num").asInt().create();
+            VertexLabel retired = graph.schema().vertexLabel("retired").useCustomizeNumberId()
+                                       .properties("num").create();
+            IndexLabel retiredByNum = graph.schema().indexLabel("retiredByNum")
+                                           .onV("retired").by("num").range().create();
+            HugeVertex retiredVertex = (HugeVertex) graph.addVertex(T.label, "retired",
+                                                                    T.id, 1L, "num", 5);
+            graph.tx().commit();
+
+            Id numId = graph.propertyKey("num").id();
+            HugeVertex staleRetiredVertex = snapshotVertexWithIndex(graph, retiredVertex, retired,
+                                                                    numId, retiredByNum.id(), 5);
+            ConditionQuery query = new ConditionQuery(HugeType.VERTEX);
+            query.eq(HugeKeys.LABEL, retired.id());
+            query.query(Condition.gte(numId, 0));
+
+            RemoveLeftIndexJob job = newRemoveLeftIndexJob(query, staleRetiredVertex);
+            graph.taskScheduler().waitUntilTaskCompleted(graph.removeVertexLabel(retired.id()), 30L);
+
+            HugeGraphParams params = Whitebox.getInternalState(graph, "params");
+            Whitebox.setInternalState(job, "graph", graph);
+            Whitebox.setInternalState(job, "params", params);
+            Whitebox.setInternalState(job, "tx", params.graphTransaction().indexTransaction());
+
+            Method process = RemoveLeftIndexJob.class.getDeclaredMethod(
+                    "processSecondaryOrSearchIndexLeft", ConditionQuery.class, HugeElement.class);
+            process.setAccessible(true);
+            Assert.assertEquals(0L, process.invoke(job, query, staleRetiredVertex));
+        } finally {
+            graph.clearBackend();
+            graph.close();
+        }
+    }
+
+    private static HugeGraph openMemoryGraph(String store) {
+        HugeConfig config = FakeObjects.newConfig();
+        config.setProperty(CoreOptions.BACKEND.name(), "memory");
+        config.setProperty(CoreOptions.SERIALIZER.name(), "text");
+        config.setProperty(CoreOptions.STORE.name(), store);
+        HugeGraph graph = HugeFactory.open(config);
+        graph.initBackend();
+        graph.serverStarted(GlobalMasterInfo.master(store));
+        return graph;
+    }
+
+    private static HugeVertex snapshotVertexWithIndex(HugeGraph graph, HugeVertex source,
+                                                      VertexLabel label, Id propId,
+                                                      Id indexLabelId, Object propValue) {
+        VertexLabel snapshot = new VertexLabel(graph, label.id(), label.name());
+        snapshot.idStrategy(label.idStrategy());
+        snapshot.properties(propId);
+        snapshot.indexLabels(indexLabelId);
+        HugeVertex vertex = new HugeVertex(graph, source.id(), snapshot);
+        vertex.addProperty(graph.propertyKey(propId), propValue);
+        return vertex;
+    }
+
+    private static RemoveLeftIndexJob newRemoveLeftIndexJob(ConditionQuery query,
+                                                            HugeElement element) throws Exception {
+        Constructor<RemoveLeftIndexJob> constructor =
+                RemoveLeftIndexJob.class.getDeclaredConstructor(
+                        ConditionQuery.class, HugeElement.class);
+        constructor.setAccessible(true);
+        return constructor.newInstance(query, element);
+    }
 
     @Test
     public void testRangeIndexCleanupWithoutMatchingLabel() throws Exception {
