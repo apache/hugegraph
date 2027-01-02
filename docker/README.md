@@ -176,9 +176,13 @@ Or launch directly without cloning:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/apache/hugegraph/master/docker/docker-compose.yml | docker compose -f - up -d --wait
-# Stop later:
-docker compose -p hugegraph-standalone down
+# Optional: also start Vermeer (hugegraph/vermeer:latest, http://127.0.0.1:6688)
+curl -fsSL https://raw.githubusercontent.com/apache/hugegraph/master/docker/docker-compose.yml | docker compose -f - --profile vermeer up -d --wait
+# Stop later (include --profile vermeer if you enabled it):
+docker compose -p hugegraph-standalone --profile vermeer down
 ```
+
+To run only Server without Hubble, append `server` (`up -d --wait server`). The optional `vermeer` profile uses `auth=none` and binds only to `127.0.0.1:6688` (override with `VERMEER_PUBLISH_HOST` only behind proper network controls; override image with `VERMEER_IMAGE`).
 
 Status:
 

@@ -23,6 +23,8 @@ networks:
 volumes:
   server-data:
   hubble-data:
+  vermeer-master-data:
+  vermeer-worker-data:
 
 configs:
   hubble_standalone_properties:
@@ -32,6 +34,31 @@ configs:
       server.direct_url=http://server:8080
       upload_file.location=/hubble/data/upload-files
       dashboard.address=
+  vermeer_master_ini:
+    content: |
+      [default]
+      log_level=info
+      debug_mode=release
+      http_peer=0.0.0.0:6688
+      grpc_peer=0.0.0.0:6689
+      master_peer=vermeer-master:6689
+      run_mode=master
+      task_strategy=1
+      task_parallel_num=1
+      auth=none
+      start_chan_size=10
+      ticker_interval=1
+  vermeer_worker_ini:
+    content: |
+      [default]
+      log_level=info
+      debug_mode=release
+      http_peer=0.0.0.0:6788
+      grpc_peer=vermeer-worker:6789
+      master_peer=vermeer-master:6689
+      run_mode=worker
+      worker_group=$$
+      auth=none
 
 services:
   server:
@@ -87,3 +114,54 @@ services:
       timeout: 5s
       retries: 30
       start_period: 60s
+
+  vermeer-master:
+    profiles: [vermeer]
+    image: ${VERMEER_IMAGE:-hugegraph/vermeer:latest}
+    pull_policy: ${VERMEER_PULL_POLICY:-missing}
+    restart: unless-stopped
+    networks: [hg-net]
+    working_dir: /go/bin/vermeer_data
+    command:
+      - -env=/var/run/vermeer/config/master.ini
+      - -log_prefix=/go/bin/vermeer_data/vermeer.log
+    ports:
+      - "${VERMEER_PUBLISH_HOST:-127.0.0.1}:6688:6688"
+    volumes:
+      - vermeer-master-data:/go/bin/vermeer_data
+    configs:
+      - source: vermeer_master_ini
+        target: /var/run/vermeer/config/master.ini
+        mode: 0444
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:6688/healthcheck >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 15s
+
+  vermeer-worker:
+    profiles: [vermeer]
+    image: ${VERMEER_IMAGE:-hugegraph/vermeer:latest}
+    pull_policy: ${VERMEER_PULL_POLICY:-missing}
+    restart: unless-stopped
+    networks: [hg-net]
+    depends_on:
+      vermeer-master:
+        condition: service_healthy
+    working_dir: /go/bin/vermeer_data
+    command:
+      - -env=/var/run/vermeer/config/worker.ini
+      - -log_prefix=/go/bin/vermeer_data/vermeer.log
+    volumes:
+      - vermeer-worker-data:/go/bin/vermeer_data
+    configs:
+      - source: vermeer_worker_ini
+        target: /var/run/vermeer/config/worker.ini
+        mode: 0444
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 6788"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 15s

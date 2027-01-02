@@ -246,6 +246,32 @@ assert_standalone() {
                          "server.direct_url=http://server:8080"
 }
 
+assert_standalone_vermeer() {
+    local rendered="$1"
+    assert_common "${rendered}" \
+                  '["hubble","server","vermeer-master","vermeer-worker"]' \
+                  '["hubble-data","server-data","vermeer-master-data","vermeer-worker-data"]'
+    assert_hubble "${rendered}" "inline" server
+    jq -e '
+        .services["vermeer-master"].image == "hugegraph/vermeer:latest" and
+        .services["vermeer-master"].pull_policy == "missing" and
+        any(.services["vermeer-master"].ports[];
+            .target == 6688 and .published == "6688" and
+            .host_ip == "127.0.0.1") and
+        any(.services["vermeer-master"].configs[];
+            .source == "vermeer_master_ini" and
+            .target == "/var/run/vermeer/config/master.ini") and
+        .services["vermeer-worker"].image == "hugegraph/vermeer:latest" and
+        .services["vermeer-worker"].depends_on["vermeer-master"].condition == "service_healthy" and
+        any(.services["vermeer-worker"].configs[];
+            .source == "vermeer_worker_ini" and
+            .target == "/var/run/vermeer/config/worker.ini") and
+        (.configs.vermeer_master_ini.content | contains("http_peer=0.0.0.0:6688")) and
+        (.configs.vermeer_worker_ini.content | contains("master_peer=vermeer-master:6689")) and
+        (.configs.vermeer_worker_ini.content | contains("worker_group=$"))
+    ' "${rendered}" >/dev/null
+}
+
 assert_hstore() {
     local rendered="$1"
     assert_common "${rendered}" \
@@ -581,6 +607,8 @@ run_render() {
     assert_trace_ports
     render "${RENDER_DIR}/standalone.json" \
            -f "${DOCKER_DIR}/docker-compose.yml"
+    render "${RENDER_DIR}/standalone-vermeer.json" \
+           -f "${DOCKER_DIR}/docker-compose.yml" --profile vermeer
     render "${RENDER_DIR}/hstore.json" \
            -f "${DOCKER_DIR}/docker-compose-hstore.yml"
     render "${RENDER_DIR}/ha.json" \
@@ -592,6 +620,7 @@ run_render() {
            -f "${DOCKER_DIR}/docker-compose.dev.yml"
 
     assert_standalone "${RENDER_DIR}/standalone.json"
+    assert_standalone_vermeer "${RENDER_DIR}/standalone-vermeer.json"
     assert_hstore "${RENDER_DIR}/hstore.json"
     assert_ha "${RENDER_DIR}/ha.json"
     assert_hubble_test_bind "${DOCKER_DIR}/docker-compose-hstore.yml" hstore
