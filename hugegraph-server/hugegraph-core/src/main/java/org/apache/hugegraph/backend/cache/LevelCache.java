@@ -89,7 +89,12 @@ public final class LevelCache extends AbstractCache<Id, Object> {
     protected boolean write(Id id, Object value, long timeOffset) {
         boolean success = false;
         for (AbstractCache<Id, Object> cache : this.caches) {
-            success |= cache.write(id, value, timeOffset);
+            if (cache.write(id, value, timeOffset)) {
+                success = true;
+            } else {
+                // This level refused the new value, so it must not keep an old one
+                cache.remove(id);
+            }
         }
         return success;
     }
