@@ -17,6 +17,7 @@
 
 package org.apache.hugegraph.unit;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -237,6 +238,80 @@ public class RpcConfigTest extends BaseUnitTest {
             control.disarm();
             owner.destroy();
             Assert.assertFalse(control.retained());
+            Assert.assertTrue(configs.isEmpty());
+        } finally {
+            control.close();
+        }
+    }
+
+    @Test
+    public void testRemoveConsumerRetryAfterClusterFailurePreservesProxyIdentity() {
+        RpcConsumerConfig owner = new RpcConsumerConfig(new HugeConfig(Collections.emptyMap()),
+                                                       "127.0.0.1:1");
+        ConsumerFailure control = new ConsumerFailure(owner, null);
+        control.failUnrefer = false;
+        control.clusterFailure = new IllegalStateException("cluster failure");
+        try {
+            HelloService proxy = owner.serviceProxy(HELLO);
+            Assert.assertSame(control.clusterFailure, captureFailure(() -> {
+                owner.removeServiceProxy(null, HELLO, proxy);
+            }));
+            Assert.assertNull(control.bootstrap.getProxyIns());
+            Assert.assertFalse(owner.removeServiceProxy(null, HELLO, null));
+            Assert.assertTrue(control.retained());
+            Map<String, ConsumerConfig<?>> configs = Whitebox.getInternalState(owner, "configs");
+            Assert.assertSame(control.bootstrap.getConsumerConfig(), configs.get(HELLO));
+
+            control.disarm();
+            Assert.assertTrue(owner.removeServiceProxy(null, HELLO, proxy));
+            Assert.assertFalse(control.retained());
+            Assert.assertTrue(configs.isEmpty());
+            Map<?, ?> proxies = Whitebox.getInternalState(owner, "proxies");
+            Assert.assertTrue(proxies.isEmpty());
+            Assert.assertFalse(owner.removeServiceProxy(null, HELLO, proxy));
+        } finally {
+            control.close();
+        }
+    }
+
+    @Test
+    public void testRemoveConsumerAfterUnreferAllDestroysEachClusterByIdentity() {
+        RpcConsumerConfig owner = new RpcConsumerConfig(new HugeConfig(Collections.emptyMap()),
+                                                       "127.0.0.1:1");
+        ConsumerFailure control = new ConsumerFailure(owner, null);
+        control.disarm();
+        try {
+            HelloService firstProxy = owner.serviceProxy(HELLO);
+            CleanupBootstrap firstBootstrap = control.bootstrap;
+            ConsumerConfig<?> firstConfig = firstBootstrap.getConsumerConfig();
+            control.installConfig();
+            HelloService secondProxy = owner.serviceProxy(HELLO);
+            CleanupBootstrap secondBootstrap = control.bootstrap;
+            Assert.assertNotSame(firstProxy, secondProxy);
+            Assert.assertNotSame(firstBootstrap, secondBootstrap);
+            Assert.assertNotSame(firstConfig, secondBootstrap.getConsumerConfig());
+
+            owner.removeAllServiceProxy();
+            Assert.assertNull(firstBootstrap.getProxyIns());
+            Assert.assertNull(secondBootstrap.getProxyIns());
+            Assert.assertFalse(owner.removeServiceProxy(null, HELLO, null));
+            List<?> bootstraps = Whitebox.getInternalState(owner, "bootstraps");
+            Assert.assertEquals(2, bootstraps.size());
+
+            int beforeRemove = control.destroyCalls.get();
+            Assert.assertTrue(owner.removeServiceProxy(null, HELLO, secondProxy));
+            Assert.assertTrue(bootstraps.contains(firstBootstrap));
+            Assert.assertFalse(bootstraps.contains(secondBootstrap));
+            Assert.assertFalse(owner.removeServiceProxy(null, HELLO, secondProxy));
+            Map<String, ConsumerConfig<?>> configs = Whitebox.getInternalState(owner, "configs");
+            Assert.assertNotNull(configs.get(HELLO));
+
+            Assert.assertTrue(owner.removeServiceProxy(null, HELLO, firstProxy));
+            Assert.assertTrue(bootstraps.isEmpty());
+            Assert.assertTrue(configs.isEmpty());
+            Map<?, ?> proxies = Whitebox.getInternalState(owner, "proxies");
+            Assert.assertTrue(proxies.isEmpty());
+            Assert.assertGte(beforeRemove + 2, control.destroyCalls.get());
         } finally {
             control.close();
         }
@@ -256,6 +331,8 @@ public class RpcConfigTest extends BaseUnitTest {
         private static final AtomicInteger IDS = new AtomicInteger();
         private final RpcConsumerConfig owner;
         private final Throwable referFailure;
+        private final String uniqueId = "cleanup-" + IDS.incrementAndGet();
+        private final List<CleanupBootstrap> bootstraps = new ArrayList<>();
         private final AtomicInteger destroyCalls = new AtomicInteger();
         private Throwable unreferFailure = new IllegalStateException("unrefer failure");
         private Throwable clusterFailure;
@@ -265,19 +342,24 @@ public class RpcConfigTest extends BaseUnitTest {
         private ConsumerFailure(RpcConsumerConfig owner, Throwable referFailure) {
             this.owner = owner;
             this.referFailure = referFailure;
-            ConsumerConfig<HelloService> config = new ConsumerConfig<>();
-            config.setInterfaceId(HELLO).setUniqueId("cleanup-" + IDS.incrementAndGet())
-                  .setProtocol("bolt").setDirectUrl("127.0.0.1:1")
-                  .setLazy(true).setCheck(false).setInJVM(false)
-                  .setBootstrap("hugegraph_cleanup_test").setCluster("hugegraph_cleanup_test");
-            Map<String, ConsumerConfig<?>> configs = Whitebox.getInternalState(owner, "configs");
-            configs.put(HELLO, config);
+            this.installConfig();
             consumerFailure = this;
         }
 
+        private void installConfig() {
+            ConsumerConfig<HelloService> config = new ConsumerConfig<>();
+            config.setInterfaceId(HELLO).setUniqueId(this.uniqueId)
+                  .setProtocol("bolt").setDirectUrl("127.0.0.1:1")
+                  .setLazy(true).setCheck(false).setInJVM(false)
+                  .setBootstrap("hugegraph_cleanup_test").setCluster("hugegraph_cleanup_test");
+            Map<String, ConsumerConfig<?>> configs = Whitebox.getInternalState(this.owner,
+                                                                               "configs");
+            configs.put(HELLO, config);
+        }
+
         private boolean retained() {
-            List<?> bootstraps = Whitebox.getInternalState(this.owner, "bootstraps");
-            return bootstraps.contains(this.bootstrap);
+            List<?> active = Whitebox.getInternalState(this.owner, "bootstraps");
+            return active.contains(this.bootstrap);
         }
 
         private void disarm() {
@@ -288,9 +370,9 @@ public class RpcConfigTest extends BaseUnitTest {
         @Override
         public void close() {
             this.disarm();
-            if (this.bootstrap != null) {
-                this.bootstrap.unRefer();
-                this.bootstrap.getCluster().destroy();
+            for (CleanupBootstrap created : this.bootstraps) {
+                created.unRefer();
+                created.getCluster().destroy();
             }
             consumerFailure = null;
         }
@@ -305,6 +387,7 @@ public class RpcConfigTest extends BaseUnitTest {
             super(config);
             this.control = consumerFailure;
             this.control.bootstrap = this;
+            this.control.bootstraps.add(this);
         }
 
         @Override
