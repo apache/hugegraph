@@ -247,7 +247,7 @@ leader, readiness changes while the process stays alive.
                         ↓
 time     ───────────────┬─────→
 live       200 ━━━━━━━━━┿━ 200
-ready      503 ┄┄┄┄┄┄┄┄┤  200
+ready      503 ┄┄┄┄┄┄┄┄┄┥  200
 ```
 
 Use one short caption to state the assumptions. Check alignment in the
@@ -297,14 +297,35 @@ If you cannot publish the images, give the contributor the rendered files, alt t
 and draft PR body. Keep the PR in draft until the contributor embeds the images
 and they load in the GitHub preview.
 
-In **Verifying these changes**, report what distinguishes the new behavior
-from the old one. Give the relevant input, observed outcome and a meaningful
-boundary when applicable. Skip routine formatting and CI checks, test totals,
-commit hashes, checksums, job IDs and raw logs. Link to detailed evidence
-with a descriptive label when it matters. Explain what the result means in
-plain language. Separate predictions from observations and state material gaps.
-Read the opening and verification together. Can a reviewer tell which original
-problem the observation addresses without opening a log?
+**Explain what the evidence establishes**
+
+In **Verifying these changes**, turn observations into knowledge. Start with
+the behavior that must hold. Ask whether the same evidence could pass if the
+original mistake returned. If it could, narrow the claim or find a better check.
+
+Lead with a **short conclusion**. Use focused Markdown bullets or a compact
+table to connect each claim to its evidence. Choose the smallest comparison
+that distinguishes the two explanations. Explain why the control matters.
+For each independent risk, make clear what the checks cover and where they stop.
+If a gap affects the decision, say what remains uncertain and what would resolve it.
+Separate observed outcomes from predictions, especially with mocks and dry runs.
+
+For example, consider an importer that must leave the source intact.
+
+**A successful copy alone cannot establish that the source survived.**
+
+| Evidence | What it establishes |
+| --- | --- |
+| The copy contains the expected records. | The records reached the destination. |
+| Reading the source again returns the original records. | This case would catch a move that deleted the originals. |
+
+A successful run leaves interruption handling open. Stop a copy midway and
+check the source again before claiming the importer survives interruptions.
+
+Keep the conclusion readable without a log. Omit routine checks, CI summaries,
+suite totals, hashes, job IDs and publishing instructions. Link supporting
+evidence by purpose. Avoid repeating a diagram as a table or restating the
+same numbers in prose. Preview tables at PR width and shorten crowded cells.
 
 Use the current default configuration for focused checks. Exercise legacy
 or alternative configurations only when the change affects them, a compatibility

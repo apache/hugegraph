@@ -44,11 +44,16 @@ Use the [template](.github/PULL_REQUEST_TEMPLATE.md) and [writing guide](docs/CO
 to write a self-contained opening. Name the feature, action, problem and consequence
 in plain language before code details. Give a concrete input and result, including
 the conditions that trigger the issue. Distinguish illustrations from reproductions.
-For tests, explain the corrected expectation
-in context and whether production behavior changes. Label any forced mock results.
-Write for a reader who has not seen the diff. Report the observed behavior and
-material gaps. Omit routine CI, formatting checks, hashes, job IDs and raw logs.
-Use the current default configuration unless other modes matter or are required.
+For tests, explain the corrected expectation and whether production behavior changes.
+
+Turn raw data into knowledge reviewers can use. Start from the behavior that
+must hold. Explain why the old approach fails and why this choice addresses it.
+In verification, lead with a **conclusion**. Use short Markdown bullets or a
+compact comparison table to show which observation would catch the regression,
+what the control rules out and which important risk remains untested.
+Distinguish measured results from predictions and label forced mock outcomes.
+Omit CI summaries, formatting checks, hashes, job IDs, logs and publishing notes.
+Use current defaults unless another configuration matters or is required.
 
 Every PR except a typo-only fix must include **both** under **Main Changes**.
 

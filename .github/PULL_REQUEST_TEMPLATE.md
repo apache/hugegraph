@@ -1,6 +1,8 @@
 <!--
 Keep the PR focused on one issue. Use type(scope): description, e.g. "fix(server): handle missing vertices".
 The scope is optional.
+Write for someone who has not seen the diff. Explain the rule, why it matters and the trade-off.
+Keep a detail only if it helps the reader understand or verify that decision.
 See https://github.com/apache/hugegraph/blob/master/docs/CONTRIBUTING.md#write-the-pr-description
 -->
 
@@ -38,10 +40,12 @@ Except for typo-only fixes, verify every visual against the diff. -->
 ## Verifying these changes
 
 <!--
-What did you observe that tells a reviewer the change works? Give the input and result.
-Omit routine checks, CI summaries, hashes, job IDs and raw command output.
+Turn observations into knowledge. Start with a bold conclusion about the problem above.
+Use short Markdown bullets or a compact table. Which result would expose the old mistake?
+What does a control or boundary case rule out? State any material gap and why it matters.
+Keep only evidence that changes the conclusion. Distinguish predictions and forced mock results.
+Omit command output, CI summaries, hashes, test totals, work logs and publishing instructions.
 Use the current default configuration. Cover legacy modes only when relevant or required.
-Separate measured results from expectations. Label stubs and mention material gaps.
 For performance claims, include baseline, workload, units and regressions.
 -->
 
