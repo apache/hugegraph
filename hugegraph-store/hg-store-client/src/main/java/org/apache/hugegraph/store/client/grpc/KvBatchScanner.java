@@ -44,6 +44,7 @@ import org.apache.hugegraph.store.grpc.stream.ScanCancelRequest;
 import org.apache.hugegraph.store.grpc.stream.ScanReceiptRequest;
 import org.apache.hugegraph.store.grpc.stream.ScanStreamBatchReq;
 
+import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import lombok.extern.slf4j.Slf4j;
 
@@ -122,7 +123,7 @@ public class KvBatchScanner implements Closeable {
      */
     public void sendQuery(HgScanQuery query) {
         synchronized (this.sender) {
-            if (running) {
+            if (running && !this.notifier.hasFailed()) {
                 this.sender.onNext(
                         ScanStreamBatchReq.newBuilder()
                                           .setHeader(
@@ -184,6 +185,11 @@ public class KvBatchScanner implements Closeable {
             }
         } catch (InterruptedException e) {
             log.error("exception ", e);
+        }
+        // A closed channel can invoke onError before scanBatch2 returns its request observer.
+        if (this.sender == null) {
+            this.running = false;
+            return;
         }
         synchronized (this.sender) {
             try {
@@ -269,11 +275,11 @@ public class KvBatchScanner implements Closeable {
          * Split task, task split into multiple gRPC requests
          */
         public void splitTask() {
-            if (this.finished || this.splitting) {
+            if (this.finished || this.splitting || this.notifier.hasFailed()) {
                 return;
             }
             synchronized (this) {
-                if (this.finished) {
+                if (this.finished || this.notifier.hasFailed()) {
                     return;
                 }
                 this.splitting = true;
@@ -315,6 +321,7 @@ public class KvBatchScanner implements Closeable {
 
         KvBatchScanner scanner;
         boolean sortByVertex;
+        private boolean receivedEnd;
 
         KvBatchReceiver(KvBatchScanner scanner, boolean sortByVertex) {
             this.scanner = scanner;
@@ -327,6 +334,9 @@ public class KvBatchScanner implements Closeable {
                 ByteBuffer buffer = value.getStream();
                 int seqNo = value.getSeqNo();
                 boolean isOver = value.getOver();
+                if (isOver) {
+                    this.receivedEnd = true;
+                }
                 scanner.dataArrived(
                         () -> {
                             scanner.sendResponse(seqNo);
@@ -345,11 +355,17 @@ public class KvBatchScanner implements Closeable {
         @Override
         public void onError(Throwable t) {
             log.error("exception ", t);
+            scanner.notifier.recordFailure(t);
             close();
         }
 
         @Override
         public void onCompleted() {
+            if (!this.receivedEnd && scanner.running) {
+                scanner.notifier.recordFailure(Status.DATA_LOSS
+                        .withDescription("Batch scan stream closed before its end marker")
+                        .asRuntimeException());
+            }
             close();
         }
 

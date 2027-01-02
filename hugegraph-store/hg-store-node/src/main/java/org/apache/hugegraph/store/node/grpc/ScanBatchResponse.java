@@ -72,8 +72,10 @@ public class ScanBatchResponse implements StreamObserver<ScanStreamBatchReq> {
     private volatile long limit;
     private ScanQueryRequest query;
     // Last read data time
-    private long activeTime;
+    private volatile long activeTime;
     private volatile State state;
+    private volatile boolean endSent;
+    private boolean sendingBatch;
     private final AtomicBoolean cancelled = new AtomicBoolean();
     private final ScanLifecycle lifecycle;
     private boolean iteratorClosed;
@@ -224,10 +226,14 @@ public class ScanBatchResponse implements StreamObserver<ScanStreamBatchReq> {
     }
 
     private void closeQuery(Throwable error) {
+        closeQuery(error, false);
+    }
+
+    private void closeQuery(Throwable error, boolean inactive) {
         if (error instanceof java.util.concurrent.RejectedExecutionException) {
             error = ScanLifecycle.rejected(this.executor, error);
         }
-        if (!this.cancelled.compareAndSet(false, true)) {
+        if (!this.claimClose(inactive)) {
             return;
         }
         setStateDone();
@@ -237,6 +243,10 @@ public class ScanBatchResponse implements StreamObserver<ScanStreamBatchReq> {
         }
         try {
             closeIter();
+            if (inactive && !this.endSent) {
+                error = Status.DEADLINE_EXCEEDED.withDescription("Batch scan stream inactive")
+                                               .asRuntimeException();
+            }
             if (this.lifecycle.cleanupFailure() != null) {
                 error = Status.INTERNAL.withDescription("Failed to close batch scan iterator")
                                        .withCause(this.lifecycle.cleanupFailure()).asRuntimeException();
@@ -283,9 +293,11 @@ public class ScanBatchResponse implements StreamObserver<ScanStreamBatchReq> {
                 return;
             }
             KvStream.Builder dataBuilder = KvStream.newBuilder().setVersion(1);
-            while (state != State.DONE && iterator.hasNext()
-                   && (seqNo - clientSeqNo < maxInFlightCount)
-                   && this.count < limit) {
+            while (state != State.DONE && this.count < limit && iterator.hasNext()
+                   && (seqNo - clientSeqNo < maxInFlightCount)) {
+                if (this.cancelled.get()) {
+                    return;
+                }
                 KVByteBuffer buffer = new KVByteBuffer(alloc.get());
                 List<ParallelScanIterator.KV> dataList = iterator.next();
                 dataList.forEach(kv -> {
@@ -295,8 +307,21 @@ public class ScanBatchResponse implements StreamObserver<ScanStreamBatchReq> {
                 dataBuilder.setStream(buffer.flip().getBuffer());
                 dataBuilder.setSeqNo(seqNo++);
                 dataBuilder.complete(e -> alloc.release(buffer.getBuffer()));
-                this.sender.onNext(dataBuilder.build());
-                this.activeTime = System.currentTimeMillis();
+                synchronized (this.stateLock) {
+                    if (this.cancelled.get()) {
+                        alloc.release(buffer.getBuffer());
+                        return;
+                    }
+                    this.sendingBatch = true;
+                }
+                try {
+                    this.sender.onNext(dataBuilder.build());
+                } finally {
+                    synchronized (this.stateLock) {
+                        this.activeTime = System.currentTimeMillis();
+                        this.sendingBatch = false;
+                    }
+                }
             }
             if (this.cancelled.get()) {
                 return;
@@ -308,6 +333,7 @@ public class ScanBatchResponse implements StreamObserver<ScanStreamBatchReq> {
                     return;
                 }
                 this.sender.onNext(KvStream.newBuilder().setOver(true).build());
+                this.endSent = true;
                 setStateDone();
                 if (this.inputCompleted) {
                     closeQuery();
@@ -368,9 +394,22 @@ public class ScanBatchResponse implements StreamObserver<ScanStreamBatchReq> {
      * is considered inactive, close the connection to release resources.
      */
     public void checkActiveTimeout() {
-        if ((System.currentTimeMillis() - activeTime) > activeTimeout * 1000L) {
-            log.warn("The stream is not closed, and the timeout is forced to close");
-            closeQuery();
+        if (this.inactivityExpired()) {
+            closeQuery(null, true);
+        }
+    }
+
+    private boolean inactivityExpired() {
+        return System.currentTimeMillis() - this.activeTime > activeTimeout * 1000L;
+    }
+
+    private boolean claimClose(boolean inactive) {
+        if (!inactive) {
+            return this.cancelled.compareAndSet(false, true);
+        }
+        synchronized (this.stateLock) {
+            return !this.sendingBatch && this.inactivityExpired() &&
+                   this.cancelled.compareAndSet(false, true);
         }
     }
 
