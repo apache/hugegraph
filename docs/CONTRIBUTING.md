@@ -99,6 +99,9 @@ Link the related issue when applicable.
 
 ### Write the PR description
 
+Keep the PR title in English when localizing the body. Preserve Gremlin, SQL,
+code, API paths and identifiers as written. Explain them in the reader’s language.
+
 Every PR except a typo-only fix must include **both a compact Unicode diagram
 and at least one inline image** under **Main Changes**. Make **Problem and context**
 readable without the title, issue or diff. Start with the affected feature, a

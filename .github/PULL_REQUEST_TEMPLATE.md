@@ -1,6 +1,7 @@
 <!--
 Keep the PR focused on one issue. Use type(scope): description, e.g. "fix(server): handle missing vertices".
 The scope is optional.
+Keep the PR title in English. Preserve code, queries and technical identifiers verbatim.
 Write for someone who has not seen the diff. Explain the rule, why it matters and the trade-off.
 Keep a detail only if it helps the reader understand or verify that decision.
 See https://github.com/apache/hugegraph/blob/master/docs/CONTRIBUTING.md#write-the-pr-description

@@ -40,6 +40,8 @@ Commons: shared utilities; independent compiler and test settings
 
 ## PR descriptions
 
+Keep PR titles in English, including in localized previews. Preserve code, queries and identifiers.
+
 Use the [template](.github/PULL_REQUEST_TEMPLATE.md) and [writing guide](docs/CONTRIBUTING.md#write-the-pr-description)
 to write a self-contained opening. Name the feature, action, problem and consequence
 in plain language before code details. Give a concrete input and result, including
