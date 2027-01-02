@@ -183,6 +183,22 @@ public class LongEncodingTest extends BaseUnitTest {
         });
 
         Assert.assertThrows(IllegalArgumentException.class, () -> {
+            LongEncoding.encode(1L, "0");
+        }, e -> {
+            Assert.assertEquals("The symbols parameter must contain " +
+                                "at least two characters",
+                                e.getMessage());
+        });
+
+        Assert.assertThrows(IllegalArgumentException.class, () -> {
+            LongEncoding.encode(0L, "0");
+        }, e -> {
+            Assert.assertEquals("The symbols parameter must contain " +
+                                "at least two characters",
+                                e.getMessage());
+        });
+
+        Assert.assertThrows(IllegalArgumentException.class, () -> {
             LongEncoding.encode(-1, "");
         }, e -> {
             Assert.assertContains("Expected non-negative number",
@@ -306,6 +322,14 @@ public class LongEncodingTest extends BaseUnitTest {
             LongEncoding.decode("1", "");
         }, e -> {
             Assert.assertEquals("The symbols parameter can't be empty",
+                                e.getMessage());
+        });
+
+        Assert.assertThrows(IllegalArgumentException.class, () -> {
+            LongEncoding.decode("000", "0");
+        }, e -> {
+            Assert.assertEquals("The symbols parameter must contain " +
+                                "at least two characters",
                                 e.getMessage());
         });
 
