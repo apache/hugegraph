@@ -101,7 +101,10 @@ class MetadataClusterChartTest(unittest.TestCase):
 
     def test_rendered_server_environment_reaches_native_property_mapping(self):
         selected = "production-graph_42"
-        documents = self.documents({"metadataCluster": selected})
+        # One Server replica keeps the local-cache wrapper out of this fixture,
+        # which asserts the property mapping only and mounts no helper source
+        # or Server libraries. test_helm_server_local_cache.py covers that path.
+        documents = self.documents({"metadataCluster": selected, "server": {"replicas": 1}})
         container = self.container(self.workload(documents, "server"), "server")
         environment = {"PATH": os.environ["PATH"], "LC_ALL": "C"}
         for entry in container["env"]:

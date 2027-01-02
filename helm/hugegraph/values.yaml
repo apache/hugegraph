@@ -340,6 +340,24 @@ server:
   # stay on /versions so a Server that merely lost its storage is not restarted.
   readinessPath: /readiness
   backend: hstore
+  # Local vertex and edge caches of every Server. Each Server keeps its own
+  # cache and a commit only updates the cache of the Server that handled it;
+  # other Servers drop their entries only when cache RPC is configured, which
+  # this chart does not do. With several Server Pods a read can then return a
+  # stale value until that entry is evicted (600 s by default), and an
+  # update that reads the cached element first can write the stale value back.
+  # auto | disabled | enabled
+  #   auto:     add missing zero capacities when HPA maxReplicas, or replicas
+  #             without HPA, exceeds one; otherwise preserve the image settings
+  #   disabled: add missing zero capacities even with one Pod
+  #   enabled: add missing image-default capacities; requires configured cache
+  #            RPC with several Server Pods and is unsafe otherwise
+  # The wrapper never changes a capacity a configuration file already defines.
+  # Capacity 0 adds Store reads and can reduce read/traversal performance;
+  # concurrent read-modify-write operations can still lose updates.
+  # "auto" follows the Helm values, not the live replica count: scale with
+  # "helm upgrade", not "kubectl scale".
+  localCache: auto
   resources: {}
   # Server is stateless and may scale past the node count via HPA, so the
   # default only prefers spreading. Use "required" when replicas are always

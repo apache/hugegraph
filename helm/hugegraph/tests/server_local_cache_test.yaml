@@ -1,0 +1,91 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+# Several Server Pods share the HStore backend but not their vertex and edge
+# caches, and this chart does not configure cache RPC, so a read can return
+# another Server's stale value. server.localCache decides whether the wrapper
+# adds zero capacities; test_helm_server_local_cache.py executes the rendered
+# wrapper for the resulting file.
+suite: Server local cache mode
+tests:
+  - it: adds zero capacities with the default multi-replica topology
+    template: server-deployment.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "LOCAL_CACHE_CONFIGURE=true"
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "LOCAL_CACHE_DISABLED=true"
+      - exists:
+          path: spec.template.metadata.annotations.checksum/server-local-cache
+
+  - it: keeps the image defaults with one replica
+    set:
+      server.replicas: 1
+    template: server-deployment.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "LOCAL_CACHE_CONFIGURE=false"
+
+  - it: adds zero capacities with HPA even when replicas is one
+    set:
+      server.replicas: 1
+      server.hpa.enabled: true
+      server.hpa.minReplicas: 1
+      server.hpa.maxReplicas: 3
+      server.resources.requests.cpu: 100m
+    template: server-deployment.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "LOCAL_CACHE_CONFIGURE=true"
+
+  - it: preserves caches when HPA cannot exceed one Pod
+    set:
+      server.hpa.enabled: true
+      server.hpa.minReplicas: 1
+      server.hpa.maxReplicas: 1
+      server.resources.requests.cpu: 100m
+    template: server-deployment.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "LOCAL_CACHE_CONFIGURE=false"
+
+  - it: adds zero capacities with one replica when localCache is disabled
+    set:
+      server.replicas: 1
+      server.localCache: disabled
+    template: server-deployment.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "LOCAL_CACHE_CONFIGURE=true"
+
+  - it: adds the missing image defaults when localCache is enabled
+    set:
+      server.localCache: enabled
+    template: server-deployment.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "LOCAL_CACHE_DISABLED=false"
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: "LOCAL_CACHE_CONFIGURE=true"

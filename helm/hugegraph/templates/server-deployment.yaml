@@ -55,6 +55,7 @@ spec:
         {{- end }}
         # Rolls Server pods when the PD REST Secret its storage wait uses changes.
         checksum/pd-auth: {{ include "hugegraph.pd.authChecksum" . | quote }}
+        checksum/server-local-cache: {{ .Files.Get "files/ServerLocalCache.java" | sha256sum | quote }}
         {{- with .Values.server.podAnnotations }}{{ toYaml . | nindent 8 }}{{- end }}
     spec:
       automountServiceAccountToken: {{ get (get .Values.server "serviceAccount" | default dict) "automountServiceAccountToken" | default false }}
@@ -91,6 +92,11 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      volumes:
+        - name: server-local-cache-tool
+          configMap:
+            name: {{ include "hugegraph.fullname" . }}-server-local-cache
+            defaultMode: 0444
       containers:
         - name: server
           image: {{ include "hugegraph.image" (dict "image" .Values.server.image "appVersion" $.Chart.AppVersion) | quote }}
@@ -107,6 +113,10 @@ spec:
           args:
             - |
               set -euo pipefail
+              {{- $localCacheDisabled := eq (include "hugegraph.server.localCacheDisabled" .) "true" }}
+              LOCAL_CACHE_DISABLED={{ $localCacheDisabled }}
+              LOCAL_CACHE_CONFIGURE={{ or $localCacheDisabled (eq (.Values.server.localCache | default "auto") "enabled") }}
+              LOCAL_CACHE_AUTH={{ .Values.server.auth.enabled }}
               {{- if .Values.server.auth.enabled }}
               : "${PASSWORD:?auth Secret key 'password' must not be empty}"
               # The value is written into a Java properties file, whose parser
@@ -166,6 +176,168 @@ spec:
                 echo "missing or unreadable ${CONF}; refusing to write a stub config" >&2
                 exit 1
               fi
+              # set_prop encodes a space as a backslash, which Commons
+              # Configuration reads as a continuation that could swallow the
+              # capacity line below; none of these values needs a space.
+              for variable in HG_SERVER_USE_PD HG_SERVER_TASK_GREMLIN_TIMEOUT \
+                              HG_SERVER_REST_URL HG_SERVER_MIN_FREE_MEMORY \
+                              HG_SERVER_CLUSTER HG_SERVER_BACKEND BACKEND; do
+                value="${!variable-}"
+                if [[ "${value}" == *" "* ]]; then
+                  echo "${variable} must not contain a space: the Server image" \
+                       "encodes a space as a line continuation, which could merge" \
+                       "the next property into it; remove the space" >&2
+                  exit 1
+                fi
+              done
+              for variable in HG_SERVER_PD_PEERS HG_SERVER_URLS_TO_PD PD_PEERS; do
+                value="${!variable-}"
+                case "${value}" in
+                  *$'\n'*|*$'\r'*)
+                    echo "${variable} must not contain a newline or carriage return" >&2
+                    exit 1
+                    ;;
+                esac
+              done
+              if [[ "${LOCAL_CACHE_CONFIGURE}" == true || "${LOCAL_CACHE_AUTH}" == true ]]; then
+                # wait-storage.sh applies hugegraph.* env vars as an unescaped
+                # ERE key and a sed replacement, reading env line by line; a
+                # newline anywhere would inject a mapping.
+                if ! env -0 >/dev/null 2>&1; then
+                  echo "env -0 is required to validate the environment" >&2
+                  exit 1
+                fi
+                while IFS= read -r -d '' entry; do
+                  variable=${entry%%=*}
+                  value=${entry#*=}
+                  case "${entry}" in
+                    *$'\n'*|*$'\r'*)
+                      echo "environment variable ${variable} must not contain a" \
+                           "newline or carriage return: wait-storage.sh reads" \
+                           "the environment line by line and would map the extra" \
+                           "lines into the graph configuration" >&2
+                      exit 1
+                      ;;
+                  esac
+                  case "${variable}" in
+                    *hugegraph.*) ;;
+                    *) continue ;;
+                  esac
+                  suffix=${variable#hugegraph.}
+                  if [[ ! "${suffix}" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+                    echo "${variable} is not a valid graph property name" >&2
+                    exit 1
+                  fi
+                  suffix_lower=$(printf '%s' "${suffix}" | LC_ALL=C tr 'A-Z' 'a-z')
+                  if [[ "${suffix_lower}" == include ||
+                        "${suffix_lower}" == includeoptional ]]; then
+                    echo "${variable} is an include directive: Commons" \
+                         "Configuration resolves it when the Server loads the" \
+                         "graph file" >&2
+                    exit 1
+                  fi
+                  if [[ "${LOCAL_CACHE_CONFIGURE}" == true ]]; then
+                    for capacity_key in vertex.cache_capacity edge.cache_capacity; do
+                      capacity_len=${#capacity_key}
+                      suffix_len=${#suffix}
+                      if (( suffix_len >= capacity_len )); then
+                        for (( pad = 0; pad <= suffix_len - capacity_len; pad++ )); do
+                          probe=$(printf '%*s%s%*s' "${pad}" '' "${capacity_key}" \
+                                  "$(( suffix_len - capacity_len - pad ))" '')
+                          if [[ "${probe}" =~ ^${suffix}$ ]]; then
+                            if [[ "${LOCAL_CACHE_DISABLED}" == true ]]; then
+                              echo "${variable} must not match a cache capacity key" \
+                                   "while server.localCache is disabled" >&2
+                              exit 1
+                            fi
+                            if [[ "${suffix}" != "${capacity_key}" ]]; then
+                              echo "${variable} must be the literal capacity name" \
+                                   "while server.localCache is enabled:" \
+                                   "wait-storage.sh matches the suffix as an ERE" >&2
+                              exit 1
+                            fi
+                          fi
+                        done
+                      fi
+                    done
+                  fi
+                  if [[ "${LOCAL_CACHE_AUTH}" == true ]]; then
+                    for auth_key in gremlin.graph auth.token_secret; do
+                      auth_len=${#auth_key}
+                      suffix_len=${#suffix}
+                      if (( suffix_len >= auth_len )); then
+                        for (( pad = 0; pad <= suffix_len - auth_len; pad++ )); do
+                          probe=$(printf '%*s%s%*s' "${pad}" '' "${auth_key}" \
+                                  "$(( suffix_len - auth_len - pad ))" '')
+                          if [[ "${probe}" =~ ^${suffix}$ ]]; then
+                            echo "${variable} must not match the ${auth_key} key" \
+                                 "while authentication is enabled: wait-storage.sh" \
+                                 "runs after enable-auth.sh and would rewrite it" \
+                                 "in the graph configuration" >&2
+                            exit 1
+                          fi
+                        done
+                      fi
+                    done
+                  fi
+                  case "${value}" in
+                    *[[:space:][:cntrl:]]*|*\\*|*'#'*|*'&'*|*'*'*|*'?'*|*'['*|*']'*)
+                      echo "${variable} must not contain whitespace, control" \
+                           "characters, backslashes, #, & or glob characters:" \
+                           "wait-storage.sh writes it into the graph configuration" >&2
+                      exit 1
+                      ;;
+                  esac
+                done < <(env -0)
+                # wait-storage.sh maps these two values as hugegraph.backend
+                # and hugegraph.pd.peers, so they get the same value guard as a
+                # hugegraph.* variable.
+                for variable in HG_SERVER_BACKEND HG_SERVER_PD_PEERS \
+                                BACKEND PD_PEERS; do
+                  value="${!variable-}"
+                  case "${value}" in
+                    *[[:space:][:cntrl:]]*|*\\*|*'#'*|*'&'*|*'*'*|*'?'*|*'['*|*']'*)
+                      echo "${variable} must not contain whitespace, control" \
+                           "characters, backslashes, #, & or glob characters:" \
+                           "wait-storage.sh writes it into the graph configuration" >&2
+                      exit 1
+                      ;;
+                  esac
+                done
+                # enable-auth.sh rewrites any line containing this pattern in
+                # conf/graphs/hugegraph.properties after the entrypoint writes
+                # the value there, so the value must not contain it.
+                if [[ "${LOCAL_CACHE_AUTH}" == true && ! -d conf-bak ]]; then
+                  for variable in HG_SERVER_AUTH_TOKEN_SECRET HG_SERVER_BACKEND \
+                                  HG_SERVER_PD_PEERS BACKEND PD_PEERS; do
+                    value="${!variable-}"
+                    if [[ "${value}" =~ gremlin.graph=org.apache.hugegraph.HugeFactory ]]; then
+                      echo "${variable} must not match the gremlin.graph line" \
+                           "enable-auth.sh rewrites: the entrypoint writes the value" \
+                           "into conf/graphs/hugegraph.properties before" \
+                           "enable-auth.sh runs and the script would change it" >&2
+                      exit 1
+                    fi
+                  done
+                fi
+              fi
+              if [[ "${LOCAL_CACHE_CONFIGURE}" == true ]]; then
+                # The rewrite below replaces whole lines, so a CR or NUL in
+                # rest-server.properties would be dropped before the helper's
+                # shape check sees it.
+                if (( $(LC_ALL=C tr -cd '\000' <"${CONF}" | wc -c) != 0 )); then
+                  echo "${CONF} contains a NUL byte, so the lines the Server image" \
+                       "rewrites cannot be told apart here; remove it" >&2
+                  exit 1
+                fi
+                if (( $(LC_ALL=C tr -cd '\r' <"${CONF}" | wc -c) != 0 )); then
+                  echo "${CONF} has a carriage return, so the lines the Server image" \
+                       "rewrites cannot be told apart here; give every property its" \
+                       "own line ending in a newline, with no carriage return and" \
+                       "no line ending in a backslash" >&2
+                  exit 1
+                fi
+              fi
               TMP=$(mktemp)
               FOUND_USE_PD=false
               FOUND_PD_PEERS=false
@@ -175,7 +347,7 @@ spec:
               # Only the chart's own default is rewritten; an explicit
               # server.advertiseUrl is the operator's to format.
               if [[ "${POD_IP:-}" == *:* && "${HG_SERVER_URLS_TO_PD:-}" == "http://${POD_IP}:"* ]]; then
-                HG_SERVER_URLS_TO_PD="http://[${POD_IP}]:${HG_SERVER_URLS_TO_PD##*:}"
+                HG_SERVER_URLS_TO_PD="http://[${POD_IP}]:${HG_SERVER_URLS_TO_PD#"http://${POD_IP}:"}"
               fi
               {{- if .Values.server.auth.enabled }}
               FOUND_AUTH_ADMIN_PA=false
@@ -183,7 +355,30 @@ spec:
               {{- if $customPort }}
               FOUND_RESTSERVER_URL=false
               {{- end }}
+              # Replacing a managed line drops a trailing backslash, which
+              # would turn the next line into an active property; the helper
+              # only refuses such a file if it still sees the continuation.
+              line_continues() {
+                local trimmed=$1 backslashes=0
+                while [[ -n "${trimmed}" && "${trimmed}" == *[$'\x01'-$'\x20'] ]]; do
+                  trimmed=${trimmed%?}
+                done
+                while [[ "${trimmed}" == *\\ ]]; do
+                  backslashes=$((backslashes + 1))
+                  trimmed=${trimmed%?}
+                done
+                (( backslashes % 2 == 1 ))
+              }
               while IFS= read -r LINE || [[ -n "${LINE}" ]]; do
+                case "${LINE}" in
+                  usePD=*|pd.peers=*|server.urls_to_pd=*|server.deploy_in_k8s=*|auth.admin_pa=*|restserver.url=*)
+                    if [[ "${LOCAL_CACHE_CONFIGURE}" == true ]] && \
+                       line_continues "${LINE}"; then
+                      echo "rest-server.properties continues a line into the next one, so the lines the Server image rewrites cannot be told apart here; give every property its own line ending in a newline, with no carriage return and no line ending in a backslash" >&2
+                      exit 1
+                    fi
+                    ;;
+                esac
                 case "${LINE}" in
                   usePD=*)
                     printf 'usePD=true\n' >>"${TMP}"
@@ -256,6 +451,66 @@ spec:
                 sed -i 's/^networkaddress[.]cache[.]ttl=30$/networkaddress.cache.ttl=3/' ./conf/java-security.properties
               fi
               {{- end }}
+              if [[ "${LOCAL_CACHE_CONFIGURE}" == true ]]; then
+                # Compile last so an invalid credential or a missing config
+                # file still fails with its own message.
+                CACHE_CONFIG_TOOL=/opt/hugegraph-local-cache/ServerLocalCache.java
+                JAVA_HOME=${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")}
+                if [[ ! -x "${JAVA_HOME}/bin/java" || ! -x "${JAVA_HOME}/bin/javac" ]]; then
+                  echo "server.localCache requires a JDK in the Server image (java and javac under JAVA_HOME)" >&2
+                  exit 1
+                fi
+                CACHE_CONFIG_CLASSES=$(mktemp -d)
+                # An empty processor path keeps a javac plugin in lib/* from
+                # running during the compile.
+                CACHE_CONFIG_PROCESSORS=$(mktemp -d)
+                CACHE_CONFIG_LOG=$(mktemp)
+                trap 'rm -rf -- "${CACHE_CONFIG_CLASSES}" "${CACHE_CONFIG_PROCESSORS}" \
+                          "${CACHE_CONFIG_LOG}"' EXIT
+                # A -javaagent in a JVM option variable would run before main
+                # and could print the marker; hand the values over under names
+                # the JVM ignores so the helper can still scan for user.dir.
+                # The compiled helper precedes lib/* so it cannot be shadowed.
+                (
+                  unset PASSWORD HG_SERVER_AUTH_TOKEN_SECRET PD_AUTH_PASSWORD
+                  LOCAL_CACHE_JAVA_OPTS="${JAVA_OPTS-}" \
+                  LOCAL_CACHE_JAVA_OPTIONS="${JAVA_OPTIONS-}" \
+                  LOCAL_CACHE_JDK_JAVA_OPTIONS="${JDK_JAVA_OPTIONS-}" \
+                  LOCAL_CACHE_JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS-}" \
+                  LOCAL_CACHE_UNDERSCORE_JAVA_OPTIONS="${_JAVA_OPTIONS-}" \
+                  LOCAL_CACHE_IBM_JAVA_OPTIONS="${IBM_JAVA_OPTIONS-}" \
+                  LOCAL_CACHE_OPENJ9_JAVA_OPTIONS="${OPENJ9_JAVA_OPTIONS-}" \
+                  env -u JAVA_OPTS -u JAVA_OPTIONS -u JDK_JAVA_OPTIONS \
+                      -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS -u JDK_JAVAC_OPTIONS \
+                      -u IBM_JAVA_OPTIONS -u OPENJ9_JAVA_OPTIONS \
+                    "${JAVA_HOME}/bin/javac" -proc:none \
+                    -processorpath "${CACHE_CONFIG_PROCESSORS}" \
+                    -cp 'lib/*' -d "${CACHE_CONFIG_CLASSES}" "${CACHE_CONFIG_TOOL}"
+                  LOCAL_CACHE_DISABLED="${LOCAL_CACHE_DISABLED}" \
+                  LOCAL_CACHE_AUTH="${LOCAL_CACHE_AUTH}" \
+                  LOCAL_CACHE_JAVA_OPTS="${JAVA_OPTS-}" \
+                  LOCAL_CACHE_JAVA_OPTIONS="${JAVA_OPTIONS-}" \
+                  LOCAL_CACHE_JDK_JAVA_OPTIONS="${JDK_JAVA_OPTIONS-}" \
+                  LOCAL_CACHE_JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS-}" \
+                  LOCAL_CACHE_UNDERSCORE_JAVA_OPTIONS="${_JAVA_OPTIONS-}" \
+                  LOCAL_CACHE_IBM_JAVA_OPTIONS="${IBM_JAVA_OPTIONS-}" \
+                  LOCAL_CACHE_OPENJ9_JAVA_OPTIONS="${OPENJ9_JAVA_OPTIONS-}" \
+                  env -u JAVA_OPTS -u JAVA_OPTIONS -u JDK_JAVA_OPTIONS \
+                      -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS -u JDK_JAVAC_OPTIONS \
+                      -u IBM_JAVA_OPTIONS -u OPENJ9_JAVA_OPTIONS \
+                    "${JAVA_HOME}/bin/java" \
+                    -cp "${CACHE_CONFIG_CLASSES}:lib/*" \
+                    ServerLocalCache apply "$(pwd -P)" >"${CACHE_CONFIG_LOG}"
+                  # The parser still comes from the image's lib/*, which the
+                  # chart cannot add to or replace.
+                  grep -Fqx 'server.localCache: applied' "${CACHE_CONFIG_LOG}"
+                  cat "${CACHE_CONFIG_LOG}" >&2
+                  rm -f -- "${CACHE_CONFIG_LOG}"
+                )
+                # exec replaces this shell, so the EXIT trap never fires.
+                rm -rf -- "${CACHE_CONFIG_CLASSES}" "${CACHE_CONFIG_PROCESSORS}" \
+                  "${CACHE_CONFIG_LOG}"
+              fi
               exec ./docker-entrypoint.sh
           ports:
             - name: http
@@ -341,3 +596,7 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          volumeMounts:
+            - name: server-local-cache-tool
+              mountPath: /opt/hugegraph-local-cache
+              readOnly: true

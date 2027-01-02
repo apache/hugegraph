@@ -1194,7 +1194,7 @@
               "properties": {
                 "value": {
                   "type": "string",
-                  "description": "JWT signing key. Either empty, which defers to existingSecret or autoGenerate, or at least 32 characters: the Server entrypoint rejects a shorter key and the pods CrashLoop."
+                  "description": "JWT signing key. Either empty, which defers to existingSecret or autoGenerate, or at least 32 characters on a single line: the Server entrypoint rejects a shorter key and the pods CrashLoop, and while server.localCache manages the caches the wrapper refuses a newline or carriage return in any environment variable value, including a Secret's."
                 },
                 "existingSecret": {
                   "type": "string"
@@ -1449,7 +1449,13 @@
         },
         "advertiseUrl": {
           "type": "string",
-          "description": "URL registered with PD via server.urls_to_pd. Empty uses the in-cluster Server Service URL. Set to an externally reachable URL for outside Hubble PD discovery."
+          "description": "URL registered with PD via server.urls_to_pd. Empty announces each Server Pod IP. Leading and trailing whitespace is trimmed; the result must be a single-line ASCII URL without whitespace, control characters or backslashes. Set it to an externally reachable URL for outside Hubble PD discovery."
+        },
+        "localCache": {
+          "type": "string",
+          "enum": ["auto", "disabled", "enabled"],
+          "default": "auto",
+          "description": "Local vertex and edge caches of every Server. auto adds missing zero capacities to rest-server.properties and every graph properties file in the graphs directory (conf/graphs/*.properties by default) when HPA maxReplicas, or replicas without HPA, exceeds one; disabled always adds them; enabled adds the image defaults. The wrapper never changes a capacity a file already defines. Cache RPC is not configured by this chart, so several Server Pods with caches enabled return stale values."
         },
         "storageWaitTimeoutSeconds": {
           "type": "integer",

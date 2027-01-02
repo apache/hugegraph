@@ -301,6 +301,7 @@ with `-f`; see [values.yaml](values.yaml) for all fields and their comments.
 |---|---|---|
 | `mode` | Entry and policy defaults | `easy` |
 | `pd.replicas` / `store.replicas` / `server.replicas` | Component replicas | `3` / `3` / `3` |
+| `server.localCache` | Local vertex/edge caches: `auto` adds missing zero capacities when replicas or HPA can exceed one Pod, `disabled` always, `enabled` adds missing image defaults (requires cache RPC with several Pods); capacities a file already defines are not changed by the wrapper; see [operations](docs/operations.md#server-local-caches-with-several-replicas) | `auto` |
 | `hubble.enabled` | Install the UI | `true` |
 | `seatunnel.enabled` / `vermeer.enabled` | Install optional data/computation engines | `false` / `false` |
 | `vermeer.mode` | One Pod with two containers, or separate Master/Worker Pods | `standalone` |

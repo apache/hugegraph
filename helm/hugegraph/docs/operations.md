@@ -26,8 +26,11 @@ key names through the corresponding `key` fields.
 
 The admin password must be printable ASCII without spaces, colons or
 backslashes. The PD REST secret must be printable ASCII without surrounding
-whitespace or backslashes. JWT signing keys must be at least 32 bytes.
-These constraints match the current image's authentication/property encoding.
+whitespace or backslashes. JWT signing keys must be at least 32 bytes on a
+single line: while `server.localCache` manages the caches, the wrapper refuses
+a newline or carriage return in any environment variable value, including a
+Secret's. These constraints match the current image's
+authentication/property encoding.
 
 Optional SeaTunnel and Vermeer are disabled in every HugeGraph preset. When
 enabled, they add independent entry credentials: SeaTunnel's native HTTP Basic
@@ -247,6 +250,181 @@ The startup wrapper sets `usePD=true` and the chart PD peers so all Servers
 share graph metadata. Distributed Servers keep `initStoreEnabled=false` and do
 not concurrently run `init-store`. Each Server registers its Pod address with
 PD unless `server.advertiseUrl` specifies one shared discovery address.
+The chart trims surrounding whitespace from `server.advertiseUrl`; the result
+must be a single-line ASCII URL without whitespace, control characters or
+backslashes.
+
+### Server local caches with several replicas
+
+Each Server keeps its own vertex and edge cache. A commit updates only the
+cache of the Server that handled it, and other Servers drop their entries only
+when cache RPC is configured between them. This chart does not configure cache
+RPC, so with several Server Pods a read can return a value another Server
+replaced until that entry is evicted (600 s by default), and an update that
+reads the cached element first can write the old value back.
+
+`server.localCache` controls the local caches:
+
+- `auto` (default): the wrapper adds missing `vertex.cache_capacity=0` and
+  `edge.cache_capacity=0` to the REST and local graph properties when the
+  release can run more than one Server Pod (HPA `maxReplicas > 1`, or
+  `replicas > 1` without HPA). Otherwise it keeps the image settings.
+- `disabled`: adds missing zero capacities even for one Pod.
+- `enabled`: adds missing image-default capacities. Use this only with a single Server,
+  or when cache RPC has been configured outside this chart. With several
+  Servers and no cache RPC it reintroduces the stale reads described above.
+
+With zero capacities, element lookups require additional Store reads, so
+repeated reads and traversals can be slower than a warm local cache.
+Concurrent read-modify-write operations can still lose updates. A one-replica
+release without HPA growth can keep its caches with `server.localCache: auto`.
+
+The wrapper adds the missing capacities to `rest-server.properties` and to
+every `*.properties` file in the directory `graphs` names in
+`rest-server.properties` (`conf/graphs` by default). A Server attaches the
+`rest-server.properties` values to PD-managed graphs that do not define their
+own; with authentication enabled (the chart default) the auth graph is opened
+from that directory on every start, `init-store` scans the directory, and the
+Gremlin Server and `GraphManager` open every graph file in it (a reload with
+`graph.load_from_local_config=true` does too), so every file needs the zero.
+A PD graph that already stores a
+capacity keeps it. A graph with an alias is never attached local values: if it
+stores no capacity, it keeps the image defaults (caches on). When several
+Server Pods serve it, configure cache RPC or create that graph with
+`vertex.cache_capacity=0` and `edge.cache_capacity=0` in its configs; the
+Server's graph create API accepts them, and it has no endpoint that changes an
+existing graph's stored cache capacities, so changing them means recreating
+the graph.
+Any explicit capacity in PD or a local file is an override; set it to `0` too
+when several Server Pods serve that graph.
+
+For the capacities, the wrapper writes only the keys a file does not define
+and rewrites nothing the file already holds, so comments and non-ASCII values
+are preserved. The capacities are written in front of a file's own bytes. The
+wrapper needs a JDK in the Server image, because it parses each file with the
+Server's own configuration library to decide what is missing.
+
+The Server image rewrites several keys in these files after the wrapper runs,
+and what those edits can reach is decided by the file's physical shape. The
+image replaces the first physical line of a key and deletes the rest, and
+Commons Configuration joins a line into the next one where the line ends in an
+odd number of backslashes once every character up to `U+0020` has been trimmed
+from its end. A comment or blank line is skipped outright and never continues,
+so one ending in a backslash is fine. The image encodes a space as a backslash
+and a space, so a value ending in a space, or in a space followed only by
+trimmed control characters, would create such a continuation. The wrapper
+refuses `HG_SERVER_USE_PD`, `HG_SERVER_REST_URL`,
+`HG_SERVER_TASK_GREMLIN_TIMEOUT`, `HG_SERVER_MIN_FREE_MEMORY`,
+`HG_SERVER_CLUSTER`, `HG_SERVER_BACKEND` and the legacy `BACKEND` alias when
+their value contains a space. The chart reserves the legacy `BACKEND` and
+`PD_PEERS` names, and the wrapper applies the same guards to them as to their
+`HG_SERVER_*` aliases. The chart rejects a trimmed `server.advertiseUrl` that
+is not a single-line ASCII URL without whitespace, control characters or
+backslashes, and the wrapper refuses a newline or carriage return in the raw
+`HG_SERVER_PD_PEERS`, `PD_PEERS` or `HG_SERVER_URLS_TO_PD` environment
+variable if one still reaches it. While `server.localCache` manages the caches
+or authentication is enabled, the wrapper refuses a newline or carriage return
+in any environment variable value (including values from Secrets), and the
+chart refuses `server.extraEnv` values and `server.javaOpts` containing one,
+because `wait-storage.sh` reads the environment line by line and would map the
+extra lines into the graph file. The chart and wrapper also refuse
+`hugegraph.*` names whose suffix could match
+`vertex.cache_capacity` or `edge.cache_capacity` as `wait-storage.sh`'s
+unescaped ERE (dots are wildcards and spaces around `=` are allowed) while
+`server.localCache` is disabled (`auto` with several Pods, or `disabled`).
+While it is enabled they allow only the literal
+`hugegraph.vertex.cache_capacity` and `hugegraph.edge.cache_capacity` names:
+any other suffix that matches a capacity line as an ERE would rewrite an
+unrelated property and leave the capacity unchanged. `wait-storage.sh` then
+applies such an explicit capacity after the helper adds the missing image
+defaults, but only to `conf/graphs/hugegraph.properties`;
+`rest-server.properties`, whose values PD-managed graphs inherit, keeps the
+defaults. The chart and wrapper refuse `hugegraph.include` or
+`hugegraph.includeoptional` in any letter case while either the caches are
+managed or authentication is enabled, because Commons Configuration resolves
+them as include directives when the Server loads the file. The wrapper
+refuses whitespace, control characters, backslashes, `#`, `&` or glob
+characters in the values of those `hugegraph.*` variables, because
+`wait-storage.sh` applies those to the graph file, and it applies the same
+value guard to `HG_SERVER_BACKEND`, `HG_SERVER_PD_PEERS` and the legacy
+`BACKEND` and `PD_PEERS` aliases,
+which it maps as `hugegraph.backend` and `hugegraph.pd.peers`. While
+authentication is enabled, the chart and wrapper also refuse a
+`hugegraph.*` name whose suffix matches `gremlin.graph` or
+`auth.token_secret` as that ERE, because `wait-storage.sh` runs after
+`enable-auth.sh` and would rewrite those keys in the graph configuration.
+With those refused, a file that ends in a newline and has no NUL byte, no
+carriage return, no continuing line, no repeated key and no escaped spelling
+of a key the image maps or of a capacity has one property
+per line, which the image's own edits cannot reshape, and only such a file is
+updated. A file that includes another one is refused too: an include is
+resolved when the Server loads the file, and its path can interpolate a key
+the image rewrites or a system property the Server sets. A capacity line must
+be written as
+`vertex.cache_capacity=0` or `edge.cache_capacity=0` (spaces before `=` are
+allowed), because `wait-storage.sh` matches the key only before `=`. While
+authentication is enabled and the image has not written `conf-bak` yet,
+`enable-auth.sh` appends `auth.authenticator` and `auth.graph_store` to
+`rest-server.properties` and rewrites `gremlin.graph` in
+`conf/graphs/hugegraph.properties` (only that file, whatever `graphs` names).
+The helper therefore refuses a `rest-server.properties` that already defines
+either appended key or an `auth.token_secret` whose text the script would
+rewrite; requires the auth graph, `<graphs>/hugegraph.properties`, to exist;
+and requires the auth graph and every other graph file in that directory to
+resolve `gremlin.graph` to `org.apache.hugegraph.auth.HugeFactoryAuthProxy`
+after `enable-auth.sh` runs. The file the script rewrites (`conf/graphs` is
+the default `graphs` directory) must be written as
+`gremlin.graph=org.apache.hugegraph.HugeFactory`, which the script replaces,
+or already name the auth proxy. If that path is a symlink, `sed -i` replaces
+the symlink entry with a new regular file holding the rewritten target text;
+a target that is itself a loaded `*.properties` file in the `graphs`
+directory must therefore already name the auth proxy, and every other loaded
+graph file must already name it. The helper also refuses a non-ASCII line
+that matches the rewrite under either byte or UTF-8 matching, because GNU
+sed and the helper's byte view can disagree on `.`.
+A `conf-bak` that exists but is not a directory, or a working directory the
+script cannot create it in, is refused as well.
+
+A file refused for a missing final newline, a NUL byte, a carriage return, a
+continuing line, a repeated key, an escaped image or capacity key, a capacity
+line without `=` or an include must be fixed accordingly: one line per
+property, one definition per key, literal keys, with includes inlined.
+An explicitly empty capacity must be set to a number (0 disables the cache) or
+removed.
+Setting `vertex.cache_capacity` and `edge.cache_capacity` explicitly does not
+bypass those checks, and the configuration files the Server image ships already
+satisfy them. Explicit capacities avoid only the
+write-time refusals for a file the wrapper cannot update safely: one that is
+not writable or that resolves outside the working directory. A missing
+`graphs` directory, or one that resolves outside the working directory, is
+refused regardless of explicit capacities. A file the wrapper cannot read must
+be made readable, and a non-regular `*.properties` entry must be removed or
+replaced with a regular file. A Server JVM option that moves `user.dir`, or an
+argument file that could, is refused as well, because the Server resolves a
+relative `graphs` path against it.
+
+The wrapper re-reads every file after writing it and requires each one to
+resolve the capacities it added and no other value differently. One that does
+not is restored to its original bytes and stops the Pod, rather than starting a
+Server whose caches are still on. If that rollback cannot restore a file, the
+Pod stops and names it instead of starting on a half-applied set.
+
+`auto` follows Helm values, not the live replica count. Scale with
+`helm upgrade`, not `kubectl scale`, so the wrapper changes with the topology.
+Quiesce affected traffic during rollout, or use a load-balancer rule that
+keeps cached and uncached Pods from serving concurrently. Before growing a
+one-replica installation, set `server.localCache: disabled` and finish that
+rollout even when the subsequent scale uses Helm. Explicit PD/file overrides
+also require an operator-managed transition.
+
+This matters most when the mode changes. The Server Deployment keeps the
+Kubernetes default `RollingUpdate`, whose `maxSurge` of 25% starts at least one
+extra Pod, so an upgrade from one cached Pod starts a second one before the
+first is removed and both can serve at once. To switch to the zero capacities
+without that window, route traffic away for the duration of the rollout, or
+pause the HPA and run `kubectl scale` to zero Server replicas, upgrade, then
+scale back.
+`server.replicas` has a schema minimum of one, so Helm cannot do that step.
 
 At first bootstrap, the chart seeds three shard replicas with at least three
 Stores, or one otherwise. PD persists those settings. Chart changes after

@@ -22,6 +22,12 @@ limitations under the License.
   PD      {{ .Values.pd.replicas }} replica(s)
   Store   {{ .Values.store.replicas }} replica(s)
   Server  {{ if .Values.server.hpa.enabled }}HPA {{ .Values.server.hpa.minReplicas }}-{{ .Values.server.hpa.maxReplicas }}{{ else }}{{ .Values.server.replicas }} replica(s){{ end }}
+{{- if eq (include "hugegraph.server.localCacheDisabled" .) "true" }}
+  Missing Server local vertex/edge cache capacities are zero (server.localCache={{ .Values.server.localCache | default "auto" }}).
+  Explicit PD/file capacities are preserved. A PD graph with an alias is not attached local values; set its capacities to 0 when several Pods serve it. See helm/hugegraph/docs/operations.md#server-local-caches-with-several-replicas.
+{{- else if and (eq (.Values.server.localCache | default "auto") "enabled") (gt (int (ternary .Values.server.hpa.maxReplicas .Values.server.replicas .Values.server.hpa.enabled)) 1) }}
+  WARNING: server.localCache=enabled keeps local caches on with several Server Pods; configure cache RPC or use auto/disabled. See helm/hugegraph/docs/operations.md#server-local-caches-with-several-replicas.
+{{- end }}
 {{- if $hubbleEnabled }}
   Hubble  1 replica (UI)
 {{- end }}
