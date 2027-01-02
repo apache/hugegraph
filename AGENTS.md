@@ -41,21 +41,30 @@ Commons: shared utilities; independent compiler and test settings
 ## PR descriptions
 
 Use the [template](.github/PULL_REQUEST_TEMPLATE.md) and [writing guide](docs/CONTRIBUTING.md#write-the-pr-description)
-to describe the before/after behavior and report verification results. For test-only
-PRs, lead with the corrected expectation and say whether production behavior changes.
-Label any forced mock results or show only what you measured.
+to write a self-contained opening. Name the feature, action, problem and consequence
+in plain language before code details. Give a concrete input and result, including
+the conditions that trigger the issue. Distinguish illustrations from reproductions.
+For tests, explain the corrected expectation
+in context and whether production behavior changes. Label any forced mock results.
+Write for a reader who has not seen the diff. Report the observed behavior and
+material gaps. Omit routine CI, formatting checks, hashes, job IDs and raw logs.
+Use the current default configuration unless other modes matter or are required.
 
 Every PR except a typo-only fix must include **both** under **Main Changes**.
 
-- A compact Unicode diagram in a fenced `text` block. Aim for about 32 columns
-  for short diagrams. Preview at 360 px with images hidden.
-- An inline image with descriptive alt text. Put the key comparison early.
+- A compact Unicode diagram in a fenced `text` block. Draw the relationship
+  that explains the result. Use timelines for timing, aligned comparisons for
+  changes, and trees only for genuine branches. Aim for about 32 columns for
+  short diagrams. Preview at 360 px with images hidden.
+- One or more inline images with descriptive alt text. Lead with the highest-risk decision.
+  Use multiple images when one view would omit an independent mechanism or crowd
+  the comparison. Keep interacting steps together. Use prose or a table for simple facts.
   Prefer a GIF when motion explains the change more clearly than stills, as
   in [#3653](https://github.com/apache/hugegraph/pull/3653). Make the first
   frame clear on its own. Keep the outcome visible or label intermediate values
   so readers can join mid-loop. Do not use Graphviz or chains of text boxes.
 
-Both views can cover the same step. Check alignment, image loading and accuracy
+Check every diagram and image for alignment, loading and accuracy
 against the latest diff before requesting review.
 
 ## Build and validation

@@ -9,30 +9,40 @@ See https://github.com/apache/hugegraph/blob/master/docs/CONTRIBUTING.md#write-t
 <!--
 Link any related issue. Use "Closes #1234" only if this PR resolves it.
 Link any related design or mailing list discussion.
-Give one input or scenario. What happens today, why, and what should happen after this change?
-For test-only PRs, lead with the corrected expectation and say whether production behavior changes.
+Make the opening understandable on its own. Name the affected feature, what someone does,
+what goes wrong and why it matters. Give one concrete input and its result, such as a query,
+request or operator action. Name any setup needed to trigger the issue.
+If an example only illustrates the idea, identify the actual reproduction separately.
+For tests, explain the wrong expectation in that context and whether production behavior changes.
 -->
 
 ## Main Changes
 
-<!-- Except for typo-only fixes, both visuals are required here.
-Add a Unicode diagram in a fenced `text` block. Aim for about 32 columns for short diagrams.
+<!-- Except for typo-only fixes, include a Unicode diagram and at least one inline image here.
+Use a fenced `text` block to show what changes and what stays fixed.
+Match the shape to the question. Try a timeline, a sequence, aligned states or
+a record layout. Reserve trees for real branches. Avoid repeating a list of files or endpoints.
+Aim for about 32 columns for short diagrams.
 Preview at 360 px with images hidden. Can reviewers still follow the change?
-Place the main image near the start of this section. Give it descriptive alt text.
+Which decisions must reviewers verify? Lead with the highest-risk one.
+Use multiple images if a single view would crowd or omit an independent mechanism.
+Keep interacting steps together. Give each image descriptive alt text and a short takeaway.
 Use stills for comparisons that readers can make at a glance. Prefer a GIF when
 motion makes the change easier to follow, as in #3653. If you animate the change,
-show the outcome in the first frame. Both views can show the same step.
+show the outcome in frame one. Keep it visible or label intermediate values.
 Do not use Graphviz or recreate a chain of generic text boxes with another tool. -->
 
 <!-- Explain why this approach works, its main trade-off and what stays unchanged.
-Except for typo-only fixes, verify both visuals against the diff. -->
+Except for typo-only fixes, verify every visual against the diff. -->
 
 ## Verifying these changes
 
 <!--
-Give the setup and observed results for the main path and a boundary case, or note why no tests are needed.
-State what remains untested. For benchmarks, include the baseline, workload, units and any regressions.
-Label results forced by mocks or stubs, or report only what you measured.
+What did you observe that tells a reviewer the change works? Give the input and result.
+Omit routine checks, CI summaries, hashes, job IDs and raw command output.
+Use the current default configuration. Cover legacy modes only when relevant or required.
+Separate measured results from expectations. Label stubs and mention material gaps.
+For performance claims, include baseline, workload, units and regressions.
 -->
 
 <!-- Replace the placeholders below on one line.

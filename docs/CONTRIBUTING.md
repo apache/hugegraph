@@ -100,21 +100,45 @@ Link the related issue when applicable.
 ### Write the PR description
 
 Every PR except a typo-only fix must include **both a compact Unicode diagram
-and an inline image** under **Main Changes**. Give a concrete before/after
-example. Explain what the user sees today, why it happens and what changes.
-Name the part of the system that makes the decision.
+and at least one inline image** under **Main Changes**. Make **Problem and context**
+readable without the title, issue or diff. Start with the affected feature, a
+concrete action, the unexpected result and its consequence. Explain the cause
+in plain language before naming methods. Say what changes and what stays fixed.
 
-For a test-only PR, lead with the corrected expectation and say whether
-production behavior changes. For example, “The test now expects one call to
-`query.test()` instead of zero. Intersecting `LABEL IN (1, 2)` with `LABEL = 1`
-leaves two conditions even though only one label matches. Filtering is unchanged.”
+Give a concrete example in the opening. Show a query, request, setting or
+operator action with its observed and intended outcomes. Include the setup
+needed to reach the affected path. If the example only explains the input,
+say where the failure was actually reproduced.
 
-Both views can explain the same step or cover different aspects of the change.
-In the example below, the GIF shows when the converter can write a copy and
-the Unicode diagram shows which bytes change.
+For a test-only PR, name the incorrect expectation and what stays unchanged.
+For example, a graph contains edges labeled `knows` and `likes`.
+Both queries below return only `knows` edges, but the second has two filters.
 
-**Required inline image.** Put the key illustration near the start of
-**Main Changes**. Use one or more stills when reviewers can compare the
+```groovy
+g.E().hasLabel('knows')
+g.E().hasLabel('knows', 'likes').hasLabel('knows')
+```
+
+These queries illustrate the filters. The memory backend did not use index
+optimization in this example. The failing Java test explicitly selected the
+index path and expected the second query to skip checking the candidate edge.
+It now expects one check. Production filtering is unchanged.
+
+The minimum applies to the whole PR. The Unicode diagram and an image can
+explain the same step or cover different questions.
+
+**Plan the images.** Identify the decisions and failure paths a reviewer must
+verify. Put the highest-risk comparison near the start of **Main Changes**.
+If one image would omit a key mechanism, shrink labels or mix unrelated paths,
+use multiple images. Give each a short takeaway and place it beside the relevant
+explanation. Check that every important path is easy to find at PR width.
+
+Keep related steps together when the interaction explains the result. Two
+threads in a deadlock belong on one timeline. A large diff may still describe
+one decision. Beyond the required pair, skip redundant views. Use a small table for
+simple mappings. For example, compare old and new defaults in a table.
+
+Choose the format separately for each question. Use stills when reviewers can compare the
 outcomes at a glance. Prefer a short looping GIF when motion makes a decision,
 sequence or change of state easier to follow than the stills would.
 
@@ -173,8 +197,8 @@ function moveMarker(path, marker, t, start, end) {
     can help keep the file small.
   - The example above highlights both prefixes together. Its renderer captures
     250 frames at 20 FPS for a 12.5 s loop (1400×590, ~490 KB).
-- For a static comparison, prefer native image generation when available.
-  Otherwise, render HTML or SVG to PNG. When prompting a model, use the diff
+- For exact labels or geometry, prefer HTML or SVG rendered to PNG.
+  Native image generation is optional. When prompting a model, use the diff
   and tests to specify one input, the condition that changes the outcome and
   what must stay fixed. For the example above, try this prompt.
 
@@ -194,17 +218,41 @@ function moveMarker(path, marker, t, start, end) {
 - Use a small table if support varies by backend, topology or input.
 
 **Required Unicode diagram.** Include at least one diagram in a fenced `text`
-block so reviewers can follow the change even when images fail to load.
+block. The diagram can focus on one decision. With images hidden, the
+diagram and prose together should still explain the change.
 Use Unicode lines, branches or arrows. A screenshot, ASCII-only sketch or
 Mermaid block cannot replace it. Aim for about **32 columns** for short diagrams.
 Preview at **360 px** with images hidden. Check that the change is still clear
 without scrolling sideways. Shorten labels or stack branches if needed.
 
-- For architecture, outline components as in the [HugeGraph README](../README.md#architecture).
-  For records, draw field boundaries and align matching fields vertically.
-- For flows, keep short sequences on one line (`Check → Convert → Verify`).
-  Reserve rounded boxes for key decisions or endpoints. Use a tree for simple branches.
-- For parallel paths, align equivalent steps side by side and join only at shared outcomes.
+Choose the shape that makes the important relationship visible. A tree
+works when the reader must choose between branches. Avoid turning an
+inventory of components or endpoints into a tree. Use a table for a lookup.
+
+- **Timing or concurrency** — align events on a shared timeline. Mark the
+  instant the outcome changes and show what continues through it.
+- **Requests or retries** — draw the participants, the failed exchange and
+  where the next request goes. Keep the participants in the same positions.
+- **Data or layout changes** — align the old and new values or draw field
+  boundaries. Keep unchanged fields in place.
+- **Filtering** — show the candidate sets, the operation and the result.
+  If identical results hide different work, label the work on each row.
+
+**Example — When does traffic resume?** A Store has completed local
+recovery. All other readiness checks pass. When the last group finds its
+leader, readiness changes while the process stays alive.
+
+```text
+                   leader known
+                        ↓
+time     ───────────────┬─────→
+live       200 ━━━━━━━━━┿━ 200
+ready      503 ┄┄┄┄┄┄┄┄┤  200
+```
+
+Use one short caption to state the assumptions. Check alignment in the
+rendered font, especially when mixing CJK text and code. If the diagram
+only repeats the image labels, show a different relationship or boundary.
 
 **Which bytes change?** In this HStore example, a lookup using graph ID `0x0000`
 misses a key stored under `0xFFFE`. The offline converter rewrites the two-byte
@@ -238,22 +286,33 @@ Unknown or conflicting historical ownership stops conversion.
 | What if two graphs claim the record? | Check that conversion stops before writing the record. |
 | Is the cluster ready to switch over? | The offline check cannot establish this. Report cluster testing separately. |
 
-**Publishing the image.** Keep images made only for the PR description and their
-source files out of the PR commits. Upload the rendered GIF or PNG to a GitHub Gist.
+**Publishing images.** Keep images made only for the PR description and their
+source files out of the PR commits. Upload each rendered GIF or PNG to a GitHub Gist.
 For binary files, create a gist with a short README, clone it, then commit and push
 the image to the gist's own repository. Copy the image's **Raw** URL for that revision
 and embed it in the PR body with descriptive alt text. For example, use
 `![Only the graph ID prefix changes](https://gist.githubusercontent.com/OWNER/GIST_ID/raw/REVISION/flow.gif)`.
 
-If you cannot publish the image, give the contributor the rendered file, alt text
-and draft PR body. Keep the PR in draft until the contributor embeds the Gist image
-and it loads in the GitHub preview.
+If you cannot publish the images, give the contributor the rendered files, alt text
+and draft PR body. Keep the PR in draft until the contributor embeds the images
+and they load in the GitHub preview.
 
-In **Verifying these changes**, give the setup, action and observed result for the
-main path and a boundary case. State what remains untested. For performance claims,
-include the baseline, workload, units and any regressions. Summarize results and link
-to detailed logs. Before requesting review, preview the PR on GitHub. Check that
-the Unicode diagram stays aligned, the image loads and both match the latest diff.
+In **Verifying these changes**, report what distinguishes the new behavior
+from the old one. Give the relevant input, observed outcome and a meaningful
+boundary when applicable. Skip routine formatting and CI checks, test totals,
+commit hashes, checksums, job IDs and raw logs. Link to detailed evidence
+with a descriptive label when it matters. Explain what the result means in
+plain language. Separate predictions from observations and state material gaps.
+Read the opening and verification together. Can a reviewer tell which original
+problem the observation addresses without opening a log?
+
+Use the current default configuration for focused checks. Exercise legacy
+or alternative configurations only when the change affects them, a compatibility
+claim depends on them or project checks require them. For performance claims,
+include the baseline, workload, units and any regressions.
+
+Before requesting review, preview the PR on GitHub. Check that
+each Unicode diagram stays aligned, all images load and every visual matches the latest diff.
 
 ### Review the final diff
 
