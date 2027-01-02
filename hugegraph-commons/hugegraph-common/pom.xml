@@ -39,7 +39,7 @@
     <properties>
         <!-- Use parent params -->
         <okhttp.version>4.10.0</okhttp.version>
-        <jjwt.version>0.11.5</jjwt.version>
+        <jjwt.version>0.13.0</jjwt.version>
     </properties>
 
     <dependencies>
