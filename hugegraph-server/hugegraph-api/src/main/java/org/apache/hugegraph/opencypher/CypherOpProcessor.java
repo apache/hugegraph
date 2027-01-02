@@ -248,6 +248,7 @@ public class CypherOpProcessor extends AbstractEvalOpProcessor {
 
         Seq<GremlinStep> ir = ast.translate(strTranslator.flavor(),
                                             strTranslator.features(), procedureContext);
+        ir = CypherContainerIndexNulls.guardComparisons(ir);
 
         Map<String, CypherType> returnTypes = ast.getReturnTypes();
         if (strTranslator.isEnabled(TranslatorFeature.CYPHER_EXTENSIONS)) {
