@@ -49,9 +49,11 @@ Every PR except a typo-only fix must include **both** under **Main Changes**.
 
 - A compact Unicode diagram in a fenced `text` block. Aim for about 32 columns
   for short diagrams. Preview at 360 px with images hidden.
-- An inline image with descriptive alt text. Prefer a GIF when practical, as in
-  [#3653](https://github.com/apache/hugegraph/pull/3653). Animate the change and
-  make the first frame clear on its own. Do not use Graphviz or chains of text boxes.
+- An inline image with descriptive alt text. Put the key comparison early.
+  Prefer a GIF when motion explains the change more clearly than stills, as
+  in [#3653](https://github.com/apache/hugegraph/pull/3653). Make the first
+  frame clear on its own. Keep the outcome visible or label intermediate values
+  so readers can join mid-loop. Do not use Graphviz or chains of text boxes.
 
 Both views can cover the same step. Check alignment, image loading and accuracy
 against the latest diff before requesting review.

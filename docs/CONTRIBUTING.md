@@ -113,7 +113,11 @@ Both views can explain the same step or cover different aspects of the change.
 In the example below, the GIF shows when the converter can write a copy and
 the Unicode diagram shows which bytes change.
 
-**Required inline image.** Prefer a short looping GIF whenever practical.
+**Required inline image.** Put the key illustration near the start of
+**Main Changes**. Use one or more stills when reviewers can compare the
+outcomes at a glance. Prefer a short looping GIF when motion makes a decision,
+sequence or change of state easier to follow than the stills would.
+
 Give each image one question to answer. For a storage change, align the two record
 layouts and highlight the fields that change. For a distributed operation, group
 components by node and draw arrows for the data that crosses the network.
@@ -160,9 +164,10 @@ function moveMarker(path, marker, t, start, end) {
 
 </details>
 
-- Generate the GIF from HTML, SVG or Canvas. Keep the layout fixed and the
-  first frame understandable on its own. Animate the data or decision, such
-  as a record taking one of two paths or a tentative cost dropping from 5 to 1.
+- Generate the GIF from HTML, SVG or Canvas. Keep the layout fixed, show the
+  outcome in the first frame and keep it visible or label intermediate values
+  so readers can join mid-loop. Animate the data or decision, such as a
+  record taking one of two paths or a tentative cost dropping from 5 to 1.
   Pause on the outcome. If only the captions would light up in turn, use a still.
   - Aim for 15–20 FPS, a 6–15 s loop and under 1 MB. Partial-frame optimization
     can help keep the file small.
@@ -184,6 +189,8 @@ function moveMarker(path, marker, t, start, end) {
 - Label outcomes forced by a mock or stub, or show only the measured action.
   If a stub always returns `false`, show how many times the code called it.
   A red cross alone could suggest that the production filter rejected the edge.
+- Label counts where they appear, for example `Calls per case` or `Total calls`.
+  If a counter resets during a loop, distinguish the running value from the result.
 - Use a small table if support varies by backend, topology or input.
 
 **Required Unicode diagram.** Include at least one diagram in a fenced `text`

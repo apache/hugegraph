@@ -18,8 +18,10 @@ For test-only PRs, lead with the corrected expectation and say whether productio
 <!-- Except for typo-only fixes, both visuals are required here.
 Add a Unicode diagram in a fenced `text` block. Aim for about 32 columns for short diagrams.
 Preview at 360 px with images hidden. Can reviewers still follow the change?
-Add an inline image with alt text. Prefer a GIF when practical, as in the #3653 example.
-Animate the change and make the first frame clear on its own. Both views can show the same step.
+Place the main image near the start of this section. Give it descriptive alt text.
+Use stills for comparisons that readers can make at a glance. Prefer a GIF when
+motion makes the change easier to follow, as in #3653. If you animate the change,
+show the outcome in the first frame. Both views can show the same step.
 Do not use Graphviz or recreate a chain of generic text boxes with another tool. -->
 
 - [ ] I explained the before/after behavior and checked that the **Unicode diagram** and **inline image** both render correctly and match the diff.
