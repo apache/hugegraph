@@ -6523,6 +6523,100 @@ public class EdgeCoreTest extends BaseCoreTest {
     }
 
     @Test
+    public void testUpdateEdgesToSameValue() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        graph.traversal().E().property("contribution", "new").iterate();
+        graph.tx().commit();
+
+        this.assertAuthoredEdges("new", 1, "a");
+        this.assertAuthoredEdgesByIndex("contribution", "new", 3);
+        this.assertAuthoredEdgesByIndex("contribution", "old", 0);
+        // An update writes the other indexes of the edge again
+        this.assertAuthoredEdgesByIndex("score", 1, 3);
+    }
+
+    @Test
+    public void testUpdateEdgesOfBothDirectionsToSameValue() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        // This gives each edge twice, with its source and with its target as owner
+        graph.traversal().V().bothE().property("contribution", "new").iterate();
+        graph.tx().commit();
+
+        this.assertAuthoredEdges("new", 1, "a");
+    }
+
+    @Test
+    public void testUpdateEdgesTwice() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        // The last value wins, also if the edge had it before in the same transaction
+        for (String value : new String[]{"last", "middle", "last"}) {
+            graph.traversal().E().property("contribution", value).iterate();
+            graph.traversal().E().property("score", value.length()).iterate();
+        }
+        graph.tx().commit();
+
+        this.assertAuthoredEdges("last", 4, "a");
+        this.assertAuthoredEdgesByIndex("contribution", "last", 3);
+        this.assertAuthoredEdgesByIndex("contribution", "middle", 0);
+        this.assertAuthoredEdgesByIndex("score", 4, 3);
+        this.assertAuthoredEdgesByIndex("score", 6, 0);
+    }
+
+    @Test
+    public void testAppendSameValueToEdges() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        for (String value : new String[]{"b", "c"}) {
+            for (Edge edge : graph.traversal().E().toList()) {
+                edge.property("comment", value);
+                edge.property("score", edge.<Integer>value("score") + 10);
+            }
+        }
+        graph.tx().commit();
+
+        this.assertAuthoredEdges("old", 21, "a", "b", "c");
+        this.assertAuthoredEdgesByIndex("contribution", "old", 3);
+        this.assertAuthoredEdgesByIndex("score", 21, 3);
+    }
+
+    @Test
+    public void testRemoveSameValueFromEdges() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        graph.traversal().E().properties("contribution").drop().iterate();
+        graph.tx().commit();
+
+        this.assertAuthoredEdges(null, 1, "a");
+        this.assertAuthoredEdgesByIndex("contribution", "old", 0);
+        this.assertAuthoredEdgesByIndex("score", 1, 3);
+    }
+
+    @Test
+    public void testRemoveAndSetSameValueOfEdges() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        graph.traversal().E().properties("contribution").drop().iterate();
+        graph.traversal().E().property("contribution", "new").iterate();
+        graph.traversal().E().property("score", 2).iterate();
+        graph.traversal().E().properties("score").drop().iterate();
+        graph.tx().commit();
+
+        this.assertAuthoredEdges("new", null, "a");
+        this.assertAuthoredEdgesByIndex("contribution", "new", 3);
+        this.assertAuthoredEdgesByIndex("score", 1, 0);
+        this.assertAuthoredEdgesByIndex("score", 2, 0);
+    }
+
+    @Test
     public void testUpdateEdgePropertyOfSortKey() {
         Edge edge = initEdgeTransfer();
 
@@ -8188,6 +8282,159 @@ public class EdgeCoreTest extends BaseCoreTest {
         }
 
         graph.tx().commit();
+    }
+
+    @Test
+    public void testRollbackSameValueOfEdges() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        // The result of a query by ids is cached
+        Object[] ids = graph.traversal().E().id().toList().toArray();
+        graph.traversal().E(ids).property("contribution", "new").iterate();
+        graph.traversal().E(ids).property("contribution", "newer").iterate();
+        graph.traversal().E(ids).properties("score").drop().iterate();
+        graph.tx().rollback();
+
+        this.assertAuthoredEdges(graph.traversal().E(ids).toList(), "old", 1, "a");
+        this.assertAuthoredEdges("old", 1, "a");
+        this.assertAuthoredEdgesByIndex("contribution", "old", 3);
+        this.assertAuthoredEdgesByIndex("score", 1, 3);
+    }
+
+    @Test
+    public void testRemoveUpdatedEdges() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        int i = 0;
+        for (Edge edge : graph.traversal().E().toList()) {
+            edge.property("contribution", "new-" + i++);
+            edge.property("score", 2);
+            edge.property("score").remove();
+        }
+        graph.traversal().E().drop().iterate();
+        graph.tx().commit();
+
+        params().graphEventHub().call(Events.CACHE, "clear", null);
+        GraphTraversalSource g = graph.traversal();
+        Assert.assertEquals(0, g.E().toList().size());
+        Assert.assertEquals(0, g.V().bothE("authored").toList().size());
+        this.assertAuthoredEdgesByIndex("contribution", "old", 0);
+        this.assertAuthoredEdgesByIndex("contribution", "new-0", 0);
+        this.assertAuthoredEdgesByIndex("score", 1, 0);
+    }
+
+    @Test
+    public void testAddUpdatedEdgeAgainAfterRemove() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        for (Edge edge : graph.traversal().E().toList()) {
+            Vertex author = edge.outVertex();
+            Vertex book = edge.inVertex();
+            edge.property("contribution", "new");
+            edge.remove();
+            author.addEdge("authored", book, "contribution", "again",
+                           "comment", "b", "score", 3);
+        }
+        graph.tx().commit();
+
+        this.assertAuthoredEdges("again", 3, "b");
+        this.assertAuthoredEdgesByIndex("contribution", "again", 3);
+        this.assertAuthoredEdgesByIndex("contribution", "new", 0);
+        this.assertAuthoredEdgesByIndex("contribution", "old", 0);
+    }
+
+    @Test
+    public void testAddUpdatedEdgesAgain() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        // The first round sets the same value for all edges, the second one different values
+        for (int round = 0; round < 2; round++) {
+            int i = 0;
+            for (Edge edge : graph.traversal().E().toList()) {
+                edge.property("contribution", "new" + round * i++);
+                edge.property("score").remove();
+                edge.outVertex().addEdge("authored", edge.inVertex(), "contribution",
+                                         "again" + round, "comment", "b", "score", 3);
+            }
+            graph.tx().commit();
+
+            this.assertAuthoredEdges("again" + round, 3, "b");
+            this.assertAuthoredEdgesByIndex("contribution", "again" + round, 3);
+            this.assertAuthoredEdgesByIndex("contribution", "new0", 0);
+            this.assertAuthoredEdgesByIndex("contribution", "old", 0);
+            this.assertAuthoredEdgesByIndex("score", 3, 3);
+        }
+    }
+
+    @Test
+    public void testUpdateEdgesAfterAddAgain() {
+        HugeGraph graph = graph();
+        this.initAuthoredEdges();
+
+        // Through the added edge, a query and the edge from before
+        List<Edge> edges = graph.traversal().E().toList();
+        for (int i = 0; i < edges.size(); i++) {
+            Edge edge = edges.get(i);
+            edge.property("contribution", "new");
+            Edge added = edge.outVertex().addEdge("authored", edge.inVertex(), "contribution",
+                                                  "again", "comment", "a", "score", 1);
+            Edge last = i == 0 ? added : i == 1 ? graph.edges(edge.id()).next() : edge;
+            last.property("contribution", "last");
+        }
+        graph.tx().commit();
+
+        this.assertAuthoredEdges("last", 1, "a");
+        this.assertAuthoredEdgesByIndex("contribution", "last", 3);
+        this.assertAuthoredEdgesByIndex("contribution", "again", 0);
+        this.assertAuthoredEdgesByIndex("contribution", "new", 0);
+    }
+
+    private void initAuthoredEdges() {
+        HugeGraph graph = graph();
+        SchemaManager schema = graph.schema();
+        schema.indexLabel("authoredByContribution").onE("authored")
+              .secondary().by("contribution").create();
+        schema.indexLabel("authoredByScore").onE("authored")
+              .range().by("score").create();
+
+        Vertex james = graph.addVertex(T.label, "author", "id", 1, "name", "James Gosling",
+                                       "age", 62, "lived", "Canadian");
+        for (int i = 1; i <= 3; i++) {
+            Vertex book = graph.addVertex(T.label, "book", "name", "java-" + i);
+            james.addEdge("authored", book, "contribution", "old",
+                          "comment", "a", "score", 1);
+        }
+        graph.tx().commit();
+    }
+
+    private void assertAuthoredEdges(String contribution, Integer score, String... comment) {
+        // The cache has the updated edges also if they are not stored
+        params().graphEventHub().call(Events.CACHE, "clear", null);
+
+        GraphTraversalSource g = graph().traversal();
+        this.assertAuthoredEdges(g.E().toList(), contribution, score, comment);
+        // Each edge is stored for its source and for its target
+        this.assertAuthoredEdges(g.V().outE("authored").toList(), contribution, score, comment);
+        this.assertAuthoredEdges(g.V().inE("authored").toList(), contribution, score, comment);
+    }
+
+    private void assertAuthoredEdges(List<Edge> edges, String contribution, Integer score,
+                                     String... comment) {
+        Assert.assertEquals(3, edges.size());
+        for (Edge edge : edges) {
+            Assert.assertEquals(contribution, edge.property("contribution").orElse(null));
+            Assert.assertEquals(score, edge.property("score").orElse(null));
+            Assert.assertEquals(ImmutableSet.copyOf(comment), edge.value("comment"));
+        }
+    }
+
+    private void assertAuthoredEdgesByIndex(String key, Object value, long count) {
+        Assert.assertEquals(count, graph().traversal().E().has("authored", key, value)
+                                          .count().next().longValue());
     }
 
     private Edge initEdgeTransfer() {
