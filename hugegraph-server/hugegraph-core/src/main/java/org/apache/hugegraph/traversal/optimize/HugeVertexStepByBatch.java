@@ -20,10 +20,11 @@ package org.apache.hugegraph.traversal.optimize;
 import java.util.Iterator;
 import java.util.List;
 
+import org.apache.hugegraph.backend.query.QueryResults;
+import org.apache.hugegraph.iterator.BatchMapperIterator;
 import org.apache.hugegraph.query.BatchConditionQuery;
 import org.apache.hugegraph.query.ConditionQuery;
 import org.apache.hugegraph.query.Query;
-import org.apache.hugegraph.iterator.BatchMapperIterator;
 import org.apache.hugegraph.type.HugeType;
 import org.apache.hugegraph.type.define.HugeKeys;
 import org.apache.tinkerpop.gremlin.process.traversal.Traverser;
@@ -118,6 +119,10 @@ public class HugeVertexStepByBatch<E extends Element>
 
     private Iterator<Edge> edges(List<Traverser.Admin<Vertex>> traversers) {
         assert !traversers.isEmpty();
+
+        if (!this.matchEdgeLabels(TraversalUtil.getGraph(this))) {
+            return QueryResults.emptyIterator();
+        }
 
         BatchConditionQuery batchQuery = new BatchConditionQuery(
                 HugeType.EDGE, traversers.size());

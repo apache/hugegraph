@@ -1075,7 +1075,7 @@ public final class TraversalUtil {
     }
 
     @SuppressWarnings("unchecked")
-    private static boolean testLabelPredicate(P<?> predicate, SchemaLabel label) {
+    static boolean testLabelPredicate(P<?> predicate, SchemaLabel label) {
         if (predicate instanceof NotP<?> notPredicate) {
             return !testLabelPredicate(notPredicate.negate(), label);
         }
@@ -2096,7 +2096,7 @@ public final class TraversalUtil {
         return ((NotP<?>) predicate).negate().getBiPredicate() == Compare.eq;
     }
 
-    private static boolean isSysProp(String key) {
+    static boolean isSysProp(String key) {
         if (QueryHolder.SYSPROP_PAGE.equals(key)) {
             return true;
         }
