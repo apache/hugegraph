@@ -40,11 +40,22 @@ Commons: shared utilities; independent compiler and test settings
 
 ## PR descriptions
 
-Use the [template](.github/PULL_REQUEST_TEMPLATE.md) and [writing guide](docs/CONTRIBUTING.md#write-the-pr-description)
-for every PR to describe the before/after behavior, report verification results and
-include an inline image with descriptive alt text under **Main Changes** (except
-typo-only fixes). Before requesting review, check that the image loads and that both
-the description and image match the latest diff.
+Before drafting or updating a PR, read the [template](.github/PULL_REQUEST_TEMPLATE.md)
+and [writing guide](docs/CONTRIBUTING.md#write-the-pr-description).
+
+- Keep titles in English. Preserve code, queries and identifiers.
+- Explain the problem with a concrete example, the decision and its trade-offs.
+- Turn observations into knowledge. Lead verification with conclusions,
+  decisive evidence and limitations. Distinguish measured results from
+  predictions and mock outcomes.
+- Keep key evidence visible. Fold lengthy supporting details in closed
+  `<details>` blocks. Omit CI summaries, hashes and routine logs.
+- Except for typo-only fixes, include a compact Unicode diagram (avoid generic
+  box chains; use trees only for genuine branches) and inline PNG/GIF images.
+  Match the visual form to the problem, split complex changes when useful,
+  and prefer GIFs only when motion improves understanding.
+- Verify the draft and rendered PNG/GIF assets against the latest diff.
+  For complex changes, use an independent read-only reviewer when available.
 
 ## Build and validation
 
